@@ -29,6 +29,10 @@ import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.drive.areaAll
 import com.hushos.app.data.drive.areaGroup
 import com.hushos.app.data.drive.areaPath
+import com.hushos.app.data.drive.familyFileStale
+import com.hushos.app.data.drive.familyFolderStale
+import com.hushos.app.data.drive.keepKey
+import com.hushos.app.data.drive.keptCopy
 import com.hushos.app.data.drive.catalogueAll
 import com.hushos.app.data.drive.indexedAreas
 import com.hushos.app.data.drive.saveFromLink
@@ -156,7 +160,8 @@ data class DriveState(
     val recents: List<Opened> = emptyList(),
     /* The newest changes as they are (every type, nothing folded in): what search falls back on before the catalogue. */
     val latest: List<Opened> = emptyList(),
-    val trash: List<TrashItem> = emptyList(),
+    /* The Trash, one for My files and one for the folders of the family this person is in (TrashPlace); a family's goes with it. */
+    val trashes: Map<TrashPlace, TrashState> = emptyMap(),
     /* Decrypted thumbnails by item and version (thumbnailKey): a replaced file's new version is never shown the old one. */
     val thumbnails: Map<String, ByteArray> = emptyMap(),
     val storage: StorageBreakdown? = null,
@@ -207,14 +212,6 @@ data class DriveState(
      * already here is never sent again by a second batch.
      */
     val trashing: Set<String> = emptySet(),
-    /* Trash rows being restored or deleted, and the whole trash being emptied: each shows it is under way. */
-    val trashWorking: Set<String> = emptySet(),
-    /* A batch restore where some came back and some didn't: on screen until dismissed, retried, or Trash is left. */
-    val restoreProblem: RestoreProblem? = null,
-    /* Empty Trash under way: how many of the trash's items are gone so far, of how many. */
-    val emptying: Pair<Int, Int>? = null,
-    /* A pull on the trash list, the only thing its refresh ring stands for. */
-    val refreshingTrash: Boolean = false,
     /* The last request could not reach the server; what is on the phone is shown. */
     val unreachable: Boolean = false,
     /* Folder ids (and "recents") being fetched right now. */
@@ -256,18 +253,17 @@ data class DriveState(
         if (ownWorkspace != null && workspaceId.equals(ownWorkspace, ignoreCase = true)) tags
         else (familyTags[workspaceId.lowercase()] as? FamilyTags.Ready)?.registry
     fun tagsOf(item: Opened): List<com.hushos.app.data.drive.Tag> = tagsIn(item.node.workspaceId)?.tagsOf(item.id).orEmpty()
-    val emptyingTrash: Boolean get() = emptying != null
 }
 
 /*
  * A batch restore that partly failed: how many came back of how many, what didn't and why
- * (and whether the connection was the reason), and what went back to Files instead of its
- * folder, with that folder's name.
+ * (and whether the connection was the reason), and what went back to the top of its place
+ * instead of its folder, with that folder's name and the top's.
  */
 data class RestoreProblem(
     val restored: Int, val total: Int,
     val failed: List<Pair<TrashItem, String>>, val offline: Boolean,
-    val moved: List<Pair<Opened, String?>>,
+    val moved: List<Triple<Opened, String?, String>>,
 )
 
 /*
@@ -297,6 +293,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     override fun lostSession() = sessionLost()
     /* Removed from a family: its queued uploads end, their reserved uploads aborted and their copies deleted. */
     override fun familyEnded(groupId: String) {
+        // What was kept from it went with the wipe, whoever ran it: On this phone and the notice follow now.
+        refreshOffline()
+        sayRemovedKept()
         // Tied to the session that found the removal: its vault's API, and nothing once that vault closed or another
         // session signed in (endFamily asks before and after each step); cancelled with the vault (endFamilyCleanups).
         val owner = vault ?: return
@@ -347,6 +346,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     init {
         // A recovery kit left from a page that never closed (the app was stopped): it isn't kept.
         File(context.cacheDir, "kit").deleteRecursively()
+        // Kept copies a family's removal took off the phone, found by any vault or job of this process: the lists and the notice follow.
+        viewModelScope.launch { Offline.changes.drop(1).collect { if (state.value.gate == Gate.SIGNED_IN) { refreshOffline(); closeRemovedReading(); sayRemovedKept() } } }
         // Started without a network: say so at once rather than after the first request fails.
         if (connectivity.activeNetwork == null) _state.update { it.copy(unreachable = true) }
         runCatching { connectivity.registerDefaultNetworkCallback(network) }.onFailure { android.util.Log.w("HushOS", "network callback", it) }
@@ -446,6 +447,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         families.reset()
         trustJoins.clear()
         notices.clear()
+        saidRemoved.clear()
+        looseWaits.clear()
+        keptFamiliesAt = 0L
         vault = Vault.fromShared(context)
         filesAppChanged()
         refreshOffline()
@@ -461,6 +465,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
         loadSearches()
         watchQueue()
+        sayRemovedKept()
         pendingLink?.let { link -> pendingLink = null; route(link) }
     }
 
@@ -542,7 +547,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     notifyUntilRead("“$name” is no longer shared with you, so it was removed from this phone.")
                 }
                 // Its own coroutine: the next queue update must not cancel the refresh halfway.
-                if (newlyLanded.isNotEmpty()) viewModelScope.launch { sync(); refreshOffline(); state.value.folders.keys.forEach { refresh(it) } }
+                if (newlyLanded.isNotEmpty()) viewModelScope.launch { keptFamiliesAt = 0L; sync(); refreshOffline(); state.value.folders.keys.forEach { refresh(it) } }
                 // Once nothing runs, the finished jobs go after a moment; failures live on in the app's own record.
                 if (infos.isNotEmpty() && infos.all { it.state.isFinished }) {
                     if (shown.isNotEmpty()) kotlinx.coroutines.delay(4000)
@@ -1213,30 +1218,37 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return try {
             withContext(Dispatchers.IO) { block(vault) }
         } catch (error: NotAuthenticated) {
-            sessionLost()
-            null
-        } catch (error: Unreachable) {
-            // No network: say so at the top rather than interrupting; kept files still open.
-            _state.update { it.copy(unreachable = true) }
-            failure?.invoke(error.message ?: "Could not reach HushOS.")
+            // Only the session in use: an old one's 401 that lands after another sign-in says nothing about this one.
+            if (this.vault === vault) sessionLost()
             null
         } catch (error: Exception) {
             // Cancelled because the screen that asked went away (left the composition, a restarted
             // effect, a stopped lifecycle): nothing failed, so nothing is said.
             error.rethrowIfCancelled()
-            // An account call that couldn't reach the server is offline too: the line at the top, not an alert.
-            if (com.hushos.app.data.platform.Problems.offline(error)) {
-                _state.update { it.copy(unreachable = true) }
-                failure?.invoke(com.hushos.app.data.platform.Problems.OFFLINE)
-                return null
-            }
-            // The exception's own text is for developers: the log has it, the person gets words.
-            android.util.Log.w("HushOS", "request failed", error)
-            lastFailure = error
-            if (failure != null) failure(com.hushos.app.data.platform.Problems.say(error, "This didn’t finish. Try again."))
-            else _state.update { it.copy(error = com.hushos.app.data.platform.Problems.of(error)) }
+            requestFailed(error, failure)
             null
         }
+    }
+
+    /* What a failed request says, a 401 aside. */
+    private fun requestFailed(error: Throwable, failure: ((String) -> Unit)?) {
+        if (error is Unreachable) {
+            // No network: say so at the top rather than interrupting; kept files still open.
+            _state.update { it.copy(unreachable = true) }
+            failure?.invoke(error.message ?: "Could not reach HushOS.")
+            return
+        }
+        // An account call that couldn't reach the server is offline too: the line at the top, not an alert.
+        if (com.hushos.app.data.platform.Problems.offline(error)) {
+            _state.update { it.copy(unreachable = true) }
+            failure?.invoke(com.hushos.app.data.platform.Problems.OFFLINE)
+            return
+        }
+        // The exception's own text is for developers: the log has it, the person gets words.
+        android.util.Log.w("HushOS", "request failed", error)
+        lastFailure = error
+        if (failure != null) failure(com.hushos.app.data.platform.Problems.say(error, "This didn’t finish. Try again."))
+        else _state.update { it.copy(error = com.hushos.app.data.platform.Problems.of(error)) }
     }
 
     fun loadRoot() = viewModelScope.launch {
@@ -1267,7 +1279,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         viewModelScope.launch {
             try {
                 // Through the family session gate: a pass of a session that ended drops its answer and its 401.
-                if (families.index() == true) loadRecents()
+                val changed = families.index() == true
+                if (changed) loadRecents()
+                // Read just now: what is kept from family folders follows it, as far as an accepted check lets it (FamilyKeeps).
+                refreshKeptFamilies(changed)
             } finally {
                 indexingAreas = false
             }
@@ -1340,8 +1355,42 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     private fun refreshKept(touched: Set<String>) {
         refreshKeptFolders()
-        // A file that came with a kept folder is the folder's job, not one of its own.
-        val kept = Offline.entries(context).filter { it.via == null && it.id in touched && it.id !in refreshingKept }
+        // A file that came with a kept folder is the folder's job, not one of its own; a family folder's follows its own feed.
+        refreshLoose(Offline.entries(context).filter { it.family == null && it.id in touched })
+    }
+
+    /*
+     * What is kept from family folders, once their feeds were read (AreaIndex): a folder that changed runs its keep job
+     * again, a file that changed comes down, and what is gone from its family folder leaves the phone. Nothing while its
+     * family's latest check isn't accepted (mayJudge). A quiet feed is looked at again every minute: a copy that couldn't be
+     * fetched then, or one whose wait after a failure is over, changes nothing in it.
+     */
+    private fun refreshKeptFamilies(changed: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!changed && now - keptFamiliesAt < KEPT_FAMILIES_MS) return
+        keptFamiliesAt = now
+        val folders = Offline.folders(context).filter { it.family != null }
+        if (folders.isNotEmpty()) viewModelScope.launch {
+            val stale = quietly { vault -> folders.filter { vault.familyFolderStale(it) } } ?: return@launch
+            // One whose job is queued or running is fetched by it, and looked at again after; a failed one waits for its Retry,
+            // or for something to change.
+            val busy = state.value.queued.filter { it.kind == "keep" && (!it.done || (it.failed && !changed)) }.mapNotNull { it.node }.toSet()
+            for (folder in stale) if (folder.id !in busy) com.hushos.app.data.TransferQueue.keep(context, folder.id, folder.name, folder = true, family = folder.queued())
+            refreshOffline()
+        }
+        // A change may be the very version that was missing: whatever waits is tried again.
+        if (changed) looseWaits.clear()
+        refreshLoose(Offline.entries(context).filter { it.family != null })
+    }
+    private var keptFamiliesAt = 0L
+    /* Family files that couldn't be refreshed, by key: tried again after KeepRules' growing wait, so a quiet feed never spins on one. */
+    private val looseWaits = HashMap<String, com.hushos.app.data.drive.KeepFailure>()
+
+    /* A kept folder's family folder, as its job opens it; null for this drive's and a share's. */
+    private fun Offline.Folder.queued() = family?.let { com.hushos.app.data.TransferQueue.Family(it.groupId, workspaceId) }
+
+    private fun refreshLoose(entries: List<Offline.Entry>) {
+        val kept = entries.filter { it.via == null && it.id !in refreshingKept && (it.family == null || com.hushos.app.data.drive.KeepRules.due(looseWaits[it.key.text], System.currentTimeMillis())) }
         if (kept.isEmpty()) return
         refreshingKept.addAll(kept.map { it.id })
         viewModelScope.launch {
@@ -1350,9 +1399,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // Only files whose copy is missing get a row: a rename or a tag moves nothing, and a file
             // this session cannot open yet (gone, or in a share not browsed) has nothing to fetch.
             val stale = withContext(Dispatchers.IO) {
-                kept.filter { entry -> vault?.item(entry.id)?.let { !Offline.hasVersion(context, it) && it.node.trashedAt == null } ?: false }
+                kept.filter { entry -> if (entry.family != null) vault?.familyFileStale(entry) == true
+                    else vault?.item(entry.id)?.let { Offline.copy(context, entry.key, it) == null && it.node.trashedAt == null } ?: false }
             }
-            val tickets = stale.associate { it.id to begin("keep", it.name) }
+            // One row a file: an earlier failed refresh of it makes way.
+            removeTransfers { row -> row.kind == "keep" && row.failed && stale.any { it.id == row.node } }
+            val tickets = stale.associate { it.id to begin("keep", it.name, it.id) }
             var reason: String? = null
             val failed = io({ reason = it }) { v -> v.refreshOffline(ids) { id, fraction -> tickets[id]?.let { progress(it, fraction) } } }
             // Offline, the banner already says why; a row per kept file would only repeat it.
@@ -1360,6 +1412,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 val failure = if (failed == null) reason ?: "Couldn't update the downloaded copy." else failed[id]?.let { com.hushos.app.data.platform.Problems.say(it, "Couldn't update the downloaded copy.") }
                 if (failure != null && state.value.unreachable) drop(ticket)
                 else finish(ticket, failed = failure != null, message = failure)
+            }
+            for (entry in kept.filter { it.family != null }) {
+                val failure = failed?.get(entry.id)
+                if (failed != null && failure == null) looseWaits.remove(entry.key.text)
+                else looseWaits[entry.key.text] = com.hushos.app.data.drive.KeepRules.failed(looseWaits[entry.key.text], entry.id, "", entry.name, "", System.currentTimeMillis())
             }
             refreshingKept.removeAll(ids.toSet())
             refreshOffline()
@@ -1382,7 +1439,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val shared = folders.filter { it.shareRoot != null }
             if (withShares && shared.isNotEmpty()) quietly { it.mountShares() }?.let { mounts -> dropUnshared(mounts) }
             val stale = quietly { vault ->
-                Offline.folders(context).filter { (it.shareRoot == null || withShares) && vault.keptFolderStale(it.id, it.shareRoot) }
+                Offline.folders(context).filter { it.family == null && (it.shareRoot == null || withShares) && vault.keptFolderStale(it.id, it.shareRoot) }
             } ?: return@launch
             for (folder in stale) com.hushos.app.data.TransferQueue.keep(context, folder.id, folder.name, folder = true, again = true, shareRoot = folder.shareRoot)
         }
@@ -1392,7 +1449,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private suspend fun dropUnshared(mounts: List<Vault.ShareMount>) {
         val gone = com.hushos.app.data.drive.KeepRules.unshared(Offline.folders(context), mounts.map { it.share.node.id }.toSet())
         if (gone.isEmpty()) return
-        withContext(Dispatchers.IO) { gone.forEach { Offline.forgetFolder(context, it.id) } }
+        withContext(Dispatchers.IO) { gone.forEach { Offline.forgetFolder(context, it.key) } }
         refreshOffline()
         notifyUntilRead(if (gone.size == 1) "“${gone[0].name}” is no longer shared with you, so it was removed from this phone." else "${gone.size} folders are no longer shared with you, so they were removed from this phone.")
     }
@@ -1410,11 +1467,25 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* Retry on a file that couldn't be kept: its folder's failed files are tried again now. */
-    fun retryKept(folderId: String) = viewModelScope.launch {
-        val folder = Offline.folders(context).firstOrNull { it.id == folderId } ?: return@launch
-        withContext(Dispatchers.IO) { Offline.retryFailures(context, folderId) }
-        com.hushos.app.data.TransferQueue.keep(context, folder.id, folder.name, folder = true, again = true, shareRoot = folder.shareRoot)
+    fun retryKept(folder: Offline.Folder) = viewModelScope.launch {
+        withContext(Dispatchers.IO) { Offline.retryFailures(context, folder.key) }
+        com.hushos.app.data.TransferQueue.keep(context, folder.id, folder.name, folder = true, again = true, shareRoot = folder.shareRoot, family = folder.queued())
         refreshOffline()
+    }
+
+    /*
+     * A removal from a family took what was kept from it off this phone (FamilySync.wipe): said once, until read, and kept on
+     * disk until then, whichever process or job found the removal. Nothing is said when the person left from this phone.
+     */
+    private fun sayRemovedKept() {
+        if (state.value.gate != Gate.SIGNED_IN) return
+        for (gone in Offline.removed(context)) if (saidRemoved.add(gone.id)) notifyUntilRead(gone.words) { viewModelScope.launch(Dispatchers.IO) { runCatching { Offline.dropRemoved(context, gone.id) } } }
+    }
+    private val saidRemoved = HashSet<String>()
+
+    /* A kept Markdown file open in the viewer whose copy just left the phone closes with it. */
+    private fun closeRemovedReading() = _state.update { s ->
+        s.copy(reading = s.reading?.takeUnless { r -> r.uri.pathSegments.firstOrNull() == "offline" && state.value.offline.none { it.id == r.node && it.workspaceId.equals(r.workspace, ignoreCase = true) } })
     }
 
     private suspend fun redraw(folderIds: Collection<String>) {
@@ -1967,24 +2038,23 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    fun refreshTrash(pulled: Boolean = false) = viewModelScope.launch {
-        if (pulled) { _state.update { it.copy(refreshingTrash = true) }; sync() }
-        io { it.trash() }?.let { trash -> _state.update { it.copy(trash = trash) } }
-        _state.update { it.copy(refreshingTrash = false) }
+    private fun updateTrash(place: TrashPlace, change: (TrashState) -> TrashState) =
+        _state.update { s -> s.copy(trashes = s.trashes + (place to change(s.trashes[place] ?: TrashState()))) }
+
+    /* A place's Trash read again: My files' from the catalogue, the family's from each of its folders (FamiliesModel.refreshTrash). */
+    fun refreshTrash(place: TrashPlace = TrashPlace.Mine, pulled: Boolean = false) = viewModelScope.launch {
+        if (pulled) { updateTrash(place) { it.copy(refreshing = true) }; sync() }
+        // A family whose check hasn't opened it here is checked again first: a pull, or Try again.
+        if (pulled && place is TrashPlace.Family) families.refreshFamilies(force = true)
+        readTrash(place)
+        if (pulled && state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(refreshing = false) }
     }
 
-    /*
-     * A trash row's action: a ring on the row while it runs, and the row gone the moment the server agrees.
-     * `restores`: the write puts the row back, so what this account shares is asked again at once.
-     */
-    private suspend fun onTrashRow(entry: TrashItem, restores: Boolean = false, action: (Vault) -> Unit): Boolean {
-        val id = entry.item.id
-        if (id in state.value.trashWorking) return false
-        _state.update { it.copy(trashWorking = it.trashWorking + id) }
-        val ok = write(null, restored = restores, block = action)
-        _state.update { s -> s.copy(trashWorking = s.trashWorking - id, trash = if (ok) s.trash.filter { it.item.id != id } else s.trash) }
-        if (ok) refreshTrash()
-        return ok
+    private suspend fun readTrash(place: TrashPlace) {
+        val session = families.begin() ?: return
+        if (place is TrashPlace.Family) { families.refreshTrash(place.groupId, session); return }
+        val failed = { words: String -> updateTrash(place) { it.copy(problem = words) } }.takeIf { state.value.trashes[place]?.loaded != true }
+        families.refreshOwnTrash(session) { requestFailed(it, failed) }
     }
 
     /* This account's tags, then each family folder's that this phone can open (`familyTagPlaces`). */
@@ -2774,7 +2844,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             _state.update { it.copy(busy = false) }
         }
         val back = outcomes.mapNotNull { it.getOrNull() }
-        _state.update { s -> afterUndo(s.folders, s.trash, back).let { (folders, trash) -> s.copy(folders = folders, trash = trash) } }
+        _state.update { s ->
+            val ids = back.map { it.id }.toSet()
+            s.copy(folders = afterUndo(s.folders, emptyList(), back).first, trashes = s.trashes.mapValues { it.value.without(ids) })
+        }
         if (back.isNotEmpty()) viewModelScope.launch { settle(back.mapNotNull { it.node.parentId }.toSet(), restored = true) }
         val errors = outcomes.mapNotNull { it.exceptionOrNull() }
         reportFailures(errors, single = moved.size == 1)
@@ -2814,7 +2887,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun resolveById(id: String): Opened? = vault?.nodes?.find(id)
 
     /* This phone's kept copy of `item`'s version, if any, and whether a kept copy of it may leave now (keptMayLeave). */
-    fun keptCopyOf(item: Opened): java.io.File? = if (item.node.currentVersion == null) null else Offline.localCopy(context, item)
+    fun keptCopyOf(item: Opened): java.io.File? = vault?.keptCopy(item)
     fun keptMayLeave(item: Opened): Boolean = vault?.keptMayLeave(item.node.workspaceId.takeIf { it.isNotEmpty() }, item.id) == true
 
     /* The kept copy a viewer page shows, to another app (Send a copy), only while it may still leave. */
@@ -2858,7 +2931,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val mark = opening.viewerMark(ws, asked.id)
         val signedIn = opening.api.session
         val keptOnly = key in viewing.fromKept
-        val local = if (keptOnly) viewing.kept[key]?.file else Offline.localCopy(context, asked)
+        val local = if (keptOnly) viewing.kept[key]?.file else opening.keptCopy(asked)
         val bytes = try {
             com.hushos.app.ui.viewers.ViewerRead.bytes(asked, heap, local, admitted = local != null && opening.keptAdmits(ws, asked.id),
                 keptOnly = keptOnly, current = { currentOpened(it) }) { item -> readForViewer(opening, item, heap) }
@@ -3742,127 +3815,129 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (ok) _state.update { s -> s.copy(recents = s.recents.filter { it.id != item.id }, latest = s.latest.filter { it.id != item.id }) }
         return ok
     }
-    fun restore(entry: TrashItem) = viewModelScope.launch {
-        if (!onTrashRow(entry, restores = true) { it.restore(entry) }) return@launch
-        // Its folder still in the trash, it went to the top.
-        notify("Restored “${entry.item.name}” to ${if (entry.parentTrashed) "Files" else entry.wasIn ?: "its folder"}")
-        (if (entry.parentTrashed) state.value.rootId else entry.item.node.parentId)?.let { if (state.value.folders.containsKey(it)) refresh(it) }
-    }
-    fun purge(entry: TrashItem) = viewModelScope.launch {
-        if (onTrashRow(entry) { it.purge(entry.item.id) }) notify("Deleted “${entry.item.name}” forever")
+    /* Why a Trash row can't be restored or deleted here (FolderCapabilities.restore, docs/folder-capabilities.md); null when it can. */
+    fun trashRefused(state: DriveState, row: TrashItem): TrashRefused? = when {
+        // What My files' Trash lists is this account's own, whatever of its drive has loaded.
+        !families.isFamilyItem(row.item) -> if (FolderCapabilities.of(FolderPlace.Mine()).restore) null else TrashRefused.READ_ONLY
+        capabilitiesOf(this, state, row.item).restore -> null
+        else -> families.trashRefusal(row.item)
     }
 
-    /* The folders above `id`, nearest first, as far as the catalogue knows them. */
-    private fun ancestors(vault: Vault, id: String): List<Opened> {
-        val chain = ArrayList<Opened>()
-        var cursor = vault.item(id)?.node?.parentId
-        while (cursor != null && chain.size < 256) {
-            val parent = vault.item(cursor) ?: break
-            chain.add(parent)
-            cursor = parent.node.parentId
-        }
-        return chain
-    }
+    /* The top of the place a row is in, where it goes while its own folder is in the Trash: Files, or its family folder. */
+    fun trashTop(row: TrashItem): Pair<String?, String> =
+        if (families.isFamilyItem(row.item)) families.trashTop(row.item.node.workspaceId) else null to "Files"
+
+    /* What a run in a Trash began in: its session, and the family as it stood. */
+    private class TrashRun(val place: TrashPlace, val session: com.hushos.app.ui.families.FamilySession, val mark: com.hushos.app.ui.families.FamiliesModel.TrashMark)
+
+    private fun beginTrash(place: TrashPlace): TrashRun? =
+        families.begin()?.let { TrashRun(place, it, families.trashMark((place as? TrashPlace.Family)?.groupId, it)) }
+
+    private fun stands(run: TrashRun) = families.trashStands(run.mark, run.session)
 
     /*
-     * Restores several trash rows. Shallowest first, so a folder comes back before
-     * what was trashed inside it; a row whose trashed folders all came back in this
-     * batch goes home, one whose folder is still in the trash goes to the top.
+     * One request for a Trash row, through its own workspace's gate in the vault (a family folder's is asked again right
+     * there, whatever the screen offered). Nothing is sent once the session or the row's family is over, and what answers
+     * after that lands nowhere and says nothing.
      */
-    fun restoreMany(entries: List<TrashItem>) = viewModelScope.launch {
-        val vault = vault ?: return@launch
-        val chains = withContext(Dispatchers.IO) { entries.associate { it.item.id to ancestors(vault, it.item.id) } }
-        val ordered = entries.sortedBy { chains[it.item.id]?.size ?: 0 }
-        val back = HashSet<String>()
-        val failed = ArrayList<Pair<TrashItem, String>>()
-        val moved = ArrayList<Pair<Opened, String?>>()
-        var offline = false
-        _state.update { it.copy(restoreProblem = null, trashWorking = it.trashWorking + entries.map { e -> e.item.id }) }
-        for (entry in ordered) {
-            val home = chains[entry.item.id].orEmpty().filter { it.node.trashedAt != null }.all { it.id in back }
-            var why = "Try again."
-            val ok = write(null, { why = it }) { it.restore(entry.copy(parentTrashed = !home)) }
-            if (!ok && state.value.unreachable) offline = true
-            _state.update { s -> s.copy(trashWorking = s.trashWorking - entry.item.id, trash = if (ok) s.trash.filter { it.item.id != entry.item.id } else s.trash) }
-            if (ok) { back.add(entry.item.id); if (!home) moved.add(entry.item to entry.wasIn) } else failed.add(entry to why)
+    private suspend fun sendTrash(run: TrashRun, row: TrashItem, block: (Vault, com.hushos.app.data.vault.TrashGate) -> Unit): TrashRuns.Sent {
+        if (!stands(run)) return TrashRuns.Sent.Stopped
+        val mayWrite = { families.trashMayWrite(run.mark, run.session, row.item) }
+        if (!mayWrite()) return TrashRuns.Sent.Failed(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
+        val gate = com.hushos.app.data.vault.TrashGate(run.mark.groupId, mayWrite)
+        val result = families.inVault(run.session) { block(it, gate) } ?: return TrashRuns.Sent.Stopped
+        if (!stands(run)) return TrashRuns.Sent.Stopped
+        val error = result.exceptionOrNull() ?: return TrashRuns.Sent.Done
+        error.rethrowIfCancelled()
+        if (error is NotAuthenticated) { sessionLost(); return TrashRuns.Sent.Stopped }
+        if (com.hushos.app.data.platform.Problems.offline(error)) {
+            _state.update { it.copy(unreachable = true) }
+            return TrashRuns.Sent.Offline(com.hushos.app.data.platform.Problems.OFFLINE)
         }
-        sync(restored = back.isNotEmpty())
-        refreshTrash().join()
-        redraw(state.value.folders.keys)
-        val restored = entries.size - failed.size
-        // Some didn't come back: a banner that stays, saying which, why and what to do (the board's), not a passing notice.
-        if (failed.isNotEmpty()) {
-            _state.update { it.copy(restoreProblem = RestoreProblem(restored, entries.size, failed, offline, moved)) }
-            return@launch
-        }
-        // One item (a Try again from the banner, say): where it went, as a single restore says it.
-        if (entries.size == 1) {
-            val entry = entries[0]
-            notify("Restored “${entry.item.name}” to ${if (moved.isNotEmpty()) "Files" else entry.wasIn ?: "its folder"}")
-            return@launch
-        }
-        var text = "$restored items restored"
-        if (moved.isNotEmpty()) text += if (moved.size == 1) ". One went back to Files: its folder is still in the Trash." else ". ${moved.size} went back to Files: their folders are still in the Trash."
-        notify(text)
+        android.util.Log.w("HushOS", "trash request failed", error)
+        return TrashRuns.Sent.Failed(TrashWords.problem(error) ?: com.hushos.app.data.platform.Problems.say(error, "This didn’t finish. Try again."))
     }
 
-    fun clearRestoreProblem() = _state.update { it.copy(restoreProblem = null) }
-
-    /* Deletes several trash rows forever; what sits inside a picked folder goes with it, so it is not asked for twice. */
-    fun purgeMany(entries: List<TrashItem>) = viewModelScope.launch {
-        val vault = vault ?: return@launch
-        val picked = entries.map { it.item.id }.toSet()
-        val inside = withContext(Dispatchers.IO) { entries.filter { e -> ancestors(vault, e.item.id).any { it.id in picked } }.map { it.item.id }.toSet() }
-        val tops = entries.filter { it.item.id !in inside }
-        var failed = 0
-        _state.update { it.copy(trashWorking = it.trashWorking + picked) }
-        for (entry in tops) {
-            val ok = write(null, { }) { it.purge(entry.item.id) }
-            _state.update { s -> s.copy(trashWorking = s.trashWorking - entry.item.id, trash = if (ok) s.trash.filter { it.item.id != entry.item.id } else s.trash) }
-            if (!ok) failed++
-        }
-        _state.update { it.copy(trashWorking = it.trashWorking - picked) }
-        sync()
-        refreshTrash().join()
-        notify(if (failed > 0) "$failed of ${tops.size} could not be deleted" else if (entries.size == 1) "1 item deleted forever" else "${entries.size} items deleted forever")
+    /* After a run: the feed (it holds the writes already), the folders things went back to, Files told, and the list itself. */
+    private suspend fun settleTrash(run: TrashRun, restored: Boolean = false) {
+        if (!stands(run)) return
+        sync(restored = restored)
+        if (restored && stands(run)) redraw(state.value.folders.keys)
+        context.contentResolver.notifyChange(android.provider.DocumentsContract.buildRootsUri("${context.packageName}.documents"), null)
+        if (stands(run)) readTrash(run.place)
     }
 
-    /*
-     * Empty Trash: the rows on screen go one at a time (what sits inside a trashed folder
-     * goes with it), so the bar can say "3 of 12"; then the server's batches take whatever
-     * the list didn't show, again until nothing is left or nothing moves, as the web asks it.
-     */
-    fun emptyTrash() = viewModelScope.launch {
-        if (state.value.emptyingTrash) return@launch
-        val vault = vault ?: return@launch
-        val rows = state.value.trash
+    /* Restores rows, one or several: one that fails is said in a notice; of several, those that didn't come back stay in the banner. */
+    fun restoreTrash(place: TrashPlace, asked: List<TrashItem>) = viewModelScope.launch {
+        val rows = asked.filter { it.item.id !in state.value.trashes[place]?.working.orEmpty() }
+        val run = beginTrash(place) ?: return@launch
+        if (rows.isEmpty()) return@launch
         val ids = rows.map { it.item.id }.toSet()
-        val inside = withContext(Dispatchers.IO) { rows.filter { e -> ancestors(vault, e.item.id).any { it.id in ids } }.map { it.item.id }.toSet() }
-        val tops = rows.filter { it.item.id !in inside }
-        _state.update { it.copy(emptying = 0 to tops.size) }
-        var failed = 0
-        for ((index, entry) in tops.withIndex()) {
-            _state.update { it.copy(trashWorking = it.trashWorking + entry.item.id) }
-            val ok = write(null, { }) { it.purge(entry.item.id) }
-            _state.update { s ->
-                s.copy(trashWorking = s.trashWorking - entry.item.id, emptying = index + 1 to tops.size,
-                    trash = if (ok) s.trash.filter { it.item.id != entry.item.id && !(it.item.id in inside && ancestors(vault, it.item.id).any { a -> a.id == entry.item.id }) } else s.trash)
-            }
-            if (!ok) { failed++; if (state.value.unreachable) break }
+        val tops = rows.associate { it.item.id to trashTop(it) }
+        updateTrash(place) { it.copy(restoreProblem = null, working = it.working + ids) }
+        val result = TrashRuns.restore(rows, landed = { row -> updateTrash(place) { it.without(setOf(row.item.id)).copy(working = it.working - row.item.id) } }) { row, toTop ->
+            sendTrash(run, row) { vault, gate -> vault.restore(row.copy(parentTrashed = toTop), tops.getValue(row.item.id).first, gate) }
         }
-        var result: com.hushos.app.data.drive.EmptyTrashResult? = null
-        if (failed == 0) do {
-            var step: com.hushos.app.data.drive.EmptyTrashResult? = null
-            if (!write(null) { step = it.emptyTrash() }) break
-            result = step
-        } while (result != null && result.remaining > 0 && result.purged > 0)
-        sync()
-        refreshTrash().join()
-        _state.update { it.copy(emptying = null) }
+        if (result.stopped) { state.value.trashes[place]?.let { updateTrash(place) { it.copy(working = it.working - ids) } }; return@launch }
+        updateTrash(place) { it.copy(working = it.working - ids) }
+        val moved = result.moved.map { Triple(it.item, it.wasIn, tops.getValue(it.item.id).second) }
+        val only = rows.singleOrNull()
         when {
-            failed == 0 && result?.remaining == 0 -> notify("Trash emptied")
-            state.value.unreachable -> Unit
-            state.value.trash.isNotEmpty() -> notify("Some items are still in the Trash. Try Empty Trash again.")
+            only != null && result.failed.isNotEmpty() -> notify("Couldn’t restore “${only.item.name}”. ${result.failed[0].second}")
+            // Some didn't come back: a banner that stays, saying which, why and what to do (the board's), not a passing notice.
+            result.failed.isNotEmpty() -> updateTrash(place) { it.copy(restoreProblem = RestoreProblem(result.back.size, rows.size, result.failed, result.offline, moved)) }
+            only != null -> notify("Restored “${only.item.name}” to ${moved.firstOrNull()?.third ?: only.wasIn ?: "its folder"}")
+            else -> notify(TrashWords.restored(result.back.size, moved.map { it.third }))
+        }
+        settleTrash(run, restored = result.back.isNotEmpty())
+    }
+
+    fun clearRestoreProblem(place: TrashPlace) { if (state.value.trashes[place]?.restoreProblem != null) updateTrash(place) { it.copy(restoreProblem = null) } }
+
+    /* Deletes rows forever, one or several; what sits inside a picked folder goes with it, so it is not asked for twice. */
+    fun purgeTrash(place: TrashPlace, asked: List<TrashItem>) = viewModelScope.launch {
+        val rows = asked.filter { it.item.id !in state.value.trashes[place]?.working.orEmpty() }
+        val run = beginTrash(place) ?: return@launch
+        if (rows.isEmpty()) return@launch
+        val ids = rows.map { it.item.id }.toSet()
+        updateTrash(place) { it.copy(working = it.working + ids) }
+        val result = TrashRuns.purge(rows, landed = { gone -> updateTrash(place) { it.without(gone).copy(working = it.working - gone) } }) { row -> sendTrash(run, row) { vault, gate -> vault.purge(row.item, gate) } }
+        if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(working = it.working - ids) }
+        if (result.stopped) return@launch
+        val failed = rows.size - result.gone.size
+        val why = result.reason ?: "Try again."
+        notify(when {
+            failed == 0 && rows.size == 1 -> "Deleted “${rows[0].item.name}” forever"
+            failed == 0 -> "${rows.size} items deleted forever"
+            rows.size == 1 -> "Couldn’t delete “${rows[0].item.name}”. $why"
+            else -> "$failed of ${rows.size} couldn’t be deleted. $why"
+        })
+        settleTrash(run)
+    }
+
+    /*
+     * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
+     * bar can say "3 of 12". In My files the server's batches then take whatever the list didn't show, again until nothing
+     * is left or nothing moves; in the family's nothing is asked for that isn't listed here.
+     */
+    fun emptyTrash(place: TrashPlace = TrashPlace.Mine) = viewModelScope.launch {
+        if (state.value.trashes[place]?.emptying != null) return@launch
+        val run = beginTrash(place) ?: return@launch
+        val plan = state.value.let { now -> EmptyTrashPlan.of(now.trashes[place]?.list ?: com.hushos.app.data.vault.TrashList()) { trashRefused(now, it) } }
+        updateTrash(place) { it.copy(emptying = 0 to TrashRuns.tops(plan.going).size) }
+        val result = TrashRuns.purge(
+            plan.going, starting = { row, done, of -> updateTrash(place) { it.copy(working = setOf(row.item.id), emptying = done to of) } },
+            landed = { gone -> updateTrash(place) { it.without(gone) } },
+        ) { row -> sendTrash(run, row) { vault, gate -> vault.purge(row.item, gate) } }
+        var left = result.gone.size < plan.going.size
+        if (place == TrashPlace.Mine && !left && !result.stopped) left = families.drainOwnTrash(run.session) { requestFailed(it, null) }
+        if (!result.stopped) settleTrash(run)
+        if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(working = emptySet(), emptying = null) }
+        if (result.stopped || !stands(run)) return@launch
+        when {
+            place != TrashPlace.Mine -> if (!left || !state.value.unreachable) notify(TrashWords.emptied(plan, result.gone))
+            !left -> notify("Trash emptied")
+            !state.value.unreachable -> notify("Some items are still in the Trash. Try Empty Trash again.")
         }
     }
     fun restoreVersion(version: VersionListView, item: Opened) = viewModelScope.launch { restoreVersionNow(version, item) }
@@ -4127,7 +4202,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (cursor.moveToFirst()) cursor.getString(0)?.let { name = it }
         }
         name = com.hushos.app.data.drive.wellFormed(name)
-        val target = File(context.cacheDir, "staged/${System.nanoTime()}/$name").also { it.parentFile?.mkdirs() }
+        // Never the other app's name as a path: it could be one out of this folder.
+        val target = File(context.cacheDir, "staged/${System.nanoTime()}/content").also { it.parentFile?.mkdirs() }
         resolver.openInputStream(uri)?.use { input -> target.outputStream().use { input.copyTo(it) } } ?: return null
         return Triple(target, name, resolver.getType(uri))
     }
@@ -4135,9 +4211,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Decrypts to a cache file named as the user sees it; the FileProvider hands it to viewers and the share sheet. */
     /* Keep downloaded on or off: the local copy comes or goes. */
     fun setKeptDownloaded(item: Opened, keep: Boolean) = viewModelScope.launch {
+        // Out of a family folder: its job opens the family itself, the app open or not.
+        val family = vault?.takeIf { it.isFamilyWorkspace(item.node.workspaceId) }?.let { v -> v.familyOf(item.node.workspaceId)?.let { com.hushos.app.data.TransferQueue.Family(it, item.node.workspaceId) } }
         // A folder: one queued job keeps everything in it; removing it removes all of that.
         if (item.isFolder) {
-            if (keep) {
+            if (keep && family != null) com.hushos.app.data.TransferQueue.keep(context, item.id, item.name, folder = true, family = family)
+            else if (keep) {
                 // Out of a share: the share's root, found among the shares received, so the job can reach it.
                 val shareRoot = if (item.node.workspaceId == vault?.item(state.value.rootId ?: "")?.node?.workspaceId) null else {
                     val mounts = state.value.shares ?: quietly { it.mountShares() }.orEmpty()
@@ -4146,40 +4225,46 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 com.hushos.app.data.TransferQueue.keep(context, item.id, item.name, folder = true, shareRoot = shareRoot)
             }
             else {
-                androidx.work.WorkManager.getInstance(context).cancelUniqueWork("keep-${item.id}")
-                withContext(Dispatchers.IO) { Offline.forgetFolder(context, item.id) }
+                com.hushos.app.data.TransferQueue.stopKeep(context, item.id, family)
+                withContext(Dispatchers.IO) { Offline.forgetFolder(context, keepKey(item)) }
             }
             refreshOffline()
             return@launch
         }
-        if (keep && item.node.parentId != null && ownDrive(item.node.parentId)) {
+        if (keep && (family != null || item.node.parentId != null && ownDrive(item.node.parentId))) {
             // Queued like an upload: kept once there is a network, whether or not the app is open.
-            com.hushos.app.data.TransferQueue.keep(context, item.id, item.name)
+            com.hushos.app.data.TransferQueue.keep(context, item.id, item.name, family = family)
         } else if (keep) {
             if (state.value.transfers.any { it.kind == "keep" && it.node == item.id && !it.done }) return@launch
             val ticket = begin("keep", item.name, item.id)
             var reason: String? = null
             val ok = io({ reason = it }) { vault -> vault.keepDownloaded(item) { fraction -> progress(ticket, fraction) }; true } ?: false
             finish(ticket, failed = !ok, message = reason)
-        } else Offline.forget(context, item.id)
+        } else withContext(Dispatchers.IO) { Offline.forget(context, keepKey(item)) }
         refreshOffline()
     }
 
     fun refreshOffline() = _state.update { it.copy(offline = Offline.entries(context), keptFolders = Offline.folders(context), keepFailures = Offline.failures(context)) }
 
+    /* What names `item` among the kept files and folders: a family's only for a row its ledger opened (Vault.keepKey). */
+    fun keepKey(item: Opened): Offline.Key = vault?.keepKey(item) ?: Offline.Key(item.id, item.node.workspaceId.ifEmpty { null })
+
     /* The kept folder an item sits in, if any (the item itself not counted). */
     fun keptFolderOf(item: Opened, state: DriveState): Offline.Folder? {
         val parent = item.node.parentId ?: return null
         val vault = vault ?: return null
-        return state.keptFolders.firstOrNull { vault.descends(parent, it.id) }
+        val key = keepKey(item)
+        return state.keptFolders.firstOrNull { key.copy(id = it.id).names(it) && vault.descends(parent, it.id) }
     }
 
     /* Whether a row shows the kept mark: a kept file or folder, a file that came with one, or a folder inside a kept one. */
     fun keptMark(item: Opened, state: DriveState): Boolean {
-        if (state.keptFolders.any { it.id == item.id } || state.offline.any { it.id == item.id }) return true
-        if (!item.isFolder || state.keptFolders.isEmpty()) return false
+        if (state.keptFolders.isEmpty() && state.offline.isEmpty()) return false
+        val key = keepKey(item)
+        if (state.keptFolders.any(key::names) || state.offline.any(key::names)) return true
+        if (!item.isFolder) return false
         val vault = vault ?: return false
-        return state.keptFolders.any { vault.descends(item.id, it.id) }
+        return state.keptFolders.any { key.copy(id = it.id).names(it) && vault.descends(item.id, it.id) }
     }
 
     /* The opened item for an id, when this session knows it (the catalogue opens the whole drive). */
@@ -4211,14 +4296,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* A kept folder off the phone (from one of its files, or On this phone): everything that came with it goes. */
-    fun forgetKeptFolder(id: String) = viewModelScope.launch {
-        androidx.work.WorkManager.getInstance(context).cancelUniqueWork("keep-$id")
-        withContext(Dispatchers.IO) { Offline.forgetFolder(context, id) }
+    fun forgetKeptFolder(folder: Offline.Folder) = viewModelScope.launch {
+        com.hushos.app.data.TransferQueue.stopKeep(context, folder.id, folder.queued())
+        withContext(Dispatchers.IO) { Offline.forgetFolder(context, folder.key) }
         refreshOffline()
     }
 
-    fun forgetOffline(id: String) {
-        Offline.forget(context, id)
+    fun forgetOffline(entry: Offline.Entry) = viewModelScope.launch {
+        withContext(Dispatchers.IO) { Offline.forget(context, entry.key) }
         refreshOffline()
     }
 
@@ -4241,7 +4326,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * replaced): its name and type are the ones an app is handed, never the tapped row's.
      */
     suspend fun downloadOpened(asked: Opened, version: VersionListView? = null, quiet: Boolean = false): Pair<Uri, Opened>? {
-        if (version == null) Offline.localCopy(context, asked)?.let { return FileProvider.getUriForFile(context, "${context.packageName}.shared", it) to asked }
+        if (version == null) currentVault?.keptCopy(asked)?.let { return FileProvider.getUriForFile(context, "${context.packageName}.shared", it) to asked }
         // The file as it is now, not as the row that was tapped last drew it: a family folder has no change feed, so its
         // folder is listed again first (another member may have replaced it); then whichever is newer, the row or what the
         // vault holds, names the version and the path. A retry after "It changed meanwhile" so reads the newer one.
@@ -4285,6 +4370,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
  * builds, production for release (build.gradle.kts), the same origin its links answer to.
  */
 internal fun defaultOrigin(): String = BuildConfig.DEFAULT_ORIGIN
+
+/* How often what is kept from family folders is looked at again while their feeds bring nothing. */
+private const val KEPT_FAMILIES_MS = 60_000L
 
 /* A decrypted thumbnail's key: the item and the version it shows, so a replaced file asks for its new one. */
 fun thumbnailKey(item: Opened): String = item.id + "@" + (item.node.currentVersion?.id ?: "")

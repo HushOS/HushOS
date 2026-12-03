@@ -216,7 +216,6 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
     }
     // Only a tag whose list is here shows its files: never ones found for a family folder that has since gone.
     val rows = if (filterTag != null) tagged else state.recents
-    val kept = state.offline.map { it.id }.toSet()
     val loading = "recents" in state.loading
     // A brand-new account: nothing anywhere yet, so Home offers the two ways to start instead of an empty Recent.
     val firstRun = !loading && state.recents.isEmpty() && model.searchesEverything() && model.searchable().isEmpty()
@@ -298,7 +297,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                     }
                     items(rows, key = { it.id }) { item ->
                         // Offline, a file that isn't on this phone can't open: it dims and says so.
-                        val away = state.unreachable && !item.isFolder && item.id !in kept
+                        val away = state.unreachable && !item.isFolder && state.offline.none(model.keepKey(item)::names)
                         NodeRow(model, state, item, away = away, recent = true,
                             onClick = { if (item.isFolder) go(folderScreen(item, model.families.isFamilyItem(item))) else if (!model.showArchive(item) && !model.showViewer(item, rows)) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } } },
                             onLongClick = { selected = item }, onMore = { selected = item })
@@ -418,6 +417,8 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
     var removing by retain { mutableStateOf<Offline.Entry?>(null) }
     var removingFolder by retain { mutableStateOf<Offline.Folder?>(null) }
     var browsing by retain { mutableStateOf<Opened?>(null) }
+    // A kept folder this session can't open in the tree (a family's or a share's without a connection): its files, as kept.
+    var holding by rememberSaveable { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     BackHandler(onBack = onBack)
     LaunchedEffect(Unit) { model.refreshOffline() }
@@ -426,8 +427,12 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
         BrowseScreen(model, state, start = folder, onLeave = { browsing = null })
         return
     }
+    val held = holding?.let { id -> state.keptFolders.firstOrNull { it.key.text == id } }
+    BackHandler(enabled = held != null) { holding = null }
     // Files that came with a kept folder are listed under it, not one by one.
-    val looseFiles = state.offline.filter { it.via == null }
+    val looseFiles = if (held != null) state.offline.filter(held.key::brought).sortedBy { it.name.lowercase() } else state.offline.filter { it.via == null }
+    // By its workspace when its record has one: never another place's row by the same id.
+    fun rowOf(key: Offline.Key): Opened? = (if (key.workspaceId != null) model.itemIn(key.workspaceId, key.id) else model.item(key.id))?.takeIf { model.keepKey(it).groupId == key.groupId }
     val open = { entry: Offline.Entry ->
         val file = Offline.file(context, entry)
         // A kept zip opens as its list, from the kept copy, never in another app; an image or a PDF in the viewer, paging
@@ -435,26 +440,26 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
         if (file.exists() && !model.showKeptArchive(entry) && !model.showKeptViewer(entry, looseFiles.filter { Offline.file(context, it).exists() })) openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), entry.mime, model, entry.name, entry.id, entry.workspaceId)
     }
     Column(Modifier.fillMaxSize()) {
-        DestinationBar("On this phone", onBack = onBack)
+        DestinationBar(held?.name ?: "On this phone", onBack = { if (held != null) holding = null else onBack() })
         if (state.unreachable) OfflineCapsule()
         if (state.offline.isEmpty() && state.keptFolders.isEmpty()) {
             EmptyState("Nothing on this phone yet", "Choose Keep on this phone on any file or folder to open it without a connection.", modifier = Modifier.padding(top = 120.dp))
             return@Column
         }
         LazyColumn(Modifier.fillMaxSize()) {
-            item(key = "about") {
+            if (held == null) item(key = "about") {
                 Text("These open without a connection. When one changes somewhere else, the copy here updates. Long-press to remove one.",
                     style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(start = AlpineSpace.S4, end = AlpineSpace.S4, bottom = AlpineSpace.S2))
             }
-            items(state.keptFolders, key = { "folder-" + it.id }) { kept ->
-                val files = state.offline.filter { it.via == kept.id }
+            if (held == null) items(state.keptFolders, key = { "folder-" + it.key.text }) { kept ->
+                val files = state.offline.filter(kept.key::brought)
                 // The failure count is added by the row itself, in red.
                 val note = listOfNotNull(if (files.size == 1) "1 file" else "${files.size} files", files.mapNotNull { it.size }.takeIf { it.isNotEmpty() }?.let { formatBytes(it.sum()) }).joinToString(" · ")
-                val folder = model.item(kept.id)
+                val folder = rowOf(kept.key)
                 if (folder != null) NodeRow(model, state, folder, note = note, onClick = { browsing = folder }, onLongClick = { removingFolder = kept }, onMore = { selected = folder })
                 else Row(
-                    // A kept folder this session cannot open in the tree yet: its name and what it holds.
-                    Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(onClick = {}, onLongClick = { removingFolder = kept }).padding(horizontal = AlpineSpace.S4),
+                    // A kept folder this session cannot open in the tree yet: its name and what it holds; its files open as kept.
+                    Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(onClick = { holding = kept.key.text }, onLongClick = { removingFolder = kept }).padding(horizontal = AlpineSpace.S4),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Folder, null, tint = alpine.inkMuted) }
@@ -464,13 +469,15 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
                     }
                 }
             }
-            items(looseFiles, key = { it.id }) { entry ->
-                val item = model.item(entry.id)
+            items(looseFiles, key = { it.key.text }) { entry ->
+                val item = rowOf(entry.key)
                 val size = entry.size?.let { formatBytes(it) } ?: item?.size?.let { formatBytes(it) }
-                if (item != null) NodeRow(model, state, item, note = size ?: "", onClick = { open(entry) }, onLongClick = { removing = entry }, onMore = { selected = item })
+                // One that came with a folder goes with that folder, never on its own.
+                val remove = { if (held != null) removingFolder = held else removing = entry }
+                if (item != null) NodeRow(model, state, item, note = size ?: "", onClick = { open(entry) }, onLongClick = remove, onMore = { selected = item })
                 else Row(
                     // A kept file this session cannot name in the tree yet: its name and size, nothing more.
-                    Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(onClick = { open(entry) }, onLongClick = { removing = entry }).padding(horizontal = AlpineSpace.S4),
+                    Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(onClick = { open(entry) }, onLongClick = remove).padding(horizontal = AlpineSpace.S4),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Smartphone, null, tint = alpine.inkMuted) }
@@ -489,7 +496,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
             onDismissRequest = { removingFolder = null },
             title = { Text("Remove from this phone?") },
             text = { Text("“${kept.name}” and everything in it stay in HushOS.") },
-            confirmButton = { TextButton(onClick = { model.forgetKeptFolder(kept.id); removingFolder = null; model.notify("Removed “${kept.name}” from this phone. It’s still in HushOS.") }) { Text("Remove") } },
+            confirmButton = { TextButton(onClick = { model.forgetKeptFolder(kept); removingFolder = null; model.notify("Removed “${kept.name}” from this phone. It’s still in HushOS.") }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { removingFolder = null }) { Text("Cancel") } },
         )
     }
@@ -498,7 +505,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
             onDismissRequest = { removing = null },
             title = { Text("Remove from this phone?") },
             text = { Text("“${entry.name}” stays in HushOS.") },
-            confirmButton = { TextButton(onClick = { model.forgetOffline(entry.id); removing = null; model.notify("Removed from this phone. It’s still in HushOS.") }) { Text("Remove") } },
+            confirmButton = { TextButton(onClick = { model.forgetOffline(entry); removing = null; model.notify("Removed from this phone. It’s still in HushOS.") }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
         )
     }

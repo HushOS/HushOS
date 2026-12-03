@@ -16,13 +16,13 @@ import android.provider.DocumentsProvider
 import android.webkit.MimeTypeMap
 import com.hushos.app.data.drive.FilesRoots
 import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.drive.keptCopy
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.transfers.WriteBacks
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.drive.buildCatalogue
-import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.trust.SharedLoad
 import com.hushos.app.data.trust.TrustState
 import com.hushos.app.data.trust.providerSummary
@@ -487,7 +487,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
                 }
             }
             // A kept file opens from the phone, network or not; anything else comes down once per version.
-            Offline.localCopy(context!!, item)?.let { return@guarded ParcelFileDescriptor.open(it, ParcelFileDescriptor.MODE_READ_ONLY) }
+            vault.keptCopy(item)?.let { return@guarded ParcelFileDescriptor.open(it, ParcelFileDescriptor.MODE_READ_ONLY) }
             return@guarded ParcelFileDescriptor.open(cached(vault, id, item.node.currentVersion?.id), ParcelFileDescriptor.MODE_READ_ONLY)
         }
         val edit = personalEdit(vault, id, mode)
@@ -588,8 +588,14 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         if (mode.contains("r") && !mode.contains("w")) {
             // A save of it still pending (waiting, retrying, failed) is what another app last wrote: read that, never the
             // server's older version.
-            families.pendingRead(doc)?.let { pending -> return ParcelFileDescriptor.open(pending, ParcelFileDescriptor.MODE_READ_ONLY).also { pending.delete() } }
-            return ParcelFileDescriptor.open(families.readCopy(doc), ParcelFileDescriptor.MODE_READ_ONLY)
+            try {
+                families.pendingRead(doc)?.let { pending -> return ParcelFileDescriptor.open(pending, ParcelFileDescriptor.MODE_READ_ONLY).also { pending.delete() } }
+                return ParcelFileDescriptor.open(families.readCopy(doc), ParcelFileDescriptor.MODE_READ_ONLY)
+            } catch (error: Exception) {
+                // The family can't be opened here now: a file kept on this phone opens all the same. A lost session opens nothing.
+                if (error is NotAuthenticated || error is com.hushos.app.data.vault.SessionEnded) throw error
+                return ParcelFileDescriptor.open(families.keptRead(doc) ?: throw error, ParcelFileDescriptor.MODE_READ_ONLY)
+            }
         }
         // The folder's invalidation count before anything is checked: the edit is made, and its save kept, only while it holds.
         val epoch = families.epochOf(doc)

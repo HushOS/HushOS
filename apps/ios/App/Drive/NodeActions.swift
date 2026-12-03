@@ -184,15 +184,14 @@ struct NodeMenu: View {
                 // A folder keeps every file inside it, and stays kept as they change; a folder shared with
                 // you too (its files list through the share, and go if the share stops).
                 if can.keepOffline {
-                    switch store.keptState(item.id) {
+                    switch store.keptState(store.keptID(item)) {
                     case .none:
                         Button("Keep on this phone", systemImage: "arrow.down.circle") { Task { await store.keepFolder(item) } }
                     case .fetching:
                         Button("Keeping on this phone…", systemImage: "arrow.down.circle.dotted") {}.disabled(true)
                     case .kept:
                         Button("Remove from this phone", systemImage: "iphone.slash") {
-                            store.removeKeptFolder(item.id)
-                            store.notify("Removed “\(item.name)” from this phone. It’s still in HushOS.")
+                            store.removeKeptFolder(store.keptID(item), name: item.name)
                         }
                     }
                 }
@@ -262,17 +261,16 @@ struct NodeMenu: View {
                 // The rest of the folder is kept; this one says why and can go again now.
                 Button("Couldn’t be kept: \(failure.reason)", systemImage: "exclamationmark.circle") {}.disabled(true)
                 Button("Retry", systemImage: "arrow.clockwise") { Task { await store.retryKeep(item) } }
-            } else if Offline.isKept(item.id) {
+            } else if store.isKept(item) {
                 Button("Kept with “\(folder.name)”", systemImage: "iphone") {}.disabled(true)
             } else {
                 Button("Keeping with “\(folder.name)”…", systemImage: "arrow.down.circle.dotted") {}.disabled(true)
             }
             Button("Remove “\(folder.name)” from this phone", systemImage: "iphone.slash") {
-                store.removeKeptFolder(folder.id)
-                store.notify("Removed “\(folder.name)” from this phone. It’s still in HushOS.")
+                store.removeKeptFolder(folder.keptID, name: folder.name)
             }
         } else {
-            switch store.keptState(item.id) {
+            switch store.keptState(store.keptID(item)) {
             case .none:
                 Button("Keep on this phone", systemImage: "arrow.down.circle") { Task { await store.setKeptDownloaded(item, true) } }
             case .fetching(let queued):
@@ -284,7 +282,6 @@ struct NodeMenu: View {
                 Button("Remove from this phone", systemImage: "iphone.slash") {
                     Task {
                         await store.setKeptDownloaded(item, false)
-                        store.notify("Removed from this phone. It’s still in HushOS.")
                     }
                 }
             }

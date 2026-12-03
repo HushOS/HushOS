@@ -25,12 +25,19 @@ internal class AreaIndex(val workspaceId: String, val groupId: String, val epoch
      * that didn't open either), tried again parents first with every later pull: the cursor has passed them.
      */
     val pending = ConcurrentHashMap<String, NodeView>()
+    /* Nodes the feed said were deleted for good. */
+    val tombstones: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /*
+     * The family's accepted check this reading of the feed was made under (FamilySessionState.acceptedCheck): null while it
+     * is being read, and when the latest check hadn't ended accepted as it began. Only the kept copies' rule asks it.
+     */
+    @Volatile var check: Long? = null
 }
 
 private const val AREA_FEED_PAGE = 500
 
 /* Whether an index still speaks for its folder: the session open, the folder a family's, and no forget since it was built. */
-private fun Vault.stands(index: AreaIndex): Boolean =
+internal fun Vault.stands(index: AreaIndex): Boolean =
     !closed && isFamilyWorkspace(index.workspaceId) && familyEpoch(index.workspaceId) == index.epoch
 
 /*
@@ -64,6 +71,18 @@ fun Vault.indexAreas(areas: Map<String, String>): Boolean = synchronized(areaInd
 }
 
 /*
+ * One family folder's index brought up to its feed's head now, or the failure thrown: what a keep job reads the folder by
+ * (FamilyKeeps), right after its own accepted check of the family.
+ */
+internal fun Vault.areaNow(workspaceId: String, groupId: String): AreaIndex = synchronized(areaIndexLock) {
+    val key = workspaceId.lowercase()
+    val held = areaIndexes[key]
+    if (held != null && stands(held) && held.groupId.equals(groupId, ignoreCase = true)) pullArea(held)
+    else areaIndexes[key] = buildArea(workspaceId, groupId)
+    areaIndexes[key] ?: throw FamilyIndexStale()
+}
+
+/*
  * The whole feed of one family folder, opened parents first through its family's ledger. Over a `previous` index (a
  * cursor the server no longer remembers): a refill names no deletion, so a row that index held which the whole feed no
  * longer names, last changed at or before where the feed now stands, was deleted for good and goes, marked gone, as its
@@ -71,19 +90,21 @@ fun Vault.indexAreas(areas: Map<String, String>): Boolean = synchronized(areaInd
  */
 private fun Vault.buildArea(workspaceId: String, groupId: String, previous: AreaIndex? = null): AreaIndex {
     val index = AreaIndex(workspaceId, groupId, familyEpoch(workspaceId))
+    val check = familyState.acceptedCheck(groupId)
     val latest = LinkedHashMap<String, NodeView>()
     var cursor = 0
     while (true) {
         val page = api.changes(workspaceId, cursor, AREA_FEED_PAGE)
         for (change in page.changes) when (change.kind) {
             "node" -> change.node?.let { latest[it.id] = it }
-            "tombstone" -> change.nodeId?.let { latest.remove(it) }
+            "tombstone" -> change.nodeId?.let { latest.remove(it); index.tombstones.add(it) }
         }
         cursor = page.nextCursor
         if (!page.hasMore) break
     }
     fileArea(index, latest.values.toList())
     index.cursor = cursor
+    index.check = check
     if (!stands(index)) throw FamilyIndexStale()
     if (previous != null) for ((id, ws) in previous.ids) {
         if (id in latest) continue
@@ -96,6 +117,9 @@ private fun Vault.buildArea(workspaceId: String, groupId: String, previous: Area
 /* What changed in one family folder since its index's cursor; a cursor the server no longer remembers starts it over. */
 private fun Vault.pullArea(index: AreaIndex): Boolean {
     if (!stands(index)) throw FamilyIndexStale()
+    // Nothing is judged by it while it changes, nor once this pull got no answer.
+    val check = familyState.acceptedCheck(index.groupId)
+    index.check = null
     val rows = ArrayList<NodeView>()
     val gone = ArrayList<String>()
     var cursor = index.cursor
@@ -117,9 +141,11 @@ private fun Vault.pullArea(index: AreaIndex): Boolean {
     fileArea(index, lastCopies(rows))
     for (id in gone) {
         index.pending.remove(id)
+        index.tombstones.add(id)
         index.ids.remove(id)?.let { remove(it, id) }
     }
     index.cursor = cursor
+    index.check = check
     return rows.isNotEmpty() || gone.isNotEmpty()
 }
 
@@ -145,7 +171,7 @@ private fun lastCopies(rows: List<NodeView>): List<NodeView> {
     return byId.values.toList()
 }
 
-private class FamilyIndexStale : Exception("This family folder was let go of meanwhile.")
+internal class FamilyIndexStale : Exception("This family folder was let go of meanwhile.")
 
 /*
  * Every live row of every family folder indexed: not trashed, and every folder above it up to the folder's top held and

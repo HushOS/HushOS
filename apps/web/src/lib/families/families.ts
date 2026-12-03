@@ -2,7 +2,7 @@ import type { GroupRole } from '@hushos/crypto';
 import { queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { useAuthView } from '@/lib/auth/auth-view';
-import { familiesSyncAllKey, familySynced } from '@/lib/families/families-keys';
+import { checkingFamily, familiesSyncAllKey, familySynced } from '@/lib/families/families-keys';
 import { canManage, familyKeys } from '@/lib/families/families-shell';
 import { groupsApi, type GroupDetail, type GroupSummary } from '@/lib/groups/api';
 import { groupContext } from '@/lib/groups/client';
@@ -90,9 +90,11 @@ export async function syncFamilies(
     options: { onChanged?: () => void } = {},
 ): Promise<FamiliesSync> {
     const ctx = familyContext(userId);
-    const resumed = await resumeOutbox(ctx);
-    const { groups } = await ctx.api.listGroups();
-    const results = await syncAll(ctx, groups);
+    const { resumed, groups, results } = await checkingFamily(null, async () => {
+        const resumed = await resumeOutbox(ctx);
+        const { groups } = await ctx.api.listGroups();
+        return { resumed, groups, results: await syncAll(ctx, groups) };
+    });
     const notices = [...resumed.notices];
     for (const [groupId, result] of results) {
         if ('notices' in result) notices.push(...result.notices);
@@ -190,9 +192,11 @@ export function useFamilySync(
         queryKey: familyKeys.familySync(userId, groupId, signature ?? ''),
         queryFn: async () => {
             const ctx = familyContext(userId);
-            const dropped = await dropHeldBack(ctx, groupId);
-            const resumed = await resumeOutbox(ctx);
-            const result = await syncGroup(ctx, groupId, { state: summary?.state });
+            const { dropped, resumed, result } = await checkingFamily(groupId, async () => ({
+                dropped: await dropHeldBack(ctx, groupId),
+                resumed: await resumeOutbox(ctx),
+                result: await syncGroup(ctx, groupId, { state: summary?.state }),
+            }));
             familySynced(groupId, result);
             const walking =
                 result.status === 'accepted' &&
@@ -257,6 +261,9 @@ export function afterFamilyChange(queryClient: QueryClient, userId: string) {
  * plan Plans shows too. Not on every family change: a key change's walk reports progress often.
  */
 export function afterMembershipChange(queryClient: QueryClient, userId: string) {
+    // What was read of the family folders' Trash goes now, not when the cache next tidies up
+    // (familyTrashKey in lib/families/trash-place, by key for the reason below).
+    queryClient.removeQueries({ queryKey: ['drive', 'trash', 'family'] });
     return Promise.all([
         afterFamilyChange(queryClient, userId),
         // storageQueryOptions and billingQueryOptions (lib/billing/queries), by key: importing them here

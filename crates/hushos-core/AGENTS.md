@@ -1419,7 +1419,7 @@ Twin of the worker's `groupOpenArea` and `grantAreaKey`/`openAreaSelfGrant`.
 ### What the targets cover
 
 - `statements` covers the drive record statements in all four forms.
-- `roster` and `roster_build` read and build both roster formats.
+- `roster` and `roster_build` read and build all three roster formats, format 3's policies among them.
 - `accept` carries the root probe and mutates the anchor.
 - `area_ledger`: see [Area ledger fixtures](#area-ledger-fixtures).
 - `archive` reads any bytes as a zip the way a phone does (`ZipArchiveSession::open_local`): the listing and its folders, a preview of each entry (at most 32, each within 1 MiB), the shared fixtures' password, and the locked entries again under it. It is not in `TARGETS`: its twin is the web's archive reader, not `packages/crypto`, compared by `bun apps/web/src/lib/archives/differential.ts --time <s>` against the `verdicts` example. Both sides name every preview's, download's and unlocked entry's bytes by SHA-256 and list every field the apps read (with the recorded method and CRC); `--invert` inverts what the web hands back and must fail. An entry's refusal is compared by its words: the integrity codes (`damaged`, `size`, `short`, `crc`, `auth`) share one sentence on every client because the decoders notice damage at different points on the same bytes, which can't be aligned. `bun run fuzz rust archive` fuzzes it (seeded from `e2e/fixtures/archives/*.zip`) and `bun run fuzz js archive` runs the differential for the same time; the fuzz workflow runs both. `the_archive_verdict_holds_to_every_fixture` holds the verdict to the table.

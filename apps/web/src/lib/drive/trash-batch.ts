@@ -124,7 +124,7 @@ const firstError = (answers: Answer<Item>[]) =>
  * selected item, which are all that is sent; and `wentWith`, every selected
  * item that went once these ids did, itself or inside one of them.
  */
-function nesting(nodes: DriveNode[], parts: TrashParts) {
+function nesting(nodes: DriveNode[], parts: Pick<TrashParts, 'ancestorsOf'>) {
     const picked = new Set(nodes.map((node) => node.id));
     /* The selected folders each item sits in. */
     const within = new Map(
@@ -161,7 +161,7 @@ function nesting(nodes: DriveNode[], parts: TrashParts) {
  */
 export async function trashBatch(
     nodes: DriveNode[],
-    parts: TrashParts,
+    parts: Pick<TrashParts, 'trash' | 'ancestorsOf' | 'refuse'>,
     onMoved?: (ids: string[]) => void,
 ) {
     const { roots, wentWith } = nesting(nodes, parts);
@@ -205,7 +205,7 @@ export async function trashBatch(
  */
 export async function restoreBatch(
     nodes: DriveNode[],
-    parts: TrashParts,
+    parts: Pick<TrashParts, 'restore' | 'ancestorsOf' | 'refuse'>,
     onBack?: (back: DriveNode[]) => void,
 ) {
     const back = (answers: Answer<RestoreBatchItem>[]) =>
@@ -276,7 +276,7 @@ export async function restoreBatch(
  */
 export async function purgeBatch(
     nodes: DriveNode[],
-    parts: TrashParts,
+    parts: Pick<TrashParts, 'purge' | 'ancestorsOf' | 'refuse' | 'pause'>,
     onGone?: (ids: string[]) => void,
 ) {
     const { roots, wentWith } = nesting(nodes, parts);

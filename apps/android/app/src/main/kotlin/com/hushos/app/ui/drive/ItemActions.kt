@@ -252,26 +252,27 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
             }
             if (can.share) SheetRow("Share", Icons.Outlined.PersonAdd) { sheet = ItemSheet.SHARE }
             if (can.open && !item.isFolder) SheetRow("Send a copy", Icons.AutoMirrored.Outlined.Send) { sheet = ItemSheet.SEND }
-            // The phone copy: keep it, watch it come down (and stop it), or remove it. A folder keeps everything in it,
-            // so only folders in this account's drive (a job of the queue's) offer it.
+            // The phone copy: keep it, watch it come down (and stop it), or remove it. A folder keeps everything in it.
             if (can.keepOffline) run {
                 val fetching = (state.queued + state.transfers).firstOrNull { it.kind == "keep" && it.node == item.id && !it.done }
                 // A file that came with a kept folder goes with that folder, not on its own.
-                val failure = if (item.isFolder) null else state.keepFailures.firstOrNull { it.fileId == item.id }
-                val keptWith = if (item.isFolder) null else state.keptFolders.firstOrNull { folder -> folder.id == failure?.folderId || state.offline.any { it.id == item.id && it.via == folder.id } }
+                val key = model.keepKey(item)
+                val mine = state.offline.firstOrNull(key::names)
+                val failure = if (item.isFolder) null else state.keepFailures.firstOrNull(key::failed)
+                val keptWith = if (item.isFolder) null else state.keptFolders.firstOrNull { folder -> (failure != null && folder.key.brought(failure)) || (mine != null && folder.key.brought(mine)) }
                     ?: model.keptFolderOf(item, state)
                 // A subfolder of a kept folder is kept with it, as its files are.
-                val arrived = item.isFolder || state.offline.any { it.id == item.id }
+                val arrived = item.isFolder || mine != null
                 when {
                     keptWith != null -> {
                         // The rest of the folder is kept; this one says why and can go again now.
                         if (failure != null) {
                             SheetRow("Couldn’t be kept: ${failure.reason}", Icons.Outlined.ErrorOutline, enabled = false) {}
-                            SheetRow("Retry", Icons.Outlined.Refresh) { model.retryKept(keptWith.id); dismiss() }
+                            SheetRow("Retry", Icons.Outlined.Refresh) { model.retryKept(keptWith); dismiss() }
                         } else if (arrived) SheetRow("Kept with “${keptWith.name}”", Icons.Outlined.Smartphone, enabled = false) {}
                         else SheetRow("Keeping with “${keptWith.name}”…", Icons.Outlined.DownloadForOffline, enabled = false) {}
                         SheetRow("Remove “${keptWith.name}” from this phone", Icons.Outlined.RemoveCircleOutline) {
-                            model.forgetKeptFolder(keptWith.id); model.notify("Removed “${keptWith.name}” from this phone. It’s still in HushOS."); dismiss()
+                            model.forgetKeptFolder(keptWith); model.notify("Removed “${keptWith.name}” from this phone. It’s still in HushOS."); dismiss()
                         }
                     }
                     fetching != null -> {
@@ -279,10 +280,10 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
                             leading = { CircularProgressIndicator(progress = { fetching.fraction }, modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp) }) {}
                         fetching.cancel?.let { cancel -> SheetRow("Stop downloading", Icons.Outlined.StopCircle) { cancel(); dismiss() } }
                     }
-                    item.isFolder && state.keptFolders.any { it.id == item.id } -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
+                    item.isFolder && state.keptFolders.any(key::names) -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
                         model.setKeptDownloaded(item, false); model.notify("Removed “${item.name}” from this phone. It’s still in HushOS."); dismiss()
                     }
-                    !item.isFolder && Offline.isKept(context, item.id) -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
+                    mine != null -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
                         // The file stays in HushOS, so this acts at once and says so.
                         model.setKeptDownloaded(item, false); model.notify("Removed from this phone. It’s still in HushOS."); dismiss()
                     }

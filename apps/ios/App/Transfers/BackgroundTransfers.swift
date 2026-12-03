@@ -29,6 +29,12 @@ import UIKit
  * passed. Its plaintext stays until it lands: a key change that reaches the folder while the
  * parts are in flight makes the server refuse the completion, and the upload is sealed afresh
  * from the file, waiting as before, rather than lost.
+ *
+ * A family folder's file kept on this phone goes through its family alone (HushOSKit's FamilyKeeps):
+ * planned, given fresh addresses and decrypted in a task of the family's own, once the family is
+ * accepted in this process. Until it is (no answer, a refusal, a key change on its way) the file
+ * waits, looked at again after a pause that doubles to ten minutes or as soon as the family is
+ * accepted on screen; only leaving the family takes it off the queue.
  */
 @MainActor
 @Observable
@@ -67,7 +73,7 @@ final class BackgroundTransfers {
         var groupName: String?
         /* Whose transfer it is: it runs only while that account is signed in, and is dropped once another is (TransferOwnership). */
         var owner: AccountOwner?
-        /* An upload into a family folder: which family and folder, and since when it has waited out a key change there. */
+        /* Into or from a family folder: which family and folder, and for an upload since when it has waited out a key change there. */
         typealias Family = FamilyUpload.Family
         var family: Family?
         var keyChangeSince: Date?
@@ -75,6 +81,8 @@ final class BackgroundTransfers {
         var replacingVersionId: String?
         /* A family replacement that went live whose name record is still to be signed again (FamilyUploads). */
         var published: Vault.Published?
+        /* A family's keep: the family's mark as it was asked for, moved once what was kept from the family is let go of (Offline.mark). */
+        var keepMark: String?
 
         var total: Int { sealed?.partCount ?? plan?.chunkCount ?? 0 }
         var landed: Int { kind == .upload ? etags.count : fetched.count }
@@ -106,6 +114,11 @@ final class BackgroundTransfers {
     /* Family uploads being sealed (or waiting out a key change) in a task of their own, a few at a time. */
     private var sealing: [UUID: Task<Void, Never>] = [:]
     private static let sealingAtOnce = 2
+    /* Each family whose kept files are being planned or finished, and when one that had to wait is looked at again. */
+    private var keepingFamilies: [String: Task<Void, Never>] = [:]
+    private var familyWaits: [String: (attempts: Int, until: Date)] = [:]
+    /* Files taken off this phone while a newer version of them may be landing: that one goes too. */
+    private var removedKeeps: Set<Offline.KeptID> = []
 
     private init() {
         root = Unbacked.transfers
@@ -137,6 +150,7 @@ final class BackgroundTransfers {
             task.expirationHandler = { task.setTaskCompleted(success: false) }
             Task { @MainActor in
                 await BackgroundTransfers.shared.pump()
+                await BackgroundTransfers.shared.familyKeepsSettled()
                 task.setTaskCompleted(success: true)
             }
         }
@@ -175,11 +189,14 @@ final class BackgroundTransfers {
         Task { await pump() }
     }
 
-    /* Queues a file to be kept downloaded; asking twice does not fetch it twice. */
-    func keep(_ item: Opened) {
-        guard !records.contains(where: { $0.kind == .keep && $0.nodeId == item.id && $0.state != .failed }) else { return }
+    /* Queues a file to be kept downloaded; asking twice does not fetch it twice. `family`: the family folder it is in. */
+    func keep(_ item: Opened, family: Record.Family? = nil) {
+        let at = Offline.KeptID(item, family: family?.groupId)
+        guard !records.contains(where: { $0.keeps(at) && $0.state != .failed }) else { return }
         var record = Record(id: UUID(), kind: .keep, name: item.name, nodeId: item.id, size: item.size.map(Int64.init))
         record.owner = AccountOwner.signedIn
+        record.from(family)
+        removedKeeps.remove(at)
         records.append(record)
         save()
         BackgroundAccess.shared.transferStarted()
@@ -191,15 +208,17 @@ final class BackgroundTransfers {
      * finishes with the app closed; the panel shows them as one row named after the folder.
      * A file already on its way is not queued twice; one that failed before goes again.
      */
-    func keep(_ files: [Opened], folder: String, named name: String) {
+    func keep(_ files: [Opened], folder: String, named name: String, family: Record.Family? = nil) {
         var added = false
         for item in files {
-            if records.contains(where: { $0.kind == .keep && $0.nodeId == item.id && $0.state != .failed && $0.state != .done }) { continue }
-            records.removeAll { $0.kind == .keep && $0.nodeId == item.id && $0.state == .failed }
+            let at = Offline.KeptID(item, family: family?.groupId)
+            if records.contains(where: { $0.keeps(at) && $0.state != .failed && $0.state != .done }) { continue }
+            records.removeAll { $0.keeps(at) && $0.state == .failed }
             var record = Record(id: UUID(), kind: .keep, name: item.name, nodeId: item.id, size: item.size.map(Int64.init))
             record.group = folder
             record.groupName = name
             record.owner = AccountOwner.signedIn
+            record.from(family)
             records.append(record)
             added = true
         }
@@ -210,8 +229,8 @@ final class BackgroundTransfers {
     }
 
     /* Whether a kept folder still has files on their way. */
-    func keepingFolder(_ folder: String) -> Bool {
-        records.contains { $0.group == folder && $0.state != .done && $0.state != .failed }
+    func keepingFolder(_ folder: Offline.KeptID) -> Bool {
+        records.contains { $0.comesWith(folder) && $0.state != .done && $0.state != .failed }
     }
 
     /*
@@ -219,14 +238,25 @@ final class BackgroundTransfers {
      * queue at once, so keeping the folder again straight after queues fresh ones instead of
      * finding the old ones and then losing them to this cancel.
      */
-    func cancelFolder(_ group: String) {
-        let gone = records.filter { $0.group == group }
-        guard !gone.isEmpty else { return }
-        records.removeAll { $0.group == group }
+    func cancelFolder(_ folder: Offline.KeptID) { cancelKeeps { $0.comesWith(folder) } }
+
+    /* The same for one file no longer kept. */
+    func cancelKeep(_ file: Offline.KeptID) async {
+        guard let cancelled = cancelKeeps({ $0.keeps(file) && $0.state != .failed }) else { return }
+        removedKeeps.insert(file)
+        await cancelled.value
+    }
+
+    @discardableResult
+    private func cancelKeeps(_ which: (Record) -> Bool) -> Task<Void, Never>? {
+        let gone = records.filter(which)
+        guard !gone.isEmpty else { return nil }
+        let ids = Set(gone.map(\.id))
+        records.removeAll { ids.contains($0.id) }
         save()
-        Task {
-            let ids = Set(gone.map(\.id.uuidString))
-            for task in await allTasks() where ids.contains(where: { task.taskDescription?.hasPrefix($0) == true }) { task.cancel() }
+        return Task {
+            let names = Set(gone.map(\.id.uuidString))
+            for task in await allTasks() where names.contains(where: { task.taskDescription?.hasPrefix($0) == true }) { task.cancel() }
             for record in gone { try? FileManager.default.removeItem(at: folder(record.id)) }
         }
     }
@@ -248,6 +278,8 @@ final class BackgroundTransfers {
         records.removeAll { $0.id == id }
         inFlight[id] = nil
         save()
+        // What a stop in the middle of it left decrypted in the family's folder.
+        if let at = record.familyKeep?.keptID { await Offline.apart { Offline.dropUnfinished(at) } }
     }
 
     /* Takes a failed transfer off the panel, and the file it kept for a retry. */
@@ -325,9 +357,18 @@ final class BackgroundTransfers {
                     try await seal(record, vault)
                 case (.keep, .waiting):
                     guard NetworkWatch.shared.online else { continue }
+                    if let family = record.family {
+                        keepFamily(family.groupId, vault)
+                        continue
+                    }
                     try await plan(record, vault)
                 case (_, .sending):
-                    try await refreshExpired(record, vault)
+                    // A family's keep gets its fresh address through its family; its other chunks go on meanwhile.
+                    if record.kind == .keep, let family = record.family, !record.expired.isEmpty {
+                        keepFamily(family.groupId, vault)
+                    } else {
+                        try await refreshExpired(record, vault)
+                    }
                     start(id, skipping: running)
                 case (.upload, .finishing):
                     guard let sealed = record.sealed else { continue }
@@ -338,6 +379,10 @@ final class BackgroundTransfers {
                     _ = try await vault.finishUpload(sealed, etags: record.etags)
                     land(id)
                 case (.keep, .finishing):
+                    if let family = record.family {
+                        keepFamily(family.groupId, vault)
+                        continue
+                    }
                     guard let plan = record.plan else { continue }
                     try await vault.assembleKeep(plan, from: folder(id), folder: record.group)
                     land(id)
@@ -456,6 +501,93 @@ final class BackgroundTransfers {
             fail(id, error)
             save()
         }
+    }
+
+    /*
+     * One family's kept files, one after another off the pass: every decision is HushOSKit's
+     * `FamilyKeeps`; this only applies its step. The first that has to wait (the family can't be
+     * checked now) stops the family's whole turn, so a folder of a hundred files asks once, not a
+     * hundred times.
+     */
+    private func keepFamily(_ groupId: String, _ vault: Vault) {
+        guard keepingFamilies[groupId] == nil, (familyWaits[groupId]?.until ?? .distantPast) <= Date(), NetworkWatch.shared.online,
+              let families = FamilySync.shared(for: vault) else { return }
+        keepingFamilies[groupId] = Task { @MainActor in
+            defer { keepingFamilies[groupId] = nil }
+            let keeps = FamilyKeeps(vault: vault, families: families)
+            // Each once a turn in each state: a small file planned here may be ready to finish before the turn is over.
+            var tried: [UUID: Record.State] = [:]
+            @MainActor func due(_ record: Record) -> Bool {
+                record.kind == .keep && record.family?.groupId == groupId && runnable(record)
+                    && (record.state == .waiting || record.state == .finishing || (record.state == .sending && !record.expired.isEmpty))
+            }
+            while !Task.isCancelled, let record = records.first(where: { due($0) && tried[$0.id] != $0.state }), let keep = record.familyKeep {
+                let id = record.id
+                tried[id] = record.state
+                let held = Offline.isKept(keep.keptID)
+                let step = record.state == .finishing ? await keeps.finish(keep, from: folder(id)) : await keeps.plan(keep)
+                guard self.record(id) != nil else {
+                    // Cancelled while its copy was being made: it stays on no list it wasn't on before.
+                    if case .landed = step, !held || removedKeeps.contains(keep.keptID) { await Offline.apart { _ = Offline.forget(keep.keptID) } }
+                    continue
+                }
+                switch step {
+                case .fetch(let plan):
+                    try? FileManager.default.createDirectory(at: folder(id), withIntermediateDirectories: true)
+                    update(id) { $0.plan = plan; $0.state = .sending; $0.expired = []; $0.failures = 0 }
+                    start(id, skipping: Set(await allTasks().compactMap(\.taskDescription)))
+                case .landed:
+                    land(id)
+                case .ended:
+                    removeKeeps([record])
+                case .wait(let error):
+                    // Only no answer is said as such: a family that can't be checked now just waits.
+                    if FamilySync.transient(error) { update(id) { $0.failures += 1 } }
+                    waitForFamily(groupId)
+                    save()
+                    return
+                case .failed(let error):
+                    fail(id, error)
+                }
+                familyWaits[groupId] = nil
+                save()
+            }
+            // An address that ran out again meanwhile: not at once, and not left either.
+            if records.contains(where: due) { waitForFamily(groupId) }
+        }
+    }
+
+    /* Half a minute, doubling to ten: then the family's kept files are looked at again. */
+    private func waitForFamily(_ groupId: String) {
+        let attempts = (familyWaits[groupId]?.attempts ?? 0) + 1
+        let pause = min(600, 30 * pow(2, Double(min(attempts - 1, 5))))
+        familyWaits[groupId] = (attempts, Date().addingTimeInterval(pause))
+        Task {
+            try? await Task.sleep(for: .seconds(pause + 1))
+            await pump()
+        }
+    }
+
+    /* The family was just accepted on this phone: what waited for that goes now. */
+    func familyAccepted(_ groupId: String) {
+        familyWaits[groupId] = nil
+        guard records.contains(where: { $0.kind == .keep && $0.family?.groupId == groupId && [.waiting, .finishing].contains($0.state) }) else { return }
+        Task { await pump() }
+    }
+
+    /* Once the families' kept files under way have had their turn: what a background task waits for. */
+    func familyKeepsSettled() async { for task in keepingFamilies.values { await task.value } }
+
+    /* Keeps that are for nobody now, off the queue at once: their tasks stop and their chunks go. */
+    private func removeKeeps(_ gone: [Record]) {
+        guard !gone.isEmpty else { return }
+        let ids = Set(gone.map(\.id))
+        records.removeAll { ids.contains($0.id) }
+        for id in ids {
+            inFlight[id] = nil
+            drop(id)
+        }
+        save()
     }
 
     private func plan(_ record: Record, _ vault: Vault) async throws {
@@ -710,10 +842,16 @@ final class BackgroundTransfers {
             Task { await vault.abortUpload(sealed) }
         }
         update(id) { $0.state = .failed; $0.message = message; $0.noRoom = message == TransferWords.noRoom }
-        // A file of a kept folder: the rest of the folder stays kept; this one waits before it is tried again.
-        if let record = record(id), let group = record.group, let nodeId = record.nodeId {
-            Offline.recordKeepFailure(nodeId, folder: group, reason: message)
-            onLanded?()
+        // A file of a kept folder: the rest of the folder stays kept; this one waits before it is tried again. So does a family's
+        // file kept on its own, whose folder's feed would ask for its new version again at every look.
+        if let record = record(id), let nodeId = record.nodeId {
+            let at = record.familyKeep?.keptID ?? Offline.KeptID(id: nodeId, workspaceId: nil)
+            if record.group != nil || (record.family != nil && Offline.isKept(at)) {
+                Task {
+                    await Offline.apart { _ = Offline.recordKeepFailure(at, folder: record.group ?? "", reason: message) }
+                    if record.group != nil { onLanded?() }
+                }
+            }
         }
         // An upload that failed before it was sealed still has its file: that stays for a retry, the rest goes.
         let content = folder(id).appendingPathComponent("content")
@@ -805,8 +943,11 @@ final class BackgroundTransfers {
      * This account is not in the family any more (its sync wiped it): every upload queued into the
      * family's folders fails at once, its tasks stopped and its folder, plaintext included, removed.
      * The server's half is left: it refuses a member it no longer has, and its expiry releases it.
+     * What was coming down to be kept from it just goes: the notice says what was kept went.
      */
     func endFamily(_ groupId: String) {
+        removeKeeps(records.filter { $0.kind == .keep && $0.state != .done && $0.family?.groupId.lowercased() == groupId.lowercased() })
+        familyWaits[groupId] = nil
         let gone = records.filter { $0.family?.groupId.lowercased() == groupId.lowercased() && [.waiting, .sending, .finishing].contains($0.state) }
         guard !gone.isEmpty else { return }
         for record in gone {
@@ -877,6 +1018,30 @@ extension BackgroundTransfers.Record {
         guard let family, let folderId else { return nil }
         return FamilyUpload(family: family, folderId: folderId, name: name, mime: mime, replacingId: replacingId, replacingVersionId: replacingVersionId,
                             sealed: sealed, etags: etags, keyChangeSince: keyChangeSince, published: published)
+    }
+
+    /* A family's keep, as HushOSKit decides about it. */
+    var familyKeep: FamilyKeep? {
+        guard kind == .keep, let family, let nodeId else { return nil }
+        return FamilyKeep(family: family, nodeId: nodeId, folder: group, mark: keepMark ?? "", plan: plan)
+    }
+
+    /* Whether this is the keep of that very file. The queue's others are this account's own (a share's come down in the foreground). */
+    func keeps(_ file: Offline.KeptID) -> Bool {
+        kind == .keep && nodeId?.lowercased() == file.id && isOf(file)
+    }
+
+    /* Whether it comes down with that kept folder. */
+    func comesWith(_ folder: Offline.KeptID) -> Bool { kind == .keep && group?.lowercased() == folder.id && isOf(folder) }
+
+    private func isOf(_ at: Offline.KeptID) -> Bool {
+        family?.groupId.lowercased() == at.groupId && (family == nil || family?.workspaceId.lowercased() == at.workspaceId)
+    }
+
+    mutating func from(_ family: Family?) {
+        guard let family else { return }
+        self.family = family
+        keepMark = Offline.mark(family: family.groupId, workspace: family.workspaceId)
     }
 
     mutating func take(_ upload: FamilyUpload) {

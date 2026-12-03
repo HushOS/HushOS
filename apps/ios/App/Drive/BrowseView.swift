@@ -412,7 +412,7 @@ struct FolderView: View {
                 .nodeActions(item, action: $action, store: store, select: { startSelecting(item) })
         } else {
             // Offline, a file that isn't on this phone won't open: it dims.
-            let away = store.offline && !Offline.isKept(item.id)
+            let away = store.offline && !store.isKept(item)
             Button { open(item) } label: { NodeTile(item: item).opacity(away ? 0.5 : 1) }
                 .buttonStyle(.plain)
                 .tilePreview()
@@ -439,7 +439,7 @@ struct FolderView: View {
                 .itemRow(item: item)
         } else {
             // Offline, a file that isn't on this phone won't open: it dims.
-            let away = store.offline && !Offline.isKept(item.id)
+            let away = store.offline && !store.isKept(item)
             Button { open(item) } label: { NodeRow(item: item, location: searching ? store.location(of: item) : nil).opacity(away ? 0.5 : 1) }
                 .buttonStyle(.plain)
                 .nodeActions(item, action: $action, store: store, select: { startSelecting(item) })

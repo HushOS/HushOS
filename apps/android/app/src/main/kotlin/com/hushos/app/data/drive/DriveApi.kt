@@ -86,6 +86,14 @@ data class Signer(val id: String) {
 
 private fun JSONObject.nullableString(key: String): String? = if (isNull(key)) null else optString(key).ifEmpty { null }
 
+private val ROW_ID = Regex("[A-Za-z0-9_-]{1,64}")
+
+/*
+ * An id of a row the server sent. The app names folders on disk by these (kept files, opened copies, the Files app's
+ * reads), the version's before its envelope was opened: one that could be a path is refused here, where every row comes in.
+ */
+internal fun JSONObject.rowId(key: String): String = getString(key).also { if (!ROW_ID.matches(it)) throw ApiError(502, "HushOS sent an answer this app couldn’t read.") }
+
 /* The Drive API's views, as the server returns them (packages/drive/src/api.ts). */
 data class VersionView(
     val id: String, val objectId: String, val contentKeyEnvelope: String, val status: String,
@@ -97,7 +105,7 @@ data class VersionView(
 ) {
     companion object {
         fun from(json: JSONObject) = VersionView(
-            json.getString("id"), json.getString("objectId"), json.getString("contentKeyEnvelope"), json.getString("status"),
+            json.rowId("id"), json.getString("objectId"), json.getString("contentKeyEnvelope"), json.getString("status"),
             json.getInt("contentSuite").toUInt(), json.getInt("chunkCount"), json.getString("contentNonce"),
             json.optString("plaintextSize").takeIf { !json.isNull("plaintextSize") },
             Signer.from(json.optJSONObject("signer")), json.nullableString("signature"), json.nullableString("objectStatus"),
@@ -148,7 +156,7 @@ data class NodeView(
 
     companion object {
         fun from(json: JSONObject) = NodeView(
-            json.getString("id"), json.getString("workspaceId"),
+            json.rowId("id"), json.rowId("workspaceId"),
             if (json.isNull("parentId")) null else json.getString("parentId"), json.getString("kind"),
             json.getLong("keyEpoch").toULong(), json.getLong("parentKeyEpoch").toULong(), json.getString("keyEnvelope"),
             json.getLong("metadataVersion").toULong(), json.getString("metadataEnvelope"),
@@ -380,7 +388,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     fun versions(nodeId: String, workspaceId: String): List<VersionListView> =
         get("/nodes/$nodeId/versions" + q("workspaceId" to workspaceId)).getJSONArray("versions").objects().map {
-            VersionListView(it.getString("id"), it.getString("objectId"), it.getString("contentKeyEnvelope"), it.getString("status"),
+            VersionListView(it.rowId("id"), it.getString("objectId"), it.getString("contentKeyEnvelope"), it.getString("status"),
                 it.getInt("contentSuite").toUInt(), it.getString("contentNonce"),
                 it.optString("plaintextSize").takeIf { _ -> !it.isNull("plaintextSize") }, it.getBoolean("current"), it.getString("createdAt"),
                 if (it.isNull("supersededAt")) null else it.optString("supersededAt").takeIf { s -> s.isNotEmpty() })
@@ -702,17 +710,19 @@ class DriveApi(val session: Shared.Session) : RootApi {
         write(workspaceId, "/nodes/$nodeId/trash", JSONObject().put("workspaceId", workspaceId))
     }
 
-    fun restore(nodeId: String, workspaceId: String, toRoot: Pair<ULong, String>?): NodeView {
+    fun restore(nodeId: String, workspaceId: String, toRoot: Pair<ULong, String>?, onSend: () -> Unit = {}): NodeView {
         val body = JSONObject().put("workspaceId", workspaceId)
         if (toRoot != null) body.put("toRoot", JSONObject().put("parentKeyEpoch", toRoot.first.toLong()).put("keyEnvelope", toRoot.second))
-        return NodeView.from(write(workspaceId, "/nodes/$nodeId/restore", body).getJSONObject("node"))
+        return NodeView.from(write(workspaceId, "/nodes/$nodeId/restore", body, onSend = onSend).getJSONObject("node"))
     }
 
-    /* Sent once more when the first got no answer; that one's 404 means the first deleted it. `before`: as trashBatch's. */
+    /*
+     * Sent once more when the first got no answer; that one's 404 means the first deleted it. `before`: asked before each
+     * send, past the final gate, which can wait for a family check under way: nothing it then finds is sent through.
+     */
     fun purge(nodeId: String, workspaceId: String, before: () -> Unit = {}) {
         fun delete() {
-            before()
-            write(workspaceId, "/nodes/$nodeId", JSONObject().put("workspaceId", workspaceId), "DELETE")
+            write(workspaceId, "/nodes/$nodeId", JSONObject().put("workspaceId", workspaceId), "DELETE", onSend = before)
         }
         try {
             delete()
@@ -722,8 +732,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
     }
 
     /* One batch of the trash, as the server takes it; `remaining` says whether to ask again. */
-    fun emptyTrash(workspaceId: String): EmptyTrashResult =
-        write(workspaceId, "/workspaces/$workspaceId/trash/empty", JSONObject()).let { EmptyTrashResult(it.getInt("purged"), it.getInt("remaining")) }
+    fun emptyTrash(workspaceId: String, onSend: () -> Unit = {}): EmptyTrashResult =
+        write(workspaceId, "/workspaces/$workspaceId/trash/empty", JSONObject(), onSend = onSend).let { EmptyTrashResult(it.getInt("purged"), it.getInt("remaining")) }
 
     /* Removes every file's earlier version now, a batch at a time; the same shape as emptying the trash. */
     fun discardSuperseded(workspaceId: String): EmptyTrashResult =
