@@ -12,7 +12,8 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { clientFor, driveError, invalidateFolders, refuseWrite } from '@/lib/drive/drive';
+import { driveError, inShare, invalidateFolders, refuseWrite } from '@/lib/drive/drive';
+import { makeFolders, untilWritable } from '@/lib/drive/transfers/uploads';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -70,7 +71,9 @@ function CreateFolderForm({
         try {
             const refused = refuseWrite(parent);
             if (refused) throw new Error(refused);
-            const nodes = await clientFor(parent.workspaceId).createFolderPath(parent, segments);
+            // In someone else's drive, the share and the folder's key as they are now.
+            const into = inShare(parent) ? await untilWritable(queryClient, parent) : parent;
+            const nodes = await makeFolders(into, segments);
             await invalidateFolders(queryClient, parent.id);
             cue('success');
             onCreated?.(nodes);

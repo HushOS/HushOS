@@ -15,8 +15,10 @@ export type CollisionPrompt = {
     suggested: string;
     /* Names already taken in the folder, so an edited name can be refused before upload. */
     taken: Set<string>;
-    /* How many other collisions in this drop still wait after this one. */
+    /* How many other collisions in this drop still wait after this one, and take the same answer. */
     remaining: number;
+    /* False for a file in someone else's drive this person may only view: kept beside, or skipped. */
+    replaceable: boolean;
 };
 
 export type CollisionDecision =

@@ -54,7 +54,11 @@ export function StorageFullDialog() {
     // nothing here to send again.
     const refused = state.uploads.filter(
         (item) =>
-            item.status === 'failed' && item.errorCode === OVER_QUOTA && item.origin !== 'result',
+            item.status === 'failed' &&
+            item.errorCode === OVER_QUOTA &&
+            item.origin !== 'result' &&
+            // Someone else's storage is theirs to free: the row says it has no room.
+            !item.shared,
     );
     const needed = refused.reduce((sum, item) => sum + item.total, 0);
 
@@ -73,7 +77,7 @@ export function StorageFullDialog() {
         () =>
             onTransferEvent((event) => {
                 if (event.type !== 'failed' || event.item.errorCode !== OVER_QUOTA) return;
-                if (event.item.origin === 'result') return;
+                if (event.item.origin === 'result' || event.item.shared) return;
                 // The figures shown must be the server's now, not the sidebar's cached copy.
                 void queryClient.invalidateQueries({ queryKey: storageQueryOptions.queryKey });
                 setOpen(true);

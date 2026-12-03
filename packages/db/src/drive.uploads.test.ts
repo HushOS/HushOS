@@ -16,6 +16,7 @@ import {
     driveObjects,
     driveUploads,
     fileVersions,
+    workspaceKeys,
     workspaceStorage,
 } from './schema';
 
@@ -59,6 +60,8 @@ async function begin(
     framing?: { contentSuite: number; chunkCount: number; ciphertextSize: bigint },
     /* A new file's folder, when not the root, and the key epoch it is sealed under. */
     into?: { parentId: string; parentKeyEpoch: number },
+    /* Who uploads it, when not the owner. */
+    userId = account.userId,
 ) {
     const chunkCount =
         framing?.chunkCount ??
@@ -67,7 +70,7 @@ async function begin(
     const objectId = randomUUID();
     const result = await signed.beginUpload({
         workspaceId: account.workspaceId,
-        userId: account.userId,
+        userId,
         node: existing
             ? {
                   existing: true,
@@ -115,6 +118,15 @@ beforeEach(async () => {
     await resetDatabase();
     account = await createTestAccount({ quotaBytes: 100n * MiB });
     await createTestIdentity(account.userId);
+    // The owner holds the workspace's key, as every owner does: it is how they may write in it.
+    await db.insert(workspaceKeys).values({
+        workspaceId: account.workspaceId,
+        userId: account.userId,
+        keyVersion: 1,
+        wrappingSalt: randomBytes(32),
+        wrappingNonce: randomBytes(24),
+        encryptedKey: randomBytes(48),
+    });
     const created = await signed.createRoot({
         workspaceId: account.workspaceId,
         userId: account.userId,
@@ -267,6 +279,75 @@ describe('complete', () => {
             .from(driveObjectDeletions)
             .where(eq(driveObjectDeletions.objectId, b.objectId));
         expect(queued?.published).toBe(false);
+    });
+
+    test('a sibling goes beside a shared file only for an editor of the folder, not of the file alone', async () => {
+        const guest = await createTestAccount();
+        await createTestIdentity(guest.userId);
+        const first = await begin(1n * MiB);
+        if (first.result.status !== 'ok') throw new Error(first.result.status);
+        const published = await publish(first.result.uploadId, first.ciphertext);
+        if (published.status !== 'published') throw new Error(published.status);
+        const { node } = published;
+        const share = async (nodeId: string, keyEpoch: number, role: 'viewer' | 'editor') => {
+            const made = await drive.createShare({
+                workspaceId: account.workspaceId,
+                nodeId,
+                granterUserId: account.userId,
+                granteeUserId: guest.userId,
+                role,
+                keyEpoch,
+                shareEnvelope: randomBytes(4565),
+            });
+            expect(made.status).toBe('ok');
+        };
+        await share(node.id, node.keyEpoch, 'editor');
+        // The guest replaces the file; the owner's own version lands first.
+        const over = {
+            nodeId: node.id,
+            keyEpoch: node.keyEpoch,
+            expectedVersionId: node.currentVersionId,
+        };
+        const guests = await begin(2n * MiB, over, undefined, undefined, guest.userId);
+        const owners = await begin(1n * MiB, over);
+        if (guests.result.status !== 'ok' || owners.result.status !== 'ok')
+            throw new Error('begin');
+        const { uploadId } = guests.result;
+        expect((await publish(owners.result.uploadId, owners.ciphertext)).status).toBe('published');
+        expect((await publish(uploadId, guests.ciphertext)).status).toBe('conflicted');
+        const before = await storage();
+        const attach = async () =>
+            signed.attachUpload(account.workspaceId, uploadId, {
+                mode: 'sibling',
+                userId: guest.userId,
+                node: {
+                    id: randomUUID(),
+                    parentId: rootId,
+                    keyEpoch: await epoch(),
+                    parentKeyEpoch: rootEpoch,
+                    keyEnvelope: keyEnvelope(),
+                    metadataEnvelope: metadataEnvelope(),
+                },
+                contentKeyEnvelope: keyEnvelope(),
+            });
+        const children = async () => {
+            const listing = await drive.listChildren({
+                workspaceId: account.workspaceId,
+                parentId: rootId,
+            });
+            if (listing.status !== 'ok') throw new Error(listing.status);
+            return listing.children.length;
+        };
+        // The folder isn't shared with them, and then only to view.
+        expect((await attach()).status).toBe('not-found');
+        await share(rootId, rootEpoch, 'viewer');
+        expect((await attach()).status).toBe('forbidden');
+        expect(await children()).toBe(1);
+        expect(await storage()).toEqual(before);
+        // An editor of the folder: the same bytes go beside the file.
+        await share(rootId, rootEpoch, 'editor');
+        expect((await attach()).status).toBe('published');
+        expect(await children()).toBe(2);
     });
 
     test('a conflicted upload attaches as a sibling when the version moved, never over the winner', async () => {

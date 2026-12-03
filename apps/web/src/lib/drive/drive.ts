@@ -28,6 +28,7 @@ import { driveApi, linkApi, reportApi } from '@/lib/drive/drive-api';
 import { keyChangeWords } from '@/lib/families/key-change-words';
 import { restoreBatch, trashBatch, type TrashParts } from '@/lib/drive/trash-batch';
 import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
+import { sharedRefusal } from '@/lib/drive/shared-folder';
 import { createSpaceRegistry } from '@/lib/drive/space-registry';
 import {
     buildingAcross,
@@ -91,10 +92,13 @@ export const refuseChange = spaces.refuseChange;
 export const mayShareNow = (node: Pick<DriveNode, 'workspaceId'>) =>
     spaces.mayShareNow(node.workspaceId);
 /*
- * The client to change something in `workspaceId` through, once its write state now allows it: a
- * family folder this device may no longer write (or whose family is no longer accepted here)
- * throws its refusal before anything is sealed or sent, whatever a menu offered earlier.
+ * Whether a folder is in someone else's drive, reached through a share: neither this account's own
+ * workspace nor a family folder's, open here or forgotten. Not known while Drive is shut.
  */
+export function inShare(target: { workspaceId: string }) {
+    const own = driveClient.workspace?.workspaceId;
+    return own !== undefined && target.workspaceId !== own && !spaces.has(target.workspaceId);
+}
 /*
  * Why `node` may not be moved into `destination` now: the destination's write state or the node's
  * own folder's, read again right before each item of a move goes, not once for the selection.
@@ -105,6 +109,11 @@ export function moveRefusal(
 ) {
     return spaces.refuseWrite(destination) ?? spaces.refuseChange(node.workspaceId) ?? null;
 }
+/*
+ * The client to change something in `workspaceId` through, once its write state now allows it: a
+ * family folder this device may no longer write (or whose family is no longer accepted here)
+ * throws its refusal before anything is sealed or sent, whatever a menu offered earlier.
+ */
 export function writableClientFor(workspaceId: string) {
     const refused = spaces.refuseChange(workspaceId);
     if (refused) throw new Error(refused);
@@ -341,6 +350,10 @@ export async function copyInto(
                 onProgress?.(done);
             });
         }
+    } catch (error) {
+        // In someone else's drive a refusal is about the share, or its owner's room.
+        const words = inShare(destination) ? sharedRefusal(error) : null;
+        throw words ? new Error(words, { cause: error }) : error;
     } finally {
         await invalidateFolders(queryClient, destination.id);
     }

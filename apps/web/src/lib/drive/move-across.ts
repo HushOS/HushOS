@@ -8,9 +8,11 @@ import {
     driveOpenQueryOptions,
     moveRefusal,
     folderQueryOptions,
+    inShare,
     invalidateFolders,
     nextName,
 } from '@/lib/drive/drive';
+import { SHARE_STAYS } from '@/lib/drive/shared-folder';
 import { familiesSyncQueryOptions } from '@/lib/families/families';
 import { activeFamily, familiesQueryOptions } from '@/lib/families/families-shell';
 import { openReader, readAll } from '@/lib/viewers/previews';
@@ -91,6 +93,9 @@ export async function moveAcross(
     destination: DriveNode,
     options: { onProgress?: (done: number) => void } = {},
 ) {
+    // Asked here, not only of what the picker offered: an editor could trash the original in its
+    // owner's drive once its copy stood here.
+    if (inShare(destination) || nodes.some(inShare)) throw new Error(SHARE_STAYS);
     // A sign-out while this reads and seals the bytes means none of it is kept afterwards.
     const start = copyStart();
     const into = clientFor(destination.workspaceId);
