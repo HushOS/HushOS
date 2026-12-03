@@ -678,5 +678,7 @@ export function useListActions({
         tag: (nodes: DriveNode[]) => nodes.length > 0 && capsOf(nodes).tags && setTagging(nodes),
         share: (node: DriveNode) => capsOf([node]).share && setSharing(node),
         showInfo,
+        /* Info as a dialog whatever the width: over the viewer, which covers the panel. */
+        openInfo: (node: DriveNode) => setInfoOf(node),
     };
 }

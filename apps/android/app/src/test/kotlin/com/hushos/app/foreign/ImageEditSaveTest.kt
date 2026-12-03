@@ -1,4 +1,4 @@
-package com.hushos.app.ui.viewers
+package com.hushos.app.foreign
 
 import com.hushos.app.UnconfinedScopes
 import com.hushos.app.data.FakeDrive
@@ -10,6 +10,7 @@ import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.ui.sharing.sharingNow
+import com.hushos.app.ui.viewers.ImageEdit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.job
@@ -33,7 +34,7 @@ import java.util.concurrent.TimeUnit
 /*
  * The question before an image editor's save (who can open the file now), through the real editor session, vault and
  * server: what another device changes is in its answer, a close while it is asked leaves nothing that can still save, and
- * Save on top asks it again.
+ * Save on top asks it again. Here, not beside the code: the editor reads the photo through a foreign trait (ObjectSource).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])

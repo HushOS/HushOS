@@ -593,6 +593,7 @@ export function HomeView() {
                 onChange={(node) => showPreview(node, node !== null)}
                 onDownload={(node) => download([node])}
                 onShare={list.share}
+                onInfo={list.openInfo}
                 access={(node) => (
                     <AccessCell access={access.get(node.id)} inherited={inherited(node)} />
                 )}
