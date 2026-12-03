@@ -402,6 +402,8 @@ test('only the copy shared: removing its location asks about the copy, and so do
  * close while it is asked lets go of it, and Save on top asks again, about where the photo is by then.
  */
 test('the question before a save holds through a close, and is asked again by Save on top', async () => {
+    // Two tabs, a share and a move: about 80 seconds on a WebKit runner, and half as long again beside a heavy spec.
+    test.setTimeout(300_000);
     const asked = page.getByRole('alertdialog');
     await page.keyboard.press('Escape');
     for (const name of ['Trip', 'Everyone']) {

@@ -12,6 +12,7 @@ import {
     read,
     row,
     save,
+    spot,
     stage,
     status,
 } from './editing-image';
@@ -43,10 +44,7 @@ const names = () =>
 const tool = (name: string) => dialog(page).getByRole('button', { name, exact: true }).click();
 const field = () => page.getByRole('textbox', { name: 'Text', exact: true });
 
-async function at([x, y]: [number, number]) {
-    const box = (await stage(page).boundingBox())!;
-    return [box.x + box.width * x, box.y + box.height * y] as const;
-}
+const at = (where: [number, number]) => spot(page, where);
 const click = async (where: [number, number], options?: { button: 'right' }) =>
     page.mouse.click(...(await at(where)), options);
 
@@ -177,7 +175,8 @@ test('a box drawn before a crop and a turn is picked again and moved, and Undo t
     await dialog(page).getByRole('button', { name: 'Square' }).click();
     await dialog(page).getByRole('button', { name: 'Apply' }).click();
     await tool('Rotate right');
-    // 640 x 480 is now its middle 480 x 480, turned: the box at (192..320, 144..240) is (240..336, 112..240).
+    // 640 x 480 is now its middle 480 x 480, turned: the box at (192..320, 144..240) is (240..336, 112..240),
+    // or a pixel beside it, as the pointer's places were cut to the screen's whole ones (WebKit's are).
     const place = () => mark('Box, red').getAttribute('style');
     const before = await place();
     await drag(page, [240 / 480, 176 / 480], [300 / 480, 236 / 480]);
@@ -193,11 +192,22 @@ test('a box drawn before a crop and a turn is picked again and moved, and Undo t
     await closeEditor(page);
     const out = read(vips, await download(page, 'move.png'));
     expect([out.image.width, out.image.height]).toEqual([480, 480]);
-    // Moved 60 right and down: its left side along x 300, its top along y 172, and nothing where it was.
-    near(out.pixel(300, 236), RED, 4);
-    near(out.pixel(348, 172), RED, 4);
-    near(out.pixel(240, 176), WHITE, 0);
-    near(out.pixel(348, 236), WHITE, 0);
+    // Moved 60 right and down, and in the file exactly where the screen has it: its sides there, nothing inside
+    // them or where it was.
+    const [was, is] = [before, after].map((style) => {
+        const [left, top, width, height] = ['left', 'top', 'width', 'height'].map((side) =>
+            Math.round((Number(new RegExp(`${side}: ([\\d.]+)%`).exec(style!)![1]) * 480) / 100),
+        );
+        return { left: left!, top: top!, width: width!, height: height! };
+    });
+    for (const side of ['left', 'top'] as const)
+        expect(Math.abs(is![side] - was![side] - 60)).toBeLessThanOrEqual(2);
+    expect([is!.width, is!.height]).toEqual([was!.width, was!.height]);
+    const middle = { x: is!.left + is!.width / 2, y: is!.top + is!.height / 2 };
+    near(out.pixel(is!.left, Math.round(middle.y)), RED, 4);
+    near(out.pixel(Math.round(middle.x), is!.top), RED, 4);
+    near(out.pixel(was!.left, is!.top - 10), WHITE, 0);
+    near(out.pixel(Math.round(middle.x), Math.round(middle.y)), WHITE, 0);
 });
 
 test('a highlight takes any colour, in the file at its 40 per cent', async () => {

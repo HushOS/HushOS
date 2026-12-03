@@ -23,18 +23,22 @@ export async function closeEditor(p: Page) {
     await expect(p.locator('[data-slot=dialog-content]')).toHaveCount(0);
 }
 
+/*
+ * Where on the page fractions of the picture's width and height are, cut to a whole pixel: what Playwright's
+ * WebKit does with any pointer's place, so every browser gets the same one. A place in the picture is up to a
+ * screen pixel off for it, and its left and top edges are a part of one outside it.
+ */
+export async function spot(p: Page, [x, y]: readonly [number, number]) {
+    const box = (await stage(p).boundingBox())!;
+    return [Math.floor(box.x + box.width * x), Math.floor(box.y + box.height * y)] as const;
+}
+
 /* A drag across the picture, from and to fractions of its width and height. */
 export async function drag(p: Page, from: [number, number], to: [number, number]) {
-    const box = (await stage(p).boundingBox())!;
-    const at = ([x, y]: [number, number]) =>
-        [box.x + box.width * x, box.y + box.height * y] as const;
-    await p.mouse.move(...at(from));
+    const ends = [await spot(p, from), await spot(p, to)] as const;
+    await p.mouse.move(...ends[0]);
     await p.mouse.down();
-    for (let step = 1; step <= 8; step++) {
-        const x = from[0] + ((to[0] - from[0]) * step) / 8;
-        const y = from[1] + ((to[1] - from[1]) * step) / 8;
-        await p.mouse.move(...at([x, y]));
-    }
+    await p.mouse.move(...ends[1], { steps: 8 });
     await p.mouse.up();
 }
 

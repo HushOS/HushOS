@@ -267,10 +267,13 @@ export function ImageStage({
             if (grab.index !== selected) onSelect(grab.index);
             return hold({ kind: 'grab', grab, from });
         }
-        // A new mark starts on the picture; the handles of one at its edge are outside it.
-        if (tool === 'none' || !inside(from, size)) return hold({ kind: 'empty', from });
-        if (tool === 'highlight') line.current = [[Math.round(from.x), Math.round(from.y)]];
-        hold({ kind: 'draw', tool, from });
+        // A new mark starts on the picture; the handles of one at its edge are outside it. Where that edge falls inside
+        // a pixel of the screen, a press on the pixel is the picture's, and a part of one outside it: it is at the edge.
+        const edge = { x: clamp(from.x, 0, size.width), y: clamp(from.y, 0, size.height) };
+        const outside = Math.max(Math.abs(from.x - edge.x), Math.abs(from.y - edge.y));
+        if (tool === 'none' || outside > unit) return hold({ kind: 'empty', from });
+        if (tool === 'highlight') line.current = [[Math.round(edge.x), Math.round(edge.y)]];
+        hold({ kind: 'draw', tool, from: edge });
     };
 
     const move = (event: ReactPointerEvent<SVGSVGElement>) => {
