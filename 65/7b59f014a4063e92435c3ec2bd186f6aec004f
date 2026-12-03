@@ -1,0 +1,21 @@
+apps/web/src/lib/images/images.tool-worker.ts
+  s_c60e24772e04af::t_610ff1551b0b66 159-167,178,184,194,207-211,219,262-268
+e2e/editing-images.spec.ts
+  s_c60e24772e04af::t_dee34c82eb4488 646,649,652-653,661,669,671,673,676-685,712
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "657b59f014a4063e92435c3ec2bd186f6aec004f",
+  "prompts": {},
+  "sessions": {
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
