@@ -102,6 +102,12 @@ export type DownloadManagerOptions = {
     listFolder: (folderId: string) => Promise<FolderListing>;
     /* Makes sure a file node's key is in the worker (its folder was listed). */
     ensureOpen: (node: DriveNode) => Promise<void>;
+    /*
+     * The files picked as they are now, for an app that knows a row to be behind: asked before
+     * anything else of a download that wants the file, not a version of it (`asPicked`). Answers the
+     * node itself at once when there is nothing to ask, so a sink that needs the click still has it.
+     */
+    current?: (node: DriveNode) => DriveNode | Promise<DriveNode>;
     /* Store-only zip from entries; the app wires client-zip in here. */
     zip?: (
         entries: AsyncIterable<ZipEntry>,
@@ -856,9 +862,14 @@ export function createDownloadManager(options: DownloadManagerOptions) {
      * Starts a download. One file streams as itself; anything else becomes a zip
      * named after the folder, or after the first item when several were picked.
      * The sink is opened first, synchronously with the caller's click when the
-     * sink needs that, and the work follows.
+     * sink needs that, and the work follows. `asPicked`: the versions the nodes name, though the files
+     * may have newer ones.
      */
-    function download(nodes: DriveNode[], zipName?: string) {
+    function download(
+        nodes: DriveNode[],
+        zipName?: string,
+        { asPicked = false }: { asPicked?: boolean } = {},
+    ) {
         if (!nodes.length) return null;
         const single = nodes.length === 1 && nodes[0]!.kind === 'file' ? nodes[0]! : null;
         const name =
@@ -894,19 +905,26 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         ticker ??= setInterval(tick, 750);
         void (async () => {
             try {
+                const current = asPicked ? undefined : options.current;
                 if (single) {
-                    if (!single.currentVersion) throw new Error('This file has no content yet.');
+                    const asked = current?.(single) ?? single;
+                    const file = asked instanceof Promise ? await asked : asked;
+                    if (!file.currentVersion) throw new Error('This file has no content yet.');
+                    if (file !== single) set(d, { size: contentSize(file) ?? 0 });
                     const sink = await options.openSink({ name, size: d.item.size });
                     d.sink = sink;
                     set(d, { status: 'downloading' });
-                    await pump(d, fileStream(d, single), sink);
+                    await pump(d, fileStream(d, file), sink);
                 } else {
                     if (!options.zip) throw new Error('Folder downloads are not available here.');
                     const early = options.openSinkEarly?.()
                         ? await options.openSink({ name, size: null })
                         : null;
                     if (early) d.sink = early;
-                    const files = await plan(nodes, '', []);
+                    const picked = current
+                        ? await Promise.all(nodes.map(async (node) => current(node)))
+                        : nodes;
+                    const files = await plan(picked, '', []);
                     await mintUrls(d, files);
                     const list = files.map((file) => ({ name: file.name, size: file.size }));
                     const total = list.reduce((sum, file) => sum + file.size, 0);

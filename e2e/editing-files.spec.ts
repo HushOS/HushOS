@@ -253,6 +253,18 @@ test('closing while a save is on its way never offers Discard: it waits, then cl
     expect((await downloaded(page, 'config.json')).toString()).toBe('{"finished": true}');
 });
 
+test('a download right after Saved is what was saved, however late the list is', async () => {
+    await openEditor(page, 'config.json');
+    await retype(page, '{"saved": "now"}');
+    const restore = await slowListings(page, 3_000);
+    await dialog(page).getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog(page).getByText('Saved', { exact: true })).toBeVisible({ timeout: 60_000 });
+    await close(page);
+    // The listings are still slow: the row has to name the new version already.
+    expect((await downloaded(page, 'config.json')).toString()).toBe('{"saved": "now"}');
+    await restore();
+});
+
 test('Escape closes the editor, unless its search panel is open, which it closes first', async () => {
     await openEditor(page, 'notes.txt');
     await editor(page).click();

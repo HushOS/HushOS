@@ -1,7 +1,7 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { makeZip, predictLength } from 'client-zip';
 import { openSink } from '@/lib/drive/transfers/download-sinks';
-import { clientFor } from '@/lib/drive/drive';
+import { clientFor, fileNow } from '@/lib/drive/drive';
 import { driveApi } from '@/lib/drive/drive-api';
 import { safeFileName } from '@/lib/platform/save-file';
 
@@ -106,7 +106,7 @@ export async function collectSealed(root: DriveNode) {
         const listing = await clientFor(node.workspaceId).listFolder(node.id);
         for (const child of listing.children) await walk(child);
     }
-    await walk(root);
+    await walk(await fileNow(root));
     return nodes;
 }
 

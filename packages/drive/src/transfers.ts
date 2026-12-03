@@ -95,6 +95,8 @@ export type UploadItem = {
      * already show someone else's newer version; this id is the upload's own.
      */
     versionId?: string | null;
+    /* Once done: the file it published or gave the version, known where `node` is not. */
+    nodeId?: string | null;
     /*
      * Came back from the journal and has no file yet; `attachFile` continues it.
      * On a failed upload: there is no file to retry with (a lost copy).
@@ -2002,6 +2004,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             status: 'done',
             node: result.node,
             versionId: u.versionId || null,
+            nodeId: u.nodeId || null,
             finishedAt: now(),
             loaded: u.item.total,
         });

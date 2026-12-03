@@ -1,9 +1,11 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import {
     close,
     dialog,
     downloaded,
     editingAccount,
+    editor,
     openEditor,
     retype,
     row,
@@ -117,6 +119,32 @@ test('a viewer gets no Edit; an editor of the share edits', async ({ browser }) 
     // person would: Download fetches the version the listing shows, so wait for the new one's size.
     await expect(row(page, 'Editing.txt')).toContainText('20 B', { timeout: 30_000 });
     expect((await downloaded(page, 'Editing.txt')).toString()).toBe('edited by the editor');
+});
+
+test('a file edited from Shared’s By me downloads there as it was saved', async () => {
+    await page.goto('/app/shared?view=by-me');
+    // No feed: only the save itself can tell this page of the new version.
+    await page.route('**/api/drive/**/changes*', (route) => route.abort());
+    const open = () =>
+        page
+            .locator('[data-by-me]')
+            .filter({ hasText: 'Locked.txt' })
+            .getByRole('button', { name: 'Locked.txt', exact: true })
+            .click();
+    await open();
+    await dialog(page).getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(editor(page)).toBeVisible({ timeout: 60_000 });
+    await retype(page, 'changed from By me');
+    await dialog(page).getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog(page).getByText('Saved', { exact: true })).toBeVisible({ timeout: 60_000 });
+    await close(page);
+    await open();
+    const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        dialog(page).getByRole('button', { name: 'Download', exact: true }).click(),
+    ]);
+    expect(readFileSync((await download.path())!).toString()).toBe('changed from By me');
+    await page.unroute('**/api/drive/**/changes*');
 });
 
 test('signing out drops the editor’s text, and the changes don’t hold it up', async () => {

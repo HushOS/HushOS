@@ -15,7 +15,7 @@ import { toast } from '@/components/ui/toast';
 import { UnlockDevice } from '@/components/auth/unlock-device';
 import { authClient } from '@/lib/auth/auth-client';
 import { unlockedNow, useAuthView } from '@/lib/auth/auth-view';
-import { downloadNodes } from '@/lib/drive/transfers/downloads';
+import { downloadAsShown } from '@/lib/drive/transfers/downloads';
 import {
     driveClient,
     driveError,
@@ -518,7 +518,7 @@ function LinkContents({ opened }: { opened: Opened }) {
                  * phone the two stack across the width; from sm up they sit in a row.
                  */}
                 <div className="flex w-full flex-col gap-2 *:w-full sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:*:w-auto">
-                    <Button onClick={() => void downloadNodes([opened.node])}>
+                    <Button onClick={() => void downloadAsShown(opened.node)}>
                         <DownloadIcon />
                         {opened.node.kind === 'folder' ? 'Download all' : 'Download'}
                     </Button>
@@ -657,7 +657,7 @@ function LinkContents({ opened }: { opened: Opened }) {
                 files={opened.node.kind === 'file' ? [opened.node] : files}
                 current={previewing}
                 onChange={setPreviewing}
-                onDownload={(node) => void downloadNodes([node])}
+                onDownload={(node) => void downloadAsShown(node)}
             />
         </div>
     );

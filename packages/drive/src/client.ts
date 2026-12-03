@@ -3313,6 +3313,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
          * written from them is signed as (the text editor's Save as a copy).
          */
         checkNow: (nodes: NodeView[]) => verify(nodes),
+        nodeNow: lookAgain,
         createFolderPath,
         rename,
         renameTop,

@@ -16,6 +16,7 @@ import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.junit.After
@@ -39,6 +40,7 @@ import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w412dp-h900dp-mdpi")
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class DriveViewModelTest {
     private val server = FakeDrive()
     private lateinit var model: DriveViewModel
@@ -179,5 +181,57 @@ class DriveViewModelTest {
         model.refresh(trips)
         eventually("the picker closed") { asked == null }
         assertTrue(model.isGone(hit))
+    }
+
+    /* The folders the app's FileProvider serves, which it reads from a resource these tests run without. */
+    private fun servesFiles() {
+        val app = RuntimeEnvironment.getApplication()
+        val provider = androidx.core.content.FileProvider::class.java
+        val authority = "${app.packageName}.shared"
+        val strategy = provider.declaredClasses.single { it.simpleName == "SimplePathStrategy" }
+        val served = strategy.getDeclaredConstructor(String::class.java).apply { isAccessible = true }.newInstance(authority)
+        val addRoot = strategy.getDeclaredMethod("addRoot", String::class.java, java.io.File::class.java).apply { isAccessible = true }
+        addRoot.invoke(served, "files", app.filesDir)
+        addRoot.invoke(served, "cache", app.cacheDir)
+        @Suppress("UNCHECKED_CAST")
+        (provider.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<String, Any>)[authority] = served
+    }
+
+    /*
+     * A file was opened, then saved here as a new version, and is handed on from a row no listing has drawn again yet: what
+     * goes out is the new version, though the old one's copy is still on disk. Fails if a photo whose location was just
+     * removed is sent with it.
+     */
+    @Test
+    fun aRowFromBeforeASaveHandsOnWhatWasSaved() {
+        servesFiles()
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 1 }
+        val tapped = model.state.value.folders.getValue(trips).single()
+        fun sent(): String {
+            val asked = model.viewModelScope.async { model.downloadOpened(tapped, quiet = true) }
+            eventually("the copy is made") { asked.isCompleted }
+            val (_, row) = asked.getCompleted()!!
+            return java.io.File(model.currentVault!!.openedCopyFolder(row)!!, "${row.id}/${row.node.currentVersion!!.id}/${row.name}").readText()
+        }
+        assertEquals("photo", sent())
+        val edited = java.io.File.createTempFile("edited", ".txt").apply { writeText("without its location") }
+        val saved = model.viewModelScope.async(kotlinx.coroutines.Dispatchers.IO) {
+            model.currentVault!!.upload(edited, tapped.name, "text/plain", trips, replacing = tapped)
+        }
+        eventually("the save landed") { saved.isCompleted }
+        saved.getCompleted()
+        assertEquals("without its location", sent())
+
+        // Saved by another vault (the upload worker's): this one still holds the row from before, and asks the folder.
+        val again = java.io.File.createTempFile("again", ".txt").apply { writeText("without its camera either") }
+        val other = model.viewModelScope.async(kotlinx.coroutines.Dispatchers.IO) {
+            val worker = Vault(RuntimeEnvironment.getApplication(), model.currentVault!!.api)
+            val row = worker.listChildren(trips).single()
+            worker.upload(again, row.name, "text/plain", trips, replacing = row)
+        }
+        eventually("the worker's save landed") { other.isCompleted }
+        other.getCompleted()
+        assertEquals("without its camera either", sent())
     }
 }

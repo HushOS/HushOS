@@ -3,7 +3,13 @@ import { copySignatureForms } from '@hushos/drive/trust';
 import type { QueryClient } from '@tanstack/react-query';
 import { authClient } from '@/lib/auth/auth-client';
 import { deviceSession } from '@/lib/account/device-session';
-import { driveClient, folderQueryOptions, invalidateFolders, nextName } from '@/lib/drive/drive';
+import {
+    driveClient,
+    fileNow,
+    folderQueryOptions,
+    invalidateFolders,
+    nextName,
+} from '@/lib/drive/drive';
 import { openReader, readAll } from '@/lib/viewers/previews';
 import { SignedOutError, type EnqueueInput, type MemoryFile } from '@hushos/drive/transfers';
 import { forgetStashed, stashBytes } from '@/lib/drive/transfers/stash';
@@ -84,7 +90,8 @@ export async function saveCopy(
         done += 1;
         onProgress?.(done);
     };
-    async function saveFile(node: DriveNode, into: DriveNode, name: string) {
+    async function saveFile(listed: DriveNode, into: DriveNode, name: string) {
+        const node = source === 'drive' ? await fileNow(listed) : listed;
         const size = contentSize(node) ?? 0;
         if (size > SAVE_COPY_MAX_BYTES)
             throw new Error(`“${node.name}” is too large to copy this way. Download it instead.`);

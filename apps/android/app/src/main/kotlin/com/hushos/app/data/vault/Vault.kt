@@ -2234,6 +2234,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val ws = item.node.workspaceId.lowercase()
         if ((isFamilyWorkspace(ws) || familyEpochs.containsKey(ws)) && !nodes.viaLedger(ws, item.id)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
         val key = nodes.key(item) ?: throw ApiError(500, "Node not opened")
+        // Whatever reads it: a row from before a save here names what the save replaced.
+        if (version == null && SavedHere.behind(item.node)) throw Refused("Couldn’t open", "It changed meanwhile. Try again.")
         val current = item.node.currentVersion
         val id = version?.id ?: current?.id ?: throw NotFound("This file has no content yet.")
         val objectId = version?.objectId ?: current!!.objectId
@@ -3274,11 +3276,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
                              keptName: Integrity?, mime: String?, size: ULong, modified: String, keepName: Boolean = false): Opened {
         var node = landed
         checkWritten(node, ws, nodeId)
+        // Before anything after it that may fail: the version has landed.
+        if (replacing != null) SavedHere.note(node)
         // A tool's new version keeps the name record as it is: one another device changed while the version went up is the
         // server's now, opened as it is served (its signature checked), never kept with the name this upload began from.
         if (keepName && replacing != null && node.metadataVersion != replacing.node.metadataVersion) {
             val served = if (isFamilyWorkspace(ws)) openListed(node) else open(node, replace = true)
-            return served.also { foldersChanged(listOf(it.node.parentId)) }
+            return served.also { SavedHere.note(it.node); foldersChanged(listOf(it.node.parentId)) }
         }
         var final = metadata
         if (replacing != null && !keepName) {
@@ -3295,8 +3299,52 @@ class Vault(internal val context: Context, val api: DriveApi) {
             if (node.currentVersion == null) node = node.copy(currentVersion = completed)
         }
         // Told once it has landed, wherever it was started from (the app, a transfer job, Files writing a file back).
-        return adoptWritten(node, nodeKey, final, ws, nodeId).also { foldersChanged(listOf(it.node.parentId)) }
+        return adoptWritten(node, nodeKey, final, ws, nodeId).also {
+            if (replacing != null) SavedHere.note(it.node)
+            foldersChanged(listOf(it.node.parentId))
+        }
     }
+
+    /*
+     * The row of `asked`'s file to read it by (SavedHere): itself, or this vault's, which has a version it saved at once, or
+     * the one the server has now. A look that fails throws: the row from before a save is never read.
+     */
+    fun asSaved(asked: Opened): Opened {
+        if (!SavedHere.maybeBehind(asked.node)) return asked
+        item(asked.node.workspaceId, asked.id)?.takeIf { !SavedHere.maybeBehind(it.node) }?.let { return it }
+        val ws = asked.node.workspaceId
+        val changed = Refused("Couldn’t open", "It changed meanwhile. Try again.")
+        // The server's own answer: a listing here may come from the catalogue, which is as far behind.
+        val served = servedNode(asked.node.parentId ?: throw changed, ws, asked.id) ?: throw NotFound("This item no longer exists.")
+        val now = if (isFamilyWorkspace(ws)) openListed(served) else open(served, replace = true)
+        if (SavedHere.behind(now.node)) throw changed
+        // Somebody else's since, or an earlier version restored: what its lists will show.
+        SavedHere.note(now.node)
+        return now
+    }
+}
+
+/*
+ * What each file was last given from this app, by any of its vaults (the screens', the upload worker's). The lists show a
+ * version saved here only once they are read again: a row from before it would hand out what the save took away, a photo
+ * with its location right after that was removed. Nothing of it outlives the session.
+ */
+object SavedHere {
+    private val saved = ConcurrentHashMap<Pair<String, String>, NodeView>()
+    private fun of(row: NodeView) = saved[row.workspaceId.lowercase() to row.id]
+
+    fun note(row: NodeView) {
+        // Never back: an answer read before a later save may arrive after it.
+        if (row.currentVersion != null) saved.merge(row.workspaceId.lowercase() to row.id, row) { held, new -> if (new.olderThan(held)) held else new }
+    }
+
+    fun forget() = saved.clear()
+
+    /* Surely from before the last save here. */
+    fun behind(row: NodeView): Boolean = of(row)?.let { row.currentVersion?.id != it.currentVersion?.id && row.olderThan(it) } == true
+
+    /* The same, or not to be told: a received share's rows carry no change order. */
+    fun maybeBehind(row: NodeView): Boolean = of(row)?.let { row.currentVersion?.id != it.currentVersion?.id && !it.olderThan(row) } == true
 }
 
 /*

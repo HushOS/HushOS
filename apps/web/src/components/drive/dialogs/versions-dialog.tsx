@@ -33,7 +33,7 @@ import {
 } from '@/components/ui/dialog';
 import { toast } from '@/components/ui/toast';
 import { sessionNow } from '@/lib/account/device-session';
-import { downloadNodes } from '@/lib/drive/transfers/downloads';
+import { downloadAsShown } from '@/lib/drive/transfers/downloads';
 import {
     clientFor,
     driveError,
@@ -223,7 +223,7 @@ function VersionList({
                             size="sm"
                             aria-label="Download current version"
                             disabled={current.objectStatus !== 'ready'}
-                            onClick={() => void downloadNodes([asOf(current)])}
+                            onClick={() => void downloadAsShown(asOf(current))}
                         >
                             <DownloadIcon />
                             <span className="max-sm:sr-only">Download</span>
@@ -281,7 +281,7 @@ function VersionList({
                                     aria-label="Download earlier version"
                                     title="Download"
                                     disabled={earlier.objectStatus !== 'ready'}
-                                    onClick={() => void downloadNodes([asOf(earlier)])}
+                                    onClick={() => void downloadAsShown(asOf(earlier))}
                                 >
                                     <DownloadIcon />
                                 </Button>
@@ -317,7 +317,7 @@ function VersionList({
                     files={[]}
                     current={viewing ? asOf(earlier) : null}
                     onChange={(next) => !next && setViewing(false)}
-                    onDownload={(version) => void downloadNodes([version])}
+                    onDownload={(version) => void downloadAsShown(version)}
                     version={{
                         meta: `Earlier version · ${formatWhen(earlier.readyAt ?? earlier.createdAt)} · ${sizeOf(earlier)}`,
                         banner: `Replaced ${replacedWhen(current?.readyAt ?? current?.createdAt ?? earlier.createdAt)}${
