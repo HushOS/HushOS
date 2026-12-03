@@ -362,7 +362,8 @@ The server can list one folder. It cannot answer "everything tagged Home" or "fi
 - It is dropped when another workspace opens on the device.
 - It is deleted at sign-out with everything else the browser keeps for the account (`apps/web/src/lib/account/device-data.ts`).
 - While the browser is only locked it stays, unsealed beyond the server's own envelopes: its ids, sizes, times and writers' ids read as they do to the server.
-- A row whose parent is missing is a page the device missed, and the build starts over once.
+- A folder deleted forever takes only its own row with it. The server tombstones what was inside later, when its purge job gets there, and each row stays until its own tombstone: one may have been moved out first, with its row on a later page, and what is inside it is never sent again. The mirror remembers the folder while a row is still in it, so those rows are never shown.
+- Any other row whose parent is missing is a page the device missed, and the build starts over once.
 
 **The catalogue** is the mirror opened: the worker unwraps every node parents-first from the local rows, and the names, tags and structure sit in memory for the session.
 

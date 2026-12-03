@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import { openDB } from 'idb';
 import { describe, expect, test } from 'vitest';
 import type { NodeChange, NodeView } from './api';
 import { createIndexedDbMirror, createMemoryMirror, type TreeMirror } from './mirror';
@@ -10,8 +11,9 @@ import { createIndexedDbMirror, createMemoryMirror, type TreeMirror } from './mi
  * putting it back would leave the disk with a moved node in its old place, or
  * a deleted one back, until the next rebuild. And a tab can clear the mirror
  * while another's page is on its way: that page must not let the cursor claim
- * the changes in between. A folder deleted forever takes its contents off the
- * disk at once, though the server tombstones them only minutes later.
+ * the changes in between. A folder deleted forever leaves its contents on the
+ * disk, since one of them may have been moved out first, and is remembered until
+ * the server has tombstoned the last of them.
  */
 
 const WS = 'ws';
@@ -51,8 +53,8 @@ describe.each([
         await mirror.apply(WS, 3, [put('a', 'b', 4)], 4);
         await mirror.apply(WS, 4, [put('a', 'root', 5), gone('b', 'root', 6)], 6);
         // This tab's slower pages, fetched before either.
-        expect(await mirror.apply(WS, 3, [put('a', 'b', 4)], 4)).toEqual([]);
-        expect(await mirror.apply(WS, 2, [put('b', 'root', 3, 'folder')], 3)).toEqual([]);
+        expect(await mirror.apply(WS, 3, [put('a', 'b', 4)], 4)).toBe(true);
+        expect(await mirror.apply(WS, 2, [put('b', 'root', 3, 'folder')], 3)).toBe(true);
 
         expect(await held(mirror)).toEqual({ root: [null, 1], a: ['root', 5] });
         expect(await mirror.cursor(WS)).toBe(6);
@@ -63,7 +65,7 @@ describe.each([
         await mirror.apply(WS, 0, [put('root', null, 1, 'folder'), put('a', 'root', 2)], 2);
         // Another tab clears it and starts over; this tab's page, from 2, lands meanwhile.
         await mirror.clear(WS);
-        expect(await mirror.apply(WS, 2, [put('b', 'root', 3)], 3)).toBeNull();
+        expect(await mirror.apply(WS, 2, [put('b', 'root', 3)], 3)).toBe(false);
         expect(await mirror.cursor(WS)).toBe(0);
         // The other tab's pull goes on from where the mirror stands, and misses nothing.
         await mirror.apply(WS, 0, [put('root', null, 1, 'folder'), put('a', 'root', 2)], 2);
@@ -71,8 +73,23 @@ describe.each([
         expect(await held(mirror)).toEqual({ root: [null, 1], a: ['root', 2], b: ['root', 3] });
     });
 
-    test('dropping below a deleted folder takes what was inside it, at any depth, but nothing beside it', async () => {
+    test('clearing one workspace leaves another’s rows and cursor', async () => {
         const mirror = make();
+        const other = put('theirs', null, 1, 'folder');
+        if (other.kind === 'node') other.node.workspaceId = 'other';
+        await mirror.apply('other', 0, [other], 1);
+        await mirror.apply(WS, 0, [put('root', null, 1, 'folder')], 1);
+        await mirror.clear(WS);
+        expect(await held(mirror)).toEqual({});
+        expect((await mirror.rows('other')).map((row) => row.id)).toEqual(['theirs']);
+        expect(await mirror.workspaces()).toEqual(['other']);
+        await mirror.clear('other');
+        expect(await mirror.rows('other')).toEqual([]);
+    });
+
+    test('a deleted folder leaves what was inside it, and is remembered until the last of it goes', async () => {
+        const mirror = make();
+        const purged = async () => [...(await mirror.snapshot(WS)).purged].sort();
         await mirror.apply(
             WS,
             0,
@@ -81,41 +98,58 @@ describe.each([
                 put('taxes', 'root', 2, 'folder'),
                 put('receipts', 'taxes', 3, 'folder'),
                 put('scan.pdf', 'receipts', 4),
-                put('notes.md', 'root', 5),
-                put('old.txt', 'root', 6),
+                put('old.txt', 'root', 5),
             ],
-            6,
+            5,
         );
-        // The folder is named as one that can have left rows below it; a file, or a node
-        // already gone, is not.
-        expect(
-            await mirror.apply(
-                WS,
-                6,
-                [gone('taxes', 'root', 7), gone('old.txt', 'root', 8), gone('never', 'root', 9)],
-                9,
-            ),
-        ).toEqual(['taxes']);
-        await mirror.dropBelow(WS, ['taxes']);
-        expect(await held(mirror)).toEqual({ root: [null, 1], 'notes.md': ['root', 5] });
+        await mirror.apply(WS, 5, [gone('taxes', 'root', 6), gone('old.txt', 'root', 7)], 7);
+        expect(await held(mirror)).toEqual({
+            root: [null, 1],
+            receipts: ['taxes', 3],
+            'scan.pdf': ['receipts', 4],
+        });
+        expect(await purged()).toEqual(['taxes']);
+        // The server's purge job, a level at a time.
+        await mirror.apply(WS, 7, [gone('receipts', 'taxes', 8)], 8);
+        expect(await purged()).toEqual(['receipts']);
+        await mirror.apply(WS, 8, [gone('scan.pdf', 'receipts', 9)], 9);
+        expect(await purged()).toEqual([]);
+        expect(await held(mirror)).toEqual({ root: [null, 1] });
     });
 
-    test('dropping below a folder this device never held still takes what arrived inside it', async () => {
+    test('a deleted folder this device never held is remembered for what arrived inside it, until the mirror is cleared', async () => {
         const mirror = make();
         // A pull from nothing: the contents come live, the folder only as its tombstone.
-        await mirror.apply(
-            WS,
-            0,
-            [
-                put('root', null, 1, 'folder'),
-                put('receipts', 'taxes', 3, 'folder'),
-                put('scan.pdf', 'receipts', 4),
-                put('notes.md', 'root', 5),
-                gone('taxes', 'root', 6),
-            ],
-            6,
-        );
-        await mirror.dropBelow(WS, ['taxes']);
-        expect(await held(mirror)).toEqual({ root: [null, 1], 'notes.md': ['root', 5] });
+        const page = [put('root', null, 1, 'folder'), put('scan.pdf', 'taxes', 4)];
+        await mirror.apply(WS, 0, [...page, gone('taxes', 'root', 6)], 6);
+        expect([...(await mirror.snapshot(WS)).purged]).toEqual(['taxes']);
+
+        // Started over, a row whose folder has not come is a missed page again.
+        await mirror.clear(WS);
+        await mirror.apply(WS, 0, page, 4);
+        expect([...(await mirror.snapshot(WS)).purged]).toEqual([]);
+    });
+});
+
+describe('a mirror an older version of the app wrote', () => {
+    test('is let go of, again after a tab still running that version wrote to it, and never otherwise', async () => {
+        const name = `mirror-${Math.random()}`;
+        const mirror = createIndexedDbMirror(name);
+        const pull = () => mirror.apply(WS, 0, [put('root', null, 1, 'folder')], 1);
+        const oldTabWrites = async () => {
+            const db = await openDB(name);
+            await db.put('cursors', { workspaceId: WS, cursor: 1 });
+            db.close();
+        };
+        await pull();
+        await mirror.clearOld(WS);
+        expect(await mirror.cursor(WS)).toBe(1);
+
+        await oldTabWrites();
+        // A page from a tab of this version does not vouch for what the old one may have dropped.
+        await mirror.apply(WS, 1, [put('a', 'root', 2)], 2);
+        await mirror.clearOld(WS);
+        expect(await mirror.cursor(WS)).toBe(0);
+        expect(await held(mirror)).toEqual({});
     });
 });

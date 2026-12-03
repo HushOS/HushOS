@@ -45,13 +45,13 @@ Reading the three feeds side by side for this document found four differences.
 | Someone else clears the mirror during a pull         | The page is refused and the pull goes back                       | Prevented by a turn, within one vault only | A generation number and a refilling flag |
 | Fields of a row this version of the app doesn't know | Kept                                                             | Lost: the row is decoded and encoded again | Kept: the server's JSON is stored        |
 
-**The first one was a bug people could see**, fixed on both phones before this work starts.
+**The first one was a bug people could see**, fixed on both phones, and the web's rule with it, before this work starts.
 
 - A folder in the trash hides what is inside it. When the folder was deleted forever, the phones dropped only the folder's row, and an item whose parent isn't known counts as live (`catalogueAll`).
 - So its files came back in Recent and search until the server's purge job deleted them. That job runs every 15 minutes (`packages/jobs/src/worker.ts`).
 - A cold start during that time found rows without a parent, took that for a missed page, and downloaded the whole tree again.
 - The web never showed them. Nothing carried the rule across.
-- The web's own rule is not safe either, read from its code and not run. It drops the contents from disk when a pull breaks off too (`pullFeed`). If a folder was moved out of the deleted one first, and that change was on the page that never came, what is inside it would be missing from search and Recent on that browser. The phones now hide the contents instead and drop nothing until the server says so.
+- The web's own rule was not safe either. It dropped the contents from disk when a pull broke off too. If a folder had been moved out of the deleted one first, and that change was on the page that never came, what was inside it was missing from search and Recent on that browser from the next load on. All three now hide the contents instead and drop nothing until the server says so. A browser's mirror from before that is fetched again once, since nothing in it says what is missing.
 
 The second and third are safe on iPhone today because the app process has one vault and the Files extension never changes the mirror's rows or cursor. They stop being safe as soon as a second process does, which a Mac makes likely. Starting from the mirror also lost changes on an iPhone with one vault, when a long sync broke off partway, until the app was opened again. That was fixed with the first.
 
@@ -135,7 +135,7 @@ Nothing in this piece can lose a file or a key. If it goes wrong, the mirror is 
 
 Where the three differ today:
 
-- **A folder deleted forever hides its contents at once, and drops none of them** until each one's own deletion arrives (the phones' rule since 2026-12-02). One may have been moved out first, and what is inside it is never sent again.
+- **A folder deleted forever hides its contents at once, and drops none of them** until each one's own deletion arrives (the rule on all three since 2026-12-02). One may have been moved out first, and what is inside it is never sent again.
 - **Nothing is live under a folder that is trashed or confirmed gone.** A folder that is only being read again doesn't hide what is inside it. Rows whose parent was never seen wait, and are never listed.
 - **A sync starts where this catalogue stands**, not where the mirror does (the web's and Android's rule).
 - **A commit states the generation and cursor it expects** (the web's refusal and Android's generation, as one rule).
@@ -171,7 +171,7 @@ The app gives the crate a store with one contract:
 - **A random one:** a made-up server, with changes, drops, failures and a second process in any order. At the end the mirror must equal the server, and every difference must have been reported. A failing order is printed so it can become a scenario.
 - **The phones keep their own tests**, which then check the joins: the store's contract, the turn, and what Files is told.
 - **What they found when they were written:**
-    - The web loses files in one scenario: a folder moved out of a deleted one comes back empty after a reload, when a sync broke off between the two (section 1). It also misses a deletion the server forgets between two pages. Both are listed in the web's runner as expected failures until they are fixed.
+    - The web lost files in one scenario: a folder moved out of a deleted one came back empty after a reload, when a sync broke off between the two (section 1). That is fixed. It still misses a deletion the server forgets between two pages, which is listed in the web's runner as an expected failure until it is fixed.
     - The server had a fault of its own, fixed on 2026-12-03. When the newest change in a workspace was a deletion it had since dropped, a device that filled from nothing was told to start over on every sync.
 - **CI must be told about the crate.** The Rust job runs `cargo test -p hushos-core` by name, so a new crate would go untested without an error. `core:check` already covers the workspace.
 
@@ -186,7 +186,7 @@ What we know:
 
 Why not now:
 
-- **The web has the most careful version of this code.** It handles several tabs over one mirror, and it already follows three of the five rules in section 3. Replacing it first would risk the best one to fix the others.
+- **The web has the most careful version of this code.** It handles several tabs over one mirror, and it already follows most of the rules in section 3. Replacing it first would risk the best one to fix the others.
 - **Two implementations check each other.** Shared fixtures and differential fuzzing between Rust and TypeScript find faults that one implementation can't see in itself. That matters most for the cryptography.
 - **It would load for everyone.** The image and PDF tools load only when used. A client would load at every sign-in, and we don't know its size yet.
 - **The keys live in a worker**, and the catalogue lives on the page. Moving the client means redrawing that line, which is a security change and needs its own design.

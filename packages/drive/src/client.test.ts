@@ -1060,11 +1060,11 @@ describe('a pull of the feed on its way when the client closes', () => {
             apply: async (_ws, _from, _changes, next) => {
                 applied.push(next);
                 cursor = next;
-                return [];
+                return true;
             },
             rows: async () => [],
-            snapshot: async () => ({ cursor, rows: [] }),
-            dropBelow: async () => {},
+            snapshot: async () => ({ cursor, rows: [], purged: new Set() }),
+            clearOld: async () => {},
             clear: async () => {
                 cursor = 0;
             },
@@ -1092,6 +1092,34 @@ describe('a pull of the feed on its way when the client closes', () => {
         } as unknown as Awaited<ReturnType<DriveApi['changes']>>);
         await building;
         expect(applied).toEqual([]);
+    });
+
+    test('never starts when the client closes while the mirror an older version wrote is let go of', async () => {
+        const h = harness();
+        const { mirror, applied } = mirrored();
+        let cleared!: () => void;
+        mirror.clearOld = () => new Promise((resolve) => (cleared = resolve));
+        const asked: number[] = [];
+        const api = {
+            ...h.api,
+            changes: async (_ws: string, since: number) => {
+                asked.push(since);
+                return {
+                    changes: [{ kind: 'node', changeSeq: 1, node: node(A, ROOT) }],
+                    nextCursor: 1,
+                    hasMore: false,
+                };
+            },
+        } as unknown as DriveApi;
+        const client = createDriveClient(h.rpc, api, { signers: async () => ({}), mirror });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => cleared).toBeDefined();
+        client.close();
+        cleared();
+        await building;
+        expect(asked).toEqual([]);
+        expect(applied).toEqual([]);
+        expect(client.catalogueState.phase).toBe('idle');
     });
 
     test('still writes when nothing closed it', async () => {
