@@ -65,7 +65,10 @@ jobs:
             - uses: oven-sh/setup-bun@v2
               with:
                   bun-version: 1.4.5
-            - run: bun install --frozen-lockfile
+            # A ref from before scripts/ci-install.ts (a dispatch against an older commit or tag)
+            # installs without it.
+            - name: Install packages
+              run: if [ -f scripts/ci-install.ts ]; then bun scripts/ci-install.ts; else bun install --frozen-lockfile; fi
               timeout-minutes: 5
             - name: Build
               run: bun run build
@@ -96,7 +99,8 @@ jobs:
             - uses: oven-sh/setup-bun@v2
               with:
                   bun-version: 1.4.5
-            - run: bun install --frozen-lockfile
+            - name: Install packages
+              run: if [ -f scripts/ci-install.ts ]; then bun scripts/ci-install.ts; else bun install --frozen-lockfile; fi
               timeout-minutes: 5
             - uses: actions/download-artifact@v8
               with:

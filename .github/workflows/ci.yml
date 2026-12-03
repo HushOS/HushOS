@@ -213,7 +213,7 @@ jobs:
             - uses: oven-sh/setup-bun@v2
               with:
                   bun-version: 1.4.5
-            - run: bun install --frozen-lockfile
+            - run: bun scripts/ci-install.ts
               timeout-minutes: 5
             - name: Lint, format, and typecheck
               run: bun run check
@@ -295,7 +295,7 @@ jobs:
             - uses: oven-sh/setup-bun@v2
               with:
                   bun-version: 1.4.5
-            - run: bun install --frozen-lockfile
+            - run: bun scripts/ci-install.ts
               timeout-minutes: 5
             # bsdtar is one of the independent readers the archive fixtures are checked with
             # (apps/web/src/lib/archives/fixtures.test.ts): it opens WinZip AES, which zipfile can't.
@@ -323,7 +323,7 @@ jobs:
             - uses: oven-sh/setup-bun@v2
               with:
                   bun-version: 1.4.5
-            - run: bun install --frozen-lockfile
+            - run: bun scripts/ci-install.ts
               timeout-minutes: 5
             - name: Build
               run: bun run build
@@ -467,7 +467,7 @@ jobs:
             - uses: oven-sh/setup-bun@v2
               with:
                   bun-version: 1.4.5
-            - run: bun install --frozen-lockfile
+            - run: bun scripts/ci-install.ts
               timeout-minutes: 5
             - uses: actions/download-artifact@v8
               with:
@@ -564,7 +564,7 @@ jobs:
             - uses: oven-sh/setup-bun@v2
               with:
                   bun-version: 1.4.5
-            - run: bun install --frozen-lockfile
+            - run: bun scripts/ci-install.ts
               timeout-minutes: 5
             - uses: actions/download-artifact@v8
               with:
