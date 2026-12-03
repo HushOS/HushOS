@@ -9,6 +9,7 @@ import {
     read,
     row,
     save,
+    spot,
     stage,
     status,
 } from './editing-image';
@@ -65,10 +66,7 @@ test.afterAll(async () => {
 
 const button = (name: string) => dialog(page).getByRole('button', { name, exact: true });
 /* Where a point of the 640 x 480 picture is on screen. */
-async function at(x: number, y: number) {
-    const box = (await stage(page).boundingBox())!;
-    return [box.x + (box.width * x) / 640, box.y + (box.height * y) / 480] as const;
-}
+const at = (x: number, y: number) => spot(page, [x / 640, y / 480]);
 /* The crop box as the editor has it, in the picture's pixels. */
 const box = () =>
     page
@@ -86,7 +84,11 @@ async function openCrop(name: string) {
 const corner = (name: string) => page.locator(`[data-crop-handle=${name}]`);
 async function hold(name: string) {
     const handle = (await corner(name).boundingBox())!;
-    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    // On a whole pixel, as WebKit has it (spot).
+    await page.mouse.move(
+        Math.floor(handle.x + handle.width / 2),
+        Math.floor(handle.y + handle.height / 2),
+    );
     await page.mouse.down();
 }
 
