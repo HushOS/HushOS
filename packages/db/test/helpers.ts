@@ -378,3 +378,38 @@ export async function testKeyEpochSeq(workspaceId: string) {
 export async function deleteTestAccount(userId: string) {
     await db.delete(users).where(eq(users.id, userId));
 }
+
+/*
+ * `work` run while another connection holds the one row `lock` takes (`select … for update`), then
+ * `between` once it waits there, then the row let go: what it asks after the wait is asked later
+ * than `between`, and its transaction began before it.
+ */
+export async function behindRow<T>(
+    lock: { text: string; values: unknown[] },
+    work: () => Promise<T>,
+    between: (held: ReturnType<typeof lockObserver>) => Promise<unknown>,
+) {
+    const observer = lockObserver();
+    try {
+        await observer.query('begin');
+        await observer.query(lock.text, lock.values);
+        const done = work();
+        // Settled early, it never waited: said below rather than as an unhandled rejection.
+        done.catch(() => {});
+        for (let tries = 0; ; tries++) {
+            const { rows } = await db.execute<{ waiting: number }>(
+                sql`select count(*)::int as waiting from pg_stat_activity
+                    where datname = current_database() and wait_event_type = 'Lock'`,
+            );
+            if (rows[0]!.waiting > 0) break;
+            if (tries > 500) throw new Error('the work never waited for the row');
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        await between(observer);
+        await observer.query('commit');
+        return await done;
+    } finally {
+        await observer.query('rollback').catch(() => {});
+        await observer.end();
+    }
+}

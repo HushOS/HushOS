@@ -2332,7 +2332,8 @@ export async function beginLapsedRevoke(input: {
             .for('update');
         const lease = {
             leaseOwner: input.owner,
-            leaseUntil: sql`now() + make_interval(secs => ${input.leaseMs / 1000})`,
+            // From this write, not now(), the transaction's start: the ending's row may have been waited for.
+            leaseUntil: sql`statement_timestamp() + make_interval(secs => ${input.leaseMs / 1000})`,
         };
         const fresh = {
             groupId: null,
