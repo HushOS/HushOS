@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
@@ -49,9 +50,10 @@ vi.mock('@/lib/groups/sync', () => ({
         ),
 }));
 vi.mock('@/lib/families/family-work', () => ({ startFamilyWork: () => {} }));
-const { beginTrash, registerSpace } = await import('@/lib/drive/drive');
+const { beginTrash, driveClient, registerSpace } = await import('@/lib/drive/drive');
 await import('./spaces');
 const { syncFamilies, useFamilySync } = await import('./families');
+const { familyIndexOf } = await import('./family-index-state');
 
 const accepted = () => ({
     status: 'accepted',
@@ -84,13 +86,13 @@ beforeEach(() => {
 
 test('the app-wide pass: one family’s failure, or no list of families at all, refuses until one is accepted', async () => {
     await syncFamilies('u1');
-    expect(await remove()).toEqual(['a']);
+    expect(await remove()).toEqual(['ws:a']);
     world.sync = offline;
     await syncFamilies('u1');
     expect(await remove()).toEqual([]);
     world.sync = accepted;
     await syncFamilies('u1');
-    expect(await remove()).toEqual(['a']);
+    expect(await remove()).toEqual(['ws:a']);
     world.list = offline;
     await expect(syncFamilies('u1')).rejects.toThrow('offline');
     expect(await remove()).toEqual([]);
@@ -114,7 +116,7 @@ test('a family page’s own check that fails keeps its data on screen and refuse
         },
     );
     await waitFor(() => expect(hook.result.current.data?.result.status).toBe('accepted'));
-    expect(await remove()).toEqual(['a']);
+    expect(await remove()).toEqual(['ws:a']);
     world.sync = offline;
     await client.refetchQueries();
     expect(client.getQueryCache().getAll()[0]!.state.status).toBe('error');
@@ -123,3 +125,36 @@ test('a family page’s own check that fails keeps its data on screen and refuse
     hook.unmount();
     client.clear();
 }, 20_000);
+
+/*
+ * Home reads what this comes to: an older indexing that ends after the family was refused must not
+ * say every folder is in, which would call someone with only family files a new account.
+ */
+test('an indexing that outlives its check says nothing once a later check refused the family', async () => {
+    const state = vi.spyOn(driveClient, 'catalogueState', 'get');
+    const at = (phase: string) =>
+        state.mockReturnValue({ phase, pulled: 0, opened: 0, error: null } as never);
+    const watching: ((state: never) => void)[] = [];
+    vi.spyOn(driveClient, 'subscribeCatalogue').mockImplementation((listener) => {
+        watching.push(listener as never);
+        return () => {};
+    });
+    at('opening');
+    world.list = () => ({ groups: [{ id: 'g2', state: 'active', roles: [], name: 'Holm' }] });
+    world.sync = () => ({ status: 'accepted', areas: [], notices: [] });
+    // Accepted, and its folders wait for this person's own files to be indexed.
+    await syncFamilies('u1');
+    expect(familyIndexOf('g2')).toMatchObject({ known: null, running: true });
+    await vi.waitFor(() => expect(watching).toHaveLength(1));
+    world.sync = () => ({ status: 'fork', notices: [] });
+    await syncFamilies('u1');
+    at('ready');
+    expect(watching).toHaveLength(1);
+    for (const watcher of watching) watcher({} as never);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(familyIndexOf('g2')).toMatchObject({ known: 'partial', running: false });
+    // Accepted again, the indexing that belongs to that check is the one that counts.
+    world.sync = () => ({ status: 'accepted', areas: [], notices: [] });
+    await syncFamilies('u1');
+    await waitFor(() => expect(familyIndexOf('g2').known).toBe('whole'));
+});

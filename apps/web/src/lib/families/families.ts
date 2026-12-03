@@ -8,6 +8,7 @@ import { groupsApi, type GroupDetail, type GroupSummary } from '@/lib/groups/api
 import { groupContext } from '@/lib/groups/client';
 import type { GroupContext, GroupNotice } from '@/lib/groups/context';
 import { dropHeldBack, resumeOutbox } from '@/lib/groups/outbox';
+import { familyIndexed, familyIndexing } from '@/lib/families/family-index-state';
 import { syncAll, syncGroup, type SyncResult } from '@/lib/groups/sync';
 import { familyWalkEndings, walkPollDelay } from '@/lib/groups/walks';
 
@@ -78,6 +79,23 @@ export type FamiliesSync = {
 };
 
 /*
+ * An accepted family's folders opened for search and Recent (spaces.ts openForSearch). Its turn is
+ * taken with the check itself, so a later check that refuses the family is never undone by it.
+ */
+function indexFolders(
+    userId: string,
+    groupId: string,
+    family: string,
+    areas: Extract<SyncResult, { status: 'accepted' }>['areas'],
+) {
+    const turn = familyIndexing(groupId);
+    void import('@/lib/families/spaces').then(
+        ({ openForSearch }) => openForSearch(userId, groupId, family, areas, turn),
+        () => familyIndexed(groupId, turn, false),
+    );
+}
+
+/*
  * The app-wide pass: what the outbox holds is sent again, then every family is
  * synced. The Drive runtime runs it once the account is unlocked and Drive is
  * open, on servers that serve families, loading this module only then
@@ -113,9 +131,7 @@ export async function syncFamilies(
             );
             // Its folders in search and Home's Recent, opened in the background once one's own
             // files are in (lib/families/spaces.ts openForSearch).
-            void import('@/lib/families/spaces').then(({ openForSearch }) =>
-                openForSearch(userId, groupId, summary.name, result.areas),
-            );
+            indexFolders(userId, groupId, summary.name, result.areas);
         }
     }
     return { results, notices };
@@ -163,13 +179,14 @@ export const familiesSyncQueryOptions = (userId: string) =>
  * One family synced (after the outbox), keyed by its state and member list
  * version. `pollWhileWalking` syncs again that often while a key change walks
  * one of its folders (a family space does, so its pages see the walk end;
- * nothing refused meanwhile is retried on its own).
+ * nothing refused meanwhile is retried on its own). `index: false` leaves opening its
+ * folders for search to the app-wide pass (a page of one folder alone, a tag's).
  */
 export function useFamilySync(
     userId: string,
     groupId: string,
     summary: GroupSummary | undefined,
-    options: { pollWhileWalking?: number } = {},
+    options: { pollWhileWalking?: number; index?: boolean } = {},
 ) {
     const unlocked = useUnlocked(userId);
     const queryClient = useQueryClient();
@@ -216,9 +233,8 @@ export function useFamilySync(
                     }),
                 );
                 // A folder made or let go of since the app-wide pass reaches search and Recent now.
-                void import('@/lib/families/spaces').then(({ openForSearch }) =>
-                    openForSearch(userId, groupId, summary.name, result.areas),
-                );
+                if (options.index !== false)
+                    indexFolders(userId, groupId, summary.name, result.areas);
             }
             const notices = [
                 ...dropped,

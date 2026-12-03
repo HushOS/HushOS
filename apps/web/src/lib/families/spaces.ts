@@ -29,6 +29,7 @@ import { FOLDER_GONE } from '@/lib/drive/space-registry';
 import { driveApi } from '@/lib/drive/drive-api';
 import { familyContext, type FamilyDetail } from '@/lib/families/families';
 import { checkingFamily, familySynced, onFamilySynced } from '@/lib/families/families-keys';
+import { familyIndexed, forgetFamilyIndex } from '@/lib/families/family-index-state';
 import { countFinishedRotation } from '@/lib/drive/rotation';
 import { restoreTransfers } from '@/lib/drive/transfers/transfers';
 import { groupsApi } from '@/lib/groups/api';
@@ -263,16 +264,22 @@ export function openForSearch(
     groupId: string,
     family: string,
     states: readonly AreaState[],
+    /* This pass's turn (family-index-state.ts familyIndexing): a superseded one says nothing of what it found. */
+    turn: number,
 ) {
     familyNames.set(groupId, family);
     listed.set(groupId, new Set(states.map((state) => state.workspaceId)));
-    if (typeof indexedDB === 'undefined') return Promise.resolve();
+    if (typeof indexedDB === 'undefined') {
+        familyIndexed(groupId, turn, false);
+        return Promise.resolve();
+    }
     // Search says it is still getting ready until this pass is through.
     const passes = (opening.get(groupId) ?? 0) + 1;
     opening.set(groupId, passes);
     familyFoldersOpening(groupId, true);
     const run = (indexing.get(groupId) ?? Promise.resolve()).then(async () => {
         await ownCatalogueSettled();
+        let whole = true;
         for (const passed of states) {
             // Locked or signed out meanwhile: the next unlock's sync starts again.
             if (authClient.store.getState().unlockedUserId !== userId || isLeaving()) return;
@@ -281,14 +288,20 @@ export function openForSearch(
             if (refused.has(groupId) || !listed.get(groupId)?.has(passed.workspaceId)) continue;
             // As a later sync left it: a key that no longer opens here is not opened for search.
             const state = areas.get(passed.workspaceId)?.state ?? passed;
-            if (!state.opened || !state.view.root) continue;
+            if (!state.opened || !state.view.root) {
+                whole = false;
+                continue;
+            }
             try {
                 const { client } = await openArea(userId, groupId, state);
                 await client.buildCatalogue(state.workspaceId);
+                whole &&= client.catalogueState.phase === 'ready';
             } catch {
                 /* Tried again at the family's next sync. */
+                whole = false;
             }
         }
+        familyIndexed(groupId, turn, whole);
         followAreas();
     });
     const settled = run
@@ -547,6 +560,7 @@ function refreshFamily(userId: string, groupId: string): Promise<void> {
 // later counts, and no stopped walk claims a try this tab no longer has lined up.
 onSpacesClosed(() => {
     walks.clear();
+    forgetFamilyIndex();
     // The folders' catalogues went with their keys: nothing follows them until a sync opens them.
     if (following) clearTimeout(following.timer);
     following = null;

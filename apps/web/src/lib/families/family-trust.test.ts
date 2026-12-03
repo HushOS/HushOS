@@ -8,6 +8,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { describe, expect, test, vi } from 'vitest';
 import { createIndexedDbContactGuard, type GuardSealer } from '@/lib/trust/contact-guard';
 import type { GroupContext } from '@/lib/groups/context';
+import { GroupApiError } from '@/lib/groups/api';
 import { createFamily, stageChange } from '@/lib/groups/outbox';
 import { ALICE, BOB, familyServer } from '@/lib/groups/server-testkit';
 import { fetchServed, syncGroup } from '@/lib/groups/sync';
@@ -435,6 +436,83 @@ describe('Invite someone with Let them manage the family (docs/groups-design.md 
         });
         expect(f.server.sent('admit')).toEqual([]);
         expect(await f.ctx.store.outbox(ALICE, f.groupId)).toEqual([]);
+    });
+
+    test.each([
+        ['never reached the server: dropped, and one giving what is shown now is signed', false],
+        ['landed with its answer lost: heard of, and nothing new is signed', true],
+    ])(
+        'a kept admission of a manager, confirmed again as a plain member, that %s',
+        async (_how, stored) => {
+            const f = await aliceFamily();
+            const invitation = await invitationOf(f, ['members']);
+            const { api } = f.ctx;
+            let down = true;
+            let landed: Awaited<ReturnType<typeof api.admit>> | null = null;
+            f.ctx.api = {
+                ...api,
+                pending: async () => ({
+                    pending: f.server.members.get(BOB)?.state === 'active' ? [] : [{ userId: BOB }],
+                }),
+                admit: async (...call: Parameters<typeof api.admit>) => {
+                    if (down && stored && !landed) landed = await api.admit(...call);
+                    if (down) throw new GroupApiError('No answer.', 0, null, null);
+                    // The same bytes again: answered as a replay of what was stored.
+                    return landed ?? api.admit(...call);
+                },
+            } as never;
+            const confirm = (expectRoles: ('members' | 'billing' | 'guardian')[]) =>
+                letInWithoutWords(f.queryClient, ALICE, f.ctx, f.groupId, {
+                    userId: BOB,
+                    email: BOB_EMAIL,
+                    identity: f.server.people[BOB].served,
+                    invitation,
+                    expectRoles,
+                });
+            expect(await confirm(['members'])).toMatchObject({
+                staged: { status: 'sent', outcome: { status: 'pending' } },
+            });
+            // The invitation runs out, and the dialog says nothing of managing the family any more.
+            const expired = f.ctx.now().getTime() + 8 * 86_400_000;
+            f.ctx.now = () => new Date(expired);
+            down = false;
+            expect(await confirm([])).toMatchObject({
+                staged: { status: 'sent', outcome: { status: 'landed' } },
+            });
+            const admits = f.server.sent('admit');
+            expect(admits).toHaveLength(1);
+            expect(f.server.members.get(BOB)?.roles).toEqual(stored ? ['members'] : []);
+            expect(await f.ctx.store.outbox(ALICE, f.groupId)).toEqual([]);
+        },
+    );
+
+    test('whoever asked for the role manages no more: the check reads the member list as it is now', async () => {
+        const f = await aliceFamily();
+        await f.letBobIn(undefined, await invitationOf(f, ['members']));
+        f.server.as(BOB);
+        const bobs = await f.server.deviceOf(BOB);
+        const { joinStatus } = await import('@/lib/groups/join');
+        await joinStatus(bobs, f.groupId);
+        const signed = await signedInvitation(bobs, f.groupId, 'carol@example.com', ['members']);
+        f.server.as(ALICE);
+        const carol = {
+            email: 'carol@example.com',
+            invitation: { ...signed, invitedBy: BOB },
+        };
+        expect(await invitedRolesFor(f.ctx, f.groupId, carol)).toEqual({
+            roles: ['members'],
+            refused: false,
+        });
+        // On Alice's other device Bob stops managing; this one hasn't synced since.
+        const other = { ...f.ctx, ...(await f.server.device()), settings: f.ctx.settings };
+        expect(
+            await stageChange(other, f.groupId, { kind: 'roles', userId: BOB, roles: [] }),
+        ).toMatchObject({ status: 'sent', outcome: { status: 'landed' } });
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        expect(await invitedRolesFor(f.ctx, f.groupId, carol)).toEqual({
+            roles: [],
+            refused: true,
+        });
     });
 
     test('expiry is judged by the clock when the admission is signed, not when Let them in was pressed', async () => {

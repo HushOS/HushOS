@@ -23,7 +23,12 @@ import {
     type CarryReason,
 } from '@hushos/crypto/family-shares';
 import { LINK_KDF_VERSION } from '@hushos/crypto/links';
-import { KEY_CHANGE_PENDING, NOT_CARRIED, SHARED_IN_FAMILY } from '@hushos/crypto/protocol';
+import {
+    ITEM_CHANGED,
+    KEY_CHANGE_PENDING,
+    NOT_CARRIED,
+    SHARED_IN_FAMILY,
+} from '@hushos/crypto/protocol';
 import { Catalogue, collapseRecent, parentsBefore, parentsFirst, type NodeKind } from './catalogue';
 import { COLOUR_ATTRIBUTE, toColour } from './colour';
 import type { TreeMirror } from './mirror';
@@ -572,6 +577,14 @@ export class GrantUnrecordedError<T = unknown> extends Error {
 }
 /* What a new node's metadata is signed as: each rename or tag after it is one more. */
 const CREATED_METADATA_VERSION = 1;
+/* Whether a seal or its write was refused for what a fresh look at the item may settle: its key moved. */
+function keyMoved(error: unknown) {
+    if (error instanceof DriveApiError) return error.code === 'stale';
+    return (
+        error instanceof Error &&
+        (error.message === ITEM_CHANGED || error.message === KEY_CHANGE_PENDING)
+    );
+}
 /*
  * Whether a share or link whose request went out was definitely not made: the server answered that it
  * refused it. Anything else (no answer, a server error, a timeout, an answer that can't be read) may
@@ -1487,18 +1500,34 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     /*
      * Seals a node's record again with `change` applied: the path a rename and a colour
      * share. A record that did not open starts from no type, size or date, which is how a
-     * rename repairs it.
+     * rename repairs it. Sealed only under the key epoch the write names: when the worker holds
+     * another, reached the item only through a replaced key, or the server has it under another,
+     * the item is looked up and sealed once more from what is there now. A record someone else
+     * wrote meanwhile is never written over, nor one this client read when the edit began and can't
+     * read now: its type, size, date and attributes would go.
      */
     async function reseal(
         node: DriveNode,
         change: (metadata: Omit<NodeMetadata, 'name'> & { name?: string }) => NodeMetadata,
     ) {
+        try {
+            return await resealOnce(node, change);
+        } catch (error) {
+            if (!keyMoved(error)) throw error;
+            const now = await lookAgain(node).catch(() => undefined);
+            if (now?.metadataVersion !== node.metadataVersion) throw error;
+            if (node.metadata && !now.metadata) throw error;
+            return resealOnce(now, change);
+        }
+    }
+    async function resealOnce(node: DriveNode, change: Parameters<typeof reseal>[1]) {
         const ws = node.workspaceId;
         const checked = (await verify([node])).get(node.id);
         const { metadataEnvelope, metadataSignature } = await rpc('driveSealMetadata', {
             workspaceId: ws,
             nodeId: node.id,
             kind: node.kind,
+            keyEpoch: node.keyEpoch,
             metadataVersion: node.metadataVersion + 1,
             metadata: change(node.metadata ?? { mime: null, size: null, modified: null }),
             signAs: signatureFormFor(checked?.metadata),
@@ -1510,6 +1539,16 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             metadataSignature,
         });
         return (await decorate([result.node]))[0]!;
+    }
+    /* One item as the server has it now, its key opened again; undefined when it isn't there. */
+    async function lookAgain(node: DriveNode): Promise<DriveNode | undefined> {
+        // A file shared on its own has no folder here to list: its share says what it is now.
+        if (!options.view && workspace && node.workspaceId !== workspace.workspaceId) {
+            const mount = (await mountShares(true)).find((each) => each.node.id === node.id);
+            if (mount) return mount.node;
+        }
+        if (node.kind === 'folder') return (await listFolder(node.id)).folder;
+        return (await listFolder(node.parentId!)).children.find((child) => child.id === node.id);
     }
 
     /* Moves one node under `destination`, whose key must already be open. */

@@ -20,6 +20,13 @@ export type TrashRefused =
     | 'read-only'
     | null;
 
+/*
+ * A row among all the family folders' Trash: its folder and its id. Never the id alone, which is
+ * unique only within a folder: picking one row would restore or delete another's beside it.
+ */
+export const trashKey = (node: Pick<DriveNode, 'workspaceId' | 'id'>) =>
+    `${node.workspaceId}:${node.id}`;
+
 /* A Trash as it was read: its rows newest first, and whether a folder that didn't open is missing. */
 export type TrashListing = { items: TrashItem[]; unopened: boolean };
 
@@ -38,8 +45,15 @@ export type TrashPlace = {
     top: (item: TrashItem) => { id: string; name: string };
     /* A run of requests beginning now, held to the session it begins in. */
     begin: () => TrashRun;
-    /* Empties what is listed; resolves to how many of `going` went, and hears of them as they go. */
-    empty: (run: TrashRun, going: TrashItem[], onGone: (gone: number) => void) => Promise<number>;
+    /*
+     * Empties what is listed; resolves to how many of `going` went, with why the first that stayed
+     * did, and hears of them as they go.
+     */
+    empty: (
+        run: TrashRun,
+        going: TrashItem[],
+        onGone: (gone: number) => void,
+    ) => Promise<{ gone: number; error: unknown }>;
     words: TrashWords;
 };
 
@@ -72,15 +86,15 @@ export type TrashRun = {
     top: (workspaceId: string, topId: string) => Promise<DriveNode>;
     /* Puts one item in the top folder, its key wrapped again under that folder's. */
     restoreTo: (item: TrashItem, top: DriveNode) => Promise<unknown>;
-    /* Puts several back where they were, in batch requests (trash-batch.ts restoreBatch). */
+    /* Puts several back where they were, in batch requests (trash-batch.ts restoreBatch). Rows by `trashKey`. */
     restoreMany: (
         items: TrashItem[],
-        onBack?: (ids: string[]) => void,
-    ) => Promise<{ failed: { id: string; error: unknown }[] }>;
+        onBack?: (keys: string[]) => void,
+    ) => Promise<{ failed: { key: string; error: unknown }[] }>;
     /* Deletes forever, in batch requests (purgeBatch): `gone` holds what went, inside a folder too. */
     purge: (
         items: TrashItem[],
-        onGone?: (ids: string[]) => void,
+        onGone?: (keys: string[]) => void,
     ) => Promise<{ gone: string[]; error: unknown }>;
 };
 
@@ -131,7 +145,16 @@ export function trashRun(
             pause,
         };
     };
-    const nodes = (items: TrashItem[]) => items.map((item) => item.node);
+    // One folder's rows at a time: within one, an id names one row.
+    const perFolder = (items: TrashItem[]) =>
+        [...new Set(items.map((item) => item.node.workspaceId))].map((workspaceId) => {
+            const rows = items.filter((item) => item.node.workspaceId === workspaceId);
+            return {
+                nodes: rows.map((item) => item.node),
+                parts: parts(rows),
+                keyOf: (id: string) => trashKey({ workspaceId, id }),
+            };
+        });
     const check = (item: TrashItem, top?: DriveNode) => () => {
         client(item.node.workspaceId);
         // A new key wrap under a folder a running key change hasn't reached: the server refuses it
@@ -149,20 +172,34 @@ export function trashRun(
             return at.restore(item.node, top, check(item, top));
         },
         restoreMany: async (items, onBack) => {
-            const { failed } = await restoreBatch(nodes(items), parts(items), (back) => {
-                if (stands()) onBack?.(back.map((node) => node.id));
-            });
-            return { failed: failed.map(({ node, error }) => ({ id: node.id, error })) };
+            const failed: { key: string; error: unknown }[] = [];
+            for (const folder of perFolder(items)) {
+                const result = await restoreBatch(folder.nodes, folder.parts, (back) => {
+                    if (stands()) onBack?.(back.map(trashKey));
+                });
+                for (const { node, error } of result.failed)
+                    failed.push({ key: trashKey(node), error });
+            }
+            return { failed };
         },
-        purge: (items, onGone) =>
-            purgeBatch(nodes(items), parts(items), (ids) => {
-                if (stands()) onGone?.(ids);
-            }),
+        purge: async (items, onGone) => {
+            const gone: string[] = [];
+            let why: unknown = null;
+            for (const folder of perFolder(items)) {
+                const result = await purgeBatch(folder.nodes, folder.parts, (ids) => {
+                    if (stands()) onGone?.(ids.map(folder.keyOf));
+                });
+                gone.push(...result.gone.map(folder.keyOf));
+                why ??= result.error;
+            }
+            return { gone, error: why };
+        },
     };
 }
 
 /*
- * My files' Trash emptied by the server a step at a time, until nothing is left or nothing moves.
+ * My files' Trash, or every file's earlier versions (lib/billing/storage.ts), emptied by the server a
+ * step at a time, until nothing is left or nothing moves.
  * `stands` is asked before every step: the old session's loop never empties on after a sign-out, nor
  * into the account signed in since. Resolves to what went, or null when the session ended first.
  */
@@ -199,27 +236,31 @@ function batches(items: TrashItem[]) {
     return total;
 }
 
-/* Whether a folder above `item` is in the Trash and not among `ids`: it has no place to go back to. */
-const homeless = (item: TrashItem, ids: ReadonlySet<string>) =>
-    item.ancestors.some((ancestor) => ancestor.trashedAt && !ids.has(ancestor.id));
+const keysOf = (items: TrashItem[]) => new Set(items.map((item) => trashKey(item.node)));
+
+/* Whether a folder above `item` is in the Trash and not among `picked`: it has no place to go back to. */
+const homeless = (item: TrashItem, picked: ReadonlySet<string>) =>
+    item.ancestors.some((ancestor) => ancestor.trashedAt && !picked.has(trashKey(ancestor)));
 
 /* How many requests a run of several takes: with one, it is over before a bar could say anything. */
 export function restoreRequests(items: TrashItem[]) {
-    const ids = new Set(items.map((item) => item.node.id));
-    const inPlace = items.filter((item) => !homeless(item, ids));
+    const picked = keysOf(items);
+    const inPlace = items.filter((item) => !homeless(item, picked));
     return batches(inPlace) + items.length - inPlace.length;
 }
 /* What is inside a picked folder goes with it, so it isn't asked for. */
 export function purgeRequests(items: TrashItem[]) {
-    const ids = new Set(items.map((item) => item.node.id));
-    return batches(items.filter((item) => !item.ancestors.some(({ id }) => ids.has(id))));
+    const picked = keysOf(items);
+    return batches(
+        items.filter((item) => !item.ancestors.some((folder) => picked.has(trashKey(folder)))),
+    );
 }
 
 /*
  * Puts several items back. Those whose folders in the Trash are all picked too go back where they
  * were, in batch requests that bring each folder back before what is in it. The rest, and any
  * whose folder could not come back, go to the top of their own place, one request each, since
- * each needs its key wrapped again. `on.back` hears the ids as they land, `on.done` how many items
+ * each needs its key wrapped again. `on.back` hears the rows (`trashKey`) as they land, `on.done` how many items
  * each request settled, one that failed for the top folder included.
  */
 export async function restoreAll(
@@ -227,15 +268,15 @@ export async function restoreAll(
     place: Pick<TrashPlace, 'top'>,
     run: TrashRun,
     on: {
-        back?: (ids: string[]) => void;
+        back?: (keys: string[]) => void;
         toTop?: (item: TrashItem) => void;
         done?: (settled: number) => void;
     } = {},
 ) {
-    const ids = new Set(items.map((item) => item.node.id));
-    const byId = new Map(items.map((item) => [item.node.id, item]));
-    const toTop = items.filter((item) => homeless(item, ids));
-    const inPlace = items.filter((item) => !homeless(item, ids));
+    const picked = keysOf(items);
+    const byKey = new Map(items.map((item) => [trashKey(item.node), item]));
+    const toTop = items.filter((item) => homeless(item, picked));
+    const inPlace = items.filter((item) => !homeless(item, picked));
     const failed: { item: TrashItem; error: unknown }[] = [];
     const moved: TrashItem[] = [];
     if (inPlace.length) {
@@ -243,8 +284,8 @@ export async function restoreAll(
             on.back?.(back);
             on.done?.(back.length);
         });
-        for (const { id, error } of result.failed) {
-            const item = byId.get(id)!;
+        for (const { key, error } of result.failed) {
+            const item = byKey.get(key)!;
             // Its folder was picked but stayed in the Trash: the top folder, as for the rest.
             if (error instanceof DriveApiError && error.code === 'parent-trashed') toTop.push(item);
             else failed.push({ item, error });
@@ -260,7 +301,7 @@ export async function restoreAll(
             await run.restoreTo(item, await tops.get(at)!);
             if (!run.stands()) break;
             moved.push(item);
-            on.back?.([item.node.id]);
+            on.back?.([trashKey(item.node)]);
         } catch (error) {
             if (!run.stands()) break;
             failed.push({ item, error });
@@ -338,10 +379,11 @@ export function staysLine(plan: Stays) {
 
 /*
  * What is said once Empty Trash has run: "Trash emptied" only when nothing can be left, so never
- * while some family folders couldn't be opened here. A deletion that failed is an error, and what
- * stays is said beside it; what stays on its own is a plain warning.
+ * while some family folders couldn't be opened here. A deletion that failed is an error with why
+ * (`why`, as the Trash says it for any other), and what stays is said beside it; what stays on its
+ * own is a plain warning.
  */
-export function emptyResult(outcome: Stays & { asked: number; gone: number }) {
+export function emptyResult(outcome: Stays & { asked: number; gone: number; why: string }) {
     const failed = outcome.asked - outcome.gone;
     const left = [
         outcome.stays > 0
@@ -357,7 +399,7 @@ export function emptyResult(outcome: Stays & { asked: number; gone: number }) {
             type: 'error' as const,
             title: 'The Trash couldn’t be emptied',
             description: [
-                `${failed} of ${count(outcome.asked)} couldn’t be deleted. Try again.`,
+                `${failed} of ${count(outcome.asked)} couldn’t be deleted. ${outcome.why}`,
                 ...left,
             ].join(' '),
         };

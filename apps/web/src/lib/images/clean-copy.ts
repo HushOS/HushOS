@@ -2,6 +2,7 @@ import type { DriveNode } from '@hushos/drive/client';
 import { THUMBNAIL_MAX_BYTES } from '@hushos/drive/protocol';
 import { endRun, type SaveRun } from '@hushos/drive/save-runs';
 import type { QueryClient } from '@tanstack/react-query';
+import { sessionNow } from '@/lib/account/device-session';
 import { clientFor, folderQueryOptions, nodeSize } from '@/lib/drive/drive';
 import { startSaveRun } from '@/lib/drive/runs/save-runs';
 import { purgeEarlierVersions } from './edit-save';
@@ -17,6 +18,7 @@ import {
     cleanPlan,
     COPY_CHANGED,
     COPY_LEFT,
+    CopyKept,
     sourceForCopy,
     type CleanMode,
 } from './clean-plan';
@@ -99,6 +101,7 @@ export type CleanJob = {
  */
 export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): Promise<Cleaned> {
     const { node, mode, signal, startedFrom } = job;
+    const stands = sessionNow();
     if (!cleanPlan(node)) throw new Error(CLEAN_GONE(node.name));
     if ((nodeSize(node) ?? 0) > CONVERT_MAX_BYTES)
         throw new Error(`“${node.name}” is larger than 64 MB, too large to clean here.`);
@@ -149,6 +152,8 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
         const ledger = new ConvertLedger(names, plan.format, false, THUMBNAIL_MAX_BYTES);
         let thumbnail: Uint8Array | null = null;
         let saving: Promise<{ nodeId: string; versionId: string | null }> | null = null;
+        // As it was saved: another file may have the plain cleaned name already.
+        let savedName = cleanedName(source.name, plan.format);
         tool = startToolRun<ConvertInput, ConvertSummary>({
             label: `Removing location and camera details from ${source.name}`,
             worker: imagesWorker,
@@ -200,8 +205,9 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
                                   sources,
                                   thumbnail,
                                   into: folder,
-                                  onVersion: (versionId) => {
+                                  onVersion: (versionId, name) => {
                                       minted = versionId;
+                                      savedName = name;
                                   },
                               })
                               .then((view) => {
@@ -265,12 +271,12 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
                 return { node: copy, versionId, remove };
             } catch (error) {
                 const removed = await remove();
-                if (signal.aborted) throw new ToolCancelled();
-                if (removed === 'gone') throw error;
-                // Not shared, and still there: said, with why.
-                const still = cleanedName(source.name, plan.format);
-                throw new Error(
-                    `${error instanceof Error ? error.message : TOOL_FAILED} ${(removed === 'changed' ? COPY_CHANGED : COPY_LEFT)(still)}`,
+                if (removed === 'gone') throw signal.aborted ? new ToolCancelled() : error;
+                // Not shared, and still there: said, with why unless the person stopped it.
+                const words = (removed === 'changed' ? COPY_CHANGED : COPY_LEFT)(savedName);
+                if (signal.aborted) throw new CopyKept(words);
+                throw new CopyKept(
+                    `${error instanceof Error ? error.message : TOOL_FAILED} ${words}`,
                 );
             }
         }
@@ -283,13 +289,16 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
         // Nothing is deleted for good for a share that won't be made.
         await job.allowed();
         stopped();
-        const replaced = await purgeEarlier(queryClient, source, made.versionId, signal);
+        const replaced = await purgeEarlier(queryClient, source, made.versionId, stands, signal);
         return { node: replaced, versionId: made.versionId, remove: async () => 'gone' };
     } catch (error) {
         signal.removeEventListener('abort', onAbort);
         tool?.cancel();
-        if (save) await save.cancel().catch(() => null);
-        if (signal.aborted) throw new ToolCancelled();
+        const ended = save ? await save.cancel().catch(() => null) : null;
+        // Closed as it landed, and its clean-up couldn't finish: said, as after the hand-over.
+        if (signal.aborted && (ended?.cleanup === 'left' || ended?.cleanup === 'no-access'))
+            throw new CopyKept(ended.message);
+        if (signal.aborted && !(error instanceof CopyKept)) throw new ToolCancelled();
         throw error;
     }
 }
@@ -300,12 +309,14 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
  * deleted from, and each delete names `kept` (`whileCurrent`), so the server refuses it, in the
  * delete's own transaction, once another version is current (a save or a restore since) and the
  * purge stops there. A sheet closed meanwhile stops before the next deletion. The list is read again
- * after: only `kept` may be left. Resolves with the file as listed now, still at `kept`.
+ * after: only `kept` may be left. A sign-out or a lock ends it there too (`stands`), like a closed
+ * sheet. Resolves with the file as listed now, still at `kept`.
  */
 async function purgeEarlier(
     queryClient: QueryClient,
     node: DriveNode,
     kept: string,
+    stands: () => boolean,
     signal: AbortSignal,
 ) {
     const client = clientFor(node.workspaceId);
@@ -317,12 +328,14 @@ async function purgeEarlier(
         },
         node,
         kept,
+        stands,
         signal,
     );
-    if (signal.aborted) throw new ToolCancelled();
+    if (signal.aborted || !stands()) throw new ToolCancelled();
     if (purged.status === 'unsupported') throw new Error(PURGE_UNSUPPORTED(node.name));
     if (purged.status !== 'purged') throw new Error(PURGE_INCOMPLETE(node.name));
     const left = await client.versions(node);
+    if (!stands()) throw new ToolCancelled();
     if (left.length !== 1 || left[0]!.id !== kept || !left[0]!.current)
         throw new Error(PURGE_INCOMPLETE(node.name));
     const listing = await queryClient.fetchQuery({

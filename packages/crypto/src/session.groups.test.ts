@@ -2145,6 +2145,7 @@ describe('the write version (F9)', () => {
                 workspaceId: f.ws,
                 nodeId,
                 kind: 'folder',
+                keyEpoch: nodeId === CHILD ? 1 : 9,
                 metadataVersion: 2,
                 metadata: folder('Renamed'),
             });
@@ -2244,6 +2245,7 @@ describe('the write version (F9)', () => {
                 workspaceId: ws,
                 nodeId: CHILD,
                 kind: 'folder',
+                keyEpoch: 1,
                 metadataVersion: 2,
                 metadata: folder('Renamed'),
             });
@@ -3503,6 +3505,7 @@ describe('group verdicts', () => {
             workspaceId: ws,
             nodeId: area.root.id,
             kind: 'folder',
+            keyEpoch: 1,
             metadataVersion: 2,
             metadata: folder('Family (Bob)'),
         });

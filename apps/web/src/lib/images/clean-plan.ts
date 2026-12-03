@@ -72,6 +72,9 @@ export const COPY_LEFT = (name: string) =>
 export const COPY_UNKNOWN = (name: string) =>
     `HushOS couldn’t tell whether “${name}” was shared, so it was kept. Check who can open it.`;
 
+/* What stopped it left a copy behind, and these words say so: said even once the sheet has closed. */
+export class CopyKept extends Error {}
+
 /* "IMG_0001.HEIC" cleaned: "IMG_0001 (cleaned).jpg"; "Beach.png": "Beach (cleaned).png". */
 export function cleanedName(source: string, format: ConvertFormat) {
     return convertedName(sourceForCopy(source), format, false);
