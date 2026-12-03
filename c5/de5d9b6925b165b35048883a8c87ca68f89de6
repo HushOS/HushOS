@@ -1,0 +1,35 @@
+apps/ios/AGENTS.md
+  s_566b8e0c4467a4::t_8474aca52f04a4 221
+apps/ios/App/Sharing/Unverified.swift
+  s_c60e24772e04af::t_e41fada65a7096 69-92
+apps/ios/App/Viewers/ImageEditorView.swift
+  s_c60e24772e04af::t_d182fa7e7a61f6 277-278,281-282
+apps/ios/App/Viewers/TextEditorView.swift
+  s_c60e24772e04af::t_69e9625fcf4b13 172,322-327,329-330
+apps/ios/App/Viewers/Viewer.swift
+  s_c60e24772e04af::t_aef510a36a91a7 136,371,375,380-386
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c5de5d9b6925b165b35048883a8c87ca68f89de6",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
