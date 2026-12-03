@@ -64,7 +64,12 @@ import { TagStamps } from '@/components/drive/tags/tag-stamp';
 import { UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
 import { isTyping, keyLabel } from '@/components/drive/shortcuts';
 import { AddMenu } from '@/components/drive/add-menu';
-import { UploadInputs, useDropZone, type UploadPicker } from '@/components/drive/upload-controls';
+import {
+    UploadInputs,
+    useDropZone,
+    usePasteUpload,
+    type UploadPicker,
+} from '@/components/drive/upload-controls';
 import { VersionsDialog } from '@/components/drive/dialogs/versions-dialog';
 import { VirtualGrid, VirtualTableBody } from '@/components/drive/virtual-list';
 import { Button } from '@/components/ui/button';
@@ -955,6 +960,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         : null;
     // The whole view takes drops, not only the list: an empty folder has no list.
     const over = useDropZone(dropRef, canAdd ? folder : undefined, rows);
+    usePasteUpload(dropRef, canAdd ? folder : undefined, rows, enabled);
     const paletteHandlers = useRef({ download, trash });
     useEffect(() => {
         paletteHandlers.current = { download, trash };
@@ -1660,7 +1666,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                                 body={
                                     !canAdd
                                         ? 'When something is added to this folder, it shows up here.'
-                                        : 'Drop files or folders anywhere on this page, or use Add.'
+                                        : 'Drop or paste files anywhere on this page, or use Add.'
                                 }
                             >
                                 {canAdd && (
