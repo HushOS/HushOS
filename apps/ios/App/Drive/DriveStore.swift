@@ -942,25 +942,6 @@ final class DriveStore {
         return trust.provenance(of: version, in: item.node)
     }
 
-    /* Who added an item, first seen and nobody checked them: the way to check them goes by their address, or their family. */
-    struct SeenWriter: Equatable {
-        let name: String
-        let id: String
-        let email: String?
-        /* The family whose verdict named them (a family taken on first use): its member check, for a member. */
-        let groupId: String?
-
-        /*
-         * How they are named where they are shown: a family's member by the name the server serves with
-         * their address beside it (D10), since nothing on this phone vouches for the name; anyone else
-         * by the name this person's own contacts give.
-         */
-        var shown: String {
-            guard groupId != nil, let email, !email.isEmpty, email.lowercased() != name.lowercased() else { return name }
-            return name.isEmpty ? email : "\(name) (\(email))"
-        }
-    }
-
     /*
      * Who added it, first seen and not verified (6.4, 6.12): no mark, "Added by" with "Not verified"
      * in Info and the viewer. A family folder's item takes it from the family's verdict (a family
@@ -973,8 +954,7 @@ final class DriveStore {
             return SeenWriter(name: seen.name, id: seen.userId, email: seen.email, groupId: familyAreaGroups[item.node.workspaceId.lowercased()])
         }
         guard let seen = trust.seenBy(of: item.node) else { return nil }
-        let email = pins[seen.id.lowercased()]?.email
-        return SeenWriter(name: seen.name, id: seen.id, email: email?.isEmpty == false ? email : nil, groupId: nil)
+        return SeenWriter(name: seen.name, id: seen.id, email: pins[seen.id.lowercased()]?.email, groupId: nil)
     }
 
     /* Saved from a link: no mark, and this line in Info and the viewer. */

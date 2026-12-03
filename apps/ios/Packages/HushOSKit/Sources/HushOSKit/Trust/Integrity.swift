@@ -116,8 +116,41 @@ public struct SavedCopy: Sendable, Equatable, Hashable {
 
     /* The line Info and the viewer show, as every client says it. */
     public var line: String {
-        "Saved from a link by \(writer.phrase). HushOS can’t confirm who made the original."
+        let who = if case .contact(let name) = writer { shownName(name: name) ?? "a contact" } else { writer.phrase }
+        return "Saved from a link by \(who). HushOS can’t confirm who made the original."
     }
+}
+
+/*
+ * Who added an item, first seen and nobody checked them: the way to check them goes by their address, or their family.
+ * Their name is their own words: one line of at most 64 characters, without what is invisible or turns what follows it.
+ */
+public struct SeenWriter: Sendable, Equatable {
+    public let name: String
+    public let id: String
+    public let email: String?
+    /* The family whose verdict named them (a family taken on first use): its member check, for a member. */
+    public let groupId: String?
+
+    public init(name: String, id: String, email: String?, groupId: String?) {
+        self.name = shownName(name: name) ?? ""
+        self.id = id
+        self.email = email?.isEmpty == false ? email : nil
+        self.groupId = groupId
+    }
+
+    /*
+     * How they are named where they are shown: a family's member by the name the server serves with their address beside it
+     * (D10), since nothing on this phone vouches for the name; anyone else by the name this person's own contacts give.
+     */
+    public var shown: String {
+        let address = email.flatMap { shownName(name: $0) }
+        if name.isEmpty { return address ?? "Someone" }
+        guard groupId != nil, let address, address.lowercased() != name.lowercased() else { return name }
+        return "\(name) (\(address))"
+    }
+
+    public static let notVerified = "Not verified"
 }
 
 /* A trust set that can't be read in full is refused whole: checking against part of it would pass records off as clean. */

@@ -68,25 +68,54 @@ enum UnverifiedText {
 
 /*
  * What is said of who wrote the file on screen, in the viewer and both editors: its mark, "Saved from a link", or who added
- * it when nobody checked them (Info has the way to check). On a line of its own under the bar, and whole, however long the
- * name: between the bar's buttons it was cut, and "Added… erified" reads as verified. Nothing for a file with nothing to say.
+ * it when nobody checked them (Info has the way to check). On a line of its own under the bar: between the bar's buttons it
+ * was cut, and "Added… erified" reads as verified. "Not verified" is always whole and in view, under the name where both
+ * don't fit a line; the name gives way. Nothing for a file with nothing to say.
+ *
+ * A view of its own, told only which row and version: each is asked only once the one before had nothing (they check
+ * signatures), and not again while the screen around it redraws (a swipe).
  */
 struct FileVerdict: View {
-    var provenance: Provenance?
-    var saved: SavedCopy?
-    var seen: DriveStore.SeenWriter?
+    @Environment(DriveStore.self) private var store
+    let item: Opened
+    /* An earlier version on screen: its own verdict. */
+    var version: VersionListView?
+    /* Whether the text on screen is the version's (the text editor's, TextEditing.headerProvenance). */
+    var contentKnown = true
 
     var body: some View {
-        Group {
-            if let provenance {
-                UnverifiedMark(provenance: provenance).frame(minHeight: 16)
-            } else if let line = saved?.line ?? seen.map({ "Added by \($0.shown) · Not\u{a0}verified" }) {
-                Text(line).font(.caption).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        line
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, Alpine.Space.s4)
+            .background(Alpine.ground)
+    }
+
+    @ViewBuilder private var line: some View {
+        if let provenance = TextEditing.headerProvenance(version.map { store.provenance(of: $0, in: item) } ?? store.provenance(of: item), contentKnown: contentKnown) {
+            UnverifiedMark(provenance: provenance).frame(minHeight: 16)
+        } else if let saved = version.map({ store.savedCopy(of: $0, in: item) }) ?? store.savedCopy(of: item) {
+            quiet(Text(saved.line))
+        } else if version == nil, let seen = store.seenBy(of: item) {
+            quiet(ViewThatFits(in: .horizontal) {
+                Text("Added by \(seen.shown) · \(SeenWriter.notVerified)").lineLimit(1)
+                VStack(spacing: 0) {
+                    Text("Added by \(seen.shown)").lineLimit(2).truncationMode(.middle)
+                    Text(SeenWriter.notVerified).fixedSize()
+                }
             }
+            .accessibilityElement(children: .combine))
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, Alpine.Space.s4)
-        .background(Alpine.ground)
+    }
+
+    /* The words' own look, never the mark's: its popover would take it too. */
+    private func quiet(_ words: some View) -> some View {
+        words
+            .fixedSize(horizontal: false, vertical: true)
+            .font(.caption)
+            .foregroundStyle(Alpine.inkMuted)
+            .multilineTextAlignment(.center)
+            // The largest sizes would leave the file little of the screen; Info says the same at any size.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
     }
 }
 

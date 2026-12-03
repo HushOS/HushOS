@@ -169,7 +169,7 @@ struct TextEditorScreen: View {
         NavigationStack {
             content
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-                .safeAreaInset(edge: .top, spacing: 0) { verdict }
+                .safeAreaInset(edge: .top, spacing: 0) { FileVerdict(item: marked ?? shown, contentKnown: !contentUnknown) }
                 .navigationTitle((marked ?? shown).name)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { toolbar }
@@ -321,13 +321,6 @@ struct TextEditorScreen: View {
     private var header: some View {
         Text((marked ?? shown).name).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink).lineLimit(1)
             .padding(.horizontal, Alpine.Space.s2)
-    }
-
-    /* The verdict on the version the text is. */
-    private var verdict: some View {
-        let row = marked ?? shown
-        return FileVerdict(provenance: TextEditing.headerProvenance(store.provenance(of: row), contentKnown: !contentUnknown),
-                           saved: store.savedCopy(of: row), seen: store.seenBy(of: row))
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {

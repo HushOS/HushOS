@@ -133,7 +133,7 @@ struct FileViewer: View {
 
     private var page: some View {
         VStack(spacing: 0) {
-            verdict
+            FileVerdict(item: current, version: version)
             ZStack {
                 content.offset(x: dragX)
                 // Not over an archive's list: its rows and crumbs run to the edges, and a tap there must open them.
@@ -375,13 +375,6 @@ struct FileViewer: View {
             Text(subtitle).font(.caption).foregroundStyle(Alpine.inkMuted).lineLimit(1)
         }
         .padding(.horizontal, Alpine.Space.s2)
-    }
-
-    /* The verdict on the version on screen, an earlier one's its own. */
-    private var verdict: some View {
-        FileVerdict(provenance: version.map { store.provenance(of: $0, in: current) } ?? store.provenance(of: current),
-                    saved: version.map { store.savedCopy(of: $0, in: current) } ?? store.savedCopy(of: current),
-                    seen: version == nil ? store.seenBy(of: current) : nil)
     }
 
     private var subtitle: String {

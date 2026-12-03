@@ -538,6 +538,37 @@ extension OnFakeDrive {
 }
 
 /*
+ * Who wrote a file, named by their own words in a line under a screen's bar: a name that breaks the line, turns what
+ * follows it or goes on for ever could push the file, and "Not verified", off the screen or make it read otherwise.
+ */
+struct SeenWriterTests {
+    private func seen(_ name: String, email: String? = "maya@example.org", family: String? = nil) -> SeenWriter {
+        SeenWriter(name: name, id: "w", email: email, groupId: family)
+    }
+
+    @Test(arguments: [
+        ("Maya\n\n\r\n\u{2028}Lindqvist\t ", "Maya Lindqvist"),
+        ("Maya\u{202E}deifirev", "Mayadeifirev"),
+        ("\u{200B}\u{2066}Maya\u{2069}\u{0}", "Maya"),
+        (String(repeating: "M", count: 2_000), String(repeating: "M", count: 63) + "…"),
+        (String(repeating: "a\n", count: 1_000), String(repeating: "a ", count: 31) + "a…"),
+    ])
+    func aNameIsOneShortLineOfWhatCanBeSeen(name: String, shown: String) {
+        #expect(seen(name).shown == shown)
+        #expect(seen(name, family: "f").shown == "\(shown) (maya@example.org)")
+        #expect(SavedCopy(writer: .contact(name)).line == "Saved from a link by \(shown). HushOS can’t confirm who made the original.")
+    }
+
+    @Test func someoneWithoutANameToShowIsNamedByTheirAddress() {
+        #expect(seen("\u{202E}\n").shown == "maya@example.org")
+        #expect(seen("", email: "", family: "f").shown == "Someone")
+        #expect(seen("", email: "a\nb", family: "f").shown == "a b")
+        // Their address said once.
+        #expect(seen("Maya@example.org", family: "f").shown == "Maya@example.org")
+    }
+}
+
+/*
  * A copy saved from a link carries no mark and says where it came from, but only when someone
  * this person trusts signed the saved statement under their current key: the statement is
  * not a way for anyone else to take a record's warning away.

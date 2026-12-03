@@ -277,10 +277,7 @@ struct ImageEditorScreen: View {
      * The verdict on the version read. It is of the row it was read from, moved on only by a save whose row lists the version
      * it published: an Unverified or unchecked image stays marked while it is edited and signed again.
      */
-    private var verdict: some View {
-        let row = marked ?? shown
-        return FileVerdict(provenance: store.provenance(of: row), saved: store.savedCopy(of: row), seen: store.seenBy(of: row))
-    }
+    private var verdict: some View { FileVerdict(item: marked ?? shown) }
 
     /* The header's exact row, as the family verdicts know it. */
     private var heldKey: String {

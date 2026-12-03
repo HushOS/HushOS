@@ -324,9 +324,11 @@ fn is_format(c: char) -> bool {
         | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F)
 }
 
-/// A sender's name as a notice shows it: format characters dropped, control characters and runs of
-/// spaces made one space, at most 64 characters. Nothing left reads as no name.
-fn shown_name(name: &str) -> Option<String> {
+/// A person's name as a notice, or a line about who wrote a file, shows it: format characters dropped,
+/// control characters and runs of spaces made one space, at most 64 characters. Nothing left reads as no
+/// name.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn shown_name(name: &str) -> Option<String> {
     let visible: String = name.chars().filter(|c| !is_format(*c)).collect();
     let mut out = String::new();
     for word in visible.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty()) {
