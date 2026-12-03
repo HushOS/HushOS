@@ -76,7 +76,10 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
     /* How often each family, or a folder of it, was let go of or refused here: what began before one is over. */
     const turns = new Map<string, number>();
     const turn = (groupId: string) => void turns.set(groupId, (turns.get(groupId) ?? 0) + 1);
-    /* Told when a client is registered, replaced or forgotten: search and Recent follow (lib/drive/everywhere.ts). */
+    /*
+     * Told when a client is registered, replaced or forgotten, or what may be shown of one changed: search
+     * and Recent follow (lib/drive/everywhere.ts), and whatever else shows what it read (`hold`).
+     */
     const watchers = new Set<() => void>();
     const changed = () => {
         for (const watcher of watchers) watcher();
@@ -111,6 +114,21 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
         /* The family a folder's workspace is in, or null for this account's own Drive and shares. */
         groupOf: (workspaceId: string): string | null => {
             return entries.get(workspaceId)?.groupId ?? null;
+        },
+        /*
+         * For what reads a file and shows what it found: whether what was read since may be shown now. Not
+         * once its family folder was forgotten here, whatever was opened in its place, nor while its
+         * family isn't accepted, nor what a share opened once its folder is a family's here. Always for
+         * this account's own Drive, and for a share until then.
+         */
+        hold: (workspaceId: string) => {
+            const held = entries.get(workspaceId);
+            return () => {
+                if (gone.has(workspaceId)) return false;
+                const entry = entries.get(workspaceId);
+                if (!held) return !entry;
+                return entry?.client === held.client && !unaccepted(entry);
+            };
         },
         /* The client of the workspace a node lives in; throws for a family folder forgotten here. */
         clientFor: (workspaceId: string | null | undefined): C => {
@@ -229,6 +247,8 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
                 searchable: entry.searchable?.() ?? false,
             }));
         },
+        /* What `searchable` answers for some folder changed. */
+        changed,
         subscribe: (watcher: () => void) => {
             watchers.add(watcher);
             return () => {

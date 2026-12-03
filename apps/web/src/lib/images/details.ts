@@ -42,7 +42,11 @@ const IFD = 13;
  */
 type Kept = readonly [tag: number, kind: 'text' | 'whole' | 'ratio' | 'byte', size: number];
 
-const COPYRIGHT = 0x8298;
+export const COPYRIGHT = 0x8298;
+export const LATITUDE = 0x02;
+export const LONGITUDE = 0x04;
+export const TO_LATITUDE = 0x14;
+export const TO_LONGITUDE = 0x16;
 const EXIF_POINTER = 0x8769;
 const GPS_POINTER = 0x8825;
 
@@ -64,6 +68,9 @@ const IMAGE: readonly Kept[] = [
     [0x013b, 'text', 1024], // Artist
     [COPYRIGHT, 'text', 1024],
 ];
+
+/* How the source's pixels are stored: read, never kept. */
+const ORIENTATION: readonly Kept[] = [[0x0112, 'whole', 1]];
 
 const CAMERA: readonly Kept[] = [
     [0x829a, 'ratio', 1], // ExposureTime
@@ -112,9 +119,9 @@ const CAMERA: readonly Kept[] = [
 const PLACE: readonly Kept[] = [
     [0x00, 'byte', 4], // GPSVersionID
     [0x01, 'text', 8], // GPSLatitudeRef
-    [0x02, 'ratio', 3], // GPSLatitude
+    [LATITUDE, 'ratio', 3],
     [0x03, 'text', 8], // GPSLongitudeRef
-    [0x04, 'ratio', 3], // GPSLongitude
+    [LONGITUDE, 'ratio', 3],
     [0x05, 'byte', 1], // GPSAltitudeRef
     [0x06, 'ratio', 1], // GPSAltitude
     [0x07, 'ratio', 3], // GPSTimeStamp
@@ -130,9 +137,9 @@ const PLACE: readonly Kept[] = [
     [0x11, 'ratio', 1], // GPSImgDirection
     [0x12, 'text', 64], // GPSMapDatum
     [0x13, 'text', 8], // GPSDestLatitudeRef
-    [0x14, 'ratio', 3], // GPSDestLatitude
+    [TO_LATITUDE, 'ratio', 3],
     [0x15, 'text', 8], // GPSDestLongitudeRef
-    [0x16, 'ratio', 3], // GPSDestLongitude
+    [TO_LONGITUDE, 'ratio', 3],
     [0x17, 'text', 8], // GPSDestBearingRef
     [0x18, 'ratio', 1], // GPSDestBearing
     [0x19, 'text', 8], // GPSDestDistanceRef
@@ -150,7 +157,7 @@ const NUMBERS = { byte: [BYTE], whole: [SHORT, LONG], ratio: [RATIONAL, SRATIONA
 type NumberType = (typeof NUMBERS)[keyof typeof NUMBERS][number];
 
 /* A listed tag's value, checked against the list; `type` is TIFF's. */
-type Value =
+export type Value =
     /*
      * Without its closing NUL; a copyright's two parts are parted by one. UTF8 only for one that isn't
      * all ASCII, from a field of that type: written as ASCII, a reader would take its bytes for Latin-1.
@@ -163,9 +170,21 @@ type Value =
 
 /*
  * What a photo says of itself: the listed tags of IFD0 (`image`), the Exif directory (`camera`) and
- * the GPS one (`place`), each in tag order.
+ * the GPS one (`place`), each in tag order, and how its pixels are stored (`orientation`, 1 to 8; 1
+ * when it doesn't say), which an edit never keeps: its pixels are upright.
  */
-type PhotoDetails = { image: Value[]; camera: Value[]; place: Value[] };
+export type PhotoDetails = {
+    image: Value[];
+    camera: Value[];
+    place: Value[];
+    orientation: number;
+    /* Something in it may name a place that isn't in `place` (`Block.placeUnread`). */
+    placeUnread: boolean;
+    /* The JPEG in IFD1: empty when it isn't in the block whole. */
+    thumbnail: Uint8Array | null;
+    /* Its GPS directory names a datum that isn't WGS 84, or that can't be read. */
+    otherDatum: boolean;
+};
 
 const NOWHERE: Directory = { start: 0, end: 0, entries: [] };
 
@@ -241,6 +260,98 @@ class Block {
         });
     }
 
+    /* Where the directory after `from` is; 0, TIFF's "none", for a block that ends before it says. */
+    private next({ end }: Directory) {
+        return end + 4 > this.bytes.length ? 0 : this.u32(end);
+    }
+
+    /* IFD1, the thumbnail's; null where it is none, or can't be read. */
+    private second(first: Directory) {
+        const start = this.next(first);
+        if (start === 0) return null;
+        try {
+            return this.directory(start);
+        } catch (error) {
+            if (error instanceof Unreadable) return null;
+            throw error;
+        }
+    }
+
+    /* The JPEG IFD1 points at (JPEGInterchangeFormat and its length): empty when it isn't in the block whole. */
+    thumbnail(first: Directory): Uint8Array | null {
+        const entries = this.second(first)?.entries ?? [];
+        const at = entries.find((entry) => entry.tag === 0x0201);
+        const size = entries.find((entry) => entry.tag === 0x0202);
+        if (!at) return null;
+        const value = (entry: Entry | undefined) =>
+            entry?.type === LONG && entry.count === 1 ? this.u32(entry.at) : null;
+        const [start, length] = [value(at), value(size)];
+        if (start === null || length === null || start + length > this.bytes.length)
+            return new Uint8Array(0);
+        return this.bytes.slice(start, start + length);
+    }
+
+    /*
+     * Whether the GPS directory names a datum its coordinates are in that isn't a map's, WGS 84: not where it
+     * says none, as most don't, and not for the ways that one is written.
+     */
+    otherDatum(gps: Directory) {
+        const entry = gps.entries.find((each) => each.tag === 0x12);
+        if (!entry) return false;
+        const at =
+            entry.type === ASCII && entry.count <= 64 ? this.value(entry, entry.count) : null;
+        if (at === null) return true;
+        const [text = ''] = String.fromCharCode(...this.bytes.subarray(at, at + entry.count)).split(
+            '\0',
+        );
+        const name = text
+            .replace(/[ \-_.]/g, '')
+            .replace(/[a-z]/g, (letter) => letter.toUpperCase());
+        return !['', 'WGS84', 'WGS1984', 'WORLDGEODETICSYSTEM1984', 'EPSG:4326'].includes(name);
+    }
+
+    /*
+     * Whether a place may be somewhere in the block besides `place`, the GPS directory's values as the
+     * list has them: a latitude or longitude that isn't, the area's name, a tag of that directory not
+     * known, a second directory for the first one's, a whole XMP, IPTC or Photoshop block in a tag,
+     * directories of further pictures, or
+     * the maker's note of a Panasonic, which holds the place its travel mode was told. Any other maker's
+     * note is taken to hold none: every camera writes one, and nothing would be without a warning.
+     */
+    placeUnread(first: Directory, exif: Directory, gps: Directory, place: readonly Value[]) {
+        const other = (entry: Entry) =>
+            [0x014a, 0x02bc, 0x83bb, 0x8649, GPS_POINTER].includes(entry.tag);
+        const twice = (tag: number) =>
+            first.entries.filter((entry) => entry.tag === tag).length > 1;
+        // IFD1, the thumbnail's, and whatever it links to.
+        const thumbnail = () => {
+            if (this.next(first) === 0) return false;
+            const second = this.second(first);
+            return (
+                !second ||
+                this.next(second) !== 0 ||
+                second.entries.some((entry) => other(entry) || entry.tag === EXIF_POINTER)
+            );
+        };
+        const note = (entry: Entry) => {
+            const at = entry.tag === 0x927c ? this.u32(entry.at) : this.bytes.length;
+            return String.fromCharCode(...this.bytes.subarray(at, at + 9)) === 'Panasonic';
+        };
+        return (
+            thumbnail() ||
+            twice(GPS_POINTER) ||
+            twice(EXIF_POINTER) ||
+            first.entries.some((entry) => other(entry) && entry.tag !== GPS_POINTER) ||
+            exif.entries.some((entry) => other(entry) || note(entry)) ||
+            gps.entries.some(({ tag }) =>
+                [LATITUDE, LONGITUDE, TO_LATITUDE, TO_LONGITUDE].includes(tag)
+                    ? !place.some((value) => value.tag === tag)
+                    : // How the place was found, "GPS" or "CELLID", is no place; the area's name is.
+                      tag === 0x1c || tag > 0x1f,
+            )
+        );
+    }
+
     private numbers(entry: Entry, kind: 'whole' | 'ratio' | 'byte', size: number): Value | null {
         const types: readonly NumberType[] = NUMBERS[kind];
         const type = types.find((each) => each === entry.type);
@@ -295,12 +406,12 @@ class Block {
 const overlap = (a: Directory, b: Directory) => a.start < b.end && b.start < a.end;
 
 /*
- * A block's listed tags (`source` as `exifBlock` finds it), or null when it has none of them or can't
+ * A block's listed tags (`source` as `exifBlock` finds it; there may be none), or null when it can't
  * be read safely: a directory outside it, with more than 512 entries or overlapping another (a
  * cycle), or a block past 1 MiB. A value that isn't as the list has it (its type, its count, its
  * place in the block) is left out alone.
  */
-function readDetails(source: Uint8Array | null): PhotoDetails | null {
+export function readDetails(source: Uint8Array | null): PhotoDetails | null {
     if (!source || source.length > SOURCE_MAX) return null;
     try {
         const block = new Block(source);
@@ -312,9 +423,16 @@ function readDetails(source: Uint8Array | null): PhotoDetails | null {
         const image = block.keep(first, IMAGE);
         const camera = block.keep(exif, CAMERA);
         let place = block.keep(gps, PLACE);
+        const placeUnread = block.placeUnread(first, exif, gps, place);
+        const [stored] = block.keep(first, ORIENTATION);
+        const turned =
+            stored && 'numbers' in stored && stored.type === SHORT ? stored.numbers[0]! : 1;
         // A version alone says nothing of a place.
         if (place.every((value) => value.tag === 0)) place = [];
-        return image.length || camera.length || place.length ? { image, camera, place } : null;
+        const orientation = turned >= 1 && turned <= 8 ? turned : 1;
+        const thumbnail = block.thumbnail(first);
+        const otherDatum = block.otherDatum(gps);
+        return { image, camera, place, orientation, placeUnread, thumbnail, otherDatum };
     } catch (error) {
         if (error instanceof Unreadable) return null;
         throw error;
@@ -361,7 +479,9 @@ const byTag = (a: Value, b: Value) => a.tag - b.tag;
  */
 export function keptExif(source: Uint8Array | null, width: number, height: number) {
     const details = readDetails(source);
-    return details && rebuilt(details, width, height);
+    if (!details) return null;
+    const { image, camera, place } = details;
+    return image.length || camera.length || place.length ? rebuilt(details, width, height) : null;
 }
 
 /* The same from the image's own bytes (the core's `image_edit_exif`). */
