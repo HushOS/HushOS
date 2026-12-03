@@ -1,0 +1,27 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_566b8e0c4467a4::t_9b87c0bfe3ca56 458
+apps/ios/App/Drive/BrowseView.swift
+  s_566b8e0c4467a4::t_6c11d8c4acefe3 18,29-40,98,227,254-257
+apps/ios/App/Families/Families.swift
+  s_566b8e0c4467a4::t_e4c69c3b261a39 964-980
+docs/release/store-listing.md
+  s_566b8e0c4467a4::t_0dad07d5ae9882 225-236,253
+scripts/store-screenshots.sh
+  s_566b8e0c4467a4::t_802387c98f4b79 146-147,230-231
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5a03ca7c789bf7ec3e0fea0c24745f77412d73d2",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
