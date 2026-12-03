@@ -13,7 +13,7 @@ import HushOSCore
 /* Who a verdict names, from this person's own pins only: the server sends an id and nothing else. */
 public enum Writer: Sendable, Equatable, Hashable {
     case you
-    /* A contact whose words this person checked, by the name on the pin. */
+    /* A contact whose words this person checked, by the name on the pin as a line shows it (the core's shown_name). */
     case contact(String)
     /* Anyone else, or nobody named. */
     case unchecked
@@ -115,15 +115,16 @@ public struct SavedCopy: Sendable, Equatable, Hashable {
     public let writer: Writer
 
     /* The line Info and the viewer show, as every client says it. */
-    public var line: String {
-        let who = if case .contact(let name) = writer { shownName(name: name) ?? "a contact" } else { writer.phrase }
-        return "Saved from a link by \(who). HushOS can’t confirm who made the original."
-    }
+    public var line: String { "\(saved) \(Self.unconfirmed)" }
+    /* Its two sentences: the first gives way where there is little room, never the second. */
+    public var saved: String { "Saved from a link by \(writer.phrase)." }
+    public static let unconfirmed = "HushOS can’t confirm who made the original."
 }
 
 /*
  * Who added an item, first seen and nobody checked them: the way to check them goes by their address, or their family.
  * Their name is their own words: one line of at most 64 characters, without what is invisible or turns what follows it.
+ * Their address is cleaned the same and shown whole: it tells two people of one name apart.
  */
 public struct SeenWriter: Sendable, Equatable {
     public let name: String
@@ -144,7 +145,7 @@ public struct SeenWriter: Sendable, Equatable {
      * (D10), since nothing on this phone vouches for the name; anyone else by the name this person's own contacts give.
      */
     public var shown: String {
-        let address = email.flatMap { shownName(name: $0) }
+        let address = email.flatMap { shownAddress(address: $0) }
         if name.isEmpty { return address ?? "Someone" }
         guard groupId != nil, let address, address.lowercased() != name.lowercased() else { return name }
         return "\(name) (\(address))"
@@ -189,7 +190,7 @@ public struct TrustedSigners: Sendable, Equatable {
             // Verified pins verify; first-seen ones read `seen` (no mark, "Not verified" in Info); anything else vouches for nobody.
             let trust = pin.trust
             guard trust == .verified || trust == .seen else { continue }
-            try self.trust(pin.userId, current: pin.signingPublicKey, retired: pin.previousSigningKeys ?? [], as: .contact(pin.displayName), seen: trust == .seen)
+            try self.trust(pin.userId, current: pin.signingPublicKey, retired: pin.previousSigningKeys ?? [], as: .contact(shownName(name: pin.name) ?? shownAddress(address: pin.email) ?? "Someone"), seen: trust == .seen)
         }
         if let current = identities.first {
             try trust(userId, current: current.signingPublicKey, retired: identities.dropFirst().map(\.signingPublicKey), as: .you)

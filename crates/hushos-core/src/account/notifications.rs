@@ -324,27 +324,31 @@ fn is_format(c: char) -> bool {
         | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F)
 }
 
-/// A person's name as a notice, or a line about who wrote a file, shows it: format characters dropped,
-/// control characters and runs of spaces made one space, at most 64 characters. Nothing left reads as no
-/// name.
+/// What someone typed, as one line of what can be seen: format characters dropped, control characters and
+/// runs of spaces made one space. None where nothing is left.
+fn one_line(text: &str) -> Option<String> {
+    let visible: String = text.chars().filter(|c| !is_format(*c)).collect();
+    let words = visible.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty());
+    Some(words.collect::<Vec<_>>().join(" ")).filter(|line| !line.is_empty())
+}
+
+/// A person's name as a notice, or a line about who wrote a file, shows it: one line of what can be seen, at
+/// most 64 characters. Nothing left reads as no name.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn shown_name(name: &str) -> Option<String> {
-    let visible: String = name.chars().filter(|c| !is_format(*c)).collect();
-    let mut out = String::new();
-    for word in visible.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty()) {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(word);
-    }
-    if out.is_empty() {
-        return None;
-    }
+    let mut out = one_line(name)?;
     if out.chars().count() > NAME_CHARS {
         out = out.chars().take(NAME_CHARS - 1).collect::<String>().trim_end().to_owned();
         out.push('…');
     }
     Some(out)
+}
+
+/// A person's address beside their name: one line of what can be seen, and whole, since it is what tells two
+/// people apart. A line with little room cuts it itself, in its middle.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn shown_address(address: &str) -> Option<String> {
+    one_line(address)
 }
 
 /// The words for an event, the web's `noticeFor`. `checked_sender` is the sharer's name only when

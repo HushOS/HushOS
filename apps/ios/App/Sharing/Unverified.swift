@@ -69,8 +69,9 @@ enum UnverifiedText {
 /*
  * What is said of who wrote the file on screen, in the viewer and both editors: its mark, "Saved from a link", or who added
  * it when nobody checked them (Info has the way to check). On a line of its own under the bar: between the bar's buttons it
- * was cut, and "Added… erified" reads as verified. "Not verified" is always whole and in view, under the name where both
- * don't fit a line; the name gives way. Nothing for a file with nothing to say.
+ * was cut, and "Added… erified" reads as verified. At any text size "Not verified", and that nobody confirms a saved copy's
+ * original, are whole and in view: the sentence with the name is two lines at most, cut in its middle, so an address keeps
+ * its domain. Nothing for a file with nothing to say.
  *
  * A view of its own, told only which row and version: each is asked only once the one before had nothing (they check
  * signatures), and not again while the screen around it redraws (a swipe).
@@ -94,7 +95,11 @@ struct FileVerdict: View {
         if let provenance = TextEditing.headerProvenance(version.map { store.provenance(of: $0, in: item) } ?? store.provenance(of: item), contentKnown: contentKnown) {
             UnverifiedMark(provenance: provenance).frame(minHeight: 16)
         } else if let saved = version.map({ store.savedCopy(of: $0, in: item) }) ?? store.savedCopy(of: item) {
-            quiet(Text(saved.line))
+            quiet(VStack(spacing: 0) {
+                Text(saved.saved).lineLimit(2).truncationMode(.middle)
+                Text(SavedCopy.unconfirmed)
+            }
+            .accessibilityElement(children: .combine))
         } else if version == nil, let seen = store.seenBy(of: item) {
             quiet(ViewThatFits(in: .horizontal) {
                 Text("Added by \(seen.shown) · \(SeenWriter.notVerified)").lineLimit(1)
@@ -114,8 +119,6 @@ struct FileVerdict: View {
             .font(.caption)
             .foregroundStyle(Alpine.inkMuted)
             .multilineTextAlignment(.center)
-            // The largest sizes would leave the file little of the screen; Info says the same at any size.
-            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
     }
 }
 

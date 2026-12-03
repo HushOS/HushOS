@@ -2,6 +2,7 @@ import { apiClient, unwrap } from '@/lib/platform/api-client';
 import { unlockedNow } from '@/lib/auth/auth-view';
 import { pinTrust } from '@hushos/crypto/pins';
 import { readSettingsForWrite } from '@/lib/trust/contacts';
+import { shownName } from '@/lib/trust/shown-name';
 import { pinOf } from '@/lib/families/family-pin';
 
 /*
@@ -311,11 +312,10 @@ async function noticeFor(id: string): Promise<Notice | null> {
                 pinned !== null &&
                 !pinned.pin.trustedVia &&
                 (await pinTrust(pinned.pin)) === 'verified';
+            const sender = checked ? shownName(pinned.pin.name) : null;
             return {
                 title: 'Shared with you',
-                body: checked
-                    ? `${pinned.pin.name} shared something with you.`
-                    : 'Someone shared something with you.',
+                body: `${sender ?? 'Someone'} shared something with you.`,
                 url: '/app/shared',
             };
         }

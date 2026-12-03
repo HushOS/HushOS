@@ -556,13 +556,15 @@ struct SeenWriterTests {
     func aNameIsOneShortLineOfWhatCanBeSeen(name: String, shown: String) {
         #expect(seen(name).shown == shown)
         #expect(seen(name, family: "f").shown == "\(shown) (maya@example.org)")
-        #expect(SavedCopy(writer: .contact(name)).line == "Saved from a link by \(shown). HushOS can’t confirm who made the original.")
     }
 
     @Test func someoneWithoutANameToShowIsNamedByTheirAddress() {
         #expect(seen("\u{202E}\n").shown == "maya@example.org")
         #expect(seen("", email: "", family: "f").shown == "Someone")
         #expect(seen("", email: "a\nb", family: "f").shown == "a b")
+        // An address is whole, however long: the domain tells two people apart.
+        let long = String(repeating: "a", count: 64)
+        #expect(seen("Maya", email: "\(long)@one.example\u{202E}.com", family: "f").shown == "Maya (\(long)@one.example.com)")
         // Their address said once.
         #expect(seen("Maya@example.org", family: "f").shown == "Maya@example.org")
     }
@@ -612,6 +614,19 @@ struct SavedCopyTests {
         let byMaya = try savedFile(by: mayas, as: Signer(id: maya))
         #expect(trusted.provenance(of: byMaya) == nil)
         #expect(trusted.savedCopy(of: byMaya)?.line == "Saved from a link by Maya. HushOS can’t confirm who made the original.")
+    }
+
+    /* Their name is their own words: it can't turn the sentence it is in, nor leave only itself on the screen. */
+    @Test func aContactsNameIsOneShortLineInWhatIsSaidOfThem() throws {
+        let mine = try makeIdentity(me).keys
+        let mayas = try makeIdentity(maya).keys
+        let name = "Maya\n\n\u{202E}" + String(repeating: "x", count: 200)
+        let shown = "Maya " + String(repeating: "x", count: 58) + "…"
+        let trusted = try TrustedSigners(userId: me, identities: [mine], pins: [try pinned(maya, mayas, name: name)])
+        #expect(trusted.savedCopy(of: try savedFile(by: mayas, as: Signer(id: maya)))?.line
+            == "Saved from a link by \(shown). HushOS can’t confirm who made the original.")
+        let resealed = trusted.provenance(of: try savedFile(by: mayas, as: Signer(id: maya), versionResealed: true))
+        #expect(resealed?.explanation == "Re-locked by \(shown); HushOS couldn’t confirm who wrote it before.")
     }
 
     @Test func aSavedStatementBySomeoneUncheckedKeepsItsMark() throws {

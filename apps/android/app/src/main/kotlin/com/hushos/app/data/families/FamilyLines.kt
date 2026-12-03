@@ -5,6 +5,8 @@ import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.trust.firstNameOf
+import com.hushos.core.shownAddress
+import com.hushos.core.shownName
 import com.hushos.core.CoreException
 import com.hushos.core.GroupVerdict
 
@@ -170,11 +172,20 @@ object FamilyLines {
         data object Unknown : Named
     }
 
+    /* A name is its owner's own words: cleaned here, for every line that says it (the core's shown_name). */
     private fun name(signer: String?, names: FamilyNames): Named {
         val id = signer?.lowercase() ?: return Named.Unknown
         if (id == names.userId.lowercase()) return Named.You
-        names.checked[id]?.let { return Named.Contact(it, names.vouched[id]) }
-        names.members[id]?.let { return Named.Member(it.name, it.email) }
+        names.checked[id]?.let { name ->
+            val vouched = names.vouched[id]?.let { it.copy(name = shownName(it.name) ?: "Someone", email = shownAddress(it.email) ?: "") }
+            return Named.Contact(shownName(name) ?: "Someone", vouched)
+        }
+        names.members[id]?.let { member ->
+            val email = member.email?.let(::shownAddress)
+            // By their address where nothing of the name can be shown.
+            val name = shownName(member.name) ?: return Named.Member(email ?: "Someone", null)
+            return Named.Member(name, email)
+        }
         return Named.Unknown
     }
 
@@ -361,8 +372,9 @@ object FamilyLines {
             if (record.verdict != GroupVerdict.SEEN || record.note != null) continue
             val id = record.signer?.lowercase() ?: continue
             when (val named = name(id, names)) {
-                is Named.Member -> return FamilySeen(named.name, id, named.email)
-                is Named.Contact -> return FamilySeen(named.vouched?.name ?: named.name, id, named.vouched?.email)
+                // As they were served: the check looks them up by the address, and writerName says how they are shown.
+                is Named.Member -> return FamilySeen(names.members[id]?.name.orEmpty(), id, names.members[id]?.email)
+                is Named.Contact -> return FamilySeen(names.vouched[id]?.name ?: named.name, id, names.vouched[id]?.email)
                 else -> continue
             }
         }
