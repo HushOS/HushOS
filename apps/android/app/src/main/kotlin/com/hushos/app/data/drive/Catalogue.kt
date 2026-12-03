@@ -190,6 +190,8 @@ fun Vault.sync(): Set<String>? = synchronized(syncLock) {
     val changes = pulled.changes
     if (changes.isEmpty()) return emptySet()
     val touched = HashSet<String>()
+    // The folders inside one deleted for good: what they list changes with it, and the feed names them only later.
+    val inside = HashSet<String>()
     val rows = ArrayList<NodeView>()
     for (change in changes) {
         when (change.kind) {
@@ -206,6 +208,10 @@ fun Vault.sync(): Set<String>? = synchronized(syncLock) {
                 remove(workspaceId, id)
                 cataloguePurged.add(id)
                 touched.add(id)
+                val open = ArrayDeque(listOf(id))
+                while (open.isNotEmpty()) for (child in catalogueChildren[open.removeFirst()].orEmpty()) {
+                    if (heldNode(workspaceId, child)?.isFolder == true && inside.add(child)) open.add(child)
+                }
             }
         }
     }
@@ -236,7 +242,7 @@ fun Vault.sync(): Set<String>? = synchronized(syncLock) {
         catalogueState = CatalogueState.IDLE
     }
     foldersChanged(FilesRoots.foldersOf(touched, parentOf = { id -> nodes.row(workspaceId, id)?.node?.parentId ?: parents[id] },
-        isFile = { id -> nodes.row(workspaceId, id)?.isFolder == false }))
+        isFile = { id -> nodes.row(workspaceId, id)?.isFolder == false }) + inside)
     // Without asking again: a request failing here would lose what this sync has to tell. A missed page is the next sync's.
     // Unless another vault has cleared the mirror since this pull: then its refill is carried on first.
     if (cameBack && !missed) {
@@ -316,7 +322,7 @@ fun Vault.catalogueChildren(folderId: String): List<Opened>? {
     // Only what still lives here: an id filed under a folder it has since left is not listed in it.
     return catalogueChildren[folderId].orEmpty().mapNotNull { nodes.row(ws, it) }
         .filter { it.node.trashedAt == null && it.node.parentId.equals(folderId, ignoreCase = true) }
-        .sortedWith(compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+        .sortedWith(NameOrder.rows)
 }
 
 /* What of a folder `catalogueChildren` answers for didn't open here, as its feed served it. */

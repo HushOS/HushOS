@@ -70,9 +70,9 @@ struct HomeView: View {
         store.tagPlaces.filter { !store.registry(in: $0.workspace).tags.isEmpty }
     }
 
-    /* A brand-new account: nothing recent, nothing in the top folder, no tags, nothing kept. */
+    /* A brand-new account: nothing recent, nothing in the top folder, no tags (a family's included), nothing kept. */
     private var firstRun: Bool {
-        guard loaded, store.recents.isEmpty, store.tags.tags.isEmpty, kept.isEmpty, Offline.keptFolders().isEmpty, let root = store.rootId else { return false }
+        guard loaded, store.recents.isEmpty, placesWithTags.isEmpty, kept.isEmpty, Offline.keptFolders().isEmpty, let root = store.rootId else { return false }
         return store.folders[root]?.isEmpty == true && store.unreadable[root] == nil
     }
 
@@ -137,6 +137,8 @@ struct HomeView: View {
             .refreshable {
                 await store.refreshRecents()
                 await store.refreshSharing()
+                // Each place's list, a family's as much as one's own: others tag in it too.
+                for place in store.tagPlaces { await store.refreshTags(in: place.workspace) }
                 if let key = tagFilter, let found = await store.items(tagged: key.tagId, in: key.workspace), tagFilter == key, tagPlaceOpen(key) { tagged = found }
             }
             .nodeActionSheets(action: $action, store: store)
@@ -148,6 +150,10 @@ struct HomeView: View {
                 if let key = tagFilter, !tagPlaceOpen(key) { tagFilter = nil; tagged = [] }
             }
             .onChange(of: store.sessionKey) { tagFilter = nil; tagged = [] }
+            // Its tag deleted, here or by someone else in the family: Recent again, never an empty list under no tag.
+            .onChange(of: tagFilter.map { store.registry(in: $0.workspace).standing($0.tagId) == nil }) { _, gone in
+                if gone == true { tagFilter = nil; tagged = [] }
+            }
             .task(id: store.sessionKey) {
                 if let root = await store.loadRoot(), store.folders[root] == nil { await store.refresh(folder: root) }
                 await store.refreshRecents()
@@ -745,9 +751,9 @@ struct OnThisPhoneView: View {
     @State private var viewing: Opened?
     @State private var showing: Opened?
     /* The opened items behind the rows, for a full row and Send a copy. */
-    @State private var items: [String: Opened] = [:]
+    @State private var items: [Offline.KeptID: Opened] = [:]
     /* Kept folders that can't be opened just now (a family or a share not checked since HushOS started): their files are listed here themselves. */
-    @State private var closed: Set<String> = []
+    @State private var closed: Set<Offline.KeptID> = []
     @Environment(\.dismiss) private var dismissView
 
     /* "1 folder · 3 files · 1.2 GB · open without a connection", the size left out when an entry never recorded one. */
@@ -765,8 +771,11 @@ struct OnThisPhoneView: View {
     /* Files kept on their own; those kept with a folder are counted on the folder's row, and reached through it while it opens. */
     private var entries: [Offline.Entry] {
         _ = store.offlineVersion
-        let folders = Set(Offline.keptFolders().map(\.id)).subtracting(closed)
-        return Offline.entries().filter { $0.folderId.map { !folders.contains($0) } ?? true }
+        let folders = Offline.keptFolders().map(\.keptID).filter { !closed.contains($0) }
+        return Offline.entries().filter { entry in
+            guard let folder = entry.folderId.map({ Offline.KeptID(id: $0, workspaceId: entry.workspaceId, family: entry.groupId) }) else { return true }
+            return !folders.contains { $0.isSame(folder) }
+        }
     }
 
     private var keptFolders: [Offline.KeptFolder] {
@@ -796,9 +805,9 @@ struct OnThisPhoneView: View {
             } else {
                 if !keptFolders.isEmpty {
                     Section {
-                        ForEach(keptFolders) { folder in
+                        ForEach(keptFolders, id: \.keptID) { folder in
                             Button {
-                                Task { if let opened = await store.vault.openedItem(folder.id) ?? store.known(folder.id) { showing = opened } }
+                                Task { if let opened = await store.vault.row(of: folder.keptID) ?? store.known(folder.id, in: folder.workspaceId) { showing = opened } }
                             } label: {
                                 HStack(spacing: Alpine.Space.s3) {
                                     FolderGlyph().frame(width: Theme.mark * 0.9, height: Theme.mark * 0.9 * 46 / 56).frame(width: Theme.mark, height: Theme.mark)
@@ -826,12 +835,13 @@ struct OnThisPhoneView: View {
                 }
                 if !entries.isEmpty {
                 Section {
-                    ForEach(entries) { entry in
+                    // Each by its own drive: an own file and a share's may have one id.
+                    ForEach(entries, id: \.keptID) { entry in
                         row(entry)
                             .contextMenu {
                                 // A kept file is still a file: the whole item menu, plus the way to its folder.
-                                if let item = items[entry.id] {
-                                    if let parent = item.node.parentId, let folder = store.known(parent) {
+                                if let item = items[entry.keptID] {
+                                    if let parent = item.node.parentId, let folder = store.known(parent, in: item.node.workspaceId) ?? store.known(parent) {
                                         Button("Show in folder", systemImage: "folder") { showing = folder }
                                         Divider()
                                     }
@@ -865,26 +875,26 @@ struct OnThisPhoneView: View {
         .nodeActionSheets(action: $action, store: store)
         .quickLookPreview(Binding(get: { preview.map(Offline.file(for:)) }, set: { if $0 == nil { preview = nil } }))
         .fullScreenCover(item: $keptArchive) { entry in KeptArchiveViewer(entry: entry).environment(store) }
-        .fileViewer($viewing, among: entries.compactMap { items[$0.id] }, store: store)
+        .fileViewer($viewing, among: entries.compactMap { items[$0.keptID] }.filter { $0.id != viewing?.id || $0.ref == viewing?.ref }, store: store)
         .task(id: "\(store.offlineVersion)-\(store.catalogueVersion)") {
-            var shut: Set<String> = []
-            for folder in keptFolders where await store.vault.openedItem(folder.id) == nil && store.known(folder.id) == nil { shut.insert(folder.id) }
+            var shut: Set<Offline.KeptID> = []
+            for folder in keptFolders where await store.vault.row(of: folder.keptID) == nil && store.known(folder.id, in: folder.workspaceId) == nil { shut.insert(folder.keptID) }
             closed = shut
-            var found: [String: Opened] = [:]
-            for entry in entries { if let item = await store.vault.openedItem(entry.id) { found[entry.id] = item } }
+            var found: [Offline.KeptID: Opened] = [:]
+            for entry in entries { if let item = await store.vault.row(of: entry.keptID) { found[entry.keptID] = item } }
             items = found
         }
     }
 
     @ViewBuilder private func row(_ entry: Offline.Entry) -> some View {
         Button {
-            if let item = items[entry.id] ?? store.everything.first(where: { $0.id == entry.id }) { Opener.open(item, store: store) { viewing = $0 } }
+            if let item = items[entry.keptID] ?? store.everything.first(where: { store.keptID($0).isSame(entry.keptID) }) { Opener.open(item, store: store) { viewing = $0 } }
             // Kept from a share or a family folder this session hasn't opened: the copy on the phone is all there is. A zip opens as its list,
             // read from that copy by range into memory; anything else in QuickLook.
             else if ArchiveEntries.handles(name: entry.name, mime: entry.mime) { keptArchive = entry }
             else { show(entry) }
         } label: {
-            if let item = items[entry.id] {
+            if let item = items[entry.keptID] {
                 NodeRow(item: item, note: entry.size.map { formatBytes(Int64($0)) })
             } else {
                 // Kept from a share or a family folder this session hasn't opened: the name and size are all the phone knows.
@@ -921,7 +931,7 @@ struct OnThisPhoneView: View {
     }
 
     private func remove(_ entry: Offline.Entry) {
-        Task { await store.removeKept(entry.keptID, in: items[entry.id]?.node.parentId) }
+        Task { await store.removeKept(entry.keptID, in: items[entry.keptID]?.node.parentId) }
     }
 }
 

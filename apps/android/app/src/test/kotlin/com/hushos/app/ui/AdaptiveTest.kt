@@ -74,9 +74,9 @@ class AdaptiveTest {
 
     @Test
     fun withTheKeyboardUpASheetMayRiseOverTheFold() {
-        assertEquals(420.5f, sheetLimit(420.5f, keyboard = false)!!, 0.001f)
-        assertNull(sheetLimit(420.5f, keyboard = true))
-        assertNull(sheetLimit(null, keyboard = false))
+        assertEquals(420.5f, sheetLimit(420.5f, keyboard = false, belowStatusDp = 866f), 0.001f)
+        assertEquals(866f, sheetLimit(420.5f, keyboard = true, belowStatusDp = 866f), 0.001f)
+        assertEquals(866f, sheetLimit(null, keyboard = false, belowStatusDp = 866f), 0.001f)
     }
 
     @Test

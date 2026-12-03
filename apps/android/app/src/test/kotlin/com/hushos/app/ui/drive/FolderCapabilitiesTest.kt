@@ -199,4 +199,42 @@ class FolderCapabilitiesTest {
         assertEquals("waiting", null, cleanIn(FolderPlace.Family(writable = true, waiting = true, mayShare = true), jpeg))
         for (mine in listOf(FolderPlace.Mine(), FolderPlace.Mine(known = false))) assertEquals(listOf(jpeg, heic), listOf(cleanIn(mine, jpeg), cleanIn(mine, heic)))
     }
+
+    /*
+     * Move is asked of the folder chosen: files go where they may be added, folders from another drive (made anew) only where
+     * no key change is on its way, a move within one drive wherever this person may write, and nothing into a viewer's folder
+     * or a read-only one. Fails if the top folder's answer stands for a folder below it.
+     */
+    @Test
+    fun moveAsksTheFolderItPutsThemIn() {
+        val waiting = FolderPlace.Family(writable = true, waiting = true)
+        assertTrue(takesMoved(waiting, across = true, folders = false))
+        assertFalse(takesMoved(waiting, across = true, folders = true))
+        assertTrue(takesMoved(waiting, across = false, folders = true))
+        assertTrue(takesMoved(FolderPlace.Family(writable = true, waiting = false), across = true, folders = true))
+        assertFalse(takesMoved(FolderPlace.Family(writable = false, waiting = false), across = false, folders = false))
+        assertFalse(takesMoved(FolderPlace.Shared(editor = false), across = false, folders = false))
+        assertTrue(takesMoved(FolderPlace.Shared(editor = true), across = false, folders = true))
+    }
+
+    /*
+     * A search for "Trip" shows the folder Trip and Trip.jpg in it, and both are picked: what takes a folder whole takes the
+     * folder alone, the file with it. A folder of the same id in another drive holds nothing here. Fails if the file is copied
+     * beside the folder too, or moved out of it.
+     */
+    @Test
+    fun whatIsInsideAPickedFolderGoesWithIt() {
+        fun row(id: String, parent: String?, folder: Boolean = false, ws: String = "mine") = com.hushos.app.data.vault.Opened(
+            com.hushos.app.data.drive.NodeView(id, ws, parent, if (folder) "folder" else "file", 1uL, 1uL, "", 1uL, "", null, null, null, null),
+            com.hushos.core.NodeMetadata(id, null, null, null, emptyMap()))
+        val trip = row("Trip", "top", folder = true)
+        val days = row("Days", "Trip", folder = true)
+        val photo = row("Trip.jpg", "Days")
+        val beside = row("Trip notes.txt", "top")
+        val theirs = row("Trip plan.txt", "Trip", ws = "theirs")
+        val held = listOf(trip, days, photo, beside).associateBy { it.id }
+        val parentOf = { item: com.hushos.app.data.vault.Opened -> item.node.parentId?.takeIf { item.node.workspaceId == "mine" }?.let(held::get) }
+        assertEquals(listOf(trip, beside, theirs), withoutInside(listOf(photo, trip, beside, theirs), parentOf).sortedBy { listOf(trip, beside, theirs).indexOf(it) })
+        assertEquals(listOf(photo, beside), withoutInside(listOf(photo, beside), parentOf))
+    }
 }

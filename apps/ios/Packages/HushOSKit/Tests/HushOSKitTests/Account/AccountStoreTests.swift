@@ -47,6 +47,7 @@ extension OfflineStore {
             // A family's join check, named by account and family.
             root.appendingPathComponent("local/groups/alice_family.holds"),
             root.appendingPathComponent("local/settings-marks.json"),
+            root.appendingPathComponent("local/sessions/0a1b2c.good"),
             root.appendingPathComponent("local/identity-marks.json.lock"),
             temporary.appendingPathComponent("opened/node-a/version-1/Tax return.pdf"),
             temporary.appendingPathComponent("links/node-d/version-3/Shared.pdf"),

@@ -442,9 +442,20 @@ private data class Place(val id: String?, val name: String, val workspaceId: Str
  * items already in it, and items in a share never leave it: across drives the server
  * moves nothing into or out of a share, so Copy is the route there (the web's Move dialog).
  * Moving somewhere others can open says first who will be able to open it there.
+ * `asked`: the rows it was opened for, whatever the list behind it shows since.
  */
 @Composable
-fun MovePicker(model: DriveViewModel, state: DriveState, items: List<Opened>, dismiss: () -> Unit) {
+fun MovePicker(model: DriveViewModel, state: DriveState, asked: List<Opened>, dismiss: () -> Unit) =
+    WhileLeft(standing(asked, model::isGone) { model.itemIn(it.node.workspaceId, it.id) }, dismiss) { items -> MovePickerSheet(model, state, items, dismiss) }
+
+/* A sheet over rows picked when it was opened: drawn with those that are left (`standing`), and closed once none is. */
+@Composable
+internal fun WhileLeft(items: List<Opened>, dismiss: () -> Unit, sheet: @Composable (List<Opened>) -> Unit) {
+    if (items.isEmpty()) LaunchedEffect(Unit) { dismiss() } else sheet(items)
+}
+
+@Composable
+private fun MovePickerSheet(model: DriveViewModel, state: DriveState, items: List<Opened>, dismiss: () -> Unit) {
     val alpine = Alpine.colors
     val first = items.first()
     val excluded = items.map { it.id }.toSet()
@@ -485,6 +496,9 @@ fun MovePicker(model: DriveViewModel, state: DriveState, items: List<Opened>, di
     val across = destination != null && !destination.equals(source, ignoreCase = true)
     // Into or out of someone's share nothing moves across drives.
     val refused = across && (inShare || destination?.let { !ownPlace(it) } == true)
+    // The folder shown itself, not only the top it was reached from.
+    val target = folderId?.let { id -> if (destination != null) model.itemIn(destination, id) else model.item(id) }
+    val taken = target == null || takesMoved(placeOf(model, state, target, inside = true), across, items.any { it.isFolder })
     // Who will be able to open it there: this account's people on a shared folder of its own, or the one who shared it.
     val note = folderId?.let { id ->
         val access = state.access
@@ -551,8 +565,13 @@ fun MovePicker(model: DriveViewModel, state: DriveState, items: List<Opened>, di
                 if (across && !refused) Text("Only the current version of each file moves.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
                     textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                 Button(
-                    enabled = folderId != null && !already && !refused,
-                    onClick = { folderId?.let { model.moveAll(items, it, here.name) }; dismiss() },
+                    enabled = folderId != null && !already && !refused && taken,
+                    // Asked again as it is pressed: what went since isn't moved, nor what may no longer be changed here.
+                    onClick = {
+                        val moving = standing(items, model::isGone) { model.itemIn(it.node.workspaceId, it.id) }.filter { capabilitiesOf(model, state, it).change }
+                        if (moving.isNotEmpty()) folderId?.let { model.moveAll(moving, it, here.name) }
+                        dismiss()
+                    },
                     modifier = Modifier.fillMaxWidth().height(56.dp),
                 ) { Text(if (already) "Already here" else "Move here") }
             }

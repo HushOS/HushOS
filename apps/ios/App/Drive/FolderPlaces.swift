@@ -17,11 +17,11 @@ extension DriveStore {
     func place(of item: Opened) -> FolderPlace {
         if isFamily(item) {
             // What lands beside the item lands in its folder: the key change is judged there.
-            let parent = item.node.parentId.flatMap { known($0, in: item.node.workspaceId) }
-            return .family(familyAccess(workspace: item.node.workspaceId,
-                                        keyEpoch: parent?.node.keyEpoch ?? item.node.parentKeyEpoch,
-                                        parentKeyEpoch: parent.flatMap(parentEpoch)),
-                           mayShare: familyMayShare(workspace: item.node.workspaceId))
+            let workspace = item.node.workspaceId
+            let held = item.node.parentId.map { known($0, in: workspace) } ?? item
+            return .family(.inside(item.node.parentId ?? item.id, area: familyWritableArea(workspace: workspace), held: held?.node,
+                                   wrapped: item.node.parentKeyEpoch),
+                           mayShare: familyMayShare(workspace: workspace))
         }
         // Never taken for one's own before one's own drive is known: a received file would get Edit and the tools.
         guard let own = myWorkspace else { return .unknown }
@@ -37,11 +37,14 @@ extension DriveStore {
         // Its row, or a received share's top folder as Shared opened it.
         if let folder = known(id) ?? mounts.lazy.compactMap(\.root).first(where: { $0.id == id }) {
             guard isFamily(folder) else { return place(of: folder) }
-            return .family(familyAccess(workspace: folder.node.workspaceId, keyEpoch: folder.node.keyEpoch, parentKeyEpoch: parentEpoch(folder)),
+            return .family(.inside(id, area: familyWritableArea(workspace: folder.node.workspaceId), held: folder.node),
                            mayShare: familyMayShare(workspace: folder.node.workspaceId))
         }
         // A family folder's top folder before its row is known: by route 25's root.
-        if isFamilyFolder(id) { return .family(familyFolderWritable(id) ? .writable : .readOnly) }
+        if isFamilyFolder(id) {
+            guard let workspace = workspace(ofFolder: id) else { return .family(.readOnly) }
+            return .family(.inside(id, area: familyWritableArea(workspace: workspace), held: nil), mayShare: familyMayShare(workspace: workspace))
+        }
         // A folder whose row isn't here: nothing is offered until it is.
         return .unknown
     }
@@ -65,18 +68,5 @@ extension DriveStore {
         guard let destination = folder == rootId ? myWorkspace : workspace(ofFolder: folder) else { return isFamily(item) }
         return FolderCapabilities.copyCrosses(from: item.node.workspaceId, sourceFamily: isFamily(item), to: destination,
                                               destinationFamily: isFamilyFolder(folder))
-    }
-
-    /* Whether this device may write in a family folder now, and whether its family's key change has reached the folder. */
-    private func familyAccess(workspace: String, keyEpoch: UInt64, parentKeyEpoch: UInt64?) -> FamilyAccess {
-        // Writable only by the family's accepted check, never the view kept for reading after a check got no answer.
-        let area = familyWritableArea(workspace: workspace)
-        return .of(writable: area != nil, keyEpoch: keyEpoch, parentKeyEpoch: parentKeyEpoch, rotationTarget: area?.rotation?.targetEpoch)
-    }
-
-    /* The key epoch of the folder a folder sits in; nil for a family's top folder, which sits in none. */
-    private func parentEpoch(_ folder: Opened) -> UInt64? {
-        guard let parent = folder.node.parentId, parent.lowercased() != folder.node.workspaceId.lowercased() else { return nil }
-        return folder.node.parentKeyEpoch
     }
 }

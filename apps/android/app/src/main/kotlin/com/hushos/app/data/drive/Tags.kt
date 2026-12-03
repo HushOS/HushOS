@@ -224,6 +224,9 @@ private fun Vault.saveTagsAt(ws: String, change: (TagRegistry) -> Unit): TagRegi
             if (family && error.status == 409 && error.code == "key-changed") throw TagKeysMoved("Tags weren’t saved", KEY_CHANGED_WORDS)
             if (error.status != 409 || attempt > 0) throw error
             attempt++
+        } catch (refused: com.hushos.app.data.families.FamilyFailure) {
+            // The final gate, as the write is sent: a key change this phone learned of since the write began is the same cue.
+            throw familyTagRefusal("Tags weren’t saved", refused)
         }
     }
 }

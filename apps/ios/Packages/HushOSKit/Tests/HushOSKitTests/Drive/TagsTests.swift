@@ -35,6 +35,32 @@ struct TagRegistryTests {
         (document["items"] as? [String: Any])?[id] as? [String]
     }
 
+    /*
+     * A slow read of the list comes back after a tag was added and saved: the saved list stays on screen, and the next read of
+     * it lands. Each folder's list is its own. Fails if whatever answers last is shown (the new tag vanished until the next refresh).
+     */
+    @Test func anOlderReadNeverShowsOverANewerSave() throws {
+        var lists = TagLists()
+        var before = TagRegistry.empty
+        _ = try before.add(name: "Beach")
+        var saved = before
+        _ = try saved.add(name: "Trips")
+        lists.show(saved, version: 4, in: "Area")
+        lists.show(before, version: 3, in: "area")
+        #expect(lists["area"].tags.map(\.name) == ["Beach", "Trips"])
+        lists.show(before, version: 1, in: nil)
+        #expect(lists[nil].tags.map(\.name) == ["Beach"])
+        // Deleted elsewhere, at a later version: shown, and what was narrowed to it is let go of; the tag left still stands.
+        lists.show(before, version: 5, in: "area")
+        let trips = try #require(saved.tags.last?.id)
+        #expect(saved.standing(trips) == trips && lists["area"].standing(trips) == nil)
+        #expect(lists["area"].standing(before.tags.first?.id) != nil && lists["area"].standing(nil) == nil)
+        // Let go of, and the family's list read again from its start.
+        lists.drop("AREA")
+        lists.show(before, version: 2, in: "area")
+        #expect(lists["area"].tags.count == 1)
+    }
+
     @Test func newTagsTakeTheFolderSwatchesInTurnAndOldPresetsAreKept() throws {
         var registry = try TagRegistry(json: Data(document.utf8))
         #expect(registry.tags.first { $0.id == work }?.colour == "blue")

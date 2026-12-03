@@ -461,6 +461,8 @@ struct VersionsSheet: View {
                 // Each version carries its own signature: an earlier one can be unverified when the current one is not.
                 if let provenance = store.provenance(of: version, in: shown) {
                     UnverifiedText.text(provenance).font(Theme.Text.footnote).lineLimit(1).accessibilityHint(provenance.explanation)
+                } else if store.familyVersions.isRechecking(shown.ref, version.id) {
+                    Text("Checking").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
                 }
             }
             Spacer(minLength: 0)
@@ -500,9 +502,8 @@ struct VersionsSheet: View {
     private func restore(_ version: VersionListView) {
         restoring = version.id
         Task {
-            let ok = await store.restoreVersion(version, of: shown)
-            if ok {
-                if let fresh = try? await store.reload(shown) { shown = fresh }
+            if let restored = await store.restoreVersion(version, of: shown) {
+                shown = restored
                 store.notify("Earlier version restored. The one it replaced is now the earlier version.")
             }
             await load()
@@ -512,7 +513,7 @@ struct VersionsSheet: View {
 
     private func load() async {
         do {
-            versions = try await store.vault.versions(of: item.id)
+            versions = try await store.vault.versions(of: item.ref)
             failure = nil
         } catch {
             if let words = ErrorWords.say(error) { failure = words }

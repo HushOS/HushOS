@@ -304,7 +304,7 @@ class LinkVault(origin: String, url: String, val api: PublicApi = PublicApi(orig
             }
             after = page.nextCursor
         } while (after != null)
-        return Listed(all.sortedWith(compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }), unread)
+        return Listed(all.sortedWith(NameOrder.rows), unread)
     }
 
     private fun openVersion(item: Opened): OpenedVersion {

@@ -200,6 +200,49 @@ class VaultAttributesTest {
         assertEquals("A renamed", server.record(a).name)
     }
 
+    /* One of this account's own files by the id of `shared`, as a server could have it: its row answers an id-only lookup first. */
+    private fun ownBySameId(shared: String): Opened {
+        val own = vault.item(g)!!
+        val twin = own.copy(node = own.node.copy(id = shared))
+        vault.nodes.put(twin, vault.nodes.key(own)!!)
+        vault.parents[shared] = b
+        assertEquals(own.node.workspaceId, vault.item(shared)!!.node.workspaceId)
+        return twin
+    }
+
+    /*
+     * Versions of a file Grace shared, whose id one of this account's own files has too: the shared file's two, asked for in
+     * Grace's drive. Fails if the list is looked up by the id alone, which shows (and lets restore) the own file's history.
+     */
+    @Test
+    fun theVersionsOfAShareAreNeverTheOwnFilesOfTheSameId() {
+        val t = server.file(server.graceRoot, "t.txt", bytes(150))
+        server.newVersion(t, bytes(90))
+        server.shareWithMe(t)
+        server.pinGrace()
+        val top = vault.mountShares().single().root!!
+        ownBySameId(t)
+        assertEquals(server.node(t).versions.map { it.id }, vault.versions(top).map { it.id })
+        assertEquals(2, vault.versions(top).size)
+    }
+
+    /*
+     * Renaming and colouring the top of a share says nothing of where this account's own item by that id sits; what is made
+     * inside the share is still remembered there. Fails if the write's answer puts the top under its owner's folder in the
+     * index kept by id, which finds the own item in a folder of someone else's drive from then on.
+     */
+    @Test
+    fun aSharesTopRenamedOrColouredLeavesTheOwnItemsPlaceAlone() {
+        val s = graceShares()
+        ownBySameId(s)
+        val ws = server.node(s).workspaceId
+        assertEquals("S renamed", vault.rename(ws, s, "S renamed").name)
+        vault.recolour(ws, s, "#7c5cbf")
+        assertEquals(b, vault.parents[s])
+        val renamed = vault.rename(ws, vault.listChildren(s, ws).single { it.name == "t.txt" }.id, "t2.txt")
+        assertEquals(s, vault.parents[renamed.id])
+    }
+
     @Test
     fun aColourChangeKeepsTheNameAndEveryOtherAttribute() {
         vault.recolour(a, " #7C5CBF ")

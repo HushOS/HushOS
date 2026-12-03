@@ -140,7 +140,7 @@ fun searchHits(rows: List<Opened>, query: String, filter: TypeFilter, tagNames: 
         val text = (listOf(item.name, kindOf(item)) + tagNames(item)).joinToString(" ").lowercase()
         val kind = if (kinds.any { it != null }) ItemKind.of(item) else null
         words.indices.all { text.contains(words[it]) || (kinds[it] != null && kinds[it] == kind) }
-    }.sortedWith(compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }).take(200)
+    }.sortedWith(com.hushos.app.data.drive.NameOrder.rows).take(200)
 }
 
 /* Search's type chips: All, Folders, Images, Videos, Documents. */
@@ -177,7 +177,6 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
     val alpine = Alpine.colors
     // The tag Home shows: "<workspace>|<tag id>", the workspace empty for My files (a family folder's list is its own).
     var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
-    var tagged by remember { mutableStateOf<List<Opened>>(emptyList()) }
     var managingTags by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSavedItem(model)
     val context = LocalContext.current
@@ -211,12 +210,14 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
         val place = filterPlace?.lowercase()
         if (tagFilter != null && filterTag == null && (place == null || place !in placeIds || state.familyTags[place] is FamilyTags.Ready)) {
             tagFilter = null
-            tagged = emptyList()
         }
     }
+    val carrying = filterTag?.let { tag -> (if (filterPlace == null) state.tags else state.tagsIn(filterPlace))?.nodesWith(tag.id)?.toSet() }
+    val tagged = rememberTagged(tagFilter, carrying) { filterTag?.let { if (filterPlace == null) model.tagged(it.id) else model.taggedIn(filterPlace, it.id) }.orEmpty() }
     // Only a tag whose list is here shows its files: never ones found for a family folder that has since gone.
-    val rows = if (filterTag != null) tagged else state.recents
+    val rows = if (filterTag != null) tagged.orEmpty() else state.recents
     val loading = "recents" in state.loading
+    val looking = filterTag != null && tagged == null
     // A brand-new account: nothing anywhere yet, so Home offers the two ways to start instead of an empty Recent.
     val firstRun = !loading && state.recents.isEmpty() && model.searchesEverything() && model.searchable().isEmpty()
     val heading = filterTag?.name ?: "Recent"
@@ -267,18 +268,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                             // My files' tags, then each family folder's under its place's name: two lists, never merged.
                             val chip = @Composable { place: String?, tag: com.hushos.app.data.drive.Tag ->
                                 val value = "${place.orEmpty()}|${tag.id}"
-                                AlpineChip(tag.name, selected = tagFilter == value, leading = { TagDot(tag.colour) }, onClick = {
-                                    tagFilter = if (tagFilter == value) null else value
-                                    scope.launch {
-                                        val found = when {
-                                            tagFilter == null -> emptyList()
-                                            place == null -> model.tagged(tag.id)
-                                            else -> model.taggedIn(place, tag.id)
-                                        }
-                                        // A lookup lands only while its tag is still the one chosen.
-                                        if (tagFilter == value || tagFilter == null) tagged = if (tagFilter == value) found else emptyList()
-                                    }
-                                })
+                                AlpineChip(tag.name, selected = tagFilter == value, leading = { TagDot(tag.colour) }, onClick = { tagFilter = if (tagFilter == value) null else value })
                             }
                             for (tag in state.tags.tags) chip(null, tag)
                             for (place in placesWithTags) {
@@ -288,9 +278,9 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                             TextButton(onClick = { managingTags = true }) { Text("Manage") }
                         }
                     }
-                    if (loading && rows.isEmpty()) item(key = "loading") { SkeletonRows(4) }
+                    if ((loading || looking) && rows.isEmpty()) item(key = "loading") { SkeletonRows(4) }
                     // The empty word sits in the list under its heading, never over the rows above it.
-                    if (rows.isEmpty() && !loading) item(key = "empty") {
+                    if (rows.isEmpty() && !loading && !looking) item(key = "empty") {
                         val name = filterTag?.name
                         if (name != null) EmptyState("Nothing tagged $name", modifier = Modifier.padding(top = AlpineSpace.S6))
                         else EmptyState("No recent files yet", "Files you add or change show up here.", modifier = Modifier.padding(top = AlpineSpace.S6))
@@ -308,6 +298,18 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
     }
     selected?.let { item -> ItemActions(model, state, item) { selected = null; model.refreshAccess() } }
     if (managingTags) TagManagerSheet(model, state) { managingTags = false }
+}
+
+/*
+ * The items the chosen tag names (`tag`; `carrying`: the ids its list gives it, null before that list is here): looked for
+ * whenever it is the one chosen, however it came to be (a fold, coming back to Home), and again when what carries it changes.
+ * What lost the tag leaves at once. Null until the first look answers. A look ends with its tag.
+ */
+@Composable
+internal fun rememberTagged(tag: String?, carrying: Set<String>?, find: suspend () -> List<Opened>): List<Opened>? {
+    var found by remember(tag) { mutableStateOf<List<Opened>?>(null) }
+    LaunchedEffect(tag, carrying) { if (carrying != null) found = find() }
+    return found?.filter { carrying?.contains(it.id) == true }
 }
 
 /* The way into the files kept on this phone: always there, with how many and how much room. */
@@ -430,14 +432,14 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
     val held = holding?.let { id -> state.keptFolders.firstOrNull { it.key.text == id } }
     BackHandler(enabled = held != null) { holding = null }
     // Files that came with a kept folder are listed under it, not one by one.
-    val looseFiles = if (held != null) state.offline.filter(held.key::brought).sortedBy { it.name.lowercase() } else state.offline.filter { it.via == null }
+    val looseFiles = if (held != null) state.offline.filter(held.key::brought).sortedWith(compareBy(com.hushos.app.data.drive.NameOrder.names) { it.name }) else state.offline.filter { it.via == null }
     // By its workspace when its record has one: never another place's row by the same id.
     fun rowOf(key: Offline.Key): Opened? = (if (key.workspaceId != null) model.itemIn(key.workspaceId, key.id) else model.item(key.id))?.takeIf { model.keepKey(it).groupId == key.groupId }
     val open = { entry: Offline.Entry ->
         val file = Offline.file(context, entry)
         // A kept zip opens as its list, from the kept copy, never in another app; an image or a PDF in the viewer, paging
         // through the loose kept files from their copies.
-        if (file.exists() && !model.showKeptArchive(entry) && !model.showKeptViewer(entry, looseFiles.filter { Offline.file(context, it).exists() })) openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), entry.mime, model, entry.name, entry.id, entry.workspaceId)
+        if (file.exists() && !model.showKeptArchive(entry) && !model.showKeptViewer(entry, looseFiles)) openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), entry.mime, model, entry.name, entry.id, entry.workspaceId)
     }
     Column(Modifier.fillMaxSize()) {
         DestinationBar(held?.name ?: "On this phone", onBack = { if (held != null) holding = null else onBack() })

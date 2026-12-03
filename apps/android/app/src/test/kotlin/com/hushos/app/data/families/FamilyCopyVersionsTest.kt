@@ -179,7 +179,7 @@ class FamilyCopyVersionsTest {
         val sams = server.node(family.fileId).version!!
         vault.upload(local("Recipes.txt", "new recipes"), "Recipes.txt", "text/plain", family.rootId, recipes)
         earlier[family.fileId] = mutableListOf(sams)
-        val listed = vault.versions(family.fileId)
+        val listed = vault.versions(vault.resolve(family.fileId))
         assertEquals(2, listed.size)
         val older = listed.single { !it.current }
         assertEquals(sams.id, older.id)
@@ -187,9 +187,9 @@ class FamilyCopyVersionsTest {
         assertEquals(sams.id, server.node(family.fileId).version!!.id)
         assertTrue(vault.nodes.viaLedger(family.workspaceId, restored.id))
         assertEquals("marker-family", read(vault, restored))
-        val displaced = vault.versions(family.fileId).single { !it.current }
+        val displaced = vault.versions(vault.resolve(family.fileId)).single { !it.current }
         vault.discardVersion(restored, displaced)
-        assertEquals(listOf(sams.id), vault.versions(family.fileId).map { it.id })
+        assertEquals(listOf(sams.id), vault.versions(vault.resolve(family.fileId)).map { it.id })
     }
 
     /*
@@ -204,7 +204,7 @@ class FamilyCopyVersionsTest {
         val sams = server.node(family.fileId).version!!
         vault.upload(local("Recipes.txt", "new recipes"), "Recipes.txt", "text/plain", family.rootId, recipes)
         earlier[family.fileId] = mutableListOf(sams)
-        val older = vault.versions(family.fileId).single { !it.current }
+        val older = vault.versions(vault.resolve(family.fileId)).single { !it.current }
         vault.areaLedger.uncommit(family.groupId, false)
         val sent = server.requests.size
         assertThrows(FamilyFailure::class.java) { vault.restoreVersion(older, family.fileId) }
@@ -230,7 +230,7 @@ class FamilyCopyVersionsTest {
         vault.upload(local("Recipes.txt", "new recipes"), "Recipes.txt", "text/plain", family.rootId, recipes)
         val mine = server.node(family.fileId).version!!.id
         earlier[family.fileId] = mutableListOf(sams)
-        val older = vault.versions(family.fileId).single { !it.current }
+        val older = vault.versions(vault.resolve(family.fileId)).single { !it.current }
         // Another save made a newer version current: the purge's delete, sent while `mine` was the save's, is refused.
         val now = vault.listChildren(family.rootId, family.workspaceId).single { it.id == family.fileId }
         vault.upload(local("Recipes.txt", "newer recipes"), "Recipes.txt", "text/plain", family.rootId, now)
@@ -246,7 +246,7 @@ class FamilyCopyVersionsTest {
         // Held to the version named on its own route; the Versions sheet's plain delete names none.
         assertEquals(listOf("drive/versions/${older.id}/beneath/$mine", "drive/versions/${older.id}/beneath/$newer"), deletePaths.toList())
         earlier[family.fileId] = mutableListOf(sams)
-        val plain = vault.versions(family.fileId).single { !it.current }
+        val plain = vault.versions(vault.resolve(family.fileId)).single { !it.current }
         vault.discardVersion(recipes, plain)
         assertEquals("drive/versions/${plain.id}", deletePaths.last())
     }

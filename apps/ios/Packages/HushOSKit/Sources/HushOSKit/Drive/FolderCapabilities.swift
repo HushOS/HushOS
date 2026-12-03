@@ -195,6 +195,19 @@ extension FamilyAccess {
         if let parentKeyEpoch, parentKeyEpoch < target { return .waiting }
         return .writable
     }
+
+    /*
+     * The same for what lands in `folder`. `area`: the family folder while writable here, else nil. `held`: the folder's row as
+     * this phone has it. The top folder is in no listing, so its epochs are the family's own answer's (`FamilyArea.root`). With
+     * neither, `wrapped`: the epoch of it that an item in it is under.
+     */
+    public static func inside(_ folder: String, area: FamilyArea?, held: NodeView?, wrapped: UInt64? = nil) -> FamilyAccess {
+        let row = area?.root.flatMap { $0.id.lowercased() == folder.lowercased() ? $0 : nil } ?? held
+        // Nothing says its epoch: not held back for a key change it may be past (the server refuses what isn't).
+        guard let keyEpoch = row?.keyEpoch ?? wrapped else { return area == nil ? .readOnly : .writable }
+        let under = row?.parentId.flatMap { $0.lowercased() == row?.workspaceId.lowercased() ? nil : row?.parentKeyEpoch }
+        return .of(writable: area != nil, keyEpoch: keyEpoch, parentKeyEpoch: under, rotationTarget: area?.rotation?.targetEpoch)
+    }
 }
 
 /*

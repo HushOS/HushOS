@@ -93,4 +93,20 @@ class ViewerMarksTest {
         assertTrue("the app's vault didn't hear another vault's proof", app.vault.familyState.revocations.value > before)
         assertFalse(app.vault.viewerStands(mark))
     }
+
+    /*
+     * A kept file nobody recorded a type for (or raw bytes) goes to another app as what its name says, and its copy isn't
+     * looked for on disk until its page needs it. Fails if Open with says no app opens a picture for want of a type, or a tap
+     * on one kept file looks every other one up.
+     */
+    @Test
+    fun aKeptCopyWithoutATypeGoesByItsNameAndIsLookedForLate() {
+        org.robolectric.Shadows.shadowOf(android.webkit.MimeTypeMap.getSingleton()).addExtensionMimeTypeMapping("avif", "image/avif")
+        var looked = 0
+        fun copy(name: String, mime: String?) = com.hushos.app.ui.viewers.KeptCopy(name, mime) { looked++; java.io.File(name) }
+        assertEquals("image/avif", copy("beach.avif", null).mime)
+        assertEquals("image/avif", copy("beach.avif", "application/octet-stream").mime)
+        assertEquals("image/heic", copy("beach.avif", "image/heic").mime)
+        assertEquals(0, looked)
+    }
 }

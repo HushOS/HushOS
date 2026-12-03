@@ -124,5 +124,119 @@ extension OnFakeDrive {
                                      familyRoot: { $0 == family.rootId ? ("Photos", "Lindqvist family") : nil })
             #expect(line == "In Lindqvist family › Photos › Docs › 2026")
         }
+
+        /* A row as a changed or damaged client left it: newer, and its record doesn't open. */
+        func unreadable(_ node: NodeView, parentId: String? = nil) -> NodeView {
+            node.with(parentId: parentId, metadataVersion: node.metadataVersion + 1, metadataEnvelope: base64urlEncode(bytes: Data(repeating: 1, count: 60)))
+        }
+
+        /*
+         * The photo's row is replaced by one that doesn't open here: what is held is its old name, in its old folder, so it is
+         * neither found nor in Recent, and the poll says it changed. A folder that doesn't open hides only itself: what is in
+         * it is still found. Fails if the old row goes on answering for the new one.
+         */
+        @Test func aHitWhoseReplacementDoesntOpenIsNotAnswered() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            server.lock.withLock { server.rotations.feedBySequence = true }
+            let plan = try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.workspaceId).id, in: family.workspaceId, parent: family.docs.id,
+                                              parentKey: family.docsKey, key: try randomBytes(length: 32), kind: .file, name: "Plan.txt", writer: family.creator, parentKeyEpoch: 2)
+                .with(version: family.photo.currentVersion)
+            server.put(family.photo, family.docs, plan)
+            let phone = try await indexed(family, server)
+            defer { phone.done() }
+            let vault = phone.vault
+            #expect(SearchHits.of(await vault.searchable(), query: "beach").map(\.id) == [family.photo.id])
+
+            server.put(unreadable(try #require(server.node(family.photo.id))).with().with())
+            server.put(unreadable(try #require(server.node(family.docs.id))).with().with().with())
+            let touched = await vault.indexFamilyAreas([family.workspaceId])
+            #expect(touched.isSuperset(of: [family.photo.id, family.docs.id]))
+            let pool = await vault.searchable()
+            #expect(SearchHits.of(pool, query: "beach").isEmpty && !pool.contains { $0.id == family.docs.id })
+            #expect(SearchHits.of(pool, query: "plan").map(\.id) == [plan.id])
+            let rows = try #require(await vault.catalogueRecents()).latest
+            #expect(!rows.contains { $0.id == family.photo.id } && rows.contains { $0.id == plan.id })
+        }
+
+        /*
+         * The feed starts over (the server dropped what the cursor knew) while the photo changes past where the refill ends: the
+         * refill doesn't name it, and it is not gone. One the refill leaves out that last changed before its end is. Fails if
+         * whatever a refill doesn't name is taken for deleted (a photo just renamed leaves search, Recent and Info).
+         */
+        @Test func aRowChangedPastARefillsEndIsNotTakenForGone() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            server.lock.withLock { server.rotations.feedBySequence = true }
+            server.put(family.photo)
+            let phone = try await indexed(family, server)
+            defer { phone.done() }
+            let vault = phone.vault
+            // Renamed here as the refill goes: held at its new change number, which the refill's last page stands before.
+            var renamed = try #require(server.node(family.photo.id))
+            while (renamed.changeSeq ?? 0) < 40 { renamed = renamed.with() }
+            try await vault.open(renamed)
+            server.lock.withLock {
+                server.rotations.resync = true
+                server.rotations.unlisted = [family.photo.id, family.fileId]
+            }
+            let touched = await vault.indexFamilyAreas([family.workspaceId])
+            #expect(touched.contains(family.fileId.lowercased()) && !touched.contains(family.photo.id.lowercased()))
+            let pool = await vault.searchable()
+            #expect(SearchHits.of(pool, query: "beach").map(\.id) == [family.photo.id])
+            #expect(SearchHits.of(pool, query: "recipes").isEmpty)
+            #expect(await vault.item(family.photo.ref) != nil)
+        }
+
+        /*
+         * A poll that changed nothing says so, and one that did says what, once, whoever pulled it: a kept copy's own look at the
+         * feed takes the change in before the poll does. Fails if an idle poll names rows (Recent and search rebuilt every
+         * few seconds for nothing), or if what the keep's look pulled is never told (Recent keeps the old row).
+         */
+        @Test func aPollThatChangedNothingNamesNothingAndAKeepsPullIsStillTold() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            server.lock.withLock { server.rotations.feedBySequence = true }
+            server.put(family.photo)
+            let phone = try await indexed(family, server)
+            defer { phone.done() }
+            let vault = phone.vault
+            #expect(await vault.indexFamilyAreas([family.workspaceId]).isEmpty)
+            server.put(try changed(family.photo, at: "2026-11-02T10:00:00.000Z", seq: 60))
+            try await vault.pullFamily(family.workspaceId)
+            #expect(await vault.indexFamilyAreas([family.workspaceId]) == [family.photo.id.lowercased()])
+            #expect(await vault.indexFamilyAreas([family.workspaceId]).isEmpty)
+        }
+
+        /*
+         * A slow poll reads the photo's live row; before it is answered a kept copy's look reads its deletion. The slow answer lands
+         * last and is out of date: nothing of it is filed, and the cursor stays where the newer read left it. Fails if it
+         * is (the deleted photo back in search and Recent, and its tombstone already passed by).
+         */
+        @Test func aSlowFeedReadNeverBringsADeletedFileBack() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            server.lock.withLock { server.rotations.feedBySequence = true }
+            let phone = try await indexed(family, server)
+            defer { phone.done() }
+            let vault = phone.vault
+            var photo = family.photo
+            while (photo.changeSeq ?? 0) < 20 { photo = photo.with() }
+            server.put(photo)
+            // The next feed request is answered as things stand when it arrives, and held on its way back.
+            server.lock.withLock { server.holdsReply = { $0.url?.path.hasSuffix("/changes") == true } }
+            let poll = Task { await vault.indexFamilyAreas([family.workspaceId]) }
+            #expect(await server.arrived())
+            server.lock.withLock {
+                server.tree[photo.id] = nil
+                server.rotations.tombstones = [(photo.id, 21)]
+            }
+            try await vault.pullFamily(family.workspaceId)
+            server.heldRelease.signal()
+            _ = await poll.value
+            #expect(SearchHits.of(await vault.searchable(), query: "beach").isEmpty)
+            _ = await vault.indexFamilyAreas([family.workspaceId])
+            #expect(SearchHits.of(await vault.searchable(), query: "beach").isEmpty)
+        }
     }
 }

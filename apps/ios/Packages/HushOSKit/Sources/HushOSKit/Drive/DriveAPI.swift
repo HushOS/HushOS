@@ -45,6 +45,11 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
     case rotating(String)
     /* Envelopes under a key epoch or a version that is no longer the item's: the server's 409 `stale`. */
     case stale(String)
+    /*
+     * A move's source, which is the file left alone and its copy released: it changed since it was listed (`changed`), or
+     * another upload of it is running and the same move goes through once that ended. Never the folder it goes to.
+     */
+    case notMoved(String, changed: Bool)
     /* A completion whose node moved while its parts were in flight (a key change re-keyed it or its folder, or a newer version): 409 `conflict` with `conflicted`. */
     case conflicted(String)
     /*
@@ -66,7 +71,7 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
         // Out of room, in the app's own words: the server's mention plans, which the app never points to
         // (App Review 3.1.3(f)). Android says the same.
         case .server(402, _), .server(413, _), .server(507, _): return Self.noRoom
-        case .server(_, let message), .notFound(let message), .trashed(let message), .rotating(let message), .stale(let message), .conflicted(let message), .forbidden(let message), .held(let message): return message
+        case .server(_, let message), .notFound(let message), .trashed(let message), .rotating(let message), .stale(let message), .notMoved(let message, _), .conflicted(let message), .forbidden(let message), .held(let message): return message
         case .transport: return "We couldn’t reach HushOS. Check your connection, then try again."
         }
     }
@@ -202,6 +207,7 @@ public final class DriveAPI: Sendable {
             }
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        SessionVerdicts.heard(status, data, session)
         if status == 401 { throw DriveAPIError.notAuthenticated(session: session.tag) }
         guard (200 ..< 300).contains(status) else {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -235,6 +241,11 @@ public final class DriveAPI: Sendable {
             // The caps on one item (1,000 active shares, 1,000 active links).
             if status == 409, body?["code"] as? String == "too-many-shares" { throw DriveAPIError.server(409, FamilySharingWords.tooManyShares) }
             if status == 409, body?["code"] as? String == "too-many-links" { throw DriveAPIError.server(409, FamilySharingWords.tooManyLinks) }
+            if status == 409, body?["code"] as? String == "stale" {
+                // `data.move`: true, or why it only has to wait. A server from before it says so in its words alone.
+                let move = (body?["data"] as? [String: Any])?["move"]
+                if move != nil || message?.hasPrefix(DriveAPI.moveChanged) == true { throw DriveAPIError.notMoved(message ?? DriveAPI.moveChanged, changed: !(move is String)) }
+            }
             if status == 409, body?["code"] as? String == "stale" { throw DriveAPIError.stale(message ?? "This item changed since you last saw it. Refresh and try again.") }
             throw DriveAPIError.server(status, message ?? DriveAPIError.noReply)
         }
@@ -266,7 +277,9 @@ public final class DriveAPI: Sendable {
         try await gate(request)
         do {
             let (data, response) = try await http.data(for: request)
-            return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            SessionVerdicts.heard(status, data, session)
+            return (status, data)
         } catch {
             throw DriveAPI.noAnswer(error)
         }
@@ -481,6 +494,7 @@ public final class DriveAPI: Sendable {
      * A family manager's pause: 403 `held`, or, from a server before the code, 403 `forbidden` with these words (as the
      * legacy abort answers are read by their words).
      */
+    static let moveChanged = "This file changed while it was being moved, so it stayed where it was."
     static let legacyHeld = "A group manager has paused changes to this folder."
     static func held(code: String?, message: String?) -> Bool { code == "held" || message == legacyHeld }
 

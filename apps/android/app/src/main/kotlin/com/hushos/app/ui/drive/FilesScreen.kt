@@ -254,7 +254,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
         else if (awaitingTrash) { awaitingTrash = false; picked = emptySet(); selecting = false }
     }
     val clearSelection = { if (!trashing) { picked = emptySet(); selecting = false } }
-    var movingMany by retain { mutableStateOf(false) }
+    var movingMany by retain { mutableStateOf<List<Opened>?>(null) }
     var sendingMany by retain { mutableStateOf<List<Opened>?>(null) }
     // Convert's choices, then One PDF, for the selection.
     var convertingMany by retain { mutableStateOf<List<Opened>?>(null) }
@@ -299,14 +299,16 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     // "Search in {folder}" looks through everything below this folder, not the whole drive.
     val unfiltered = if (words.isEmpty()) sorted
         else model.searchable().filter { item -> folderId != null && item.id != folderId && words.all { item.name.lowercase().contains(it) } && isBelow(model, item, folderId) }
-            .sortedWith(compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+            .sortedWith(com.hushos.app.data.drive.NameOrder.rows)
     val items = tagFilter?.let { id -> unfiltered.filter { it.id in tagList.nodesWith(id) } } ?: unfiltered
     // Search results stay rows whatever the choice: each needs its "In …" line.
     val grid = view == "grid" && words.isEmpty()
-    val chosen = here.filter { it.id in picked }
-    // What is picked, as the list shows it (sorted, filtered, search results from folders below included): what Convert
-    // takes, in this order. Images from more than one folder are refused whole by the sheet, never converted in part.
-    val shown = items.filter { it.id in picked }
+    // What is picked, as the list shows it (sorted, filtered, search results from folders below included): what the bar counts
+    // and every action takes, in this order. A picked row a search or a tag hides is not acted on until it shows again.
+    // Images from more than one folder are refused whole by the sheet, never converted in part.
+    val chosen = items.filter { it.id in picked }
+    // The same for what takes a folder whole: nothing picked inside a folder that is picked too.
+    fun whole() = withoutInside(chosen) { item -> item.node.parentId?.let { model.itemIn(item.node.workspaceId, it) } }
     // What this folder offers (docs/folder-capabilities.md), and what the selection does: only what every item in it may.
     // Nothing else on this screen turns an action on or off.
     val folderPlace = (current ?: state.rootId?.let { model.item(it) })?.let { placeOf(model, state, it, inside = true) } ?: FolderPlace.Mine(known = false)
@@ -330,17 +332,18 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
             if (selecting) {
                 // The contextual bar: the same actions, in the same order, as iOS and the web.
                 TopAppBar(
-                    title = { Text("${picked.size} selected") },
+                    // While a Move to Trash runs its rows leave the list one by one: the count stays the selection's.
+                    title = { Text("${if (trashing) picked.size else chosen.size} selected") },
                     navigationIcon = { IconButton(enabled = !trashing, onClick = clearSelection) { Icon(Icons.Outlined.Close, "Clear selection") } },
                     actions = {
                         val one = chosen.singleOrNull()
                         // Each icon says what it does, aloud and on a long press.
-                        if (can.share) Labelled("Share") { IconButton(enabled = one != null && !trashing, onClick = { sharing = one }) { Icon(Icons.Outlined.Share, "Share") } }
-                        if (can.change) Labelled("Move") { IconButton(enabled = chosen.isNotEmpty() && picks.change && !trashing, onClick = { movingMany = true }) { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, "Move") } }
-                        if (can.copy) Labelled("Copy") { IconButton(enabled = chosen.isNotEmpty() && picks.copy && !trashing, onClick = { /* The paste bar is the confirmation: no notice over it. */ model.copy(chosen); clearSelection() }) { Icon(Icons.Outlined.ContentCopy, "Copy") } }
+                        if (can.share) Labelled("Share") { IconButton(enabled = one != null && picks.share && !trashing, onClick = { sharing = one }) { Icon(Icons.Outlined.Share, "Share") } }
+                        if (can.change) Labelled("Move") { IconButton(enabled = chosen.isNotEmpty() && picks.change && !trashing, onClick = { movingMany = whole() }) { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, "Move") } }
+                        if (can.copy) Labelled("Copy") { IconButton(enabled = chosen.isNotEmpty() && picks.copy && !trashing, onClick = { /* The paste bar is the confirmation: no notice over it. */ model.copy(whole()); clearSelection() }) { Icon(Icons.Outlined.ContentCopy, "Copy") } }
                         // While it runs, the same slot holds a ring the icon's size, so nothing in the bar moves.
                         if (can.change) Labelled(if (trashing) "Moving to Trash" else "Move to Trash") {
-                            IconButton(enabled = chosen.isNotEmpty() && picks.change && !trashing, onClick = { model.trashAll(chosen) }) {
+                            IconButton(enabled = chosen.isNotEmpty() && picks.change && !trashing, onClick = { model.trashAll(whole()) }) {
                                 if (trashing) androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                                 else Icon(Icons.Outlined.Delete, "Move to Trash")
                             }
@@ -356,11 +359,11 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                 if (can.tags) DropdownMenuItem(text = { Text("Tags") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Label, null) }, enabled = chosen.isNotEmpty() && picks.tags,
                                     onClick = { selectMenu = false; taggingMany = chosen; clearSelection() })
                                 if (picks.editTools) DropdownMenuItem(text = { Text("Convert") }, leadingIcon = { Icon(Icons.Outlined.Transform, null) },
-                                    enabled = shown.isNotEmpty() && shown.all { com.hushos.app.data.transfers.ImagesPdf.takes(it) && capabilitiesOf(model, state, it).editTools },
-                                    onClick = { selectMenu = false; convertingMany = shown; clearSelection() })
+                                    enabled = chosen.isNotEmpty() && chosen.all { com.hushos.app.data.transfers.ImagesPdf.takes(it) && capabilitiesOf(model, state, it).editTools },
+                                    onClick = { selectMenu = false; convertingMany = chosen; clearSelection() })
                                 if (picks.editTools) DropdownMenuItem(text = { Text("Edit pages") }, leadingIcon = { Icon(Icons.Outlined.Layers, null) },
-                                    enabled = shown.isNotEmpty() && shown.all { com.hushos.app.data.transfers.PdfPages.takes(it) && capabilitiesOf(model, state, it).editTools },
-                                    onClick = { selectMenu = false; pagesMany = shown; clearSelection() })
+                                    enabled = chosen.isNotEmpty() && chosen.all { com.hushos.app.data.transfers.PdfPages.takes(it) && capabilitiesOf(model, state, it).editTools },
+                                    onClick = { selectMenu = false; pagesMany = chosen; clearSelection() })
                                 // Extract: one zip, into a new folder beside it.
                                 if (picks.editTools) DropdownMenuItem(text = { Text("Extract") }, leadingIcon = { Icon(Icons.Outlined.Unarchive, null) },
                                     enabled = one != null && com.hushos.app.data.transfers.Extract.takes(one) && picks.editTools,
@@ -368,14 +371,14 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                 // Compress: the selection into a zip beside it.
                                 if (picks.editTools) DropdownMenuItem(text = { Text("Compress") }, leadingIcon = { Icon(Icons.Outlined.FolderZip, null) },
                                     enabled = com.hushos.app.data.transfers.Compress.takes(chosen) && picks.editTools,
-                                    onClick = { selectMenu = false; compressingMany = chosen; clearSelection() })
+                                    onClick = { selectMenu = false; compressingMany = whole(); clearSelection() })
                                 if (can.change) DropdownMenuItem(text = { Text("Colour") }, leadingIcon = { Icon(Icons.Outlined.Palette, null) }, enabled = chosen.isNotEmpty() && picks.change && chosen.all { it.isFolder },
                                     onClick = { selectMenu = false; colouringMany = chosen; clearSelection() })
                                 if (can.saveCopy) DropdownMenuItem(text = { Text("Save a copy to my files") }, leadingIcon = { Icon(Icons.Outlined.LibraryAdd, null) }, enabled = chosen.isNotEmpty() && picks.saveCopy,
-                                    onClick = { selectMenu = false; model.saveCopy(chosen); clearSelection() })
-                                val all = here.isNotEmpty() && picked.size == here.size
+                                    onClick = { selectMenu = false; model.saveCopy(whole()); clearSelection() })
+                                val all = items.isNotEmpty() && chosen.size == items.size
                                 DropdownMenuItem(text = { Text(if (all) "Deselect all" else "Select all") }, leadingIcon = { Icon(Icons.Outlined.CheckCircleOutline, null) },
-                                    enabled = !trashing, onClick = { selectMenu = false; picked = if (all) emptySet() else here.map { it.id }.toSet() })
+                                    enabled = !trashing, onClick = { selectMenu = false; picked = if (all) emptySet() else items.map { it.id }.toSet() })
                             }
                         }
                     },
@@ -556,7 +559,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
             }
         }
     }
-    if (movingMany) MovePicker(model, state, chosen) { movingMany = false; clearSelection() }
+    movingMany?.let { asked -> MovePicker(model, state, asked) { movingMany = null; clearSelection() } }
     sharing?.let { item -> ShareSheet(model, state, item) { sharing = null; clearSelection(); model.refreshAccess() } }
     sendingMany?.let { items -> SendCopy(model, state, items) { sendingMany = null } }
     convertingMany?.let { items ->

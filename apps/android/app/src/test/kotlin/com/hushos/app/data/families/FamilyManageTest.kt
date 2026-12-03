@@ -403,6 +403,84 @@ class FamilyManageTest {
     }
 
     /*
+     * Let them in said Grace will manage the family, and got no answer; her invitation gives nothing now, and that is what
+     * the next Let them in shows. The kept admission, which makes her a manager, is never sent again: one is signed for what
+     * was shown, and she is let in as a member. One whose roles are the ones shown goes again as it was. Fails if a kept
+     * admission is resent whatever the dialog says now.
+     */
+    @Test
+    fun aKeptAdmissionGivingOtherRolesThanShownNowIsNotSentAgain() {
+        val phone = phone()
+        val manages = inviteGrace(phone, manages = true)
+        family.accepted(server.grace, family.served(manages))
+        val members = listOf(com.hushos.core.GroupRole.MEMBERS)
+        answer(3, 503)
+        assertTrue(phone.sync.letIn(summary, grace, shown = members) is LetIn.Pending)
+        answer(3, 503)
+        assertTrue(phone.sync.letIn(summary, grace, shown = members) is LetIn.Pending)
+        assertEquals("the same roles go again as they were signed", 1, family.callBodies.toSet().size)
+        val asManager = family.callBodies.last()
+        val sends = family.callBodies.size
+
+        family.accepted(server.grace, family.served(inviteGrace(phone, manages = false)))
+        assertEquals(LetIn.Landed, phone.sync.letIn(summary, grace, shown = emptyList()))
+        assertTrue("the admission as a manager was sent again", family.callBodies.drop(sends).none { it == asManager })
+        assertTrue(kept(phone).isEmpty())
+        val view = (phone.sync.sync(summary) as FamilyState.Accepted).view
+        assertEquals(emptyList<String>(), view.members.single { it.userId.equals(server.grace.id, ignoreCase = true) }.roles)
+    }
+
+    /*
+     * The same, but the server stops answering as Let them in is confirmed with plain membership: wherever it stops (looking
+     * Grace up, reading who waits), the kept admission that makes her a manager is withheld on disk already, so a relaunch and
+     * the next open send nothing of it and say it wasn't sent. Fails if what was looked up, rather than what would be sent, is
+     * judged, or the decision is only in memory.
+     */
+    @Test
+    fun aWithheldAdmissionIsNeverSentByAResume() {
+        for (silent in listOf("auth/contacts/lookup", "pending")) {
+            val phone = phone()
+            family.pendingRows.clear()
+            family.waiting(server.grace, "grace@example.org", "Grace Hopper")
+            family.accepted(server.grace, family.served(inviteGrace(phone, manages = true)))
+            val drawn = grace
+            answer(3, 503)
+            assertTrue(phone.sync.letIn(summary, drawn, shown = listOf(com.hushos.core.GroupRole.MEMBERS)) is LetIn.Pending)
+            val sends = family.callBodies.size
+            server.dropReply = { _, path -> path.endsWith(silent) }
+            runCatching { phone.sync.letIn(summary, drawn, shown = emptyList()) }
+            assertTrue("$silent: not withheld", kept(phone).single().withheld)
+            // While nobody answers, it stays, unsent.
+            val next = phone(phone.folder)
+            next.sync.resumeOutbox(summary)
+            server.dropReply = null
+            val told = ArrayList<CallEnd>()
+            next.sync.resumeOutbox(summary, told = { _, end -> told.add(end) })
+            assertEquals("$silent: the manager admission went out", sends, family.callBodies.size)
+            assertTrue(told.all { it == CallEnd.Stale })
+            assertTrue(kept(next).isEmpty())
+            assertTrue("Grace was let in by it", (next.sync.sync(summary) as FamilyState.Accepted).view.members.none { it.userId.equals(server.grace.id, ignoreCase = true) })
+        }
+    }
+
+    /*
+     * The kept admission had landed, its answer lost: she is in, so the next Let them in says that and sends nothing, though
+     * it showed other roles. Fails if the kept one is dropped for its roles and Grace is then said not to be waiting.
+     */
+    @Test
+    fun aKeptAdmissionThatLandedIsSaidLandedWhateverIsShownNow() {
+        val phone = phone()
+        family.accepted(server.grace, family.served(inviteGrace(phone, manages = true)))
+        val drawn = grace
+        answer(3, 500, applied = true)
+        assertTrue(phone.sync.letIn(summary, drawn, shown = listOf(com.hushos.core.GroupRole.MEMBERS)) is LetIn.Pending)
+        val sends = family.callBodies.size
+        assertEquals(LetIn.Landed, phone.sync.letIn(summary, drawn, shown = emptyList()))
+        assertEquals(sends, family.callBodies.size)
+        assertTrue(kept(phone).isEmpty())
+    }
+
+    /*
      * Codex #281 round 4, 2: an admission held for Grace's old keys, then another manager turns her down, so her waiting row
      * (and its Drop it and let them in) is gone. After a relaunch the held entry no longer holds every change back: the next
      * call (letting Ada in) retires it, said as an admission that wasn't sent, and lands. Fails if a held admission nobody

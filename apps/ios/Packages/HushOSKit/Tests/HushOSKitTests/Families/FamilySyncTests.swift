@@ -1269,6 +1269,8 @@ final class FamilyServer: @unchecked Sendable {
     var headVersion: Int?
     /* The one request this picks waits, once, for `heldRelease` before the server answers it; `heldArrived` says it came. */
     var holds: (@Sendable (URLRequest) -> Bool)?
+    /* The same, answered as things stand when it arrives and held on its way back: a slow reply, out of date when it lands. */
+    var holdsReply: (@Sendable (URLRequest) -> Bool)?
     let heldArrived = DispatchSemaphore(value: 0)
     let heldRelease = DispatchSemaphore(value: 0)
     /* Whether the held request came, waited for off the cooperative threads; false when it never does. */
@@ -1328,6 +1330,8 @@ final class FamilyServer: @unchecked Sendable {
     var tree: [String: NodeView] = [:]
     /* Each file's earlier versions, newest first, by node id: what its versions list serves beside the current one. */
     var earlier: [String: [VersionView]] = [:]
+    /* Runs once, as a version's address is asked for: another device at work while this phone reads the file. */
+    var onVersionURL: (@Sendable () -> Void)?
     /* Whether a save over a file puts the version it replaced there. */
     var keepsReplaced = false
     /* What a file's held removal (`while-only`) is answered with instead. */
@@ -1803,6 +1807,11 @@ final class FamilyServer: @unchecked Sendable {
                     if underTrash(source.id) || source.currentVersion?.id != move["versionId"] as? String {
                         return (409, ["code": "stale", "message": "This item changed since you last saw it. Refresh and try again."])
                     }
+                    // Named with its change number: nothing at all done to it since (a rename or a move keeps its version).
+                    if let seq = (move["changeSeq"] as? NSNumber)?.intValue, seq != source.changeSeq {
+                        return (409, ["code": "stale", "data": ["move": true],
+                                      "message": "This file changed while it was being moved, so it stayed where it was. Nothing was copied."])
+                    }
                     if moveSourceChangesAfterBegin, let version = source.currentVersion {
                         tree[source.id] = source.with(version: .some(VersionView(id: UUID().uuidString.lowercased(), objectId: version.objectId,
                                                                                  contentKeyEnvelope: version.contentKeyEnvelope, status: "ready",
@@ -1867,6 +1876,7 @@ final class FamilyServer: @unchecked Sendable {
             let ids = (query.first { $0.name == "versions" }?.value ?? "").split(separator: ",").map(String.init)
             return (200, ["urls": ids.map { ["versionId": $0, "url": "https://store.test/\($0)"] }])
         case ("GET", let rest) where rest.count == 3 && rest[0] == "versions" && rest[2] == "url":
+            lock.withLock { () -> (@Sendable () -> Void)? in defer { onVersionURL = nil }; return onVersionURL }?()
             return (200, ["url": "https://store.test/\(rest[1])", "urlExpiresAt": "2026-10-19T11:00:00.000Z"])
         case ("GET", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "versions":
             return lock.withLock {
@@ -1981,6 +1991,15 @@ final class FamilyServerProtocol: URLProtocol {
             return
         }
         let (status, json) = server?.answer(request, body: body) ?? (500, ["message": "No server"])
+        if let server, let holds = server.lock.withLock({ server.holdsReply }), holds(request) {
+            server.lock.withLock { server.holdsReply = nil }
+            server.heldArrived.signal()
+            Thread.detachNewThread {
+                _ = server.heldRelease.wait(timeout: .now() + 60)
+                self.deliver(status, json)
+            }
+            return
+        }
         if let server, request.httpMethod == "POST", request.url?.path.hasSuffix("/rotation/nodes") == true,
            server.lock.withLock({ () -> Bool in defer { server.rotations.holding = false }; return server.rotations.holding }) {
             server.rotations.arrived.signal()

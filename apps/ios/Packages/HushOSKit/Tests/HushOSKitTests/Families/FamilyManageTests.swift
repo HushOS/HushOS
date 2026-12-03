@@ -226,6 +226,62 @@ extension OnFakeDrive {
         }
 
         /*
+         * Let them in made Grace a manager and the server never answered. Her invitation is then one that gives nothing, and
+         * Let them in, asked again, says she joins as a plain member: the kept call is never sent again, and the one that
+         * goes admits a plain member, with the family's key sealed to nobody. Fails if a kept admission goes out under a
+         * confirmation that showed other roles (Grace a manager nobody confirmed now).
+         */
+        @Test func aKeptAdmissionGivingOtherRolesThanConfirmedNowIsNeverSentAgain() async throws {
+            let m = try await Self.managed()
+            defer { m.phone.done() }
+            m.server.accepted(m.grace.userId, invitation: Self.served(m, try await Self.inviteGrace(m, manages: true)))
+            m.server.lock.withLock { m.server.manage.admitAnswers = [Self.noAnswer, Self.noAnswer, Self.noAnswer] }
+            let asked = try await m.waitingGrace()
+            guard case .pending = try await Self.quickly({ try await m.phone.sync.letIn(m.summary, asked, expected: [.members]) }) else {
+                Issue.record("no answer wasn't pending"); return
+            }
+            let sends = m.server.callBodies.count
+            #expect(try m.kept.count == 1 && sends == 3)
+
+            m.server.accepted(m.grace.userId, invitation: Self.served(m, try await Self.inviteGrace(m, manages: false)))
+            let person = try await m.waitingGrace()
+            #expect(try await m.phone.sync.invitedRoles(m.family.groupId, person) == [])
+            #expect(try await Self.quickly { try await m.phone.sync.letIn(m.summary, person, expected: []) } == .landed)
+            #expect(m.server.callBodies.count == sends + 1, "the kept admission went out again")
+            #expect(try Self.sentBody(m)["keySeal"] == nil)
+            #expect(try m.kept.isEmpty)
+            guard case .accepted(let view) = await m.phone.sync.sync(m.summary) else { Issue.record("not accepted after the admission"); return }
+            #expect(view.members.first { $0.userId.lowercased() == m.grace.userId.lowercased() }?.roles == [], "Grace manages the family, and nobody confirmed that now")
+        }
+
+        /*
+         * Grace was let in as a manager and the reply was lost; her invitation has run out since, so Let them in now says she
+         * joins as a plain member. The kept call isn't sent again, and the member list says she is in. Fails if she is said not to be waiting any more.
+         */
+        @Test func anAdmissionThatLandedIsNotSaidToHaveFailedOnceItsInvitationRanOut() async throws {
+            let m = try await Self.managed()
+            defer { m.phone.done() }
+            m.server.accepted(m.grace.userId, invitation: Self.served(m, try await Self.inviteGrace(m, manages: true)))
+            let (server, graceId) = (m.server, m.grace.userId)
+            m.server.lock.withLock {
+                m.server.manage.admitAnswers = [{ body in
+                    _ = server.lock.withLock { server.apply(body, userId: graceId) }
+                    return (503, ["code": "unavailable", "message": "HushOS is temporarily unavailable."])
+                }, Self.noAnswer, Self.noAnswer]
+            }
+            let person = try await m.waitingGrace()
+            guard case .pending = try await Self.quickly({ try await m.phone.sync.letIn(m.summary, person, expected: [.members]) }) else {
+                Issue.record("a lost answer wasn't pending"); return
+            }
+            let sends = m.server.callBodies.count
+            let end = try await FamilySync.$clock.withValue({ Date().addingTimeInterval(8 * 86_400) }) {
+                try await Self.quickly { try await m.phone.sync.letIn(m.summary, person, expected: []) }
+            }
+            #expect(end == .landed)
+            #expect(try m.server.callBodies.count == sends && m.kept.isEmpty)
+        }
+
+        /*
          * An admission the server refuses as needing a newer HushOS (426 `unsupported`) is said in the
          * app's update words and dropped, never resent. Fails if it is retried as no answer, or said as
          * something else.

@@ -944,7 +944,12 @@ class FakeDrive : AutoCloseable {
                     if (source == null || source.workspaceId != move.getString("workspaceId") || source.workspaceId == body.getString("workspaceId") || source.kind != "file")
                         return 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
                     if (source.trashedAt != null || above(source).any { it.trashedAt != null } || source.version?.id != move.getString("versionId"))
-                        return 409 to JSONObject().put("code", "stale").put("message", "This item changed since you last saw it. Refresh and try again.")
+                        return 409 to JSONObject().put("code", "stale").put("message", "This file changed while it was being moved, so it stayed where it was. Nothing was copied.")
+                            .put("data", JSONObject().put("move", true))
+                    // Listed at another change than the file is at now (moveStale; absent: not asked).
+                    if (move.has("changeSeq") && move.getInt("changeSeq") != source.changeSeq)
+                        return 409 to JSONObject().put("code", "stale").put("message", "This file changed while it was being moved, so it stayed where it was. Nothing was copied.")
+                            .put("data", JSONObject().put("move", true))
                     if (moveSourceChangesAfterBegin) source.version = source.version!!.let { v ->
                         Version(UUID.randomUUID().toString(), v.objectId, v.contentKeyEnvelope, v.suite, v.chunkCount, v.contentNonce, v.signer, v.signature)
                     }
@@ -980,6 +985,7 @@ class FakeDrive : AutoCloseable {
                     val source = nodes[move.getString("nodeId")]
                     if (source == null || source.version?.id != move.getString("versionId") || source.trashedAt != null || above(source).any { it.trashedAt != null })
                         return 409 to JSONObject().put("code", "stale").put("message", "This file changed while it was being moved, so it stayed where it was. Nothing was copied.")
+                            .put("data", JSONObject().put("move", true))
                 }
                 val listed = body.getJSONArray("parts")
                 val bytes = ByteArrayOutputStream()

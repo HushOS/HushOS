@@ -529,7 +529,7 @@ class VaultCleanDrive(
         }
     }
     override fun removeCopy(copy: Opened, versionId: String, madeIn: String) = vault.removeCopy(copy, versionId, madeIn)
-    override fun versions(item: Opened): List<VersionListView> = vault.versions(item.id)
+    override fun versions(item: Opened): List<VersionListView> = vault.versions(item)
     override fun discard(version: VersionListView, item: Opened, whileCurrent: String) {
         // Through the vault (its family write gate first), only while the cleaned version is current.
         try {

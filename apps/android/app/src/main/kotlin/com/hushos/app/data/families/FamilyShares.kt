@@ -654,7 +654,7 @@ fun FamilySync.setSharing(summary: GroupSummary, to: SharingPolicy): PolicyEnd =
                 is CallEnd.Pending -> return@notMemberLetsGo PolicyEnd.Pending(sent.reason)
                 is CallEnd.Refused -> return@notMemberLetsGo PolicyEnd.Refused(sent.words)
                 CallEnd.Wiped -> return@notMemberLetsGo PolicyEnd.Wiped
-                CallEnd.OtherKeys, CallEnd.Other -> return@notMemberLetsGo PolicyEnd.Refused("Nothing was changed.")
+                CallEnd.OtherKeys, CallEnd.Other, CallEnd.Withheld -> return@notMemberLetsGo PolicyEnd.Refused("Nothing was changed.")
             }
         }
         PolicyEnd.Refused("${summary.name} keeps changing. Try again in a moment.")
