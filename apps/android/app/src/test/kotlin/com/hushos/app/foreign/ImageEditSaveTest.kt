@@ -372,4 +372,18 @@ class ImageEditSaveTest {
         edit.save()
         eventually("its details were never removed: ${edit.failure}") { server.node(edit.target.id).version!!.id != before && !edit.busy }
     }
+
+    /* Saved over, it is a still: its details can go from then on. */
+    @Test
+    fun aMotionPhotoSavedOverIsAStill() {
+        server.file(trip, "motion.jpg", File("../../../e2e/fixtures/images/convert/motion-google.jpg").readBytes())
+        val edit = editing(vault.listChildren(trip).single { it.name == "motion.jpg" })
+        assertTrue(edit.motion)
+        val before = server.node(edit.target.id).version!!.id
+        edit.add(com.hushos.core.ImageEditOp.Flip(true))
+        edit.save()
+        eventually("the version was never saved: ${edit.failure}") { server.node(edit.target.id).version!!.id != before && !edit.busy }
+        edit.remove(true)
+        assertTrue(edit.removeDetails)
+    }
 }
