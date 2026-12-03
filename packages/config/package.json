@@ -6,7 +6,8 @@
     "type": "module",
     "exports": {
         "./oxlint": "./oxlint.json",
-        "./oxfmt": "./oxfmt.ts"
+        "./oxfmt": "./oxfmt.ts",
+        "./vitest": "./vitest.ts"
     },
     "scripts": {
         "typecheck": "tsc --noEmit"

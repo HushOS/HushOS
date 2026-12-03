@@ -2,7 +2,7 @@
  * Work a request starts and does not wait for: the notices, pushes and sweeps that go out after
  * its reply, since the action already happened and their failures are the operator's to see.
  * Each is kept here until it ends, so whatever must not overlap it can wait for it: a test that
- * truncates the tables (a write still running would deadlock with the truncate), and a process
+ * empties the tables (a write still running could deadlock with it), and a process
  * shutting down (a push still running would be lost, and the database pools close after).
  *
  * The web server bundles this module twice, once with Nitro's plugins and once with the app, as

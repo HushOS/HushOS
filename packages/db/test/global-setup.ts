@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,10 +8,10 @@ import { Client } from 'pg';
 import type { TestProject } from 'vitest/node';
 
 /*
- * Runs once per test run. Points tests at a throwaway database beside the
- * configured one (`<name>_test`, or TEST_DATABASE_URL), creates it if missing,
- * and applies the checked-in migrations with drizzle-kit, so tests exercise the
- * same schema as production and never touch dev data.
+ * Runs once per test run. Creates a throwaway database beside the configured one
+ * (`<name>_test_<package>`, or beside TEST_DATABASE_URL) if it is missing, applies the
+ * checked-in migrations with drizzle-kit, and copies it once for each worker, so tests
+ * exercise the same schema as production and never touch dev data.
  */
 const root = new URL('../../../', import.meta.url);
 
@@ -73,9 +74,9 @@ function otherCheckouts(here: string) {
 }
 
 /*
- * Two checkouts on the same base share `<base>_test_<package>`: one truncates or drops (foreign
- * migrations, below) the other's tables mid-run, which shows up as random deadlocks and missing
- * rows. A worktree must name a base of its own.
+ * Two checkouts on the same base share `<base>_test_<package>`, which every run migrates and
+ * copies its workers' databases from. On branches with different migrations each would drop the
+ * other's and start it again. A worktree must name a base of its own.
  */
 function refuseShared(source: string, here: string) {
     const ours = databaseKey(source);
@@ -118,10 +119,44 @@ async function foreignMigrations(url: string) {
     }
 }
 
+/* The advisory locks below, apart from any the app takes: theirs are in the tests' own databases. */
+const LOCKS = 0x68_74_73_74;
+
+/* The comment on every worker's database: no other is ever dropped, whatever its name. */
+const MARK = 'HushOS test worker';
+
 /*
- * Each package gets its own database, named after the configured one plus the
+ * Drops the workers' databases of runs that ended without doing it. A run holds a lock named after
+ * its databases for as long as it lives, so an editor watching tests and a run in a terminal leave
+ * each other's alone.
+ */
+async function dropAbandoned(admin: Client, migrated: string) {
+    const found = await admin.query<{ datname: string; run: string }>(
+        `select datname, substring(datname from $1) as run from pg_database
+         where datname ~ $1 and shobj_description(oid, 'pg_database') = $2`,
+        [`^(${migrated}r[0-9a-z]{5}w)[0-9]+$`, MARK],
+    );
+    for (const run of new Set(found.rows.map((row) => row.run))) {
+        const free = await admin.query<{ ours: boolean }>(
+            'select pg_try_advisory_lock($1, hashtext($2)) as ours',
+            [LOCKS, run],
+        );
+        if (!free.rows[0]?.ours) continue;
+        for (const row of found.rows) {
+            if (row.run !== run) continue;
+            // What two-step.migration.test.ts makes beside it, first: without its worker's database
+            // nothing would find it again.
+            await admin.query(`drop database if exists "${row.datname}_undo" with (force)`);
+            await admin.query(`drop database if exists "${row.datname}" with (force)`);
+        }
+        await admin.query('select pg_advisory_unlock($1, hashtext($2))', [LOCKS, run]);
+    }
+}
+
+/*
+ * Each package gets its own databases, named after the configured one plus the
  * package, because Turbo runs package test suites in parallel and they all
- * truncate between tests. TEST_DATABASE_URL overrides the base name.
+ * empty theirs between tests. TEST_DATABASE_URL overrides the base name.
  */
 export function databaseSetup(suffix: string) {
     return async function setup(project: TestProject) {
@@ -136,30 +171,76 @@ export function databaseSetup(suffix: string) {
         if (!source) throw new Error('Set DATABASE_URL (or put it in .env) to run database tests.');
         refuseShared(source, here);
         const testUrl = testDatabaseFor(source, suffix);
-
-        const admin = new Client({ connectionString: source });
-        await admin.connect();
         const name = new URL(testUrl).pathname.slice(1);
         if (!/^[a-z0-9_]+$/.test(name)) throw new Error(`Refusing to create database "${name}".`);
-        const exists = await admin.query('select 1 from pg_database where datname = $1', [name]);
-        if (exists.rowCount === 0) await admin.query(`create database "${name}"`);
-        // Migrated by another branch: its ledger names migrations this checkout does not have,
-        // and drizzle-kit would fail on them. The database is a throwaway, so start it again.
-        else if (/_test_[a-z0-9]+$/.test(name) && (await foreignMigrations(testUrl))) {
-            await admin.query(`drop database "${name}" with (force)`);
-            await admin.query(`create database "${name}"`);
+        // This run's databases: its name, then the worker's number (worker-database.ts).
+        const run = `${name}r${randomBytes(4).readUInt32BE().toString(36).padStart(5, '0').slice(-5)}w`;
+        // Postgres cuts a longer name short, and the workers would end up with the same one. Two
+        // digits for the worker, and what two-step.migration.test.ts adds for its own.
+        if (`${run}99_undo`.length > 63)
+            throw new Error(
+                `The database name "${new URL(source).pathname.slice(1)}" is too long to make test databases from: shorten it by ${`${run}99_undo`.length - 63}.`,
+            );
+
+        const admin = new Client({ connectionString: source });
+        // Its locks are all it is for once the tests run; losing it must not end a watching editor.
+        admin.on('error', () => {});
+        await admin.connect();
+        try {
+            await admin.query('set idle_session_timeout = 0');
+            await admin.query('select pg_advisory_lock($1, hashtext($2))', [LOCKS, run]);
+            // One setup at a time: a database can't be copied while another run migrates it.
+            await admin.query('select pg_advisory_lock($1, hashtext($2))', [LOCKS, name]);
+            await dropAbandoned(admin, name);
+            const exists = await admin.query('select 1 from pg_database where datname = $1', [
+                name,
+            ]);
+            if (exists.rowCount === 0) await admin.query(`create database "${name}"`);
+            // Migrated by another branch: its ledger names migrations this checkout does not have,
+            // and drizzle-kit would fail on them. The database is a throwaway, so start it again.
+            else if (/_test_[a-z0-9]+$/.test(name) && (await foreignMigrations(testUrl))) {
+                await admin.query(`drop database "${name}" with (force)`);
+                await admin.query(`create database "${name}"`);
+            }
+
+            const migrate = spawnSync('bun', ['x', 'drizzle-kit', 'migrate'], {
+                cwd: new URL('packages/db/', root).pathname,
+                env: { ...process.env, DATABASE_URL: testUrl, MIGRATION_DATABASE_URL: '' },
+                encoding: 'utf8',
+            });
+            if (migrate.status !== 0)
+                throw new Error(`Test database migration failed:\n${migrate.stderr}`);
+
+            for (let worker = 1; worker <= project.config.maxWorkers; worker += 1) {
+                await admin.query(`create database "${run}${worker}" template "${name}"`);
+                await admin.query(`comment on database "${run}${worker}" is '${MARK}'`);
+                // Nothing here has to survive a crash, so no commit waits for the disk.
+                await admin.query(`alter database "${run}${worker}" set synchronous_commit = off`);
+            }
+            await admin.query('select pg_advisory_unlock($1, hashtext($2))', [LOCKS, name]);
+        } catch (error) {
+            await admin.end();
+            throw error;
         }
-        await admin.end();
 
-        const migrate = spawnSync('bun', ['x', 'drizzle-kit', 'migrate'], {
-            cwd: new URL('packages/db/', root).pathname,
-            env: { ...process.env, DATABASE_URL: testUrl, MIGRATION_DATABASE_URL: '' },
-            encoding: 'utf8',
-        });
-        if (migrate.status !== 0)
-            throw new Error(`Test database migration failed:\n${migrate.stderr}`);
-
-        project.provide('databaseUrl', testUrl);
+        const runUrl = new URL(testUrl);
+        runUrl.pathname = `/${run}`;
+        project.provide('databaseUrl', runUrl.toString());
+        return async () => {
+            // With this run's lock given up (or lost with its connection), its databases are
+            // abandoned ones.
+            await admin
+                .query('select pg_advisory_unlock($1, hashtext($2))', [LOCKS, run])
+                .catch(() => {});
+            await admin.end().catch(() => {});
+            const last = new Client({ connectionString: source });
+            await last.connect();
+            try {
+                await dropAbandoned(last, name);
+            } finally {
+                await last.end();
+            }
+        };
     };
 }
 

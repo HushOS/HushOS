@@ -27,13 +27,38 @@ import {
 } from '../src/schema';
 import type { GroupRole } from '../src/schema';
 
-/* Empties every application table between tests; migrations and pg-boss are left alone. */
+/*
+ * Empties every application table between tests; migrations and pg-boss are left alone. DELETE,
+ * not TRUNCATE: the tables hold a few rows, and giving every one of them a new file takes sixty
+ * times as long (58 ms against 1). What TRUNCATE also did is done here: the locks wait for a
+ * transaction a finished test left open, so its rows can't land in the next test; sequences
+ * start over; and as a replica no trigger or foreign key has a say in the order. Only a superuser
+ * may be one (the compose files' is); any other role truncates.
+ */
 export async function resetDatabase() {
-    const tables = await db.execute<{ tablename: string }>(
-        sql`select tablename from pg_tables where schemaname = 'public'`,
+    emptyTables ??= await emptyingStatement();
+    await db.execute(sql.raw(emptyTables));
+}
+
+let emptyTables: string | undefined;
+
+async function emptyingStatement() {
+    const tables = await db.execute<{ name: string }>(
+        sql`select format('%I.%I', schemaname, tablename) as name from pg_tables where schemaname = 'public'`,
     );
-    const names = tables.rows.map((row) => `"${row.tablename}"`).join(', ');
-    if (names) await db.execute(sql.raw(`truncate ${names} restart identity cascade`));
+    const names = tables.rows.map((row) => row.name);
+    if (names.length === 0) return 'select 1';
+    const replica = await db.execute<{ may: boolean }>(
+        sql`select has_parameter_privilege('session_replication_role', 'set') as may`,
+    );
+    if (!replica.rows[0]?.may) return `truncate ${names.join(', ')} restart identity cascade`;
+    return `do $$ begin
+        set local session_replication_role = replica;
+        lock table ${names.join(', ')} in access exclusive mode;
+        ${names.map((name) => `delete from ${name};`).join('\n        ')}
+        perform setval(format('%I.%I', schemaname, sequencename)::regclass, start_value, false)
+            from pg_sequences where schemaname = 'public';
+    end $$`;
 }
 
 /* A user with a personal workspace and base allowance, without the OPAQUE ceremony. */

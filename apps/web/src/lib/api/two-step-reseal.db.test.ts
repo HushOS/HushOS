@@ -14,9 +14,11 @@ import { appCode, fromBase32, loadEdge, type Account, type Edge } from '@/test/a
  * open is exactly as it was, because the only copy of someone's second step is in that row.
  */
 
-const CURRENT = new Uint8Array(randomBytes(32));
-const PREVIOUS = new Uint8Array(randomBytes(32));
-const LOST = new Uint8Array(randomBytes(32));
+// Fixed, not random: the log masks a key id with no letter in it as a card number, and one random
+// key in two thousand has such an id.
+const CURRENT = new Uint8Array(32).fill(1);
+const PREVIOUS = new Uint8Array(32).fill(2);
+const LOST = new Uint8Array(32).fill(3);
 const encoded = (key: Uint8Array) => Buffer.from(key).toString('base64url');
 const idOf = async (key: Uint8Array) => Buffer.from(await twoStepKeyId(key)).toString('hex');
 

@@ -559,6 +559,8 @@ Tests are required where a mistake costs money or data: billing, crypto, and tra
 
 - Every package uses Vitest. Tests live beside the code as `*.test.ts`.
 - `bun run test` at the root runs them all through Turbo. `bun run --cwd packages/db test` runs one package.
+- Turbo skips a package whose tests passed before and whose inputs have not changed: its own files, the workspace packages it uses, and what `turbo.json` lists for it. If a test reads a file anywhere else, such as a fixture in `crates/`, add the file to that package's `test` inputs. Otherwise a change to it is served the old pass. `bunx turbo run test --force` ignores the cache.
+- A test has 30 seconds (`packages/config/vitest.ts`) unless it sets its own limit. The limit is for one that hangs; on a busy machine a working test can take several times as long as it does alone.
 - The root `vitest.config.ts` lists every package as a project. The VS Code Vitest extension (recommended in `.vscode/extensions.json`) finds them all and runs a single test from the gutter. Database setup runs on its own from `.env`.
 - `packages/db/test/helpers.ts` creates accounts without the OPAQUE ceremony.
 - Fixtures are fixed values, not generated ones, so a failure reproduces.
@@ -568,15 +570,16 @@ Tests are required where a mistake costs money or data: billing, crypto, and tra
 
 ### Database tests
 
-- They run against a throwaway database: `DATABASE_URL`'s name with `_test` appended.
-- `packages/db/test/global-setup.ts` creates and migrates it on each run. Set `TEST_DATABASE_URL` (in the shell or `.env`) to use another.
-- Tables are truncated before every test. The development database is never touched.
-- The web app's database tests are named `*.db.test.ts` and run in its `db` Vitest project (`<name>_test_web`), through the real API routes. Use one where only real rows show the defect, such as raw SQL's types meeting a response schema. A file may truncate once in `beforeAll` and share its rows across its tests.
+- They run against throwaway databases: `DATABASE_URL`'s name with `_test_<package>` appended. Set `TEST_DATABASE_URL` (in the shell or `.env`) to start from another name.
+- `packages/db/test/global-setup.ts` creates and migrates that database on each run, then copies it once for each worker, because files run side by side. The copies' names carry the run and the worker (`<name>_test_db` + `r4k2zqw1`), and are dropped when the run ends, or by the next one if it was killed.
+- A test may assume nobody else is in its database, but not on its server: filter `pg_locks` and `pg_stat_activity` by the current database, and give roles random names.
+- `resetDatabase` empties the app's tables; most files call it before every test. The development database is never touched.
+- The web app's database tests are named `*.db.test.ts` and run in its `db` Vitest project (`<name>_test_web`), through the real API routes. Use one where only real rows show the defect, such as raw SQL's types meeting a response schema. A file may reset once in `beforeAll` and share its rows across its tests.
 - If the test database's migration ledger names a migration this checkout lacks (another branch migrated it), it is dropped and created again.
 
 ### Database tests in a worktree
 
-Two checkouts on the same base share its `<name>_test_<package>` databases. One can then drop or truncate a database in the middle of the other's run.
+Two checkouts on the same base share its `<name>_test_<package>` databases. On branches with different migrations, each run drops the other's and migrates it from the start.
 
 So a linked worktree refuses to run database tests until its `.env` names a `TEST_DATABASE_URL` no other checkout uses. The main checkout is never refused.
 
