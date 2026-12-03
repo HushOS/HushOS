@@ -109,7 +109,7 @@ fun Vault.photoInfo(item: Opened, control: RunControl, mark: ViewerMark = photoM
 
 private fun Vault.readPhotoInfo(item: Opened, control: RunControl): PhotoInfo {
     try {
-        Offline.localCopy(context, item)?.let { kept ->
+        keptCopy(item)?.let { kept ->
             // As an archive's kept copy (openArchive): held to every revocation this session holds.
             if (!keptAdmits(workspace = item.node.workspaceId, node = item.id, viaFamily = true)) throw FamilyFailure(FamilyWords.OPEN_AGAIN)
             return photoInfoLocal(FileLocalSource(kept), control)
