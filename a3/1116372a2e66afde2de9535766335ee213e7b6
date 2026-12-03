@@ -1,0 +1,21 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/AccountStoreTests.swift
+  s_7a2a564c7675b2::t_700468c2edaf72 111,118-121
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ExtractTests.swift
+  s_7a2a564c7675b2::t_79e8effcc6e6c7 323,328,335-340
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a31116372a2e66afde2de9535766335ee213e7b6",
+  "prompts": {},
+  "sessions": {
+    "s_7a2a564c7675b2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "84730de8-080d-4058-9aaf-b78c40f68506",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
