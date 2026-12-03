@@ -1,0 +1,29 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunTests.swift
+  s_7a2a564c7675b2::t_60271078b1d9e0 969-971
+  s_7a2a564c7675b2::t_f4325a2bcba185 666,770,940,959,985,1049,1069,1131,1173,1193,1281,1356,1450,1598,1680,1860,1916-1922
+  s_c60e24772e04af::t_945ede5078109b 1923
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "64ec0c03f0baab05bd1e5077a9ff0df27c0d05b1",
+  "prompts": {},
+  "sessions": {
+    "s_7a2a564c7675b2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "84730de8-080d-4058-9aaf-b78c40f68506",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c60e24772e04af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf9d9685-1460-4c47-aaac-9380f26e556c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
