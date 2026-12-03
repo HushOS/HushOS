@@ -36,6 +36,15 @@ public struct AccountDevice: Codable, Sendable, Equatable, Identifiable {
     public let current: Bool
     public let signedIn: Bool
 
+    /*
+     * The latest moment `lastSeenAt` can mean, for the day it is shown as. The server rounds it down to UTC's hour, which
+     * can begin before midnight and hold a moment after it where the clocks are half an hour off (India): the day is then
+     * never one too early.
+     */
+    public func seen(now: Date = Date()) -> Date? {
+        parseDate(lastSeenAt).map { min($0.addingTimeInterval(3600 - 0.001), now) }
+    }
+
     /* What the list calls it: its name, else what it is, else an unknown device. */
     public var label: String {
         if let name, !name.isEmpty { return name }

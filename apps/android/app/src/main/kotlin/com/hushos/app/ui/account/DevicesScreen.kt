@@ -168,7 +168,7 @@ private fun RemoveDialog(title: String, text: String, verb: String, onDismiss: (
 private fun DeviceRow(device: AccountDevice, onRename: () -> Unit, onRemove: (() -> Unit)?) {
     val alpine = Alpine.colors
     // The day only: the server rounds last-seen to the hour, and a time of day would say when the owner is up.
-    val seen = whenText(runCatching { java.time.Instant.parse(device.lastSeenAt).toEpochMilli() }.getOrNull())
+    val seen = whenText(device.seen())
         ?.let { if (it.startsWith("Today")) "today" else if (it == "Yesterday") "yesterday" else it } ?: ""
     val activity = if (device.signedIn) "Active $seen" else "Signed out · Last active $seen"
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = AlpineSpace.S4, end = AlpineSpace.S2, top = AlpineSpace.S2, bottom = AlpineSpace.S2),
