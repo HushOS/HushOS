@@ -1,8 +1,8 @@
-import { textFont } from './edit-draw';
+import { drawText, measuredInk, textFont } from './edit-draw';
+import { isMark, mapped, mapScale, markMaps, upright, type MarkMap, type Spot } from './edit-marks';
 import {
     arrowWings,
-    EDIT_RGB,
-    editSize,
+    colourHex,
     HIGHLIGHT_ALPHA,
     type Annotation,
     type EditOp,
@@ -13,26 +13,20 @@ import type { JpegGrid } from './jpeg-crop';
 
 /*
  * The image editor's screen (docs/editing-design.md, section 2, "On screen"): the image module's
- * small sRGB copy, with the recorded operations played over it on canvases at that size, so what the
+ * small sRGB copy, with the recorded operations played over it on one canvas at that size, so what the
  * person sees is what the save makes at full resolution. Nothing here is saved: the save renders the
  * same list from the original (edit-render.ts).
  */
 
-const rgb = (colour: keyof typeof EDIT_RGB) => `rgb(${EDIT_RGB[colour].join(' ')})`;
-
-function canvasOf(width: number, height: number) {
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(width));
-    canvas.height = Math.max(1, Math.round(height));
-    return { canvas, context: canvas.getContext('2d')! };
-}
-
 /* An annotation drawn on a 2D context whose units are the image's full-resolution pixels. */
 export function drawAnnotation(context: CanvasRenderingContext2D, annotation: Annotation) {
+    if (annotation.op === 'text') return drawText(context, annotation);
     context.save();
+    const { a, b, c, d, e, f } = upright(annotation);
+    context.transform(a, b, c, d, e, f);
     switch (annotation.op) {
         case 'arrow': {
-            context.strokeStyle = rgb(annotation.colour);
+            context.strokeStyle = colourHex(annotation.colour);
             context.lineWidth = annotation.stroke;
             context.lineCap = 'round';
             context.lineJoin = 'round';
@@ -48,7 +42,7 @@ export function drawAnnotation(context: CanvasRenderingContext2D, annotation: An
             break;
         }
         case 'box':
-            context.strokeStyle = rgb(annotation.colour);
+            context.strokeStyle = colourHex(annotation.colour);
             context.lineWidth = annotation.stroke;
             context.lineJoin = 'miter';
             context.strokeRect(
@@ -60,8 +54,8 @@ export function drawAnnotation(context: CanvasRenderingContext2D, annotation: An
             break;
         case 'highlight': {
             context.globalAlpha = HIGHLIGHT_ALPHA;
-            context.strokeStyle = rgb(annotation.colour);
-            context.fillStyle = rgb(annotation.colour);
+            context.strokeStyle = colourHex(annotation.colour);
+            context.fillStyle = colourHex(annotation.colour);
             context.lineWidth = annotation.stroke;
             context.lineCap = 'round';
             context.lineJoin = 'round';
@@ -79,107 +73,149 @@ export function drawAnnotation(context: CanvasRenderingContext2D, annotation: An
             context.stroke();
             break;
         }
-        case 'text':
-            context.fillStyle = rgb(annotation.colour);
-            context.font = textFont(annotation.size);
-            context.textBaseline = 'top';
-            context.fillText(annotation.text, annotation.x, annotation.y);
-            break;
     }
     context.restore();
 }
 
-export type Screen = {
-    canvas: HTMLCanvasElement;
-    /* The image's full-resolution size after the operations: what the save makes. */
-    size: Size;
-};
+let measuring: CanvasRenderingContext2D | null = null;
+type TextOp = Extract<EditOp, { op: 'text' }>;
+
+/* Text measured in the font it is drawn in, `size` pixels tall. */
+export function measureText(text: string, size: number) {
+    measuring ??= document.createElement('canvas').getContext('2d')!;
+    measuring.font = textFont(size);
+    measuring.textBaseline = 'top';
+    return measuring.measureText(text);
+}
+
+/* How wide a text mark's widest line is, in its own pixels: its outline and what a press on it finds. */
+const measured = new WeakMap<TextOp, number>();
+export function textWidth(op: TextOp) {
+    let width = measured.get(op);
+    if (width === undefined) {
+        width = Math.max(...op.text.split('\n').map((line) => measureText(line, op.size).width));
+        measured.set(op, width);
+    }
+    return width;
+}
+
+/* Where a text's letters are, as the save will draw them: what a redaction over it may hide. */
+export function textInk(op: TextOp) {
+    measuring ??= document.createElement('canvas').getContext('2d')!;
+    return measuredInk(measuring, op);
+}
 
 /*
- * The screen's copy with `ops` played over it. `source`: the image's upright full-resolution size,
- * which the bitmap shows smaller.
+ * One picture's drawing. `draw` plays `ops` (a list the rules take) over the screen's copy onto `target`,
+ * sized for them: every crop, turn, flip and resize as one transform of the copy, then each mark in its
+ * own pixels carried the same way, in its place. Drawn in one go, so a redaction being replaced is never
+ * off the screen in between. `changing`: the mark being dragged, typed or tried in a colour; what is
+ * under it is kept as drawn, so each frame redraws it and what lies over it alone.
  */
-export function drawScreen(bitmap: ImageBitmap, source: Size, ops: readonly EditOp[]): Screen {
-    let { canvas, context } = canvasOf(bitmap.width, bitmap.height);
-    context.drawImage(bitmap, 0, 0);
-    let size = source;
-    for (const op of ops) {
-        const kx = canvas.width / size.width;
-        const ky = canvas.height / size.height;
-        const next = editSize(size.width, size.height, [op]);
-        if (!next) break;
-        switch (op.op) {
-            case 'crop': {
-                const made = canvasOf(op.width * kx, op.height * ky);
-                made.context.drawImage(
-                    canvas,
-                    op.left * kx,
-                    op.top * ky,
-                    op.width * kx,
-                    op.height * ky,
-                    0,
-                    0,
-                    made.canvas.width,
-                    made.canvas.height,
+export function screenPainter(bitmap: ImageBitmap, source: Size) {
+    let kept: { canvas: HTMLCanvasElement; under: readonly EditOp[] } | null = null;
+
+    const paint = (
+        context: CanvasRenderingContext2D,
+        scale: Spot,
+        ops: readonly EditOp[],
+        maps: readonly MarkMap[],
+        from: number,
+        to: number,
+    ) => {
+        for (let index = from; index < to; index++) {
+            const op = ops[index]!;
+            const map = maps[index]!;
+            if (!isMark(op)) continue;
+            if (op.op === 'redact') {
+                // Exactly as large as it is, a pixel it covers in part covered in part: rounded out, a
+                // narrow one would look whole after a resize that leaves little of it in the file.
+                const a = mapped(map, op.left, op.top);
+                const b = mapped(map, op.left + op.width, op.top + op.height);
+                const left = Math.min(a.x, b.x) * scale.x;
+                const top = Math.min(a.y, b.y) * scale.y;
+                context.fillStyle = colourHex(op.colour);
+                context.fillRect(
+                    left,
+                    top,
+                    Math.max(a.x, b.x) * scale.x - left,
+                    Math.max(a.y, b.y) * scale.y - top,
                 );
-                ({ canvas, context } = made);
-                break;
+                continue;
             }
-            case 'rotate': {
-                const odd = op.turns % 2 === 1;
-                const made = canvasOf(
-                    odd ? canvas.height : canvas.width,
-                    odd ? canvas.width : canvas.height,
-                );
-                const c = made.context;
-                if (op.turns === 1) c.translate(made.canvas.width, 0);
-                if (op.turns === 2) c.translate(made.canvas.width, made.canvas.height);
-                if (op.turns === 3) c.translate(0, made.canvas.height);
-                c.rotate((op.turns * Math.PI) / 2);
-                c.drawImage(canvas, 0, 0);
-                ({ canvas, context } = made);
-                break;
-            }
-            case 'flip': {
-                const made = canvasOf(canvas.width, canvas.height);
-                const c = made.context;
-                if (op.direction === 'horizontal') {
-                    c.translate(made.canvas.width, 0);
-                    c.scale(-1, 1);
-                } else {
-                    c.translate(0, made.canvas.height);
-                    c.scale(1, -1);
-                }
-                c.drawImage(canvas, 0, 0);
-                ({ canvas, context } = made);
-                break;
-            }
-            case 'resize': {
-                // Never more detail on screen than the save will have.
-                if (canvas.width > op.width || canvas.height > op.height) {
-                    const made = canvasOf(
-                        Math.min(canvas.width, op.width),
-                        Math.min(canvas.height, op.height),
-                    );
-                    made.context.drawImage(canvas, 0, 0, made.canvas.width, made.canvas.height);
-                    ({ canvas, context } = made);
-                }
-                break;
-            }
-            case 'redact':
-                context.fillStyle = rgb(op.colour);
-                context.fillRect(op.left * kx, op.top * ky, op.width * kx, op.height * ky);
-                break;
-            default:
-                context.save();
-                context.scale(kx, ky);
-                drawAnnotation(context, op);
-                context.restore();
+            context.save();
+            context.setTransform(
+                map.a * scale.x,
+                map.b * scale.y,
+                map.c * scale.x,
+                map.d * scale.y,
+                map.e * scale.x,
+                map.f * scale.y,
+            );
+            drawAnnotation(context, op);
+            context.restore();
         }
-        size = next;
-    }
-    return { canvas, size };
+    };
+
+    return {
+        draw(target: HTMLCanvasElement, ops: readonly EditOp[], changing: number | null = null) {
+            const played = markMaps(source, ops);
+            if (!played) return;
+            const { maps, whole: map, end } = played;
+            // Never more detail on screen than the copy has, or than the save will.
+            const density = Math.min(1, bitmap.width / source.width / mapScale(map));
+            const width = Math.max(1, Math.round(end.width * density));
+            const height = Math.max(1, Math.round(end.height * density));
+            // The canvas's own scale, whole pixels as it is: the photo's and every mark's.
+            const scale = { x: width / end.width, y: height / end.height };
+            const background = (context: CanvasRenderingContext2D) => {
+                context.clearRect(0, 0, width, height);
+                context.save();
+                context.imageSmoothingQuality = 'high';
+                context.setTransform(
+                    map.a * scale.x,
+                    map.b * scale.y,
+                    map.c * scale.x,
+                    map.d * scale.y,
+                    map.e * scale.x,
+                    map.f * scale.y,
+                );
+                context.drawImage(bitmap, 0, 0, source.width, source.height);
+                context.restore();
+            };
+            if (target.width !== width) target.width = width;
+            if (target.height !== height) target.height = height;
+            const context = target.getContext('2d')!;
+            if (changing === null) {
+                kept = null;
+                background(context);
+                paint(context, scale, ops, maps, 0, ops.length);
+                return;
+            }
+            // Under the mark: the marks before it and every crop, turn, flip and resize, wherever it is.
+            const under = ops.filter((_, index) => index < changing || !isMark(ops[index]));
+            if (
+                !kept ||
+                kept.canvas.width !== width ||
+                kept.canvas.height !== height ||
+                kept.under.length !== under.length ||
+                kept.under.some((op, index) => op !== under[index])
+            ) {
+                const canvas = document.createElement('canvas');
+                canvas.width = width;
+                canvas.height = height;
+                const own = canvas.getContext('2d')!;
+                background(own);
+                paint(own, scale, ops, maps, 0, changing);
+                kept = { canvas, under };
+            }
+            context.clearRect(0, 0, width, height);
+            context.drawImage(kept.canvas, 0, 0);
+            paint(context, scale, ops, maps, changing, ops.length);
+        },
+    };
 }
+export type ScreenPainter = ReturnType<typeof screenPainter>;
 
 /* Crop ratios, width over height, in the image's own orientation (a portrait image's 4:3 is 3 wide, 4 tall). */
 export const CROP_RATIOS = [

@@ -578,7 +578,7 @@ struct InfoSheet: View {
                 Section {
                     fact("Kind", kind)
                     if let size = item.size { fact("Size", formatBytes(Int64(size))) }
-                    if item.isFolder, let count = store.folders[item.id]?.count { fact("Size", count == 1 ? "1 item" : "\(count) items") }
+                    if item.isFolder, let count = store.folders[item.id].map({ $0.count + (store.unreadable[item.id]?.count ?? 0) }) { fact("Size", count == 1 ? "1 item" : "\(count) items") }
                     // Said as the rows and the web's details say it: "Today, 11:17 AM", "Yesterday", "6 Oct".
                     if let changed = changedLabel(item.modified) { fact("Changed", changed) }
                     if let created = changedLabel(parseDate(item.node.createdAt)) { fact("Added", created) }

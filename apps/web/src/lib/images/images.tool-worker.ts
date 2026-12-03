@@ -12,9 +12,8 @@ import {
     VIPS_KINDS,
     type Vips as VipsModule,
 } from './engine';
-import { drawTextTile } from './edit-draw';
+import { drawTextTile, measuredInk, type TextDrawing } from './edit-draw';
 import { EditRefused } from './edit-apply';
-import type { Annotation, Rect } from './edit-ops';
 import { renderEdit } from './edit-render';
 import { isAnimated } from './animation';
 import { isMotionPhoto } from './motion';
@@ -240,12 +239,21 @@ function guarded<T>(work: () => T): T {
 
 /* Text for the save, drawn a tile at a time on one OffscreenCanvas; none where there is no canvas. */
 let textCanvas: OffscreenCanvasRenderingContext2D | null = null;
-function drawText(annotation: Extract<Annotation, { op: 'text' }>, tile: Rect) {
+function textContext() {
     if (typeof OffscreenCanvas !== 'function') return null;
     textCanvas ??= new OffscreenCanvas(512, 512).getContext('2d', { willReadFrequently: true });
-    if (!textCanvas) return null;
-    return drawTextTile(textCanvas, annotation, tile);
+    return textCanvas;
 }
+const text: TextDrawing = {
+    ink(op) {
+        const context = textContext();
+        return context && measuredInk(context, op);
+    },
+    draw(op, tile) {
+        const context = textContext();
+        return context && drawTextTile(context, op, tile);
+    },
+};
 
 async function edit(input: EditInput, context: ToolContext): Promise<EditSummary> {
     const { module, bytes, exif, kind, image, motion } = await openForEdit(
@@ -270,7 +278,7 @@ async function edit(input: EditInput, context: ToolContext): Promise<EditSummary
                     maxPixels: input.maxPixels,
                     thumbnail: input.thumbnail,
                 },
-                drawText,
+                text,
                 (fraction) => context.progress(fraction * 0.9, 1),
             ),
         );

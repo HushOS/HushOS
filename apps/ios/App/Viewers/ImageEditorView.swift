@@ -27,20 +27,6 @@ struct ImageEditorScreen: View {
         case editing
     }
 
-    enum Tool: String, CaseIterable, Identifiable {
-        case redact = "Redact", arrow = "Arrow", box = "Box", highlighter = "Highlighter", text = "Text"
-        var id: String { rawValue }
-        var symbol: String {
-            switch self {
-            case .redact: "rectangle.fill"
-            case .arrow: "arrow.up.right"
-            case .box: "rectangle"
-            case .highlighter: "highlighter"
-            case .text: "textformat"
-            }
-        }
-    }
-
     private struct Stale: Identifiable, Equatable {
         let currentVersionId: String?
         let attempt: ImageDecisions.Attempt
@@ -58,12 +44,13 @@ struct ImageEditorScreen: View {
     @State private var bytes: Data?
     @State private var source: ImageEditing.Source?
     /*
-     * The operations, what Undo took back and Remove location and camera details (ImageEditList): frozen while a question
-     * about them is open or their save is on its way, so the save renders exactly the edit the question described.
+     * The edit: its marks with Undo, the selected one, the text being typed, and Remove location and camera details (ImageMarking):
+     * frozen while a question about it is open or its save is on its way, so the save renders exactly the edit the question
+     * described.
      */
-    private var list: ImageEditList { get { decisions.list } nonmutating set { decisions.list = newValue } }
-    private var operations: [ImageEditOp] { list.operations }
-    private var undone: [ImageEditOp] { list.undone }
+    private var marking: ImageMarking { get { decisions.marking } nonmutating set { decisions.marking = newValue } }
+    private var operations: [ImageEditOp] { marking.operations }
+    private var frozen: Bool { marking.list.frozen }
     /* "Saved. An earlier version couldn’t be deleted…" is up, and whether a close waits on its OK. */
     @State private var purgeNotice = false
     @State private var purgeNoticeWords = ImageEditing.savedNotPurged
@@ -81,25 +68,15 @@ struct ImageEditorScreen: View {
     @State private var held = ImageHeld()
     /* Ending on purpose (Close, Discard, another session): its work is let go. Otherwise the store keeps it for a rebuild. */
     @State private var ending = false
+    /* The screen's copy with the list played over it, and the list it shows. */
     @State private var preview: CGImage?
+    @State private var previewed: [ImageEditOp] = []
     @State private var rendering: Task<PreviewBox, Never>?
+    /* The picture under and over the selected mark, so it keeps up with a finger (ImageStage). */
+    @State private var layers: ImageLayers?
+    @State private var layering: Task<LayersBox, Never>?
 
-    @State private var tool: Tool?
-    private var colour: EditColour { tool.flatMap { colours[$0] } ?? .red }
-    private var colourChoice: Binding<EditColour> {
-        Binding(get: { colour }, set: { picked in if let tool { colours[tool] = picked } })
-    }
-    /* Each tool's colour, its default until changed: arrow, box and text red, the highlighter yellow. */
-    @State private var colours: [Tool: EditColour] = [.highlighter: .yellow]
-    @State private var redactColour = EditColour.black
-    /* The tool's size at full resolution, set from the image's shorter side when the tool was picked. */
-    @State private var stroke: UInt32 = 2
-    /* A drag on its way, in full-resolution pixels of the image as it is now. */
-    @State private var dragging: [CGPoint] = []
-    @State private var textAt: CGPoint?
-    @State private var askingText = false
-    @State private var typed = ""
-
+    @State private var stage = CGSize.zero
     @State private var cropping = false
     @State private var crop = CGRect(x: 0, y: 0, width: 1, height: 1)
     @State private var ratio = ImageEditing.CropRatio.free
@@ -141,8 +118,8 @@ struct ImageEditorScreen: View {
     @State private var session = EditSession<Vault>()
 
     private var shown: Opened { target ?? item }
-    private var edited: Bool { saveState.changed(list.edit) }
-    private var size: (width: UInt32, height: UInt32)? { source.flatMap { ImageEditing.size($0, operations: operations) } }
+    private var edited: Bool { saveState.changed(marking.edit) }
+    private var size: (width: UInt32, height: UInt32)? { source == nil ? nil : marking.size }
     private var heic: Bool { saveState.writingHeic }
 
     var body: some View {
@@ -156,8 +133,18 @@ struct ImageEditorScreen: View {
         }
         .interactiveDismissDisabled(edited || saving)
         .task(id: "\(attempt)-\(ObjectIdentifier(store.vault).hashValue)") { await load() }
-        .onChange(of: operations) { _, _ in render() }
-        .onChange(of: tool) { _, picked in pickSize(picked) }
+        .onChange(of: marking.list.operations) { _, _ in
+            revision += 1
+            status = nil
+            render()
+        }
+        .onChange(of: marking.selected) { _, _ in layer() }
+        .onChange(of: marking.full) { _, full in
+            guard full else { return }
+            failure = ImageEditing.tooManyChanges
+            marking.clearFull()
+        }
+        .ignoresSafeArea(.keyboard)
         // Another session (a sign-out and in, another account): this image was the last one's.
         .onChange(of: ObjectIdentifier(store.vault)) { _, _ in end() }
         .onChange(of: leaveAsked) { _, _ in requestClose() }
@@ -182,6 +169,7 @@ struct ImageEditorScreen: View {
             decisions.letGo()
             work?.cancel()
             rendering?.cancel()
+            layering?.cancel()
             answer(false)
             // Torn down without a close (an unfold): the work waits for this editor presented again, and nothing it held
             // goes on; a link waiting on Discard or Keep editing is still waiting, and the restored editor asks again.
@@ -199,7 +187,7 @@ struct ImageEditorScreen: View {
                             presenting: asking) { question in
             Button(ImageEditing.saveNewFile) { asking = nil; begin { await saveNewFile(mark: ImageEditing.mark(question.reason)) } }
             Button(ImageEditing.replaceAndDelete, role: .destructive) { asking = nil; begin { await replace(question) } }
-            Button(EditorWords.cancel, role: .cancel) { asking = nil; list.answered() }
+            Button(EditorWords.cancel, role: .cancel) { asking = nil; marking.answered() }
         } message: { question in
             Text(ImageEditing.askText(question.reason))
         }
@@ -221,7 +209,7 @@ struct ImageEditorScreen: View {
             } else {
                 Button(EditorWords.copy) { stale = nil; begin { await saveNewFile(mark: copyMark(choice.attempt)) } }
             }
-            Button(EditorWords.cancel, role: .cancel) { stale = nil; list.answered() }
+            Button(EditorWords.cancel, role: .cancel) { stale = nil; marking.answered() }
         } message: { choice in
             Text(choice.currentVersionId == nil ? EditorWords.goneText : EditorWords.staleText)
         }
@@ -250,11 +238,6 @@ struct ImageEditorScreen: View {
                     closeStep()
                 }
             }
-        }
-        .alert(ImageWords.text, isPresented: $askingText) {
-            TextField(ImageWords.text, text: $typed)
-            Button(EditorWords.cancel, role: .cancel) { textAt = nil }
-            Button(ImageWords.add) { addText() }
         }
         .sheet(isPresented: $resizing) { resizeSheet }
     }
@@ -299,10 +282,10 @@ struct ImageEditorScreen: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { undo() } label: { HeaderIcon(symbol: "arrow.uturn.backward") }
                     .accessibilityLabel(ImageWords.undo)
-                    .disabled(operations.isEmpty || saving || cropping || list.frozen)
+                    .disabled((!marking.list.canUndo && marking.typing == nil) || saving || cropping || frozen)
                 Button { redo() } label: { HeaderIcon(symbol: "arrow.uturn.forward") }
                     .accessibilityLabel(ImageWords.redo)
-                    .disabled(undone.isEmpty || saving || cropping || list.frozen)
+                    .disabled(!marking.list.canRedo || saving || cropping || frozen)
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button { save() } label: {
@@ -311,10 +294,17 @@ struct ImageEditorScreen: View {
                 .disabled(!edited || busy || cropping)
                 .accessibilityLabel(busy ? EditorWords.saving : EditorWords.save)
             }
-            ToolbarItemGroup(placement: .bottomBar) { cropping ? AnyView(cropBar) : AnyView(toolBar.disabled(list.frozen)) }
+            ToolbarItemGroup(placement: .bottomBar) {
+                if cropping { cropBar } else if marking.settings != nil {
+                    ImageMarkBar(marking: marking, unit: pointUnit).disabled(frozen)
+                    // One menu at a time: a selected mark's own (ImageMarkBar), else the editor's.
+                    if marking.mark == nil { more.disabled(frozen) }
+                } else { toolBar.disabled(frozen) }
+            }
         }
     }
 
+    /* One row: crop, the turns behind their own icon, and what draws. Nothing about a mark until there is one. */
     private var toolBar: some View {
         HStack {
             Button { startCrop() } label: { HeaderIcon(symbol: "crop") }
@@ -332,32 +322,15 @@ struct ImageEditorScreen: View {
             } label: { HeaderIcon(symbol: "rotate.right") }
                 .accessibilityLabel(ImageWords.rotateAndFlip)
             Spacer()
-            Menu {
-                Picker(ImageWords.tool, selection: $tool) {
-                    Text(ImageWords.noTool).tag(Tool?.none)
-                    ForEach(Tool.allCases) { each in Label(each.rawValue, systemImage: each.symbol).tag(Tool?.some(each)) }
-                }
-            } label: { HeaderIcon(symbol: tool?.symbol ?? "pencil.tip.crop.circle") }
-                .accessibilityLabel(tool.map { "\(ImageWords.tool): \($0.rawValue)" } ?? ImageWords.tool)
-            Menu {
-                if tool == .redact {
-                    Picker(ImageWords.colour, selection: $redactColour) {
-                        Text(ImageWords.black).tag(EditColour.black)
-                        Text(ImageWords.white).tag(EditColour.white)
-                    }
-                } else {
-                    Picker(ImageWords.colour, selection: colourChoice) {
-                        ForEach(ImageWords.colours, id: \.1) { name, value in Text(name).tag(value) }
-                    }
-                }
-            } label: {
-                Image(systemName: "circle.fill").foregroundStyle(swatch(tool == .redact ? redactColour : colour))
+            ForEach(ImageMarking.Tool.allCases) { each in
+                Button { marking.choose(each) } label: { HeaderIcon(symbol: each.symbol) }
+                    .accessibilityLabel(each.rawValue)
             }
-            .accessibilityLabel(ImageWords.colour)
-            .disabled(tool == nil)
-            ImageMore(removeDetails: removeDetails, heic: heic, motion: saveState.motion).disabled(saving)
+            more
         }
     }
+
+    private var more: some View { ImageMore(removeDetails: removeDetails, heic: heic, motion: saveState.motion) }
 
     private var cropBar: some View {
         HStack {
@@ -390,7 +363,13 @@ struct ImageEditorScreen: View {
                 if let line = closing ? EditorWords.finishing : failure ?? (saving ? EditorWords.saving : status) {
                     note(line, failed: !closing && failure != nil)
                 }
-                canvas.padding(Alpine.Space.s4)
+                Group {
+                    if cropping { canvas } else {
+                        ImageStage(marking: marking, preview: preview, previewed: previewed, layers: layers, name: shown.name, disabled: saving || frozen)
+                            .onGeometryChange(for: CGSize.self) { $0.size } action: { stage = $0 }
+                    }
+                }
+                .padding(Alpine.Space.s4)
             }
         }
     }
@@ -405,10 +384,16 @@ struct ImageEditorScreen: View {
             .accessibilityAddTraits(.updatesFrequently)
     }
 
-    /* The image fitted to the room, with the gestures over it. */
+    /* The finished picture's pixels in one point of the screen, where a copy of a mark is set off by some. */
+    private var pointUnit: Double {
+        let frame = ImageStage.fitted(marking.size, in: stage)
+        return frame.width > 0 ? Double(marking.size.width) / Double(frame.width) : 1
+    }
+
+    /* The image fitted to the room, under the crop box. */
     private var canvas: some View {
         GeometryReader { geometry in
-            let frame = fitted(in: geometry.size)
+            let frame = ImageStage.fitted(marking.size, in: geometry.size)
             ZStack(alignment: .topLeading) {
                 if let preview {
                     Image(decorative: preview, scale: 1)
@@ -418,92 +403,11 @@ struct ImageEditorScreen: View {
                         .offset(x: frame.minX, y: frame.minY)
                         .accessibilityLabel(shown.name)
                 }
-                if cropping {
-                    cropOverlay(frame)
-                } else {
-                    drawing(frame)
-                    Color.clear
-                        .frame(width: frame.width, height: frame.height)
-                        .contentShape(Rectangle())
-                        .offset(x: frame.minX, y: frame.minY)
-                        .gesture(drawGesture(frame), including: tool == nil || tool == .text || saving ? .none : .all)
-                        .onTapGesture(coordinateSpace: .named(Self.space)) { at in
-                            guard tool == .text, !saving else { return }
-                            textAt = full(at, in: frame)
-                            typed = ""
-                            askingText = true
-                        }
-                }
+                cropOverlay(frame)
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
             .coordinateSpace(.named(Self.space))
             .clipped()
-        }
-    }
-
-    /* Where the image sits in `room`, its proportions kept. */
-    private func fitted(in room: CGSize) -> CGRect {
-        guard let size, size.width > 0, size.height > 0, room.width > 0, room.height > 0 else { return .zero }
-        let scale = min(room.width / CGFloat(size.width), room.height / CGFloat(size.height))
-        let w = CGFloat(size.width) * scale, h = CGFloat(size.height) * scale
-        return CGRect(x: (room.width - w) / 2, y: (room.height - h) / 2, width: w, height: h)
-    }
-
-    /* A point on screen (in the image's frame, from its top-left) as a full-resolution pixel of the image as it is now. */
-    private func full(_ point: CGPoint, in frame: CGRect) -> CGPoint {
-        guard let size, frame.width > 0, frame.height > 0 else { return .zero }
-        return CGPoint(x: (point.x - frame.minX) / frame.width * CGFloat(size.width), y: (point.y - frame.minY) / frame.height * CGFloat(size.height))
-    }
-
-    private func onScreen(_ point: CGPoint, in frame: CGRect) -> CGPoint {
-        guard let size, size.width > 0, size.height > 0 else { return .zero }
-        return CGPoint(x: frame.minX + point.x / CGFloat(size.width) * frame.width, y: frame.minY + point.y / CGFloat(size.height) * frame.height)
-    }
-
-    private func drawGesture(_ frame: CGRect) -> some Gesture {
-        // In the canvas's space, where `frame` is measured: a gesture's own space would already carry the image's offset.
-        DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.space))
-            .onChanged { value in
-                let at = full(value.location, in: frame)
-                if dragging.isEmpty { dragging = [full(value.startLocation, in: frame)] }
-                if tool == .highlighter {
-                    if dragging.count < ImageEditing.maxPoints, dragging.last.map({ hypot($0.x - at.x, $0.y - at.y) >= 1 }) ?? true {
-                        dragging.append(at)
-                    }
-                } else {
-                    dragging = [dragging[0], at]
-                }
-            }
-            .onEnded { _ in finishDrag() }
-    }
-
-    /* What is being drawn, before it is recorded. */
-    @ViewBuilder private func drawing(_ frame: CGRect) -> some View {
-        if let first = dragging.first, let tool, let size {
-            let scale = frame.width / CGFloat(max(1, size.width))
-            let points = dragging.map { onScreen($0, in: frame) }
-            let last = points.last ?? onScreen(first, in: frame)
-            let start = points[0]
-            switch tool {
-            case .redact:
-                Path(CGRect(x: min(start.x, last.x), y: min(start.y, last.y), width: abs(last.x - start.x), height: abs(last.y - start.y)))
-                    .fill(swatch(redactColour))
-            case .box:
-                Path(CGRect(x: min(start.x, last.x), y: min(start.y, last.y), width: abs(last.x - start.x), height: abs(last.y - start.y)))
-                    .stroke(swatch(colour), lineWidth: CGFloat(stroke) * scale)
-            case .arrow:
-                Path { path in
-                    path.move(to: start)
-                    path.addLine(to: last)
-                }
-                .stroke(swatch(colour), style: StrokeStyle(lineWidth: CGFloat(stroke) * scale, lineCap: .round))
-            case .highlighter:
-                Path { path in path.addLines(points) }
-                    .stroke(swatch(colour).opacity(ImageEditing.highlightAlpha),
-                            style: StrokeStyle(lineWidth: CGFloat(stroke) * scale, lineCap: .round, lineJoin: .round))
-            case .text:
-                EmptyView()
-            }
         }
     }
 
@@ -579,91 +483,24 @@ struct ImageEditorScreen: View {
         return (width, height)
     }
 
-    private func swatch(_ colour: EditColour) -> Color {
-        let rgb = imageEditRgb(colour: colour)
-        return Color(.sRGB, red: Double(rgb[0]) / 255, green: Double(rgb[1]) / 255, blue: Double(rgb[2]) / 255)
-    }
-
     // MARK: Operations
 
-    private func add(_ operation: ImageEditOp) {
-        guard let source, operations.count < ImageEditing.maxOperations,
-              ImageEditing.size(source, operations: operations + [operation]) != nil, list.add(operation) else { return }
-        status = nil
-        revision += 1
-    }
+    private func add(_ operation: ImageEditOp) { marking.add(operation) }
 
     /* Remove location and camera details: a change to save of its own, never one Undo takes back. */
     private var removeDetails: Binding<Bool> {
-        Binding(get: { list.removeDetails }, set: { on in
-            guard !saveState.motion, list.remove(on) else { return }
+        Binding(get: { marking.list.removeDetails }, set: { on in
+            guard !saveState.motion, marking.remove(on) else { return }
             status = nil
             revision += 1
         })
     }
 
-    private func undo() {
-        guard list.undo() else { return }
-        status = nil
-        revision += 1
-    }
-
-    private func redo() {
-        guard list.redo() else { return }
-        status = nil
-        revision += 1
-    }
-
-    /* A tool's size from the image's shorter side as it is when the tool is picked. */
-    private func pickSize(_ picked: Tool?) {
-        guard let size, let picked else { return }
-        let shorter = min(size.width, size.height)
-        switch picked {
-        case .arrow, .box: stroke = ImageEditing.arrowStroke(shorter: shorter)
-        case .highlighter: stroke = ImageEditing.highlightStroke(shorter: shorter)
-        case .text: stroke = ImageEditing.textSize(shorter: shorter)
-        case .redact: break
-        }
-    }
-
-    private func finishDrag() {
-        defer { dragging = [] }
-        guard let tool, let size, let first = dragging.first, let last = dragging.last else { return }
-        let x0 = min(first.x, last.x), y0 = min(first.y, last.y), x1 = max(first.x, last.x), y1 = max(first.y, last.y)
-        switch tool {
-        case .redact:
-            // Inside the image, whole pixels, covering every pixel the box touches.
-            let left = max(0, Int(x0.rounded(.down))), top = max(0, Int(y0.rounded(.down)))
-            let right = min(Int(size.width), Int(x1.rounded(.up))), bottom = min(Int(size.height), Int(y1.rounded(.up)))
-            guard right > left, bottom > top else { return }
-            add(.redact(left: UInt32(left), top: UInt32(top), width: UInt32(right - left), height: UInt32(bottom - top), colour: redactColour))
-        case .box:
-            let width = UInt32(max(1, (x1 - x0).rounded())), height = UInt32(max(1, (y1 - y0).rounded()))
-            add(.box(left: Int32(x0.rounded()), top: Int32(y0.rounded()), width: width, height: height, colour: colour, stroke: stroke))
-        case .arrow:
-            add(.arrow(x1: Int32(first.x.rounded()), y1: Int32(first.y.rounded()), x2: Int32(last.x.rounded()), y2: Int32(last.y.rounded()),
-                       colour: colour, stroke: stroke))
-        case .highlighter:
-            var points: [EditPoint] = []
-            for each in dragging {
-                let point = EditPoint(x: Int32(each.x.rounded()), y: Int32(each.y.rounded()))
-                if points.last != point { points.append(point) }
-            }
-            add(.highlight(points: Array(points.prefix(ImageEditing.maxPoints)), colour: colour, stroke: stroke))
-        case .text:
-            break
-        }
-    }
-
-    private func addText() {
-        defer { textAt = nil }
-        let text = String(typed.trimmingCharacters(in: .whitespacesAndNewlines).prefix(ImageEditing.maxText))
-        guard let at = textAt, !text.isEmpty else { return }
-        add(.text(x: Int32(at.x.rounded()), y: Int32(at.y.rounded()), text: text, colour: colour, size: min(stroke, ImageEditing.maxTextSize)))
-    }
+    private func undo() { marking.undo() }
+    private func redo() { marking.redo() }
 
     private func startCrop() {
-        tool = nil
+        marking.choose(nil)
         crop = CGRect(x: 0, y: 0, width: 1, height: 1)
         ratio = .free
         cropping = true
@@ -745,7 +582,7 @@ struct ImageEditorScreen: View {
      */
     private func render() {
         guard let source else { return }
-        let operations = operations
+        let operations = marking.list.operations
         rendering?.cancel()
         let drawing = Task.detached(priority: .userInitiated) { () -> PreviewBox in
             PreviewBox(ImageEditing.preview(source, operations: operations, cancelled: { Task.isCancelled }))
@@ -753,8 +590,29 @@ struct ImageEditorScreen: View {
         rendering = drawing
         Task {
             let drawn = await drawing.value
-            guard !drawing.isCancelled, operations == self.operations, let image = drawn.image else { return }
+            guard !drawing.isCancelled, operations == marking.list.operations, let image = drawn.image else { return }
             preview = image
+            previewed = operations
+            layer()
+        }
+    }
+
+    /*
+     * The picture under and over the selected mark drawn off the main actor, once for each place in the list: whatever
+     * becomes of the mark there, it is drawn between them.
+     */
+    private func layer() {
+        let list = marking.list.operations
+        guard let source, let index = marking.selected, list.indices.contains(index), layers?.holds(list, without: index) != true else { return }
+        layering?.cancel()
+        let drawing = Task.detached(priority: .userInitiated) { () -> LayersBox in
+            LayersBox(ImageMarks.layers(source, operations: list, index: index, cancelled: { Task.isCancelled }))
+        }
+        layering = drawing
+        Task {
+            let drawn = await drawing.value
+            guard !drawing.isCancelled, let made = drawn.layers else { return }
+            layers = ImageLayers(made, of: list, index: index)
         }
     }
 
@@ -816,9 +674,11 @@ struct ImageEditorScreen: View {
             held.bytes = data
             source = opened
             preview = opened.preview
-            list = ImageEditList()
-            saveState = ImageSaveState(heic: opened.kind == .heic, motion: opened.motion, hasLocation: opened.hasLocation,
-                                       versionId: file.node.currentVersion?.id)
+            previewed = []
+            layers = nil
+            marking = ImageMarking(width: opened.width, height: opened.height)
+            saveState = ImageSaveState(heic: opened.kind == .heic, motion: opened.motion, width: opened.width, height: opened.height,
+                                       hasLocation: opened.hasLocation, versionId: file.node.currentVersion?.id)
             target = file
             read = file
             marked = file
@@ -828,7 +688,6 @@ struct ImageEditorScreen: View {
             status = nil
             failure = nil
             phase = .editing
-            pickSize(tool)
         } catch where !ErrorWords.isCancellation(error) {
             if sessionRefused(error) { return }
             if session.live(token, current: store.vault) { phase = .failed(EditorWords.failed) }
@@ -851,6 +710,7 @@ struct ImageEditorScreen: View {
 
     private func save() {
         guard phase == .editing, !saving, let target, let token = session.take(store.vault) else { return }
+        failure = nil
         decisions.save(over: startedFrom, ask: ask(target, token), go: { step in if stillOn(token) { go(step) } })
     }
 
@@ -910,13 +770,13 @@ struct ImageEditorScreen: View {
         saving = true
         failure = nil
         status = nil
-        return (token, bytes, list.ask(), target)
+        return (token, bytes, marking.ask(), target)
     }
 
     /* A save ended: the list may change again, unless the stale choices about it are up (they save the same list). */
     private func settled() {
         saving = false
-        if !choosingStale { list.answered() }
+        if !choosingStale { marking.answered() }
     }
 
     private func saveVersion(onTopOf: String? = nil) async {
@@ -969,6 +829,7 @@ struct ImageEditorScreen: View {
             // published. One that can't be found stays unsaved here: the next save asks again, never writing a
             // version of the original.
             if destination?.holds(made.file) == true, let versionId = made.versionId {
+                marked = ImageEditing.marked(marked ?? shown, after: made.file, versionId: versionId, at: destination)
                 target = made.file
                 startedFrom = versionId
                 saveSession = SaveSession()
@@ -1106,7 +967,7 @@ struct ImageEditorScreen: View {
 
     /* What changes the state the store keeps for this editor. */
     private var remembered: String {
-        "\(phase)|\(revision)|\(target?.id ?? "")|\(target?.node.currentVersion?.id ?? "")|\(startedFrom ?? "")|\(status ?? "")|\(confirmLeave)|\(tool?.rawValue ?? "")|\(redactColour == .white)"
+        "\(phase)|\(revision)|\(target?.id ?? "")|\(target?.node.currentVersion?.id ?? "")|\(startedFrom ?? "")|\(status ?? "")|\(confirmLeave)|\(marking.tool?.rawValue ?? "")|\(marking.selected ?? -1)|\(marking.typedText)|\(marking.typing == nil)"
     }
 
     /* This editor's work as the store holds it (the same bytes), if it does. */
@@ -1117,10 +978,9 @@ struct ImageEditorScreen: View {
     /* The editor's state, held by the store with its bytes (DriveStore.imageWork), for the editor presented again. */
     private func remember() {
         guard !ending, phase == .editing, let source, let target, let destination else { return }
-        let open = ImageEditList(operations: operations, undone: undone, removeDetails: list.removeDetails)
-        let state = ImageEditorState(source: source, list: open, saveState: saveState, target: target,
+        let state = ImageEditorState(source: source, marks: marking.saved, saveState: saveState, target: target,
                                      startedFrom: startedFrom, saveSession: saveSession, destination: destination, read: read,
-                                     status: status, tool: tool, colours: colours, redactColour: redactColour, askingLeave: confirmLeave)
+                                     status: status, askingLeave: confirmLeave)
         let work = heldWork() ?? ImageEditorWork(file: item, box: held, grant: store.editGrant(for: item))
         work.remember(state)
         store.imageWork.hold(work, key: item.ref, owner: store.vault)
@@ -1132,7 +992,8 @@ struct ImageEditorScreen: View {
         bytes = data
         source = state.source
         preview = state.source.preview
-        list = state.list
+        previewed = []
+        marking = ImageMarking(width: state.source.width, height: state.source.height, from: state.marks)
         saveState = state.saveState
         target = state.target
         startedFrom = state.startedFrom
@@ -1140,9 +1001,6 @@ struct ImageEditorScreen: View {
         destination = state.destination
         read = state.read
         status = state.status
-        tool = state.tool
-        colours = state.colours
-        redactColour = state.redactColour
         phase = .editing
         store.imageWork.hold(work, key: item.ref, owner: store.vault)
         render()
@@ -1160,9 +1018,11 @@ struct ImageEditorScreen: View {
         held.forget()
         bytes = nil
         source = nil
+        layering?.cancel()
         preview = nil
-        list = ImageEditList()
-        dragging = []
+        previewed = []
+        layers = nil
+        marking = ImageMarking(width: 1, height: 1)
     }
 }
 
@@ -1197,8 +1057,8 @@ private struct ImageMore: View {
 /* What the image editor had when its screen was torn down without a close. */
 struct ImageEditorState {
     let source: ImageEditing.Source
-    /* Its operations, Undo's and the switch, no question open. */
-    let list: ImageEditList
+    /* The operations with Undo, the selected mark and a text being typed: in memory only, as the bytes are. */
+    let marks: ImageMarking.Saved
     let saveState: ImageSaveState
     let target: Opened
     let startedFrom: String?
@@ -1206,9 +1066,6 @@ struct ImageEditorState {
     let destination: EditDestination
     let read: Opened?
     let status: String?
-    let tool: ImageEditorScreen.Tool?
-    let colours: [ImageEditorScreen.Tool: EditColour]
-    let redactColour: EditColour
     let askingLeave: Bool
 }
 
@@ -1218,6 +1075,23 @@ typealias ImageEditorWork = ParkedEdit<ImageHeld, ImageEditorState>
 private struct PreviewBox: @unchecked Sendable {
     let image: CGImage?
     init(_ image: CGImage?) { self.image = image }
+}
+
+private struct LayersBox: @unchecked Sendable {
+    let layers: ImageMarks.Layers?
+    init(_ layers: ImageMarks.Layers?) { self.layers = layers }
+}
+
+extension ImageMarking.Tool {
+    var symbol: String {
+        switch self {
+        case .redact: "rectangle.fill"
+        case .arrow: "arrow.up.right"
+        case .box: "rectangle"
+        case .highlighter: "highlighter"
+        case .text: "textformat"
+        }
+    }
 }
 
 /* The image editor's words, the web's. */
@@ -1234,16 +1108,27 @@ enum ImageWords {
     static let resize = "Resize"
     static let width = "Width"
     static let height = "Height"
-    static let tool = "Tool"
-    static let noTool = "None"
+    static let allTools = "All tools"
     static let colour = "Colour"
-    static let text = "Text"
-    static let add = "Add"
-    static let undo = "Undo"
+    static let customColour = "Custom colour"
+    static let thickness = "Thickness"
+    static let size = "Size"
     static let more = "More"
+    static let editText = "Edit text"
+    static let duplicate = "Duplicate"
+    static let front = "Bring to front"
+    static let forward = "Bring forward"
+    static let backward = "Send backward"
+    static let back = "Send to back"
+    static let delete = "Delete"
+    static let rotate = "Rotate"
+    static let moveUp = "Move up"
+    static let moveDown = "Move down"
+    static let moveLeft = "Move left"
+    static let moveRight = "Move right"
+    static let text = "Text"
+    static let done = "Done"
+    static let undo = "Undo"
     static let ok = "OK"
     static let redo = "Redo"
-    static let black = "Black"
-    static let white = "White"
-    static let colours: [(String, EditColour)] = [("Red", .red), ("Yellow", .yellow), ("Blue", .blue), ("Black", .black), ("White", .white)]
 }

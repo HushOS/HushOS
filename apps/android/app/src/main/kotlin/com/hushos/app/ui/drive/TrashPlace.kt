@@ -186,9 +186,21 @@ object TrashWords {
         else -> "Empty the Trash?"
     }
 
+    /* Whether there is anything to empty: in My files what didn't open here too, which the server's batches take with the rest. */
+    fun empties(plan: EmptyTrashPlan, place: TrashPlace): Boolean = plan.going.isNotEmpty() || (place == TrashPlace.Mine && plan.unread.isNotEmpty())
+
     /* What Empty Trash says: what goes and for whom, what goes with a folder, and what stays. */
     fun emptying(plan: EmptyTrashPlan, place: TrashPlace, inFamily: Boolean): String {
         val count = plan.going.size
+        // My files' own: all of it goes, what this phone couldn't open included.
+        if (place == TrashPlace.Mine && plan.unread.isNotEmpty()) {
+            val shut = plan.unread.size
+            val where = if (inFamily) " in My files’ Trash" else ""
+            return listOfNotNull("${items(count)}$where ${if (count == 1) "is" else "are"} deleted for good.".takeIf { count > 0 },
+                if (count > 0) "${items(shut)} this phone couldn’t open ${if (shut == 1) "goes" else "go"} too."
+                else "${items(shut)} this phone couldn’t open ${if (shut == 1) "is" else "are"} deleted for good.",
+                "This can’t be undone.").joinToString(" ")
+        }
         val all = if (count > 1 && plan.stays == 0 && !plan.unopened && plan.unread.isEmpty()) "All " else ""
         val where = when { place != TrashPlace.Mine -> " in the family folders’ Trash"; inFamily -> " in My files’ Trash"; else -> "" }
         val inside = plan.unreadInside(plan.going.map { it.item.id }.toSet())

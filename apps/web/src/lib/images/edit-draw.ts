@@ -1,9 +1,10 @@
+import { mapped, overlaps, textReach, upright, type Area, type TextInk } from './edit-marks';
 import {
-    arrowHead,
     arrowWings,
-    characterCount,
-    EDIT_RGB,
+    colourHex,
+    colourRgb,
     HIGHLIGHT_ALPHA,
+    LINE_HEIGHT,
     type Annotation,
     type Rect,
     type Size,
@@ -36,6 +37,8 @@ export type Overlay = {
     width: number;
     height: number;
     data: Uint8Array;
+    /* Drawn in more than its one colour (an emoji in a text): the samples are the colours, in sRGB. */
+    ownColours: boolean;
 };
 
 type Segment = { ax: number; ay: number; bx: number; by: number; radius: number };
@@ -65,7 +68,11 @@ function segments(annotation: Annotation): Segment[] {
         }
         case 'highlight': {
             const radius = annotation.stroke / 2;
-            const points = annotation.points;
+            const turn = upright(annotation);
+            const points = annotation.points.map(([x, y]) => {
+                const at = mapped(turn, x, y);
+                return [at.x, at.y] as const;
+            });
             if (points.length === 1)
                 return [
                     {
@@ -92,27 +99,50 @@ function segments(annotation: Annotation): Segment[] {
     }
 }
 
-/* What an annotation covers, before clipping to the image. */
-export function annotationBounds(annotation: Annotation): Rect {
-    if (annotation.op === 'box') {
-        const half = annotation.stroke / 2;
-        return {
-            left: Math.floor(annotation.left - half),
-            top: Math.floor(annotation.top - half),
-            width: Math.ceil(annotation.width + annotation.stroke) + 1,
-            height: Math.ceil(annotation.height + annotation.stroke) + 1,
-        };
-    }
+/* Where the corners of an upright area are once its mark is turned. */
+const turnedCorners = (annotation: Annotation, { left, top, right, bottom }: Area) => {
+    const turn = upright(annotation);
+    return [
+        mapped(turn, left, top),
+        mapped(turn, right, top),
+        mapped(turn, right, bottom),
+        mapped(turn, left, bottom),
+    ];
+};
+
+/*
+ * The rectangle everything a box or a text draws is in, turned with it; null for a mark of strokes, and for
+ * a text whose letters can't be measured, which may be anywhere.
+ */
+function reachOf(annotation: Annotation, textInk: TextInk) {
     if (annotation.op === 'text') {
-        // Generous: a bold glyph is at most about its size wide; descenders reach below the em box.
-        const length = characterCount(annotation.text);
+        const reach = textReach(annotation, textInk(annotation));
+        return reach && turnedCorners(annotation, reach);
+    }
+    if (annotation.op !== 'box') return null;
+    const half = annotation.stroke / 2;
+    return turnedCorners(annotation, {
+        left: annotation.left - half,
+        top: annotation.top - half,
+        right: annotation.left + annotation.width + half,
+        bottom: annotation.top + annotation.height + half,
+    });
+}
+
+/* What an annotation covers of a `size` image, before clipping to it. */
+export function annotationBounds(annotation: Annotation, size: Size, textInk: TextInk): Rect {
+    const corners = reachOf(annotation, textInk);
+    if (corners) {
+        const [xs, ys] = [corners.map(({ x }) => x), corners.map(({ y }) => y)];
+        const [left, top] = [Math.floor(Math.min(...xs)) - 1, Math.floor(Math.min(...ys)) - 1];
         return {
-            left: annotation.x - Math.ceil(annotation.size / 2),
-            top: annotation.y - Math.ceil(annotation.size / 2),
-            width: Math.ceil(annotation.size * (length + 1)),
-            height: Math.ceil(annotation.size * 2),
+            left,
+            top,
+            width: Math.ceil(Math.max(...xs)) + 1 - left,
+            height: Math.ceil(Math.max(...ys)) + 1 - top,
         };
     }
+    if (annotation.op === 'text') return { left: 0, top: 0, ...size };
     let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
     for (const s of segments(annotation)) {
         left = Math.min(left, s.ax - s.radius, s.bx - s.radius);
@@ -205,10 +235,42 @@ function distance(s: Segment, x: number, y: number) {
 const overlap = (x: number, a: number, b: number) =>
     Math.max(0, Math.min(x + 1, b) - Math.max(x, a));
 
+/*
+ * A turned box's coverage of one tile: how far each pixel's centre is inside the outer rectangle and the
+ * hole, in the box's own upright pixels, over a pixel's width.
+ */
+function coverTilted(box: Extract<Annotation, { op: 'box' }>, tile: Rect): Float32Array | null {
+    const cover = new Float32Array(tile.width * tile.height);
+    const { a, b, c, d } = upright(box);
+    const [cx, cy] = [box.left + box.width / 2, box.top + box.height / 2];
+    const [wide, tall] = [box.width / 2, box.height / 2];
+    const half = box.stroke / 2;
+    const edge = (value: number) => Math.min(1, Math.max(0, value + 0.5));
+    let any = false;
+    for (let row = 0; row < tile.height; row++)
+        for (let col = 0; col < tile.width; col++) {
+            const [x, y] = [tile.left + col + 0.5 - cx, tile.top + row + 0.5 - cy];
+            // A turn's way back is the same numbers across the diagonal.
+            const [u, v] = [Math.abs(a * x + b * y), Math.abs(c * x + d * y)];
+            const outer = Math.min(edge(wide + half - u), edge(tall + half - v));
+            if (!outer) continue;
+            const hole =
+                wide > half && tall > half
+                    ? Math.min(edge(wide - half - u), edge(tall - half - v))
+                    : 0;
+            if (outer > hole) {
+                cover[row * tile.width + col] = outer - hole;
+                any = true;
+            }
+        }
+    return any ? cover : null;
+}
+
 /* Coverage (0 to 1) of one tile, or null when nothing of the mark falls in it. */
 function coverTile(annotation: Annotation, tile: Rect): Float32Array | null {
     const cover = new Float32Array(tile.width * tile.height);
     let any = false;
+    if (annotation.op === 'box' && annotation.angle) return coverTilted(annotation, tile);
     if (annotation.op === 'box') {
         const half = annotation.stroke / 2;
         const outer = {
@@ -278,18 +340,21 @@ function coverTile(annotation: Annotation, tile: Rect): Float32Array | null {
 
 /*
  * An annotation's overlays on a `size` image: unpremultiplied RGBA tiles, each with its place, only
- * where something is drawn. Text goes to `drawText` (the worker's OffscreenCanvas); without one,
- * text draws nothing.
+ * where something is drawn. Text goes to `text` (the worker's OffscreenCanvas); a text it can't draw, or
+ * any without one, is refused: text is never left out of a save that showed it.
  */
 export function* annotationOverlays(
     annotation: Annotation,
     size: Size,
-    drawText?: (annotation: Extract<Annotation, { op: 'text' }>, tile: Rect) => Uint8Array | null,
+    text?: TextDrawing,
 ): Generator<Overlay> {
-    const bounds = clip(annotationBounds(annotation), size);
+    if (annotation.op === 'text' && !text) throw new TextUndrawable();
+    const textInk: TextInk = (op) => text?.ink(op) ?? null;
+    const bounds = clip(annotationBounds(annotation, size, textInk), size);
     if (!bounds) return;
-    const [r, g, b] = EDIT_RGB[annotation.colour];
+    const [r, g, b] = colourRgb(annotation.colour);
     const alpha = annotation.op === 'highlight' ? HIGHLIGHT_ALPHA : 1;
+    const reach = reachOf(annotation, textInk);
     for (let top = bounds.top; top < bounds.top + bounds.height; top += TILE)
         for (let left = bounds.left; left < bounds.left + bounds.width; left += TILE) {
             const tile = {
@@ -298,11 +363,12 @@ export function* annotationOverlays(
                 width: Math.min(TILE, bounds.left + bounds.width - left),
                 height: Math.min(TILE, bounds.top + bounds.height - top),
             };
+            // A turned mark's tiles lie along it, not over all it spans.
+            if (reach && !overlaps(reach, corners(tile))) continue;
             if (annotation.op === 'text') {
-                // Text this can't draw is never left out of a save that showed it.
-                const data = drawText?.(annotation, tile) ?? null;
+                const data = text?.draw(annotation, tile) ?? null;
                 if (!data) throw new TextUndrawable();
-                if (hasInk(data)) yield { ...tile, data };
+                if (hasInk(data)) yield { ...tile, data, ownColours: hasOwnColours(data, r, g, b) };
                 continue;
             }
             const cover = coverTile(annotation, tile);
@@ -316,18 +382,91 @@ export function* annotationOverlays(
                 data[i * 4 + 2] = b;
                 data[i * 4 + 3] = Math.round(a * alpha * 255);
             }
-            yield { ...tile, data };
+            yield { ...tile, data, ownColours: false };
         }
 }
+
+const corners = ({ left, top, width, height }: Rect) => [
+    { x: left, y: top },
+    { x: left + width, y: top },
+    { x: left + width, y: top + height },
+    { x: left, y: top + height },
+];
 
 function hasInk(data: Uint8Array) {
     for (let i = 3; i < data.length; i += 4) if (data[i]) return true;
     return false;
 }
 
+/*
+ * Whether letters were drawn in colours of their own (an emoji): any pixel mostly covered that isn't the
+ * text's colour. A faint edge's own samples are too few steps to say.
+ */
+function hasOwnColours(data: Uint8Array, r: number, g: number, b: number) {
+    for (let i = 0; i < data.length; i += 4)
+        if (
+            data[i + 3]! >= 128 &&
+            (Math.abs(data[i]! - r) > 8 ||
+                Math.abs(data[i + 1]! - g) > 8 ||
+                Math.abs(data[i + 2]! - b) > 8)
+        )
+            return true;
+    return false;
+}
+
+/* The worker's text: where a text's letters are, from its corner, and its pixels in one tile; null where there is no canvas. */
+export type TextDrawing = {
+    ink: TextInk;
+    draw(annotation: Extract<Annotation, { op: 'text' }>, tile: Rect): Uint8Array | null;
+};
+
+/* Where a text's letters are as `context` draws them, colour glyphs and letters that run left included. */
+export function measuredInk(
+    context: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
+    op: Extract<Annotation, { op: 'text' }>,
+): Area {
+    context.font = textFont(op.size);
+    context.textBaseline = 'top';
+    context.textAlign = 'left';
+    context.direction = 'ltr';
+    const ink = { left: 0, top: 0, right: 0, bottom: 0 };
+    op.text.split('\n').forEach((line, index) => {
+        if (!line) return;
+        const box = context.measureText(line);
+        const top = index * op.size * LINE_HEIGHT;
+        ink.left = Math.min(ink.left, -box.actualBoundingBoxLeft);
+        ink.top = Math.min(ink.top, top - box.actualBoundingBoxAscent);
+        ink.right = Math.max(ink.right, box.width, box.actualBoundingBoxRight);
+        ink.bottom = Math.max(ink.bottom, top + box.actualBoundingBoxDescent);
+    });
+    return ink;
+}
+
 /* The font text is drawn in, on screen and in the save: the system's bold sans-serif. */
 export const textFont = (size: number) =>
     `bold ${size}px system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif`;
+
+/*
+ * A text drawn on a 2D context whose units are the image's pixels, on screen and in the save: its lines
+ * one below another, turned and mirrored about its corner.
+ */
+export function drawText(
+    context: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
+    op: Extract<Annotation, { op: 'text' }>,
+) {
+    context.save();
+    const { a, b, c, d, e, f } = upright(op);
+    context.transform(a, b, c, d, e, f);
+    context.font = textFont(op.size);
+    context.textBaseline = 'top';
+    context.textAlign = 'left';
+    context.direction = 'ltr';
+    context.fillStyle = colourHex(op.colour);
+    op.text.split('\n').forEach((line, index) => {
+        if (line) context.fillText(line, op.x, op.y + index * op.size * LINE_HEIGHT);
+    });
+    context.restore();
+}
 
 /* Text drawn into one tile on a 2D context (the worker's OffscreenCanvas). */
 export function drawTextTile(
@@ -338,13 +477,7 @@ export function drawTextTile(
     context.clearRect(0, 0, tile.width, tile.height);
     context.save();
     context.translate(-tile.left, -tile.top);
-    context.font = textFont(annotation.size);
-    context.textBaseline = 'top';
-    context.fillStyle = `rgb(${EDIT_RGB[annotation.colour].join(' ')})`;
-    context.fillText(annotation.text, annotation.x, annotation.y);
+    drawText(context, annotation);
     context.restore();
     return new Uint8Array(context.getImageData(0, 0, tile.width, tile.height).data.buffer);
 }
-
-/* The arrow's head length, for the screen's own drawing. */
-export { arrowHead };

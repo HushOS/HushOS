@@ -24,6 +24,8 @@ struct FiledRow: Equatable, Sendable {
     var parent: String?
     var seq: Int?
     var trashed: String?
+    /* Held only as a row that doesn't open here. */
+    var closed = false
 }
 
 extension Vault {
@@ -72,7 +74,6 @@ extension Vault {
                 cursor = page.nextCursor
                 if !page.hasMore { break }
             }
-            cataloguePulled = true
             return PulledFeed(changes: arrived, reset: reset)
         }
     }
@@ -94,11 +95,11 @@ extension Vault {
             }
         }
         var ordered: [NodeView] = []
-        var queue = roots
-        while !queue.isEmpty {
-            let node = queue.removeFirst()
-            ordered.append(node)
-            queue += children[node.id] ?? []
+        ordered = roots
+        var next = 0
+        while next < ordered.count {
+            ordered += children[ordered[next].id] ?? []
+            next += 1
         }
         return (ordered, orphans)
     }
@@ -109,19 +110,44 @@ extension Vault {
         return opened[NodeRef(workspaceId: ws, nodeId: id)]
     }
 
-    /* Opens rows into the catalogue (parents first) and files them under their parents; a row of another workspace is not the feed's. */
+    /*
+     * Opens rows into the catalogue (parents first) and files them under their parents; a row of another workspace is not
+     * the feed's. One that doesn't open is kept as that (`catalogueClosed`): its folder shows it, and what is kept of it stays.
+     */
     private func file(_ rows: [NodeView]) {
         guard let ws = workspace?.workspaceId.lowercased() else { return }
         for row in rows where row.workspaceId.lowercased() == ws {
             opened[row.ref] = nil
             catalogueParents[row.id] = row.parentId
-            guard let done = try? open(row) else { continue }
+            do { _ = try open(row) } catch {
+                if error is IdCollision { continue }
+                catalogueClosed[row.ref] = row
+                // The feed has it: trashed or not is its row's to say now, never an earlier trash made here.
+                removedRows.remove(row.ref)
+                continue
+            }
             if let parent = row.parentId {
                 rememberParent(row.id, parent: parent)
                 catalogueChildren[parent, default: []].insert(row.id)
             }
-            _ = done
         }
+    }
+
+    /* The rows that didn't open and may now, their folders held here or come with `arrived`: each may have waited for its folder's row. */
+    private func closedRows(besides arrived: [NodeView]) -> [NodeView] {
+        let here = Set(arrived.map(\.ref))
+        func placed(_ row: NodeView) -> Bool {
+            var cursor = row
+            for _ in 0 ..< 256 {
+                guard let parent = cursor.parentId else { return true }
+                let ref = NodeRef(workspaceId: row.workspaceId, nodeId: parent)
+                if here.contains(ref) || opened[ref] != nil { return true }
+                guard let above = catalogueClosed[ref] else { return false }
+                cursor = above
+            }
+            return false
+        }
+        return catalogueClosed.values.filter { !here.contains($0.ref) && placed($0) }
     }
 
     /*
@@ -188,6 +214,7 @@ extension Vault {
             let before = catalogueFiled ? filedRows() : nil
             letGo(of: rows, at: cursor, in: workspaceId)
             catalogueChildren = [:]
+            catalogueClosed = [:]
             let ordered = parentsFirst(rows).ordered
             file(ordered)
             catalogueHeldBack = []
@@ -235,24 +262,33 @@ extension Vault {
             switch change.kind {
             case "node":
                 guard let node = change.node, node.workspaceId.lowercased() == workspaceId.lowercased() else { continue }
-                if let old = own(node.id)?.node.parentId, old != node.parentId { catalogueChildren[old]?.remove(node.id) }
+                if let old = recordedParent(node.id), old != node.parentId {
+                    catalogueChildren[old]?.remove(node.id)
+                    touched.insert(old)
+                }
                 rows.append(node)
                 touched.insert(node.id)
                 if let parent = node.parentId { touched.insert(parent) }
             case "tombstone":
                 guard let id = change.nodeId else { continue }
-                if let parent = own(id)?.node.parentId ?? parents[id] { catalogueChildren[parent]?.remove(id); touched.insert(parent) }
+                if let parent = recordedParent(id) ?? parents[id] { catalogueChildren[parent]?.remove(id); touched.insert(parent) }
                 remove(id, in: workspaceId)
                 cataloguePurged.insert(id)
                 touched.insert(id)
             default: continue
             }
         }
+        let waiting = closedRows(besides: rows)
+        rows += waiting
         // Changed rows may include a folder whose key rotated: its children are re-opened after it.
         let batchRows = rows + descendants(of: rows.map(\.id), except: Set(rows.map(\.id)))
         let batch = Set(batchRows.map(\.id))
         let (ordered, orphans) = parentsFirst(batchRows) { id in !batch.contains(id) && own(id) != nil }
         file(ordered)
+        for row in waiting where own(row.id) != nil {
+            touched.insert(row.id)
+            if let parent = row.parentId { touched.insert(parent) }
+        }
         // A folder that rows held back are or wait for (moved out of one deleted for good, or on a later page than what is
         // inside it): those didn't change and come with no pull, so the catalogue is filed again from the mirror.
         if ordered.contains(where: { $0.isFolder && catalogueHeldBack.contains($0.id) }) {
@@ -297,7 +333,10 @@ extension Vault {
     /* Each own row's place and sequence, as the catalogue holds them: what a build over it compares. */
     private func filedRows() -> [String: FiledRow] {
         guard let ws = workspace?.workspaceId else { return [:] }
-        return opened.values(in: ws).mapValues { FiledRow(parent: $0.node.parentId, seq: $0.node.changeSeq, trashed: $0.node.trashedAt) }
+        func filed(_ node: NodeView, closed: Bool) -> FiledRow { FiledRow(parent: node.parentId, seq: node.changeSeq, trashed: node.trashedAt, closed: closed) }
+        var rows = opened.values(in: ws).mapValues { filed($0.node, closed: false) }
+        for (ref, node) in catalogueClosed where rows[ref.nodeId] == nil { rows[ref.nodeId] = filed(node, closed: true) }
+        return rows
     }
 
     /* The ids whose row came, went, moved or changed between two filings, with the folders they left and entered. */
@@ -348,15 +387,24 @@ extension Vault {
         orphans.contains { row in row.parentId.map { !cataloguePurged.contains($0) } ?? false }
     }
 
+    /* Where an own row was filed, whether it opens here or not. */
+    private func recordedParent(_ id: String) -> String? {
+        guard let ws = workspace?.workspaceId else { return nil }
+        return own(id)?.node.parentId ?? catalogueClosed[NodeRef(workspaceId: ws, nodeId: id)]?.parentId
+    }
+
+    /* Each id once, whatever the folders say of each other: a place a folder was last seen in may be older than the others', and lead back here. */
     private func descendants(of ids: [String], except: Set<String>) -> [NodeView] {
         var out: [NodeView] = []
         var queue = ids
-        while !queue.isEmpty {
-            let id = queue.removeFirst()
-            for child in catalogueChildren[id] ?? [] where !except.contains(child) {
+        var seen = except.union(ids)
+        var next = 0
+        while next < queue.count {
+            for child in catalogueChildren[queue[next]] ?? [] where seen.insert(child).inserted {
                 if let node = own(child)?.node { out.append(node) }
                 queue.append(child)
             }
+            next += 1
         }
         return out
     }
@@ -370,6 +418,12 @@ extension Vault {
         // Only what still lives here: an id filed under a folder it has since left is not listed in it.
         return (catalogueChildren[folderId] ?? []).compactMap { own($0) }
             .filter { $0.node.trashedAt == nil && $0.node.parentId == folderId }.sorted(by: Opened.byName)
+    }
+
+    /* What this folder holds that doesn't open here, as the feed last had it. */
+    func catalogueUnreadable(of folderId: String) -> [UnreadableItem] {
+        catalogueClosed.values.filter { $0.parentId == folderId && $0.trashedAt == nil && opened[$0.ref] == nil }
+            .map { UnreadableItem($0) }.sorted(by: UnreadableItem.inOrder)
     }
 
     /* One opened item by id, when this device knows it (the catalogue opens the whole drive). */
@@ -394,7 +448,7 @@ extension Vault {
             if value {
                 switch nearest(item.node.parentId, in: ws) {
                 case .held(let folder): value = isLive(folder)
-                case .gone: value = false
+                case .trashed, .gone: value = false
                 case .unknown: break
                 }
             }
@@ -422,18 +476,25 @@ extension Vault {
      */
     public func catalogueTrash() -> [(item: Opened, parentTrashed: Bool)]? {
         guard catalogueState == .ready, let ws = workspace?.workspaceId else { return nil }
-        func isPurged(_ folder: String?) -> Bool {
-            var above = folder
-            for _ in 0 ..< 256 {
-                guard !cataloguePurged.isEmpty, let id = above else { return false }
-                if cataloguePurged.contains(id) { return true }
-                above = own(id)?.node.parentId ?? catalogueParents[id]
-            }
-            return false
-        }
         return opened.values.filter { $0.node.workspaceId == ws && $0.node.trashedAt != nil && !isPurged($0.node.parentId) }.sorted(by: Opened.byTrashed).map { item in
-            (item, item.node.parentId.flatMap { own($0)?.node.trashedAt } != nil)
+            (item, item.node.parentId.flatMap { own($0)?.node.trashedAt ?? catalogueClosed[NodeRef(workspaceId: ws, nodeId: $0)]?.trashedAt } != nil)
         }
+    }
+
+    /* What is in this account's Trash and doesn't open here: said to be missing, never left out in silence. */
+    func catalogueUnreadTrash() -> [UnreadTrash] {
+        catalogueClosed.values.filter { $0.trashedAt != nil && !isPurged($0.parentId) }.map { UnreadTrash(id: $0.id, above: []) }
+    }
+
+    /* Whether this folder, or one above it, was deleted for good. */
+    private func isPurged(_ folder: String?) -> Bool {
+        var above = folder
+        for _ in 0 ..< 256 {
+            guard !cataloguePurged.isEmpty, let id = above else { return false }
+            if cataloguePurged.contains(id) { return true }
+            above = own(id)?.node.parentId ?? catalogueParents[id]
+        }
+        return false
     }
 
     /* A sealed thumbnail trailer from the mirror, or from the server and then kept. */

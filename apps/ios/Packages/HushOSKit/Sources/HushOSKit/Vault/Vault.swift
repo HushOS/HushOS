@@ -195,8 +195,6 @@ public actor Vault {
     public var catalogueState: CatalogueState = .idle
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
     var rotationPartBytes = rotationRequestBytes
-    /* The catalogue holds what the server sent this session, not only what the phone had: a node missing from it is gone. */
-    var cataloguePulled = false
     var catalogueChildren: [String: Set<String>] = [:]
     /* A sync's pull broke off after pages the mirror kept and the catalogue never filed: the next one files it again from the mirror. */
     var catalogueBehind = false
@@ -207,6 +205,8 @@ public actor Vault {
     var catalogueHeldBack: Set<String> = []
     /* What this catalogue knows was deleted for good: the mirror's `purged` as it was built, and every tombstone filed since. */
     var cataloguePurged: Set<String> = []
+    /* Rows of the own drive that came and didn't open here: shown as such, and tried again at each pull that brings anything. */
+    var catalogueClosed: [NodeRef: NodeView] = [:]
     /* Where each row of the own drive was last seen, from its own rows alone (`parents` holds shares' too, whose ids their server picks). */
     var catalogueParents: [String: String] = [:]
     /* The build in flight, so a second caller waits for it rather than returning before it is done. */
@@ -659,18 +659,24 @@ public actor Vault {
         opened[node.ref] = result
         if family { ledgerOpened.insert(node.ref) } else { ledgerOpened.remove(node.ref) }
         if node.workspaceId == workspace?.workspaceId { catalogueParents[node.id] = node.parentId }
+        catalogueClosed[node.ref] = nil
         removedRows.remove(node.ref)
         return result
     }
 
     /*
      * A folder inside a share its owner's key change has reached, and what it holds hasn't been yet: the key before, served
-     * beside the new one, is kept for its children (as the share's root's is, openReceived). Only in someone else's drive:
-     * a change of this account's own keeps its own (Vault+Rotation). One that doesn't open keeps nothing.
+     * beside the new one, is kept for its children (as the share's root's is, openReceived). So is one of this account's own
+     * drive, which a change stopped by the app's end needs to go on; one still held from this run (Vault+Rotation) stays.
+     * One that doesn't open keeps nothing.
      */
     private func keepPreviousKey(of node: NodeView, key: Data) {
-        guard node.isFolder, node.workspaceId.lowercased() != workspace?.workspaceId.lowercased() else { return }
-        rotatedKeys[node.ref] = nil
+        guard node.isFolder else { return }
+        if node.workspaceId.lowercased() == workspace?.workspaceId.lowercased() {
+            if rotatedKeys[node.ref]?.epoch == node.keyEpoch { return }
+        } else {
+            rotatedKeys[node.ref] = nil
+        }
         guard let envelope = node.prevKeyEnvelope.flatMap({ try? base64urlDecode(value: $0) }), let epoch = node.prevKeyEpoch,
               let parentEpoch = node.prevParentKeyEpoch, let parentId = node.parentId else { return }
         guard let under = try? parentKey(for: node, at: parentEpoch),
@@ -712,15 +718,50 @@ public actor Vault {
      * A listing's page, parents first: its ancestors, then the folder, then the children, each taken
      * from the page when it is newer than the row held (or the ordering ties and they differ), so a
      * folder its owner re-keyed opens its children under its new key in the same listing.
+     *
+     * Each child is opened by itself, and one whose own row doesn't open (`Damage`) comes back with
+     * why, never as the folder's failure. A row this process held from before stays as it was.
+     * A folder that can't open because one above it doesn't fails with that one's reason.
      */
-    func openChain(_ listing: Listing) throws {
+    @discardableResult
+    func openChain(_ listing: Listing) throws -> [NodeRef: ClosedRow] {
         // Above a share's root the keys are the granter's; those ancestors stay closed.
-        for ancestor in listing.ancestors { _ = try? openFromPage(ancestor) }
-        try openFromPage(listing.folder)
+        var above: Error?
+        for ancestor in listing.ancestors {
+            do { try openFromPage(ancestor) } catch where Damage.explains(error) { above = above ?? error } catch {}
+        }
+        do { try openFromPage(listing.folder) } catch { throw error is IdCollision ? error : above ?? error }
+        var closed: [NodeRef: ClosedRow] = [:]
         // A family row sharing another workspace's id is left out of the listing alone (admitId), never the whole folder.
         for child in listing.children {
-            do { try openFromPage(child) } catch is IdCollision { continue }
+            do { try openFromPage(child) } catch is IdCollision { continue } catch where Damage.explains(error) {
+                if opened[child.ref] == nil { closed[child.ref] = ClosedRow(node: child, error: error) }
+            }
         }
+        return closed
+    }
+
+    /* A listed row that didn't open, and why. */
+    struct ClosedRow: Sendable {
+        let node: NodeView
+        let error: any Error
+    }
+
+    /* A folder's listing, whole, with the children whose rows didn't open here. */
+    struct OpenedListing: Sendable {
+        let listing: Listing
+        let closed: [NodeRef: ClosedRow]
+    }
+
+    /*
+     * `folderId` and the folders above it, and nothing of what it holds: what a key change of one item
+     * wraps under. The first page of its listing carries them; its children are neither opened nor waited for.
+     */
+    func openFolderChain(_ folderId: String, in workspaceId: String) async throws {
+        let page = try await api.children(of: folderId, workspaceId: workspaceId, after: nil)
+        let chain = Listing(folder: page.folder, ancestors: page.ancestors, children: [], nextCursor: nil)
+        try openChain(chain)
+        remember(chain)
     }
 
     /*
@@ -792,6 +833,7 @@ public actor Vault {
         nodeKeys[node.ref] = key
         let result = Opened(node: node, metadata: metadata, nodeKey: key)
         opened[node.ref] = result
+        catalogueClosed[node.ref] = nil
         removedRows.remove(node.ref)
         if let parent = node.parentId { rememberParent(node.id, parent: parent) }
         /*
@@ -820,6 +862,7 @@ public actor Vault {
     func remove(_ ref: NodeRef) {
         removedRows.insert(ref)
         opened[ref] = nil
+        catalogueClosed[ref] = nil
     }
 
     /* `remove` by id: in `workspaceId` when known, else the workspace this process holds the id in (its own first). */
@@ -842,6 +885,7 @@ public actor Vault {
             if cursor.node.trashedAt != nil { return .held }
             switch nearest(cursor.node.parentId, in: ref.workspaceId) {
             case .held(let folder): cursor = folder
+            case .trashed: return .held
             case .gone: return .removed
             case .unknown: return .live(row)
             }
@@ -849,12 +893,12 @@ public actor Vault {
         return .live(row)
     }
 
-    enum NearestFolder { case held(Opened), gone, unknown }
+    enum NearestFolder { case held(Opened), trashed, gone, unknown }
 
     /*
      * This folder, or the nearest one above it, that this process holds; `gone` when one is confirmed
-     * gone on the way. One of the own drive that was dropped to be read again is climbed past, by where
-     * it was last seen. `unknown` is no verdict: past the top, or above a share's root.
+     * gone on the way, `trashed` when one that doesn't open here is in the trash. One of the own drive that
+     * was dropped to be read again, or doesn't open, is climbed past, by where it was last seen. `unknown` is no verdict: past the top, or above a share's root.
      */
     func nearest(_ folder: String?, in workspaceId: String) -> NearestFolder {
         let isOwn = workspaceId.lowercased() == workspace?.workspaceId.lowercased()
@@ -864,6 +908,7 @@ public actor Vault {
             let ref = NodeRef(workspaceId: workspaceId, nodeId: id)
             if removedRows.contains(ref) { return .gone }
             if let held = opened[ref] { return .held(held) }
+            if catalogueClosed[ref]?.trashedAt != nil { return .trashed }
             above = isOwn ? catalogueParents[id] : nil
         }
         return .unknown
@@ -876,46 +921,64 @@ public actor Vault {
      * drive). Without it, the workspace of the row held, a hint, or the own drive.
      */
     public func listChildren(of folderId: String, in workspace: String? = nil) async throws -> Listing {
+        try await openListing(of: folderId, in: workspace).listing
+    }
+
+    /* The same, with the children that didn't open here: the listing names them, and whoever reads it must not take them for gone. */
+    func openListing(of folderId: String, in workspace: String? = nil) async throws -> OpenedListing {
         let workspaceId: String
         if let workspace { workspaceId = workspace } else { workspaceId = try await self.workspaceId(of: folderId) }
         var after: String? = nil
         var all: [NodeView] = []
+        var closed: [NodeRef: ClosedRow] = [:]
         var first: Listing? = nil
         repeat {
             let page = try await api.children(of: folderId, workspaceId: workspaceId, after: after)
             if let afterListingPage { await afterListingPage() }
-            try openChain(page)
+            closed.merge(try openChain(page)) { _, latest in latest }
             remember(page)
             all.append(contentsOf: page.children)
             first = first ?? page
             after = page.nextCursor
         } while after != nil
         guard let base = first else { throw DriveAPIError.notFound("This folder no longer exists.") }
-        return Listing(folder: base.folder, ancestors: base.ancestors, children: all, nextCursor: nil)
+        return OpenedListing(listing: Listing(folder: base.folder, ancestors: base.ancestors, children: all, nextCursor: nil), closed: closed)
     }
 
     /* A folder's children, opened and sorted folders first; `workspace` as listChildren's. */
     public func children(of folderId: String, in workspace: String? = nil) async throws -> [Opened] {
+        try await contents(of: folderId, in: workspace).items
+    }
+
+    /* The same with the children that don't open here, for a screen to show and for a walk to say it left out. */
+    public func contents(of folderId: String, in workspace: String? = nil) async throws -> FolderContents {
         // The catalogue (the own drive's) answers first when it can, so a folder draws before the server is asked.
         let own = workspace == nil ? true : workspace?.lowercased() == (try await loadWorkspace()).workspaceId.lowercased()
-        if own, let fast = catalogueChildren(of: folderId) { return fast }
-        let listing = try await listChildren(of: folderId, in: workspace)
+        if own, let fast = catalogueChildren(of: folderId) { return FolderContents(items: fast, unreadable: catalogueUnreadable(of: folderId)) }
+        let found = try await openListing(of: folderId, in: workspace)
+        let listing = found.listing
         let folder = listing.folder.id.lowercased()
         // The page already replaced every row it holds newer (openChain): a received share's rows get no feed, so a file
         // moved on another device is taken from its new folder's listing.
-        return listing.children.compactMap { row -> Opened? in
+        let items = listing.children.compactMap { row -> Opened? in
             guard let held = opened[row.ref] else { return nil }
             // The row held is newer than this listing's (another listing, after a move, opened it first): shown here only
             // while it is still in this folder, so a moved file shows in its new folder alone.
             if row.isOlder(than: held.node) { return held.node.parentId?.lowercased() == folder ? held : nil }
             return held
         }.sorted(by: Opened.byName)
+        // One opened since (another listing's newer row of it) is an item, not a row that doesn't open.
+        // Only the folder's own drive's: moved to the Trash by its id, one naming another drive would be taken there.
+        let unreadable = found.closed.values.filter { opened[$0.node.ref] == nil && $0.node.trashedAt == nil && $0.node.ref.workspaceId == listing.folder.ref.workspaceId }
+            .map { UnreadableItem($0.node) }
+        return FolderContents(items: items, unreadable: unreadable.sorted(by: UnreadableItem.inOrder))
     }
 
     /* A node this process has not opened yet: listing the folder it was last seen in opens it and everything above. */
     /*
      * For the own drive's feed: a node as the folder it was last seen in lists it now. `listed` is false
-     * when that listing doesn't name it (moved or trashed since), which is no verdict on the node.
+     * when that listing doesn't name it (moved or trashed since), which is no verdict on the node. Named
+     * and without a row, the node's own envelope is what didn't open: its siblings' decide nothing about it.
      */
     func listedNow(_ nodeId: String) async throws -> (row: Opened?, listed: Bool) {
         if let done = opened[nodeId] { return (done, true) }
@@ -935,13 +998,16 @@ public actor Vault {
     public func resolve(_ nodeId: String) async throws -> Opened {
         if let done = opened[nodeId] { return done }
         let workspace = try await loadWorkspace()
+        let found: OpenedListing
         if let root = workspace.root, root.id == nodeId {
-            _ = try await listChildren(of: root.id)
+            found = try await openListing(of: root.id)
         } else if let parent = parents[nodeId] {
-            _ = try await listChildren(of: parent)
+            found = try await openListing(of: parent)
         } else {
             throw DriveAPIError.server(500, "This item has not been seen yet; open its folder first.")
         }
+        // There, and its own row doesn't open: said as that, never as gone (a keep or the Files app would let go of it).
+        if opened[nodeId] == nil, let closed = found.closed.first(where: { $0.key.nodeId == nodeId.lowercased() }) { throw closed.value.error }
         guard let done = opened[nodeId] else { throw DriveAPIError.notFound("This item no longer exists.") }
         return done
     }
@@ -959,10 +1025,12 @@ public actor Vault {
         } else {
             throw DriveAPIError.notFound("This file has no content yet.")
         }
-        let opened = try HushOSCore.versionOpen(
-            ctx: VersionContext(workspaceId: item.node.workspaceId, nodeId: item.node.id, versionId: id, objectId: objectId),
-            suite: suite, nodeKey: nodeKey, envelope: try base64urlDecode(value: envelope), rowSize: rowSize.flatMap { UInt64($0) }
-        )
+        let opened = try Damage.ofRow {
+            try HushOSCore.versionOpen(
+                ctx: VersionContext(workspaceId: item.node.workspaceId, nodeId: item.node.id, versionId: id, objectId: objectId),
+                suite: suite, nodeKey: nodeKey, envelope: try base64urlDecode(value: envelope), rowSize: rowSize.flatMap { UInt64($0) }
+            )
+        }
         let content = Content(
             workspaceId: item.node.workspaceId, objectId: objectId, suite: suite, key: opened.key,
             nonce: try base64urlDecode(value: nonce), plaintextSize: opened.plaintextSize, thumbnailBytes: opened.thumbnailBytes
@@ -1096,11 +1164,14 @@ public actor Vault {
     }
 
     /* Every page of the trash, opened; items whose parent is also trashed are marked. */
-    public func trash() async throws -> [(item: Opened, parentTrashed: Bool)] {
-        if let fast = catalogueTrash() { return fast }
+    public func trash() async throws -> [(item: Opened, parentTrashed: Bool)] { try await trashRead().rows }
+
+    private func trashRead() async throws -> (rows: [(item: Opened, parentTrashed: Bool)], unread: [UnreadTrash]) {
+        if let fast = catalogueTrash() { return (fast, catalogueUnreadTrash()) }
         let workspace = try await loadWorkspace()
         var after: String? = nil
         var result: [(Opened, Bool)] = []
+        var unread: [UnreadTrash] = []
         repeat {
             let page = try await api.trashListing(workspaceId: workspace.workspaceId, after: after)
             // Another workspace's row is none of this Trash's, whatever the server lists: deleting it from here would delete
@@ -1108,16 +1179,17 @@ public actor Vault {
             for entry in page.items where ([entry.node] + entry.ancestors).allSatisfy({ $0.workspaceId.lowercased() == workspace.workspaceId.lowercased() }) {
                 for ancestor in entry.ancestors { try? open(ancestor) }
                 forget(entry.node.id)
-                if let opened = try? open(entry.node) { result.append((opened, entry.parentTrashed)) }
+                if let opened = try? open(entry.node) { result.append((opened, entry.parentTrashed)) } else { unread.append(UnreadTrash(id: entry.node.id, above: [])) }
             }
             after = page.nextCursor
         } while after != nil
-        return result.map { (item: $0.0, parentTrashed: $0.1) }
+        return (result.map { (item: $0.0, parentTrashed: $0.1) }, unread)
     }
 
-    /* This account's own Trash as its screen reads it: each row with the folders above it. */
+    /* This account's own Trash as its screen reads it: each row with the folders above it, and what doesn't open here said to be missing. */
     public func trashList() async throws -> TrashList {
-        TrashList(rows: try await trash().map { entry in
+        let read = try await trashRead()
+        return TrashList(rows: read.rows.map { entry in
             var above: [Opened] = []
             var cursor = entry.item.node.parentId
             while let id = cursor, above.count < 256, let folder = item(id) {
@@ -1125,7 +1197,7 @@ public actor Vault {
                 cursor = folder.node.parentId
             }
             return TrashRow(item: entry.item, parentTrashed: entry.parentTrashed, above: above)
-        })
+        }, unread: read.unread)
     }
 
     /*

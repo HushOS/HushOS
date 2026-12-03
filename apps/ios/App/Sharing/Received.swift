@@ -439,11 +439,12 @@ struct LinkBrowserView: View {
     var folder: Opened? = nil
     var vault: LinkVault? = nil
 
-    enum Problem { case gone, incomplete, failed }
+    enum Problem { case gone, incomplete, failed, damaged }
 
     @State private var linkVault: LinkVault?
     @State private var root: Opened?
     @State private var children: [Opened] = []
+    @State private var unreadable: [UnreadableItem] = []
     @State private var loaded = false
     @State private var needsPassword = false
     @State private var wrongPassword = false
@@ -483,7 +484,8 @@ struct LinkBrowserView: View {
             } else if let current {
                 Section {
                     VStack(alignment: .leading, spacing: Alpine.Space.s3) {
-                        AccessText.line("Opened from a link\(current.isFolder && loaded ? " · \(children.count == 1 ? "1 item" : "\(children.count) items")" : "")", link: true)
+                        let count = children.count + unreadable.count
+                        AccessText.line("Opened from a link\(current.isFolder && loaded ? " · \(count == 1 ? "1 item" : "\(count) items")" : "")", link: true)
                             .font(Theme.Text.footnote)
                         Button { save() } label: { Label("Save a copy to my files", systemImage: "plus.square.on.square").frame(maxWidth: .infinity) }
                             .buttonStyle(PrimaryCapsuleStyle())
@@ -496,7 +498,7 @@ struct LinkBrowserView: View {
                         fileRow(current)
                     } else if !loaded {
                         ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
-                    } else if children.isEmpty {
+                    } else if children.isEmpty && unreadable.isEmpty {
                         Text("Nothing in this folder.").foregroundStyle(Alpine.inkMuted).alpineRow()
                     }
                     if current.isFolder {
@@ -507,6 +509,7 @@ struct LinkBrowserView: View {
                                 fileRow(child)
                             }
                         }
+                        ForEach(unreadable) { item in UnreadableRow(item: item).itemRow() }
                     }
                 }
             } else {
@@ -592,6 +595,9 @@ struct LinkBrowserView: View {
                            message: "Check your connection and try again. If it keeps happening, ask for a new link.") {
                 Button("Try again") { self.problem = nil; Task { await start() } }.buttonStyle(PrimaryCapsuleStyle())
             }
+        case .damaged:
+            // The key opened and what it opens didn't: trying again, or another password, changes nothing.
+            EmptyStateView(title: "This link couldn’t be opened", message: LinkItemUnreadable().errorDescription ?? "")
         }
     }
 
@@ -636,6 +642,7 @@ struct LinkBrowserView: View {
     }
 
     private func classify(_ error: Error) -> Problem {
+        if error is LinkItemUnreadable { return .damaged }
         if case DriveAPIError.notFound = error { return .gone }
         if case DriveAPIError.transport = error { return .failed }
         if case DriveAPIError.server(let status, _) = error, status == 404 || status == 410 { return .gone }
@@ -673,7 +680,7 @@ struct LinkBrowserView: View {
             wrongPassword = false
             if opened.isFolder { await list(opened) } else { loaded = true }
         } catch where !ErrorWords.isCancellation(error) {
-            if needsPassword {
+            if needsPassword, !(error is LinkItemUnreadable) {
                 wrongPassword = true
                 password = ""
             } else {
@@ -684,7 +691,10 @@ struct LinkBrowserView: View {
 
     private func list(_ folder: Opened) async {
         guard let linkVault else { return }
-        do { children = try await linkVault.children(of: folder.id) } catch where !ErrorWords.isCancellation(error) { problem = classify(error) } catch { return }
+        do {
+            let contents = try await linkVault.contents(of: folder.id)
+            (children, unreadable) = (contents.items, contents.unreadable)
+        } catch where !ErrorWords.isCancellation(error) { problem = classify(error) } catch { return }
         loaded = true
     }
 

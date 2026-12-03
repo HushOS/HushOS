@@ -1,6 +1,6 @@
-import { annotationOverlays, TextUndrawable } from './edit-draw';
+import { annotationOverlays, TextUndrawable, type TextDrawing } from './edit-draw';
 import type { Operation } from './engine';
-import { editSize, type Annotation, type EditOp, type Rect, type Size } from './edit-ops';
+import { editSize, type EditOp, type Rect, type Size } from './edit-ops';
 
 /*
  * The editor's operations as the image module's (engine.ts `apply`): crops, turns, flips and
@@ -18,15 +18,10 @@ export class EditRefused extends Error {
     }
 }
 
-export type DrawText = (
-    annotation: Extract<Annotation, { op: 'text' }>,
-    tile: Rect,
-) => Uint8Array | null;
-
 export function engineOperations(
     ops: readonly EditOp[],
     start: Size,
-    drawText?: DrawText,
+    text?: TextDrawing,
 ): Operation[] {
     if (!editSize(start.width, start.height, ops)) throw new EditRefused('invalid');
     const out: Operation[] = [];
@@ -63,13 +58,15 @@ export function engineOperations(
                 });
                 break;
             default:
-                for (const overlay of overlaysOf(op, size, drawText)) {
+                for (const overlay of overlaysOf(op, size, text)) {
                     overlayBytes += overlay.data.byteLength;
                     if (overlayBytes > OVERLAY_MAX_BYTES) throw new EditRefused('too-much-memory');
                     out.push({
                         op: 'composite',
                         left: overlay.left,
                         top: overlay.top,
+                        // Letters with colours of their own (an emoji) keep them; the rest is the mark's, exactly.
+                        colour: overlay.ownColours ? undefined : op.colour,
                         overlay: {
                             data: overlay.data,
                             width: overlay.width,

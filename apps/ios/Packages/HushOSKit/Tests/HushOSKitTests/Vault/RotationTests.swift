@@ -319,6 +319,8 @@ final class FakeDrive: @unchecked Sendable {
     var failMoves = false
     /* At most this many nodes per batch of rotation work (nil: all at once), as the server sizes them. */
     var batchSize: Int?
+    /* At most this many children a page of a listing (nil: all at once). */
+    var childrenPage: Int?
     /* The rotation sends (counted from 1) that fail as a dropped connection would. */
     var failRotationSends: Set<Int> = []
     private var rotationSends = 0
@@ -742,7 +744,20 @@ final class FakeDrive: @unchecked Sendable {
             guard let folder = nodes[id] else { return (404, ["message": "Not here"]) }
             if inTrash(id) { return (409, ["code": "trashed", "message": "This item is in the trash. Restore it first."]) }
             let children = nodes.values.filter { $0.parentId == id && !trashed.contains($0.id) }.sorted { $0.id < $1.id }
-            return (200, ["folder": try json(folder), "ancestors": try ancestors(of: id).map(json), "children": try children.map(json)])
+            let after = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "after" }?.value
+            let left = children.filter { child in after.map { child.id > $0 } ?? true }
+            let page = childrenPage.map { Array(left.prefix($0)) } ?? left
+            return (200, ["folder": try json(folder), "ancestors": try ancestors(of: id).map(json), "children": try page.map(json),
+                          "nextCursor": page.count < left.count ? page.last!.id as Any : NSNull()])
+        case ("POST", ["trash"]), ("POST", ["restore"]):
+            let goes = parts.last == "trash"
+            guard let old = nodes[id] else { return (404, ["message": "Not here"]) }
+            if goes { trashed.insert(id) } else { trashed.remove(id) }
+            nodes[id] = old.with(trashedAt: .some(goes ? "2026-12-01T00:00:00.000Z" : nil))
+            return (200, ["node": try json(nodes[id]!)])
+        case ("GET", ["versions"]):
+            // As packages/db's listVersions: there until it is purged, in the trash or not.
+            return nodes[id] == nil ? (404, ["message": "Not here"]) : (200, ["versions": [Any]()])
         case ("POST", ["parent"]):
             // A move: the node takes its new parent and envelope, unless the test made moves fail.
             if failMoves { return (409, ["message": "Not now"]) }
@@ -810,8 +825,16 @@ final class FakeDrive: @unchecked Sendable {
             return (200, ["rotation": ["nodeId": id, "targetEpoch": target]])
         case ("GET", ["rotation", "work"]):
             let due = subtree(id).filter { $0.keyEpoch < target }.sorted { (ancestors(of: $0.id).count, $0.id) < (ancestors(of: $1.id).count, $1.id) }
-            if due.isEmpty { running[id] = nil }
-            let batch = batchSize.map { Array(due.prefix($0)) } ?? due
+            if due.isEmpty {
+                running[id] = nil
+                // Finished: the keys before are dropped, as finishRotation does.
+                for node in subtree(id) where node.prevKeyEnvelope != nil { nodes[node.id] = node.with(prev: .some(nil)) }
+            }
+            // Past a node a walk couldn't apply, as packages/db's listRotationWork takes `after`: by depth, then id.
+            func place(_ node: NodeView) -> String { String(format: "%03d:", ancestors(of: node.id).count) + node.id }
+            let after = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "after" }?.value
+            let left = due.filter { node in after.map { place(node) > $0 } ?? true }
+            let batch = batchSize.map { Array(left.prefix($0)) } ?? left
             var work: [Any] = []
             for node in batch {
                 var entry = try json(node) as? [String: Any] ?? [:]
@@ -825,8 +848,7 @@ final class FakeDrive: @unchecked Sendable {
                 }
                 work.append(entry)
             }
-            // What a batch applied leaves the due list, so the cursor only says more is left.
-            let next: Any = batch.count < due.count ? "more" : NSNull()
+            let next: Any = batch.count < left.count ? batch.last.map(place) as Any : NSNull()
             return (200, ["rotation": ["nodeId": id, "targetEpoch": target], "nodes": work, "nextCursor": next, "done": due.isEmpty])
         case ("POST", ["rotation", "nodes"]):
             rotationSends += 1
@@ -892,6 +914,10 @@ final class FakeDrive: @unchecked Sendable {
                     metadataEnvelope: rotated?["metadataEnvelope"] as? String ?? old.metadataEnvelope,
                     currentVersion: version, trashedAt: nil, changeSeq: (old.changeSeq ?? 0) + 1, createdAt: nil, updatedAt: nil
                 )
+                // Served beside the new key until the run finishes, as rotateNodeIn stores it.
+                nodes[nodeId]?.prevKeyEnvelope = rotated == nil ? old.prevKeyEnvelope : old.prevKeyEnvelope ?? old.keyEnvelope
+                nodes[nodeId]?.prevKeyEpoch = rotated == nil ? old.prevKeyEpoch : old.prevKeyEpoch ?? old.keyEpoch
+                nodes[nodeId]?.prevParentKeyEpoch = rotated == nil ? old.prevParentKeyEpoch : old.prevParentKeyEpoch ?? old.parentKeyEpoch
                 if let signature {
                     nodes[nodeId]?.metadataSigner = writer
                     nodes[nodeId]?.metadataSignature = signature

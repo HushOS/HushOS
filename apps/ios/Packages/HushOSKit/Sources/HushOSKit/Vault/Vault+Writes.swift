@@ -279,17 +279,23 @@ extension Vault {
     public func relocate(_ nodeId: String, to parentId: String, progress: @Sendable (Double) -> Void = { _ in }) async throws -> (item: Opened?, across: Bool) {
         return try await writing {
             guard try await movesAcross(nodeId, to: parentId) else { return (try await move(nodeId, to: parentId), false) }
-            let source = try await resolve(nodeId)
+            var source = try await resolve(nodeId)
             let parent = try await resolve(parentId)
             guard try await ownPlace(source.node.workspaceId), try await ownPlace(parent.node.workspaceId) else {
                 throw DriveAPIError.server(400, Self.shareMoveRefused)
             }
             // A family folder that may not be written now gives nothing up: checked before anything is read out of it.
             _ = try familyTarget(source.node.workspaceId)
+            // The server deletes it once its copy lands, so what is copied is its row as served now, never one held from before.
+            if let above = source.node.parentId {
+                let rows = try await listChildren(of: above, in: source.node.workspaceId).children
+                guard let row = rows.first(where: { $0.ref == source.ref }), let now = asServed(row) else { throw DriveAPIError.stale(Self.movedMeanwhile(source.name)) }
+                source = now
+            }
             // Under a name free where it lands (the web's nextName): two "Trips" side by side can't be told apart.
             let taken = try await listChildren(of: parent.id, in: parent.node.workspaceId).children.compactMap { opened[$0.ref]?.name }
             let name = UploadNames.freeName(source.name, among: taken)
-            return (try await moveAcross(source, into: parent.id, name: name, progress: progress), true)
+            return (try await moveAcross(source, into: parent.id, name: name, moved: MovedFolders(), progress: progress), true)
         }
     }
 
@@ -299,7 +305,21 @@ extension Vault {
             : "\(count) items in “\(name)” didn’t move, so the folder stayed where it was with them."
     }
 
-    private func moveAcross(_ source: Opened, into parentId: String, name: String? = nil, progress: @Sendable (Double) -> Void) async throws -> Opened? {
+    /* The folders a move across drives made at its destination: the only ones that may be left in a source folder that goes to the Trash. */
+    private final class MovedFolders {
+        var refs: Set<NodeRef> = []
+    }
+
+    /*
+     * `row`, just listed, as it opened here: nil when it didn't, or when what is held is an older row of it that a listing
+     * keeps on screen (openFromPage). A move deletes its source, so only what the server serves now may be copied.
+     */
+    private func asServed(_ row: NodeView) -> Opened? {
+        guard let held = opened[row.ref], held.node == row || row.isOlder(than: held.node) else { return nil }
+        return held
+    }
+
+    private func moveAcross(_ source: Opened, into parentId: String, name: String? = nil, moved: MovedFolders, progress: @Sendable (Double) -> Void) async throws -> Opened? {
         // Signed by each record's verdict, as a copy is: out of a family folder as its member list judges it (a former
         // member's file is re-sealed as the mover's), out of one's own files by the trust set. Without either, nothing moves.
         let family = isFamilyWorkspace(source.node.workspaceId)
@@ -312,6 +332,7 @@ extension Vault {
         }
         if source.isFolder {
             let made = try await createFolder(in: parentId, name: name ?? source.name, signing: metadata, attributes: source.metadata.attributes)
+            moved.refs.insert(source.ref)
             // What the server lists in it now, never the catalogue, which may not have a file another device added yet.
             let listed = try await listChildren(of: source.id, in: source.node.workspaceId).children
             // Every item is tried, as the web does: one that fails stays, with the folder, and the rest still move. Only no
@@ -319,8 +340,9 @@ extension Vault {
             var failures: [Error] = []
             for row in listed {
                 do {
-                    guard let child = opened[row.ref] else { throw DriveAPIError.server(500, "Node not opened") }
-                    _ = try await moveAcross(child, into: made.id, progress: progress)
+                    // One that doesn't open here, or only as it was before, can't be read to be moved: it stays, with the folder.
+                    guard let child = asServed(row) else { throw DriveAPIError.server(409, Self.folderStayed(source.name, count: 1)) }
+                    _ = try await moveAcross(child, into: made.id, moved: moved, progress: progress)
                 } catch {
                     if error is CancellationError { throw error }
                     if case DriveAPIError.transport = error { throw error }
@@ -330,7 +352,7 @@ extension Vault {
             }
             if failures.count == 1 { throw failures[0] }
             if !failures.isEmpty { throw DriveAPIError.server(409, Self.folderStayed(source.name, count: failures.count)) }
-            guard try await onlyFolders(source) else { throw DriveAPIError.server(409, Self.folderStayed(source.name, count: 1)) }
+            guard try await onlyFolders(source, moved) else { throw DriveAPIError.server(409, Self.folderStayed(source.name, count: 1)) }
             // Everything moved: the emptied folder goes to the Trash. Refused now (no answer, a key change), it only stays
             // empty where it was; the move itself happened, and is never reported as failed.
             try? await trash(source.id)
@@ -368,15 +390,16 @@ extension Vault {
     }
 
     /*
-     * Whether nothing is listed in a moved folder, at any depth, but folders: then it goes to the Trash.
+     * Whether nothing is listed in a moved folder, at any depth, but folders this move made at the
+     * destination (one added meanwhile was never copied): then it goes to the Trash.
      * Only to the Trash: a listing leaves out what was trashed inside it, and someone may add a file
      * between the look and the trash, so deleting it for good could take files nobody moved.
      */
-    private func onlyFolders(_ folder: Opened) async throws -> Bool {
+    private func onlyFolders(_ folder: Opened, _ moved: MovedFolders) async throws -> Bool {
         var stack = [folder.id]
         while let id = stack.popLast() {
             for child in try await listChildren(of: id, in: folder.node.workspaceId).children {
-                if !child.isFolder { return false }
+                if !child.isFolder || !moved.refs.contains(child.ref) { return false }
                 stack.append(child.id)
             }
         }
@@ -404,7 +427,8 @@ extension Vault {
     /*
      * A copy under `parentId`: the server keeps the object and its chunks; only
      * the envelopes change hands, resealed here under a fresh node key. A folder
-     * is copied node by node, since the server holds no key to rewrap a subtree.
+     * is copied node by node, since the server holds no key to rewrap a subtree;
+     * what doesn't open here is left out, and said once the rest is copied (`ItemsLeftOut`).
      * Each record is checked as it was first and signed by that verdict (see
      * `Signing`): a copy never makes a record this person vouches for out of one
      * they couldn't confirm. Without whom to trust, nothing is copied.
@@ -434,7 +458,7 @@ extension Vault {
                                                   attributes: source.metadata.attributes)
                 done += 1
                 progress(done)
-                for child in try await children(of: source.id) {
+                try await ItemsLeftOut.copying(try await contents(of: source.id), of: source.name) { child in
                     _ = try await copy(child.id, to: made.id) { _ in }
                     done += 1
                     progress(done)
@@ -495,6 +519,26 @@ extension Vault {
         // Nothing is sealed, but a family folder takes it only while this device may write there.
         _ = try familyTarget(item.node.workspaceId)
         _ = try await api.trash(nodeId: nodeId, workspaceId: item.node.workspaceId)
+    }
+
+    /*
+     * Move to Trash for a listed row that doesn't open here, and its Undo: by its id, in the workspace it was listed in, and
+     * nothing of it read, sealed or wrapped. Like any other, a family folder takes it only while this device may write there.
+     */
+    public func trash(_ item: UnreadableItem) async throws {
+        try await writing {
+            _ = try familyTarget(item.id.workspaceId)
+            _ = try await api.trash(nodeId: item.id.nodeId, workspaceId: item.id.workspaceId)
+            remove(item.id)
+        }
+    }
+
+    public func restore(_ item: UnreadableItem) async throws {
+        try await writing {
+            _ = try familyTarget(item.id.workspaceId)
+            _ = try await api.restore(nodeId: item.id.nodeId, workspaceId: item.id.workspaceId, toRoot: nil)
+            removedRows.remove(item.id)
+        }
     }
 
     /*
@@ -1456,6 +1500,10 @@ extension Vault {
         if feed.resync { return nil }
         var updated: [Opened] = []
         var deleted: [String] = []
+        // A folder that can't be listed answers for what its feed row says is in it as a family's does (`familyChanges`): at once when
+        // this batch says the folder went, else only when the same row fails again on the retry.
+        let goneHere = Self.goneHere(feed)
+        var unsettled = false
         for change in feed.changes {
             switch change.kind {
             case "node":
@@ -1470,12 +1518,14 @@ extension Vault {
                     let found = try await listedNow(node.id)
                     // Not in the folder the feed names (moved or trashed since the feed was read): no verdict, and the batch
                     // fails so Files asks again from the same cursor, where the node's newer row names where it is now.
-                    guard found.listed else { throw DriveAPIError.transport("HushOS is catching up with a change. Try again.") }
-                    guard let row = found.row else { throw DriveAPIError.notFound("This item no longer exists.") }
-                    updated.append(row)
-                } catch DriveAPIError.notFound, DriveAPIError.trashed, is CoreError {
-                    // Gone, under a trashed folder, or no longer openable here: it leaves the Files location.
-                    deleted.append(node.id)
+                    guard found.listed else { throw Self.catchingUp }
+                    // Listed without a row: itself no longer openable here, it leaves the Files location.
+                    if let row = found.row { updated.append(row) } else { deleted.append(node.id) }
+                } catch DriveAPIError.notFound, DriveAPIError.trashed {
+                    if settles(node, goneHere) { deleted.append(node.id) } else { unsettled = true }
+                } catch where Damage.explains(error) {
+                    // Its folder is what doesn't open, which says nothing about the node: nothing is answered for it. The folder's
+                    // own row takes the folder out of the location, and one that opens again is listed again, whole.
                 }
                 // Anything else (no network, a busy server, keys mid-rotation, an ended session) is no verdict on
                 // the node: it fails the batch and Files asks again, rather than deleting the item there.
@@ -1488,7 +1538,32 @@ extension Vault {
                 break
             }
         }
+        if unsettled { throw Self.catchingUp }
+        feedSuspects = feedSuspects.filter { $0.key.workspaceId != workspaceId.lowercased() }
         return Changes(updated: updated, deleted: deleted, nextCursor: feed.nextCursor, hasMore: feed.hasMore)
+    }
+
+    private static let catchingUp = DriveAPIError.transport("HushOS is catching up with a change. Try again.")
+
+    /* Folders a batch itself says are gone (trashed rows, tombstones): what's in them goes with them, at once. */
+    private static func goneHere(_ feed: ChangeFeed) -> Set<String> {
+        Set(feed.changes.compactMap { change -> String? in
+            if change.kind == "tombstone" { return change.nodeId?.lowercased() }
+            return change.node?.trashedAt != nil ? change.node?.id.lowercased() : nil
+        })
+    }
+
+    /*
+     * The folder a live row names couldn't be listed (gone or trashed). A verdict on the row only when the folder's own row says it
+     * went in this batch, or when the same row fails again on the retry (nothing moved it since): never for a row that
+     * moved out between the feed and the listing, which the retried feed reads from its new folder. Noted until a batch succeeds.
+     */
+    private func settles(_ node: NodeView, _ goneHere: Set<String>) -> Bool {
+        let folder = (node.parentId ?? node.id).lowercased()
+        let row = "\(node.changeSeq ?? -1):\(folder)"
+        if goneHere.contains(folder) || feedSuspects[node.ref] == row { return true }
+        feedSuspects[node.ref] = row
+        return false
     }
 
     /*
@@ -1507,11 +1582,7 @@ extension Vault {
         // A row met for the first time under a folder that couldn't be listed: the rest of the batch is still read (every such
         // row is noted at once), and then the batch fails, so a retry decides them all together.
         var unsettled = false
-        // Folders this batch itself says are gone (trashed rows, tombstones): what's in them goes with them, at once.
-        let goneHere = Set(feed.changes.compactMap { change -> String? in
-            if change.kind == "tombstone" { return change.nodeId?.lowercased() }
-            return change.node?.trashedAt != nil ? change.node?.id.lowercased() : nil
-        })
+        let goneHere = Self.goneHere(feed)
         for change in feed.changes {
             switch change.kind {
             case "node":
@@ -1557,19 +1628,11 @@ extension Vault {
                     // where it was, and the family is checked again before Files asks again.
                     throw FamilyFilesError.keyChange
                 } catch DriveAPIError.notFound, DriveAPIError.trashed {
-                    // The folder its own live row names couldn't be listed. A verdict only when the folder's own row says it went
-                    // (in this batch), or when the same row fails again on the retry (nothing moved it since): never for a row
-                    // that moved out between the feed and the listing, which the retried feed reads from its new folder.
-                    let row = "\(node.changeSeq ?? -1):\(folder.lowercased())"
-                    // Noted until a batch succeeds: a later row failing this batch never makes an earlier one start over.
-                    if goneHere.contains(folder.lowercased()) || feedSuspects[node.ref] == row {
-                        deleted.append(node.id)
-                    } else {
-                        feedSuspects[node.ref] = row
-                        unsettled = true
-                    }
+                    if settles(node, goneHere) { deleted.append(node.id) } else { unsettled = true }
+                } catch where Damage.explains(error) && node.parentId != nil {
+                    // Its folder is what doesn't open, as in `changes(since:)`: nothing is answered for the node, and the batch goes on.
                 } catch is CoreError {
-                    // A row of the listing didn't open, maybe a sibling's: the node's own envelope decides, never another's.
+                    // The listing didn't open for another reason than the folder's own row: the node's own envelope decides.
                     let parentOpen = node.parentId.map { ledgerOpened.contains(NodeRef(workspaceId: workspaceId, nodeId: $0)) } ?? true
                     do {
                         updated.append(try open(node, replacing: true))
@@ -1630,7 +1693,7 @@ extension Vault {
      * A copy into another workspace (a shared folder, or this person's own drive
      * out of someone's share): the server keeps objects per workspace, so the
      * file is fetched and uploaded again, thumbnail and all. Folders go node by
-     * node. Signed by each record's verdict as a copy is: a share from a checked
+     * node, as `copy` takes them. Signed by each record's verdict as a copy is: a share from a checked
      * contact that verifies is copied as this person's own, anything else is
      * re-sealed, and without whom to trust nothing is copied.
      */
@@ -1674,7 +1737,9 @@ extension Vault {
             if source.isFolder {
                 try copyStillBound()
                 let made = try await createFolder(in: parentId, name: name ?? source.name, signing: metadata, attributes: source.metadata.attributes)
-                for child in try await children(of: source.id) { _ = try await copyAcrossTree(child.id, to: made.id, progress: progress) }
+                try await ItemsLeftOut.copying(try await contents(of: source.id), of: source.name) { child in
+                    _ = try await copyAcrossTree(child.id, to: made.id, progress: progress)
+                }
                 return made
             }
             // A file without a version has nothing to vouch for: whatever it is, it isn't verified.

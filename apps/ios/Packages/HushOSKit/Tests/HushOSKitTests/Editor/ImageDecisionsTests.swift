@@ -52,7 +52,7 @@ extension OnFakeDrive {
         private func editor() -> ImageDecisions {
             let editor = ImageDecisions()
             editor.state = .on()
-            editor.list.remove(true)
+            editor.marking.remove(true)
             return editor
         }
 
@@ -90,19 +90,68 @@ extension OnFakeDrive {
             editor.save(over: "opened", ask: now(vault, file)) { steps.append($0) }
             try await until { late.waiting }
             // The save is about this edit: nothing changes it meanwhile.
-            editor.list.remove(false)
-            #expect(editor.asking && editor.list.removeDetails)
+            editor.marking.remove(false)
+            #expect(editor.asking && editor.marking.list.removeDetails)
             #expect(editor.close() == .askDiscard)
             #expect(!editor.asking)
             late.letGo()
             // Keep editing: the edit is free again, and its next save asks for itself.
             link([], on: server)
-            editor.list.add(.rotate(turns: 1))
-            #expect(editor.list.operations.count == 1)
+            editor.marking.add(.rotate(turns: 1))
+            #expect(editor.marking.list.operations.count == 1)
             editor.save(over: "opened", ask: now(vault, file)) { steps.append($0) }
             try await until { !steps.isEmpty }
             try await Task.sleep(for: .milliseconds(300))
             #expect(steps == [.version(onTopOf: nil)])
+        }
+
+        /*
+         * Save in the middle of a drag, or of a text: what is held or typed is in the edit that is asked about, and no finger, key
+         * or menu changes that edit until it is answered. Fails if a save is asked about without the box as it was dragged, or if
+         * a redaction can be moved under its own question.
+         */
+        @Test func whatIsDraggedOrTypedIsInTheEditAskedAboutAndNothingChangesItAfter() async throws {
+            let server = try FakeDrive()
+            let (vault, file) = try await ready(server)
+            let late = Late()
+            link([], on: server, late: late)
+            let editor = ImageDecisions()
+            editor.state = .on()
+            editor.marking = ImageMarking(width: 256, height: 192)
+            editor.marking.add(.redact(left: 10, top: 10, width: 40, height: 30, colour: 0))
+            editor.marking.select(0)
+            editor.marking.pressed(at: CGPoint(x: 30, y: 25), unit: 1)
+            editor.marking.dragged(to: CGPoint(x: 90, y: 85), unit: 1)
+            var steps: [ImageDecisions.Step] = []
+            editor.save(over: "opened", ask: now(vault, file)) { steps.append($0) }
+            let asked = ImageEdit([.redact(left: 70, top: 70, width: 40, height: 30, colour: 0)])
+            #expect(editor.marking.list.asking == asked)
+            editor.marking.dragged(to: CGPoint(x: 10, y: 10), unit: 1)
+            editor.marking.released(unit: 1)
+            editor.marking.pressed(at: CGPoint(x: 90, y: 85), unit: 1)
+            editor.marking.dragged(to: CGPoint(x: 20, y: 20), unit: 1)
+            editor.marking.released(unit: 1)
+            editor.marking.recolour(0xFFFFFF)
+            editor.marking.nudge(x: 5, y: 0, unit: 1)
+            editor.marking.delete()
+            editor.marking.undo()
+            editor.marking.editText(0)
+            #expect(editor.marking.edit == asked && editor.marking.typing == nil && editor.marking.live == nil)
+            late.letGo()
+            try await until { !steps.isEmpty }
+            // And with the question up.
+            editor.marking.delete()
+            #expect(steps == [.ask(.init(reason: .redaction, who: nil, onTopOf: nil))] && editor.marking.edit == asked)
+            editor.marking.answered()
+
+            editor.marking.choose(.text)
+            editor.marking.pressed(at: CGPoint(x: 150, y: 150), unit: 1)
+            editor.marking.released(unit: 1)
+            editor.marking.typed("Hi")
+            let typed = editor.marking.ask()
+            #expect(typed.operations.count == 2 && editor.marking.typing == nil)
+            editor.marking.typed("Hidden")
+            #expect(editor.marking.edit == typed)
         }
 
         /* The file was this person's alone at the first save, and is shared while "This file changed" is up. */
@@ -119,12 +168,12 @@ extension OnFakeDrive {
             link([server.g], on: server, late: late)
             editor.saveOnTop(of: "theirs", after: .version, ask: now(vault, file, versions: ["theirs", "opened"])) { steps.append($0) }
             try await until { late.waiting }
-            editor.list.remove(false)
-            #expect(editor.asking && editor.list.removeDetails)
+            editor.marking.remove(false)
+            #expect(editor.asking && editor.marking.list.removeDetails)
             late.letGo()
             try await until { steps.count == 2 }
             #expect(steps == [.version(onTopOf: nil), .ask(.init(reason: .location, who: "Anyone with the link", onTopOf: "theirs"))])
-            #expect(editor.list.asking == Self.removing)
+            #expect(editor.marking.list.asking == Self.removing)
             // Replace and delete was confirmed before the stale answer: its confirmation again, whoever can open it.
             editor.saveOnTop(of: "theirs", after: .replace(.redaction), ask: { _ in .init(audience: .init(shared: false, who: nil), versions: nil) }) { steps.append($0) }
             try await until { steps.count == 3 }
@@ -140,14 +189,14 @@ extension OnFakeDrive {
             let (vault, file) = try await ready(server)
             link([server.g], on: server)
             let editor = editor()
-            editor.state.landed(editor.list.edit, as: "mine", .newFile)
-            editor.list.add(.rotate(turns: 1))
+            editor.state.landed(editor.marking.edit, as: "mine", .newFile)
+            editor.marking.add(.rotate(turns: 1))
             var steps: [ImageDecisions.Step] = []
             editor.save(over: "mine", ask: now(vault, file, versions: ["mine"])) { steps.append($0) }
             try await until { !steps.isEmpty }
             editor.saveOnTop(of: "theirs", after: .version, ask: now(vault, file, versions: ["theirs", "mine"])) { steps.append($0) }
             try await until { steps.count == 2 }
-            editor.list.answered()
+            editor.marking.answered()
             editor.save(over: "mine", ask: now(vault, file, versions: ["theirs", "mine"])) { steps.append($0) }
             try await until { steps.count == 3 }
             let who = "Anyone with the link"
@@ -170,14 +219,14 @@ extension OnFakeDrive {
             }) { steps.append($0) }
             try await until { !editor.asking }
             #expect(refused.count == 1 && refused.allSatisfy { endsSession($0, current: server.session) })
-            #expect(steps.isEmpty && !editor.list.frozen)
+            #expect(steps.isEmpty && !editor.marking.list.frozen)
         }
 
         /* A HEIC's first save makes a new JPEG beside it: who can open it is asked for the name, its versions never. */
         @Test func aHeicsVersionsAreNeverAskedFor() async throws {
             let editor = ImageDecisions()
             editor.state = .on(heic: true)
-            editor.list.remove(true)
+            editor.marking.remove(true)
             var asked: [Bool] = []
             var steps: [ImageDecisions.Step] = []
             editor.save(over: "opened", ask: { versions in
@@ -187,7 +236,7 @@ extension OnFakeDrive {
             try await until { !steps.isEmpty }
             #expect(asked == [false] && steps == [.newFile(.noLocation)])
             // The same photo without a location: nothing for the name to say.
-            editor.list.answered()
+            editor.marking.answered()
             editor.state = .on(heic: true, hasLocation: false)
             editor.save(over: "opened", ask: { _ in .init(audience: .unknown, versions: nil) }) { steps.append($0) }
             try await until { steps.count == 2 }

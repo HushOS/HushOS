@@ -5,19 +5,20 @@ import { join } from 'node:path';
 import Vips from 'wasm-vips';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { EditRefused, engineOperations, onlyCrop } from './edit-apply';
+import { listFits } from './edit-history';
+import { reorderMark } from './edit-marks';
 import {
-    canRecord,
+    colourRgb,
     EDIT_MAX_OPERATIONS,
-    EDIT_RGB,
+    EDIT_PRESETS,
     editedName,
-    editRedacts,
     editSize,
     HIGHLIGHT_ALPHA,
-    type EditColour,
     type EditedMark,
     type EditOp,
 } from './edit-ops';
 import { renderEdit } from './edit-render';
+import type { TextDrawing } from './edit-draw';
 import { snapCrop } from './edit-screen';
 import {
     exifHasGps,
@@ -43,7 +44,7 @@ import { isMotionPhoto } from './motion';
 const ROOT = join(__dirname, '../../../../../e2e/fixtures/images');
 const fixture = (name: string) => new Uint8Array(readFileSync(join(ROOT, 'edit', name)));
 const table = JSON.parse(readFileSync(join(ROOT, 'edit/edit.json'), 'utf8')) as {
-    palette: { colours: Record<string, number[]>; highlightAlpha: number };
+    palette: { colours: { name: string; colour: number }[]; highlightAlpha: number };
     names: { source: string; kind: 'heic' | 'same'; mark: EditedMark; out: string | null }[];
     sizes: {
         width: number;
@@ -57,7 +58,15 @@ const table = JSON.parse(readFileSync(join(ROOT, 'edit/edit.json'), 'utf8')) as 
         ops: EditOp[];
         out: { width: number; height: number };
         points: { x: number; y: number; rgb: number[]; alpha?: number }[];
-        solid: { left: number; top: number; width: number; height: number; rgb: number[] }[];
+        solid: {
+            left: number;
+            top: number;
+            width: number;
+            height: number;
+            rgb: number[];
+            /* A JPEG's: how far its encoding may leave each channel. */
+            near?: number;
+        }[];
     }[];
 };
 /* The photos with a picture of themselves in every place one hides, and what an edit keeps of them. */
@@ -106,23 +115,30 @@ function edit(
     source: Uint8Array,
     ops: EditOp[],
     format: ConvertFormat,
-    removeDetails = false,
-    image: Opened = openBytes(vips, source, MAX),
-    maxBytes?: number,
+    {
+        removeDetails = false,
+        image = openBytes(vips, source, MAX),
+        maxBytes,
+        text,
+    }: { removeDetails?: boolean; image?: Opened; maxBytes?: number; text?: TextDrawing } = {},
 ) {
     try {
-        return renderEdit(vips, {
-            image,
-            bytes: image.kind === 'heif' ? null : source,
-            exif: exifBlock(source),
-            ops,
-            removeDetails,
-            motion: isMotionPhoto(source),
-            format,
-            maxPixels: MAX,
-            thumbnail: THUMB,
-            maxBytes,
-        });
+        return renderEdit(
+            vips,
+            {
+                image,
+                bytes: image.kind === 'heif' ? null : source,
+                exif: exifBlock(source),
+                ops,
+                removeDetails,
+                motion: isMotionPhoto(source),
+                format,
+                maxPixels: MAX,
+                thumbnail: THUMB,
+                maxBytes,
+            },
+            text,
+        );
     } finally {
         image.close();
     }
@@ -146,8 +162,8 @@ describe('the shared table (the core holds the same: image_edit.rs)', () => {
     });
 
     it('draws in the table’s colours, the highlighter at its opacity', () => {
-        for (const [name, rgb] of Object.entries(table.palette.colours))
-            expect([...EDIT_RGB[name as EditColour]]).toEqual(rgb);
+        expect(EDIT_PRESETS).toEqual(table.palette.colours);
+        expect(colourRgb(0x7c5cbf)).toEqual([0x7c, 0x5c, 0xbf]);
         expect(HIGHLIGHT_ALPHA).toBe(table.palette.highlightAlpha);
     });
 
@@ -160,10 +176,10 @@ describe('the shared table (the core holds the same: image_edit.rs)', () => {
         expect(editSize(10, 10, flips(EDIT_MAX_OPERATIONS))).not.toBeNull();
         expect(editSize(10, 10, flips(EDIT_MAX_OPERATIONS + 1))).toBeNull();
         expect(editSize(10, 10, [{ op: 'erase' } as unknown as EditOp])).toBeNull();
-        // A redaction is black or white only: never a colour that could be see-through or near the image's.
+        // A colour is 24 bits and a number: nothing that could carry an alpha, nor a word for CSS.
         expect(
             editSize(10, 10, [
-                { op: 'redact', left: 0, top: 0, width: 2, height: 2, colour: 'yellow' as 'black' },
+                { op: 'redact', left: 0, top: 0, width: 2, height: 2, colour: 0x80_000000 },
             ]),
         ).toBeNull();
         // Fractions are not pixels.
@@ -172,23 +188,20 @@ describe('the shared table (the core holds the same: image_edit.rs)', () => {
         ).toBeNull();
         // 500 characters, counted as characters: 500 emoji fit, 501 don't.
         const text = (body: string) =>
-            [{ op: 'text', x: 0, y: 0, text: body, colour: 'red', size: 12 }] as EditOp[];
+            [
+                {
+                    op: 'text',
+                    x: 0,
+                    y: 0,
+                    text: body,
+                    colour: 0xe53935,
+                    size: 12,
+                    angle: 0,
+                    mirrored: false,
+                },
+            ] as EditOp[];
         expect(editSize(10, 10, text('😀'.repeat(500)))).not.toBeNull();
         expect(editSize(10, 10, text('😀'.repeat(501)))).toBeNull();
-    });
-
-    it('takes a redaction anywhere in the list for one, and a black box outline for none', () => {
-        expect(
-            editRedacts([
-                { op: 'rotate', turns: 1 },
-                { op: 'redact', left: 0, top: 0, width: 1, height: 1, colour: 'black' },
-            ]),
-        ).toBe(true);
-        expect(
-            editRedacts([
-                { op: 'box', left: 0, top: 0, width: 4, height: 4, colour: 'black', stroke: 4 },
-            ]),
-        ).toBe(false);
     });
 });
 
@@ -216,7 +229,13 @@ describe('every pixel case, rendered at full resolution', () => {
                 for (let y = box.top; y < box.top + box.height; y++)
                     for (let x = box.left; x < box.left + box.width; x++) {
                         const value = out.point(x, y);
-                        expect(value.slice(0, 3), `${x},${y}`).toEqual(box.rgb);
+                        if (box.near)
+                            for (let band = 0; band < 3; band++)
+                                expect(
+                                    Math.abs(value[band]! - box.rgb[band]!),
+                                    `${x},${y}: ${value.join()}`,
+                                ).toBeLessThanOrEqual(box.near);
+                        else expect(value.slice(0, 3), `${x},${y}`).toEqual(box.rgb);
                         if (value.length === 4) expect(value[3]).toBe(255);
                     }
                 // And in the thumbnail (a lossy WebP of the result), a pixel inside its edge.
@@ -242,7 +261,7 @@ describe('what a saved edit keeps', () => {
             [[{ op: 'rotate', turns: 1 }], 'jpeg', source],
             [[{ op: 'flip', direction: 'vertical' }], 'webp', fixture('photo.webp')],
         ] as const) {
-            const { made } = edit(input, [...ops], format, true);
+            const { made } = edit(input, [...ops], format, { removeDetails: true });
             const out = decode(made);
             for (const field of ['exif-data', 'xmp-data', 'iptc-data'])
                 expect(out.has(field), field).toBe(false);
@@ -250,7 +269,7 @@ describe('what a saved edit keeps', () => {
             expect(exifHasGps(made)).toBe(false);
         }
         for (const removeDetails of [true, false]) {
-            const { made } = edit(source, [{ op: 'rotate', turns: 1 }], 'jpeg', removeDetails);
+            const { made } = edit(source, [{ op: 'rotate', turns: 1 }], 'jpeg', { removeDetails });
             const profile = decode(made).profile()!;
             expect(Buffer.from(profile).equals(Buffer.from(before.profile()!))).toBe(true);
         }
@@ -268,7 +287,7 @@ describe('what a saved edit keeps', () => {
         {
             name: 'a redaction',
             file: 'camera.jpg',
-            ops: [crop, { op: 'redact', left: 8, top: 8, width: 40, height: 30, colour: 'black' }],
+            ops: [crop, { op: 'redact', left: 8, top: 8, width: 40, height: 30, colour: 0 }],
             lossless: false,
         },
         // Stored sideways (orientation 6): upright in its pixels, and its EXIF says so.
@@ -301,7 +320,7 @@ describe('what a saved edit keeps', () => {
             expect(out.image.getString('exif-ifd3-GPSLatitude')).toContain('51');
             expect(out.image.getInt('orientation')).toBe(1);
 
-            const removed = edit(source, ops, formatOf(file), true);
+            const removed = edit(source, ops, formatOf(file), { removeDetails: true });
             const bare = decode(removed.made);
             expect(removed.lossless).toBe(lossless);
             expect(exifBlock(removed.made)).toBeNull();
@@ -333,12 +352,13 @@ describe('what a saved edit keeps', () => {
         (file, ops) => {
             const source = fixture(`details/${file}`);
             const within = (maxBytes?: number) =>
-                edit(source, ops, formatOf(file), false, openBytes(vips, source, MAX), maxBytes)
-                    .made.length;
+                edit(source, ops, formatOf(file), { maxBytes }).made.length;
             const size = within();
             expect(within(size)).toBe(size);
             // A byte less holds the picture alone, not the file it is saved as.
-            expect(edit(source, ops, formatOf(file), true).made.length).toBeLessThan(size - 1);
+            expect(
+                edit(source, ops, formatOf(file), { removeDetails: true }).made.length,
+            ).toBeLessThan(size - 1);
             expect(() => within(size - 1)).toThrow(new ImageRefused('too-large'));
         },
     );
@@ -361,13 +381,10 @@ describe('what a saved edit keeps', () => {
             exif: null,
         };
         const save = (removeDetails: boolean) =>
-            edit(
-                fixture('photo.heic'),
-                [],
-                'jpeg',
+            edit(fixture('photo.heic'), [], 'jpeg', {
                 removeDetails,
-                openPixels(vips, pixels, 'heif', MAX),
-            ).made;
+                image: openPixels(vips, pixels, 'heif', MAX),
+            }).made;
         expect(Buffer.from(exifBlock(save(false))!).toString('hex')).toBe(row.exif);
         expect(exifBlock(save(true))).toBeNull();
     });
@@ -376,7 +393,7 @@ describe('what a saved edit keeps', () => {
         const source = fixture('details/camera.jpg');
         const before = decode(source);
         for (const removeDetails of [true, false]) {
-            const { made, lossless } = edit(source, [], 'jpeg', removeDetails);
+            const { made, lossless } = edit(source, [], 'jpeg', { removeDetails });
             expect(lossless).toBe(true);
             expect(Buffer.from(decode(made).image.writeToMemory() as Uint8Array)).toEqual(
                 Buffer.from(before.image.writeToMemory() as Uint8Array),
@@ -434,7 +451,7 @@ describe('redaction', () => {
         expect(spread(before, box.left, box.top)).toBeGreaterThan(100);
         const { made, thumbnail, lossless } = edit(
             source,
-            [{ op: 'redact', ...box, colour: 'black' }],
+            [{ op: 'redact', ...box, colour: 0x000000 }],
             'jpeg',
         );
         expect(lossless).toBe(false);
@@ -455,7 +472,7 @@ describe('redaction', () => {
             source,
             [
                 { op: 'resize', width: 128, height: 96 },
-                { op: 'redact', left: 0, top: 0, width: 128, height: 96, colour: 'white' },
+                { op: 'redact', left: 0, top: 0, width: 128, height: 96, colour: 0xffffff },
             ],
             'jpeg',
         );
@@ -471,19 +488,28 @@ describe('redaction', () => {
         expect(
             onlyCrop([
                 crop,
-                { op: 'redact', left: 0, top: 0, width: 8, height: 8, colour: 'black' },
+                { op: 'redact', left: 0, top: 0, width: 8, height: 8, colour: 0x000000 },
             ]),
         ).toBeNull();
         expect(
             onlyCrop([
                 crop,
-                { op: 'box', left: 0, top: 0, width: 8, height: 8, colour: 'black', stroke: 2 },
+                {
+                    op: 'box',
+                    left: 0,
+                    top: 0,
+                    width: 8,
+                    height: 8,
+                    colour: 0x000000,
+                    stroke: 2,
+                    angle: 0,
+                },
             ]),
         ).toBeNull();
         // The same crop with a redaction, through the save: re-encoded, and the box solid.
         const { made, lossless } = edit(
             fixture('photo.jpg'),
-            [crop, { op: 'redact', left: 16, top: 16, width: 64, height: 48, colour: 'black' }],
+            [crop, { op: 'redact', left: 16, top: 16, width: 64, height: 48, colour: 0x000000 }],
             'jpeg',
         );
         expect(lossless).toBe(false);
@@ -501,8 +527,9 @@ describe('redaction', () => {
             top: 1000,
             width: 8000,
             height: 8000,
-            colour: 'red',
+            colour: 0xe53935,
             stroke: 2048,
+            angle: 0,
         } as const;
         expect(() => engineOperations([huge], { width: 10_000, height: 10_000 })).toThrow(
             EditRefused,
@@ -641,7 +668,9 @@ describe('the lossless crop of a JPEG', () => {
             ['after the picture', Buffer.concat([source, marker])] as const,
         ]) {
             expect(contains(new Uint8Array(bytes), text), name).toBe(true);
-            const { made, lossless } = edit(new Uint8Array(bytes), [], 'jpeg', true);
+            const { made, lossless } = edit(new Uint8Array(bytes), [], 'jpeg', {
+                removeDetails: true,
+            });
             expect(lossless, name).toBe(true);
             expect(contains(made, text), name).toBe(false);
             expect(
@@ -669,12 +698,9 @@ describe('the lossless crop of a JPEG', () => {
                 const name = `${end}.${file}, ${ops.length ? 'encoded' : 'as it is'}`;
                 const source = fixture(`details/profile-${end}.${file}`);
                 for (const removeDetails of ops.length ? [true, false] : [true]) {
-                    const { made, lossless } = edit(
-                        source,
-                        ops,
-                        formatOf(`.${file}`),
+                    const { made, lossless } = edit(source, ops, formatOf(`.${file}`), {
                         removeDetails,
-                    );
+                    });
                     // One that isn't a profile leaves the copying path, like any file it doesn't take.
                     expect(lossless, name).toBe(!ops.length && end === 'after');
                     const saved = decode(made).profile();
@@ -688,10 +714,12 @@ describe('the lossless crop of a JPEG', () => {
     it('never removes the details of a motion photo, whose video the save would lose', () => {
         const motion = new Uint8Array(readFileSync(join(ROOT, 'convert/motion-google.jpg')));
         for (const ops of [[], [{ op: 'flip', direction: 'horizontal' }]] as EditOp[][])
-            expect(() => edit(motion, ops, 'jpeg', true)).toThrow(new EditRefused('motion'));
+            expect(() => edit(motion, ops, 'jpeg', { removeDetails: true })).toThrow(
+                new EditRefused('motion'),
+            );
         // The same file with no video in it is cleaned like any other.
         const still = new Uint8Array(readFileSync(join(ROOT, 'convert/motion-off.jpg')));
-        expect(edit(still, [], 'jpeg', true).made.length).toBeGreaterThan(0);
+        expect(edit(still, [], 'jpeg', { removeDetails: true }).made.length).toBeGreaterThan(0);
     });
 
     it('leaves progressive JPEGs and turned ones to the re-encode', () => {
@@ -724,32 +752,151 @@ describe('text that can’t be drawn', () => {
             x: 4,
             y: 4,
             text: 'Meet here',
-            colour: 'red',
+            colour: 0xe53935,
             size: 16,
+            angle: 0,
+            mirrored: false,
         } as const;
         expect(() => engineOperations([text], { width: 96, height: 64 })).toThrow(EditRefused);
         expect(() => engineOperations([text], { width: 96, height: 64 })).toThrow('text');
         // Drawn when it can be.
-        const ink = (_: unknown, tile: { width: number; height: number }) => {
-            const data = new Uint8Array(tile.width * tile.height * 4);
-            data[3] = 255;
-            return data;
+        const drawn = {
+            ink: () => ({ left: 0, top: 0, right: 70, bottom: 16 }),
+            draw: (_: unknown, tile: { width: number; height: number }) => {
+                const data = new Uint8Array(tile.width * tile.height * 4);
+                data[3] = 255;
+                return data;
+            },
         };
-        expect(engineOperations([text], { width: 96, height: 64 }, ink).length).toBeGreaterThan(0);
+        expect(engineOperations([text], { width: 96, height: 64 }, drawn).length).toBeGreaterThan(
+            0,
+        );
+        expect(() =>
+            engineOperations([text], { width: 96, height: 64 }, { ...drawn, draw: () => null }),
+        ).toThrow('text');
     });
 });
 
-describe('recording', () => {
-    it('takes no operation past the list’s bound, so the screen never shows an edit no save takes', () => {
+describe('where a text is drawn', () => {
+    const size = { width: 96, height: 64 };
+    const words = (x: number, y: number, angle: number): EditOp => ({
+        op: 'text',
+        x,
+        y,
+        text: 'long'.repeat(50),
+        colour: 0xe53935,
+        size: 10,
+        angle,
+        mirrored: false,
+    });
+    /* Whether the save asks for the pixel at (x, y) of a text whose letters are in `ink`. */
+    const asksFor = (op: EditOp, [left, top, right, bottom]: number[], [x, y]: number[]) => {
+        let asked = false;
+        engineOperations([op], size, {
+            ink: () => ({ left: left!, top: top!, right: right!, bottom: bottom! }),
+            draw: (_, tile) => {
+                asked ||=
+                    x! >= tile.left &&
+                    x! < tile.left + tile.width &&
+                    y! >= tile.top &&
+                    y! < tile.top + tile.height;
+                return new Uint8Array(tile.width * tile.height * 4);
+            },
+        });
+        return asked;
+    };
+
+    it('is wherever its letters are, however long it is and however it is turned', () => {
+        // 1,200 pixels of letters on a picture 96 wide, its corner far off it.
+        const letters = [0, 0, 1200, 10];
+        expect(asksFor(words(1210, 22, 1800), letters, [20, 17])).toBe(true);
+        expect(asksFor(words(-800, -796, 450), letters, [40, 48])).toBe(true);
+        // Its end, short of the picture.
+        expect(asksFor(words(-900, -896, 450), letters, [1, 1])).toBe(false);
+    });
+
+    it('is left of its corner and above its line where its letters are', () => {
+        expect(asksFor(words(60, 40, 0), [-50, 0, 0, 10], [12, 44])).toBe(true);
+        expect(asksFor(words(60, 40, 0), [0, -30, 20, 10], [62, 12])).toBe(true);
+    });
+
+    it('is anywhere where that can’t be told', () => {
+        const whole = [NaN, 0, 10, 10];
+        expect(asksFor(words(500, 500, 0), whole, [1, 1])).toBe(true);
+    });
+});
+
+describe('a text with colours of its own', () => {
+    it('keeps them in the saved file, and the rest of it its one colour, in the photo’s profile', () => {
+        // Letters in the text's colour on the left half, an emoji's green on the right.
+        const [letters, glyph] = [0x0071e3, 0x34c759];
+        const text: TextDrawing = {
+            ink: () => ({ left: 0, top: 0, right: 64, bottom: 64 }),
+            draw: (_, tile) => {
+                const data = new Uint8Array(tile.width * tile.height * 4);
+                for (let i = 0; i < tile.width * tile.height; i++)
+                    data.set(
+                        [...colourRgb(tile.left + (i % tile.width) < 32 ? letters : glyph), 255],
+                        i * 4,
+                    );
+                return data;
+            },
+        };
+        const op: EditOp = {
+            op: 'text',
+            x: 0,
+            y: 0,
+            text: 'a🍏',
+            colour: letters,
+            size: 64,
+            angle: 0,
+            mirrored: false,
+        };
+        const fill = (left: number, colour: number): EditOp => ({
+            op: 'redact',
+            left,
+            top: 0,
+            width: 32,
+            height: 64,
+            colour,
+        });
+        for (const [name, format] of [
+            ['photo.jpg', 'jpeg'],
+            ['grid.png', 'png'],
+            ['grey.png', 'png'],
+        ] as const) {
+            const pixel = (ops: EditOp[], x: number) => {
+                const image = vips.Image.newFromBuffer(
+                    edit(fixture(name), ops, format, { text }).made,
+                );
+                // Copied out whole: getpoint reads a view of the heap that is stale once it has grown.
+                const bytes = (image.writeToMemory() as Uint8Array).slice();
+                const at = (20 * image.width + x) * image.bands;
+                return Array.from(bytes.slice(at, at + 3));
+            };
+            for (const x of [12, 52]) {
+                const got = pixel([op], x);
+                // The same colours as solid fills, which are converted to the photo's profile exactly.
+                const want = pixel([fill(0, letters), fill(32, glyph)], x);
+                got.forEach((value, band) =>
+                    expect(
+                        Math.abs(value - want[band]!),
+                        `${name} at ${x}: ${got.join()}, not ${want.join()}`,
+                    ).toBeLessThan(6),
+                );
+            }
+        }
+    });
+});
+
+describe('the list while editing', () => {
+    it('holds no more than a save takes, and nothing invalid where it now is', () => {
         const flip = { op: 'flip', direction: 'horizontal' } as const;
         const size = { width: 10, height: 10 };
         const full = Array.from({ length: EDIT_MAX_OPERATIONS }, () => flip);
-        expect(canRecord(full.slice(1), flip, size)).toBe(true);
-        expect(canRecord(full, flip, size)).toBe(false);
-        // And none invalid on the image as it is.
-        expect(canRecord([], { op: 'crop', left: 5, top: 0, width: 6, height: 10 }, size)).toBe(
-            false,
-        );
+        expect(listFits(size, full)).toBe(true);
+        expect(listFits(size, [...full, flip])).toBe(false);
+        expect(listFits(size, [{ op: 'crop', left: 5, top: 0, width: 6, height: 10 }])).toBe(false);
     });
 });
 
@@ -807,4 +954,114 @@ describe('the screen’s copy', () => {
             small.close();
         }
     }, 60_000);
+});
+
+describe('a chosen colour in a photo with a colour profile', () => {
+    it('is the colour that was chosen, not its numbers in the photo’s wider space', () => {
+        // photo.jpg is Display P3. A red of sRGB, read back as sRGB, is the same red, not a brighter one.
+        const red = 0xe53935;
+        const box = { left: 32, top: 32, width: 96, height: 96 };
+        const line = { op: 'box', ...box, colour: red, stroke: 48, angle: 0 } as const;
+        for (const op of [{ op: 'redact', ...box, colour: red } as const, line]) {
+            const { made } = edit(fixture('photo.jpg'), [op], 'jpeg');
+            const out = vips.Image.newFromBuffer(made).iccTransform('srgb', { embedded: true });
+            const bytes = new Uint8Array(out.writeToMemory() as Uint8Array);
+            const at = (64 * out.width + 40) * 3;
+            const value = Array.from(bytes.subarray(at, at + 3));
+            colourRgb(red).forEach((want, band) =>
+                expect(
+                    Math.abs(value[band]! - want),
+                    `${op.op}: ${value.join()}`,
+                ).toBeLessThanOrEqual(8),
+            );
+        }
+    });
+});
+
+describe('a mark brought over or sent under the others, past a crop, a turn, a flip or a resize', () => {
+    const size = { width: 400, height: 300 };
+    const under: EditOp = {
+        op: 'redact',
+        left: 380,
+        top: 0,
+        width: 4,
+        height: 4,
+        colour: 0x808080,
+    };
+    const marks: EditOp[] = [
+        { op: 'arrow', x1: 120, y1: 80, x2: 240, y2: 190, colour: 0xe53935, stroke: 8 },
+        {
+            op: 'box',
+            left: 120,
+            top: 90,
+            width: 130,
+            height: 60,
+            colour: 0x0071e3,
+            stroke: 10,
+            angle: 330,
+        },
+        {
+            op: 'highlight',
+            points: [
+                [110, 90],
+                [180, 140],
+                [250, 120],
+            ],
+            colour: 0x7c5cbf,
+            stroke: 24,
+            angle: 2_750,
+        },
+    ];
+    const pixels = (ops: EditOp[]) => {
+        const white = vips.Image.black(size.width, size.height, { bands: 3 }).linear(
+            [0, 0, 0],
+            [255, 255, 255],
+        );
+        const source = new Uint8Array(
+            white.cast('uchar').copy({ interpretation: 'srgb' }).writeToBuffer('.png'),
+        );
+        const { image } = decode(edit(source, ops, 'png').made);
+        return new Uint8Array(image.extractBand(0, { n: 3 }).writeToMemory() as Uint8Array);
+    };
+    const worst = (a: Uint8Array, b: Uint8Array) => {
+        expect(a.length).toBe(b.length);
+        let [most, far] = [0, 0];
+        for (let i = 0; i < a.length; i++) {
+            const off = Math.abs(a[i]! - b[i]!);
+            most = Math.max(most, off);
+            if (off > 48) far++;
+        }
+        return { most, far: far / a.length };
+    };
+
+    it('changes no pixel of it', () => {
+        const between: EditOp[] = [
+            { op: 'crop', left: 60, top: 40, width: 260, height: 220 },
+            { op: 'rotate', turns: 1 },
+            { op: 'flip', direction: 'horizontal' },
+            { op: 'rotate', turns: 2 },
+            { op: 'flip', direction: 'vertical' },
+        ];
+        for (const mark of marks) {
+            const before = [mark, ...between, { ...under, left: 200, top: 250 } as EditOp];
+            const after = reorderMark(size, before, 0, 'front')!;
+            expect(after.ops).not.toEqual(before);
+            const drawn = pixels(before);
+            // Something is drawn, and it is all where it was.
+            expect(worst(drawn, pixels(before.slice(1))).most).toBeGreaterThan(50);
+            expect(worst(drawn, pixels(after.ops)).most, mark.op).toBeLessThanOrEqual(16);
+        }
+    });
+
+    it('moves nothing past a resize but a stroke’s very edge', () => {
+        for (const mark of marks) {
+            const before: EditOp[] = [
+                mark,
+                { op: 'resize', width: 200, height: 150 },
+                { ...under, left: 190 } as EditOp,
+            ];
+            const after = reorderMark(size, before, 0, 'front')!;
+            expect(worst(pixels(before), pixels(after.ops)).far, mark.op).toBeLessThan(0.002);
+        }
+    });
 });

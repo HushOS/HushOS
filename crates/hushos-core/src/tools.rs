@@ -6,6 +6,7 @@ pub(crate) mod extract;
 pub(crate) mod image_convert;
 pub(crate) mod image_details;
 pub(crate) mod image_edit;
+pub(crate) mod image_marks;
 pub(crate) mod images_pdf;
 pub(crate) mod pdf_tools;
 pub(crate) mod photo_info;

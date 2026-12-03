@@ -35,6 +35,24 @@ class NodeCache(private val ownWorkspace: () -> String?) {
      */
     private val ledgerOpened: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private fun entry(workspaceId: String, nodeId: String) = canonical(workspaceId) + "|" + nodeId.lowercase()
+    /*
+     * Rows served that didn't open here and stand in for none this device held (damaged, sealed by a changed client, a later
+     * format), by workspace and node, until they open or go. They hold no key and no name, so nothing is read or written
+     * through them: a folder shows that they are there, and a kept copy of one stays.
+     */
+    private val unread = ConcurrentHashMap<String, NodeView>()
+
+    fun unread(workspaceId: String, nodeId: String): NodeView? = unread[entry(workspaceId, nodeId)]
+
+    fun putUnread(node: NodeView) {
+        unread[entry(node.workspaceId, node.id)] = node
+        gone[node.id]?.remove(canonical(node.workspaceId))
+    }
+
+    fun unreadIn(workspaceId: String): List<NodeView> = canonical(workspaceId).let { ws -> unread.filterKeys { it.startsWith("$ws|") }.values.toList() }
+
+    /* Every unread row of one workspace dropped, as it is read again whole. */
+    fun forgetUnread(workspaceId: String) { canonical(workspaceId).let { ws -> unread.keys.removeIf { it.startsWith("$ws|") } } }
 
     /* Whether the row and key held for this entry came through a family's area ledger. */
     fun viaLedger(workspaceId: String, nodeId: String): Boolean = entry(workspaceId, nodeId) in ledgerOpened
@@ -82,7 +100,10 @@ class NodeCache(private val ownWorkspace: () -> String?) {
                 cursor = row(row.node.workspaceId, above)
                 if (cursor != null) break
                 if (gone(row.node.workspaceId, above)) return null
-                above = seenIn(row.node.workspaceId, above)
+                // One that doesn't open here still says whether it is in the trash, and where it is.
+                val shut = unread(row.node.workspaceId, above)
+                if (shut?.trashedAt != null) return null
+                above = if (shut != null) shut.parentId else seenIn(row.node.workspaceId, above)
             }
         }
         return row
@@ -105,6 +126,7 @@ class NodeCache(private val ownWorkspace: () -> String?) {
         putKey(row.node.workspaceId, row.id, key)
         if (viaLedger) ledgerOpened.add(entry(row.node.workspaceId, row.id)) else ledgerOpened.remove(entry(row.node.workspaceId, row.id))
         rows.getOrPut(row.id) { ConcurrentHashMap() }[canonical(row.node.workspaceId)] = row
+        unread.remove(entry(row.node.workspaceId, row.id))
         gone[row.id]?.remove(canonical(row.node.workspaceId))
     }
 
@@ -116,6 +138,7 @@ class NodeCache(private val ownWorkspace: () -> String?) {
     /* Drops the row because the server said it is gone: `gone` answers for it until it comes back. */
     fun remove(workspaceId: String, nodeId: String) {
         gone.getOrPut(nodeId) { ConcurrentHashMap.newKeySet() }.add(canonical(workspaceId))
+        unread.remove(entry(workspaceId, nodeId))
         forget(workspaceId, nodeId)
     }
 
@@ -147,6 +170,7 @@ class NodeCache(private val ownWorkspace: () -> String?) {
         val prefix = "$ws|"
         ledgerOpened.removeIf { it.startsWith(prefix) }
         previous.keys.removeIf { it.startsWith(prefix) }
+        forgetUnread(ws)
         return gone
     }
 }
@@ -156,6 +180,12 @@ open class Refused(val title: String, message: String) : Exception(message)
 
 /* Rows and documents are sealed in envelope suite 1; any other is a later format this app can't read. */
 const val ENVELOPE_SUITE = 1
+
+/*
+ * An item the server serves that doesn't open here: damaged, or sealed by a client this one can't read. Never taken for one
+ * that is gone (NotFound), so nothing kept or owed for it is let go of.
+ */
+class ItemUnreadable : Refused("Couldn’t open", "This item can’t be read here.")
 
 class NewerFormat : Refused("Update HushOS", "This item was made by a newer version of HushOS. Update the app to open it.")
 

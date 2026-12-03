@@ -101,6 +101,11 @@ internal class FamilyReading(val index: AreaIndex, private val folderId: String,
         .filter { !it.isFolder && it.node.currentVersion != null && it.node.trashedAt == null && it.node.parentId?.let { parent -> under(parent) } == true }
         .sortedBy { it.name.lowercase() }
 
+    /* What its feed brought that doesn't open here (yet), where it is known to be in the folder. */
+    val unread: List<NodeView> = index.pending.values.filter { node ->
+        node.trashedAt == null && node.id !in index.tombstones && (node.isFolder || node.currentVersion != null) && node.parentId?.let { under(it) } == true
+    }
+
     /* Whether a file kept with the folder is no longer in it: moved out, trashed or deleted. */
     private fun left(entry: Offline.Entry): Boolean = when (val standing = vault.settledStanding(index, entry.id, folder = false)) {
         FamilyStanding.Gone -> true
@@ -112,7 +117,8 @@ internal class FamilyReading(val index: AreaIndex, private val folderId: String,
     fun forgetWhatLeft(folder: Offline.Key) {
         val ids = files.map { it.id }.toSet()
         for (entry in Offline.entries(vault.context).filter { folder.brought(it) && it.id !in ids }) if (vault.mayJudge(index, entry.seq) && left(entry)) vault.forgetByFeed(index, entry.key, folder = false)
-        val failures = Offline.failures(vault.context).filter { folder.brought(it) && it.fileId !in ids }
+        val unopened = unread.map { it.id }.toSet()
+        val failures = Offline.failures(vault.context).filter { folder.brought(it) && it.fileId !in ids && it.fileId !in unopened }
         for (failure in failures) Offline.clearFailure(vault.context, Offline.Key(failure.fileId, failure.workspaceId, failure.groupId))
     }
 }
@@ -158,7 +164,7 @@ internal fun Vault.familyFolderStale(folder: Offline.Folder): Boolean {
         is FamilyStanding.Here -> {
             val reading = FamilyReading(index, folder.id, this)
             reading.forgetWhatLeft(folder.key)
-            keptDiffers(folder.key, reading.files)
+            keptDiffers(folder.key, reading.files) || unsaid(folder.key, reading.unread).isNotEmpty()
         }
         else -> false
     }

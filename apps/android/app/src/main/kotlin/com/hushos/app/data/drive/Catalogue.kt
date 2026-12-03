@@ -3,6 +3,7 @@ package com.hushos.app.data.drive
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Recents
 import com.hushos.app.data.vault.TrashItem
+import com.hushos.app.data.vault.UnreadTrash
 import com.hushos.app.data.vault.Vault
 import java.util.concurrent.ConcurrentHashMap
 
@@ -93,19 +94,24 @@ internal fun parentsFirst(rows: List<NodeView>, known: (String) -> Boolean = { f
     return ordered to orphans
 }
 
-/* Opens rows into the catalogue (parents first) and files them under their parents. Only this workspace's rows: the feed is its own. */
+/*
+ * Opens rows into the catalogue (parents first) and files them under their parents. Only this workspace's rows: the feed is
+ * its own. One that doesn't open is filed as unread: its folder lists it as that, and it is tried again with its folder.
+ */
 private fun Vault.file(rows: List<NodeView>, workspaceId: String) {
+    // Where each was found, written to the index on disk once for them all.
+    val found = HashMap<String, String>()
     for (row in rows) {
         if (row.workspaceId != workspaceId) continue
         forget(workspaceId, row.id)
-        row.parentId?.let { catalogueParents[row.id] = it }
-        runCatching { open(row) }.onSuccess {
-            row.parentId?.let { parent ->
-                rememberParent(row.id, parent)
-                catalogueChildren.getOrPut(parent) { ConcurrentHashMap.newKeySet() }.add(row.id)
-            }
+        row.parentId?.let { parent ->
+            catalogueParents[row.id] = parent
+            if (parents[row.id] != parent) found[row.id] = parent
         }
+        runCatching { open(row) }.onFailure { nodes.putUnread(row) }
+        row.parentId?.let { parent -> catalogueChildren.getOrPut(parent) { ConcurrentHashMap.newKeySet() }.add(row.id) }
     }
+    rememberParents(found)
 }
 
 /*
@@ -145,6 +151,7 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
         catalogueCursor = at.cursor
         catalogueGeneration = at.generation
         catalogueChildren.clear()
+        nodes.forgetUnread(workspaceId)
         file(ordered, workspaceId)
         catalogueHeldBack = emptySet()
         holdBack(held, ordered, atHead = pulled && !at.refilling, workspaceId)
@@ -188,14 +195,14 @@ fun Vault.sync(): Set<String>? = synchronized(syncLock) {
         when (change.kind) {
             "node" -> {
                 val node = change.node?.takeIf { it.workspaceId == workspaceId } ?: continue
-                nodes.row(workspaceId, node.id)?.node?.parentId?.let { old -> if (old != node.parentId) { catalogueChildren[old]?.remove(node.id); touched.add(old) } }
+                heldNode(workspaceId, node.id)?.parentId?.let { old -> if (old != node.parentId) { catalogueChildren[old]?.remove(node.id); touched.add(old) } }
                 rows.add(node)
                 touched.add(node.id)
                 node.parentId?.let { touched.add(it) }
             }
             "tombstone" -> {
                 val id = change.nodeId ?: continue
-                (nodes.row(workspaceId, id)?.node?.parentId ?: parents[id])?.let { catalogueChildren[it]?.remove(id); touched.add(it) }
+                (heldNode(workspaceId, id)?.parentId ?: parents[id])?.let { catalogueChildren[it]?.remove(id); touched.add(it) }
                 remove(workspaceId, id)
                 cataloguePurged.add(id)
                 touched.add(id)
@@ -206,15 +213,17 @@ fun Vault.sync(): Set<String>? = synchronized(syncLock) {
     val changedIds = rows.map { it.id }.toSet()
     val below = ArrayList<NodeView>()
     val queue = ArrayDeque(rows.map { it.id })
+    // Each once: a folder repaired and moved elsewhere may still be filed where it was, and lead round to itself.
+    val walked = HashSet<String>()
     while (queue.isNotEmpty()) {
         val id = queue.removeFirst()
-        for (child in catalogueChildren[id].orEmpty()) if (child !in changedIds) {
-            nodes.row(workspaceId, child)?.let { below.add(it.node) }
+        for (child in catalogueChildren[id].orEmpty()) if (child !in changedIds && walked.add(child)) {
+            heldNode(workspaceId, child)?.let { below.add(it) }
             queue.add(child)
         }
     }
     val batch = (rows + below).map { it.id }.toSet()
-    val (ordered, orphans) = parentsFirst(rows + below) { id -> id !in batch && nodes.row(workspaceId, id) != null }
+    val (ordered, orphans) = parentsFirst(rows + below) { id -> id !in batch && heldNode(workspaceId, id) != null }
     file(ordered, workspaceId)
     // A folder that rows held back are or wait for (moved out of one deleted for good, or on a later page than what is
     // inside it): those didn't change and come with no pull, so the catalogue is filed again from the mirror, below.
@@ -236,6 +245,9 @@ fun Vault.sync(): Set<String>? = synchronized(syncLock) {
     }
     return touched
 }
+
+/* The node as this device holds it: opened, or as it was served when it didn't open. */
+internal fun Vault.heldNode(workspaceId: String, id: String): NodeView? = nodes.row(workspaceId, id)?.node ?: nodes.unread(workspaceId, id)
 
 /*
  * Rows the mirror keeps and the catalogue can't place: an older row of one, opened where it was before, is not answered
@@ -268,7 +280,11 @@ private fun Vault.missedPage(orphans: List<NodeView>): Boolean = orphans.any { r
 private fun Vault.rebuildCatalogue(workspaceId: String, atHead: Boolean = false): Set<String>? {
     fun filed(): Map<String, Pair<String, Int?>> {
         val out = HashMap<String, Pair<String, Int?>>()
-        for ((parent, children) in catalogueChildren) for (child in children) nodes.row(workspaceId, child)?.let { out[child] = parent to it.node.changeSeq }
+        // One that didn't open has no change number here: opening later, or no longer, is a change.
+        for ((parent, children) in catalogueChildren) for (child in children) {
+            val row = nodes.row(workspaceId, child)
+            if (row != null || nodes.unread(workspaceId, child) != null) out[child] = parent to row?.node?.changeSeq
+        }
         return out
     }
     val before = owedFiled ?: filed().also { owedFiled = it }
@@ -303,6 +319,15 @@ fun Vault.catalogueChildren(folderId: String): List<Opened>? {
         .sortedWith(compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
 }
 
+/* What of a folder `catalogueChildren` answers for didn't open here, as its feed served it. */
+internal fun Vault.catalogueUnread(folderId: String): List<NodeView> = catalogueChildren[folderId].orEmpty().mapNotNull { nodes.unread(workspaceId, it) }
+    .filter { it.trashedAt == null && it.parentId.equals(folderId, ignoreCase = true) }
+
+/* What of this account's Trash didn't open here. */
+internal fun Vault.catalogueUnreadTrash(): List<UnreadTrash> = workspaceId.let { ws ->
+    nodes.unreadIn(ws).filter { it.trashedAt != null && !isPurged(it.parentId, ws) }.map { UnreadTrash(it.id, emptySet()) }
+}
+
 /*
  * Everything live in this workspace, for Recent and search: not trashed, and no trashed folder
  * above it. Trashing a folder marks only the folder, so what is inside it is ruled out by its
@@ -323,8 +348,10 @@ fun Vault.catalogueAll(): List<Opened> {
         while (value && above != null && steps++ < 256) {
             val held = nodes.row(ws, above)
             if (held != null) { value = isLive(held); break }
-            if (removed(ws, above)) value = false
-            above = catalogueParents[above]
+            // A folder that doesn't open here still says whether it is in the trash, and where it is.
+            val shut = nodes.unread(ws, above)
+            if (shut?.trashedAt != null || removed(ws, above)) value = false
+            above = if (shut != null) shut.parentId else catalogueParents[above]
         }
         value.also { live[item.id] = it }
     }
@@ -375,5 +402,5 @@ fun Vault.catalogueTrash(): List<TrashItem>? {
     val ws = workspaceId
     return nodes.rowsIn(ws).filter { it.node.trashedAt != null && !isPurged(it.node.parentId, ws) }
         .sortedWith(compareByDescending<Opened> { it.node.trashedAt }.thenBy { it.id })
-        .map { item -> TrashItem(item, item.node.parentId?.let { nodes.row(ws, it)?.node?.trashedAt } != null, folderName(item.node.parentId), foldersAbove(item)) }
+        .map { item -> TrashItem(item, item.node.parentId?.let { heldNode(ws, it)?.trashedAt } != null, folderName(item.node.parentId), foldersAbove(item)) }
 }

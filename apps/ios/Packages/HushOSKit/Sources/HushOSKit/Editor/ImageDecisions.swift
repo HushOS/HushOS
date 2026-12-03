@@ -9,10 +9,10 @@ import Observation
  * (image-editor.tsx), Android's ImageEdit.decide.
  */
 @MainActor @Observable public final class ImageDecisions {
-    /* The operations, what Undo took back and Remove location and camera details. */
-    public var list = ImageEditList()
+    /* The edit: its marks with Undo, what is being typed or dragged, and Remove location and camera details. */
+    public var marking = ImageMarking(width: 1, height: 1)
     /* The session's saves. */
-    public var state = ImageSaveState(heic: false, hasLocation: false, versionId: nil)
+    public var state = ImageSaveState(heic: false, width: 1, height: 1, hasLocation: false, versionId: nil)
     /* The server is being asked about the file. */
     public private(set) var asking = false
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -55,7 +55,7 @@ import Observation
 
     /* Save, over the version the session is at: nothing while one is asked about or on its way. */
     public func save(over current: String?, ask: @escaping Ask, go: @escaping @MainActor (Step) -> Void) {
-        guard !list.frozen, state.changed(list.edit) else { return }
+        guard !marking.list.frozen, state.changed(marking.edit) else { return }
         decide(nil, over: current, onTopOf: nil, ask: ask, go: go)
     }
 
@@ -69,7 +69,8 @@ import Observation
 
     private func decide(_ attempt: Attempt?, over: String?, onTopOf: String?, ask: @escaping Ask, go: @escaping @MainActor (Step) -> Void) {
         guard !asking else { return }
-        let edit = list.ask()
+        // What is being typed or dragged is taken into it, and from here nothing changes it.
+        let edit = marking.ask()
         let step = { [state] (now: Now) -> Step in
             if case .replace(let reason) = attempt { return .confirm(Question(reason: reason, who: now.audience.who, onTopOf: onTopOf)) }
             switch state.plan(edit, shared: now.audience.shared, behind: state.behind(now.versions, over: over)) {
@@ -97,13 +98,13 @@ import Observation
         guard asking else { return }
         task?.cancel()
         asking = false
-        list.answered()
+        marking.answered()
     }
 
     /* What a close does now, with no save on its way: one still asked about is let go of first. */
     public func close() -> ImageSaveState.Close {
         letGo()
-        return state.close(list.edit)
+        return state.close(marking.edit)
     }
 }
 
