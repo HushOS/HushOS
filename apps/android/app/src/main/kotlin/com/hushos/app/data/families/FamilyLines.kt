@@ -15,7 +15,7 @@ import com.hushos.core.GroupVerdict
  */
 object FamilyWords {
     const val NO_ANSWER = GroupsApiError.NO_ANSWER
-    /* Something family folders don't offer (sharing, links, reports, keeping, versions, copies): iOS's words. */
+    /* Something family folders don't offer (sharing, links, reports, versions, copies): iOS's words. */
     const val UNAVAILABLE = "This isn’t available in family folders."
     const val OPEN_AGAIN = "Open the family again, then try again."
     const val NOT_IN_FAMILY = "You’re not in this family any more."

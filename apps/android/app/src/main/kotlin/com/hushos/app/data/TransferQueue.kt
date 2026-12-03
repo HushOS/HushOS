@@ -18,11 +18,13 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.FamilyCopies
+import com.hushos.app.data.drive.FamilyKeeps
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.buildCatalogue
+import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilySessions
 import com.hushos.app.data.families.FamilyUploads
 import com.hushos.app.data.families.FamilyWords
@@ -92,7 +94,7 @@ object TransferQueue {
 
     private fun constraints() = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
-    /* A queued upload's family folder: its family and workspace (FamilyUploads opens the family in the job). */
+    /* A queued upload's or keep's family folder: its family and workspace (FamilyUploads, FamilyKeeps open the family in the job). */
     data class Family(val groupId: String, val workspaceId: String)
 
     /* Queues `staged` (moved into the queue's own folder) for upload into `folderId`; returns the job's id. */
@@ -326,7 +328,7 @@ object TransferQueue {
             // Failed ones kept for a Retry (their jobs perhaps pruned already): their copies go, their rows say why.
             current()
             // One whose upload landed after all (its answer lost, then the failure) ends as uploaded: its row goes.
-            for (failed in records.all().filter { it.family.equals(groupId, ignoreCase = true) }) {
+            for (failed in records.all().filter { it.kind == UPLOAD && it.family.equals(groupId, ignoreCase = true) }) {
                 val landed = if (failed.slot != null) dropSlotHere(failed.slot, failed.id) else drop(failed.ledgerKey, failed.file, failed.id)
                 write {
                     if (landed) { records.forget(failed.id); uploaded(failed.id) }
@@ -453,7 +455,8 @@ object TransferQueue {
                     enqueueUpload(context, id, File(failed.file!!), failed.name, failed.mime, failed.folder!!, failed.replacing,
                         failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } }, ledger)
                 }) return Retry.GONE
-            KEEP -> keep(context, failed.node ?: return Retry.GONE, failed.name, folder = failed.isFolder, again = true, shareRoot = failed.shareRoot)
+            KEEP -> keep(context, failed.node ?: return Retry.GONE, failed.name, folder = failed.isFolder, again = true, shareRoot = failed.shareRoot,
+                family = failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } })
             else -> return Retry.GONE
         }
         records.forget(failed.id)
@@ -631,23 +634,60 @@ object TransferQueue {
      * does not fetch it twice. `again`: a kept folder changed, so it runs once more after any
      * run under way (which may have missed the change) rather than being dropped.
      */
-    fun keep(context: Context, nodeId: String, name: String, folder: Boolean = false, again: Boolean = false, shareRoot: String? = null) {
-        val request = keepRequest(nodeId, folder, shareRoot, Shared.session(context)?.let(::accountTag))
+    /* One job per kept item, a family's apart from a share's of the same node. */
+    internal fun keepWork(nodeId: String, family: Family?): String = "keep-" + if (family == null) nodeId else "${family.groupId}-${family.workspaceId}-$nodeId".lowercase()
+
+    /* Stops a kept item's job (it was taken off the phone). */
+    fun stopKeep(context: Context, nodeId: String, family: Family?) { WorkManager.getInstance(context).cancelUniqueWork(keepWork(nodeId, family)) }
+
+    /* `family`: the item is in that family folder, and its job opens the family itself (FamilyKeeps). */
+    fun keep(context: Context, nodeId: String, name: String, folder: Boolean = false, again: Boolean = false, shareRoot: String? = null, family: Family? = null) {
+        val request = keepRequest(nodeId, folder, shareRoot, Shared.session(context)?.let(::accountTag), family)
         // Kept by the app, never in WorkManager's database, which sign-out can't empty (JobNames).
         JobNames.of(context).put(request.id.toString(), name)
-        WorkManager.getInstance(context).enqueueUniqueWork("keep-$nodeId", if (again) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP, request)
+        WorkManager.getInstance(context).enqueueUniqueWork(keepWork(nodeId, family), if (again) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP, request)
     }
 
     /* A keep's job as WorkManager keeps it: the item's id, never its name. */
-    internal fun keepRequest(nodeId: String, folder: Boolean, shareRoot: String?, session: String? = null) =
+    internal fun keepRequest(nodeId: String, folder: Boolean, shareRoot: String?, session: String? = null, family: Family? = null) =
         OneTimeWorkRequestBuilder<KeepWorker>()
             .setConstraints(constraints())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-            .setInputData(workDataOf("kind" to KEEP, "node" to nodeId, "folder" to folder, "share" to shareRoot))
+            .setInputData(workDataOf("kind" to KEEP, "node" to nodeId, "folder" to folder, "share" to shareRoot,
+                "family" to family?.groupId?.lowercase(), "familyWorkspace" to family?.workspaceId?.lowercase()))
             .addTag(TAG).addTag("kind:$KEEP").addTag("node:$nodeId")
+            // Its own tags, never an upload's "family:": endFamily settles uploads, endKeeps ends these.
+            .apply { if (family != null) addTag(KEPT_FAMILY + family.groupId.lowercase()).addTag(KEPT_WORKSPACE + family.workspaceId.lowercase()) }
             .apply { if (session != null) addTag(session) }
             .apply { if (folder) addTag("folder") }
             .build()
+
+    /* Tests: runs before the jobs a removal ends are looked for (another account signing in there). */
+    @Volatile internal var beforeKeepsEnd: (() -> Unit)? = null
+    private const val KEPT_FAMILY = "kept-family:"
+    private const val KEPT_WORKSPACE = "kept-workspace:"
+
+    /*
+     * This account isn't in the family any more, or the family no longer has `workspaceIds`: the keeps `session`'s account
+     * queued or is running for them end, and their failed rows go (there is nothing to retry). Only that account's jobs (its
+     * tag), and only while it is still here: a cleanup that resumes after another signed in ends none of its keeps.
+     */
+    internal fun endKeeps(context: Context, groupId: String, workspaceIds: Collection<String>?, session: Shared.Session, generation: Long) {
+        beforeKeepsEnd?.invoke()
+        runCatching {
+            val work = WorkManager.getInstance(context)
+            val tags = workspaceIds?.map { KEPT_WORKSPACE + it.lowercase() } ?: listOf(KEPT_FAMILY + groupId.lowercase())
+            val mine = accountTag(session)
+            val jobs = tags.flatMap { work.getWorkInfosByTag(it).get() }.filter { mine in it.tags && !it.state.isFinished }
+            Reservations.whileAccount(generation) { jobs.forEach { work.cancelWorkById(it.id) } }
+        }.onFailure { android.util.Log.w("HushOS", "a family's keeps didn't end: ${it.javaClass.name}") }
+        Reservations.whileAccount(generation) {
+            FailedTransfers.of(context).forgetWhere { row ->
+                row.kind == KEEP && row.family.equals(groupId, ignoreCase = true) && (workspaceIds == null || workspaceIds.any { it.equals(row.familyWorkspace, ignoreCase = true) })
+            }
+        }
+        FailedTransfers.changed()
+    }
 
     /* Stops a queued or running transfer and drops an upload's copy. */
     fun cancel(context: Context, id: UUID, file: String?): java.util.concurrent.Future<*> {
@@ -1207,25 +1247,13 @@ class KeepWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         // Refused from the background (Android denies it there): the job runs as an ordinary one. A stop goes on.
         attempt { setForeground(getForegroundInfo()) }
         val vault = jobVault(applicationContext) ?: return failed("Sign in again to finish this.", generation = generation)
+        val family = inputData.getString("family")?.let { group -> inputData.getString("familyWorkspace")?.let { TransferQueue.Family(group, it) } }
         return withContext(Dispatchers.IO) {
             // Done(null): kept, and said; Done(a result): ended another way (the folder or share went), said by that result.
             val end = stoppable({ isStopped }) { checkStop ->
                 val id = inputData.getString("node")!!
                 val folder = inputData.getBoolean("folder", false)
                 val shareRoot = inputData.getString("share")
-                val item = try {
-                    if (folder) vault.openKeptFolder(id, shareRoot) else vault.resolve(id)
-                } catch (error: NotFound) {
-                    // A kept folder deleted from the drive: its files leave the phone with it.
-                    if (folder) { Offline.forgetFolder(applicationContext, id); return@stoppable Result.success() }
-                    throw error
-                }
-                if (item == null) {
-                    // The share stopped: what was kept from it goes, and the app says so.
-                    Offline.forgetFolder(applicationContext, id)
-                    // Said by the panel, which names it from the app's record (JobNames), not this output.
-                    return@stoppable Result.success(workDataOf("unshared" to true))
-                }
                 var shown = 0
                 val report = { fraction: Float, done: Int, total: Int ->
                     checkStop()
@@ -1236,7 +1264,27 @@ class KeepWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                         runCatching { setForegroundAsync(TransferQueue.foreground(applicationContext, this@KeepWorker.id.hashCode(), fraction, keeping = true)) }
                     }
                 }
-                if (item.isFolder) vault.keepFolder(item, shareRoot, report) else vault.keepDownloaded(item) { report(it, 0, 1) }
+                // A family folder's: the family accepted in this vault first, never this account's own path nor a share's.
+                // One that was gone and left the phone ends quietly, as a folder deleted from this drive does below.
+                family?.let { return@stoppable if (FamilyKeeps.run(vault, it, id, folder, report)) null else Result.success() }
+                // A kept folder of this drive, or of the share its job names (never a family's of the same id).
+                val forgetFolder = {
+                    Offline.folders(applicationContext).filter { it.id == id && it.family == null && it.shareRoot == shareRoot }.forEach { Offline.forgetFolder(applicationContext, it.key) }
+                }
+                val item = try {
+                    if (folder) vault.openKeptFolder(id, shareRoot) else vault.resolve(id)
+                } catch (error: NotFound) {
+                    // A kept folder deleted from the drive: its files leave the phone with it.
+                    if (folder) { forgetFolder(); return@stoppable Result.success() }
+                    throw error
+                }
+                if (item == null) {
+                    // The share stopped: what was kept from it goes, and the app says so.
+                    forgetFolder()
+                    // Said by the panel, which names it from the app's record (JobNames), not this output.
+                    return@stoppable Result.success(workDataOf("unshared" to true))
+                }
+                if (item.isFolder) vault.keepFolder(item, shareRoot, progress = report) else vault.keepDownloaded(item) { report(it, 0, 1) }
                 null
             }
             when (end) {
@@ -1249,7 +1297,18 @@ class KeepWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                     }
                 }
                 JobEnd.Stopped -> Result.retry()
-                is JobEnd.Failed -> outcome(end.error, generation = generation)
+                is JobEnd.Failed -> when {
+                    // Not in the family any more: the check that said so deleted what was kept, and this and its other keeps
+                    // end without a row (the removal's own notice says what left the phone).
+                    family != null && FamilyUploads.removed(end.error) -> {
+                        TransferQueue.endKeeps(applicationContext, family.groupId, null, vault.api.session, generation)
+                        Result.success()
+                    }
+                    // A family that can't be checked now (its keys changed, refused, let go of meanwhile): the keep waits and
+                    // asks again; it never takes another way to the bytes, and what is kept stays.
+                    family != null && end.error is FamilyFailure -> Result.retry()
+                    else -> outcome(end.error, generation = generation)
+                }
             }
         }
     }

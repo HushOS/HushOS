@@ -314,6 +314,7 @@ extension FamilySync {
                     throw error
                 }
                 if case .fork(let fork) = state { return .fork(fork) }
+                await endedAccepted(groupId)
                 records.delete(.joins, userId: userId, groupId: groupId)
                 // An escalation an earlier release's join check left: nothing reads it now.
                 records.delete(.holds, userId: userId, groupId: groupId)

@@ -304,7 +304,8 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                     if (can.item.open && !root.isFolder) SheetRow("Send a copy", Icons.AutoMirrored.Outlined.Send) { received = null; sending = root }
                     // On this phone, as for this drive's own: a shared folder is kept current through its share.
                     if (can.item.keepOffline) {
-                        val kept = if (root.isFolder) state.keptFolders.any { it.id == root.id } else state.offline.any { it.id == root.id }
+                        val key = model.keepKey(root)
+                        val kept = if (root.isFolder) state.keptFolders.any(key::names) else state.offline.any(key::names)
                         if (kept) SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
                             received = null; model.setKeptDownloaded(root, false); model.notify("Removed “${root.name}” from this phone. It’s still in HushOS.")
                         } else SheetRow("Keep on this phone", Icons.Outlined.DownloadForOffline) { received = null; model.setKeptDownloaded(root, true) }

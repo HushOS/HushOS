@@ -22,6 +22,8 @@ struct ArchiveScreen: View {
     /* The kept copy's workspace and node, from its offline record: a proof that the workspace is a family's closes it. */
     var keptWorkspace: String?
     var keptNode: String?
+    /* The family it was kept as, if one: it opens whatever the family's check says, until what was kept from it goes. */
+    var keptFamily: String?
     /* The kept copy's size and type, from its offline record: what the large-file card says, and which reader. */
     var keptSize: UInt64?
     var keptMime: String?
@@ -69,12 +71,13 @@ struct ArchiveScreen: View {
         self.adopted = adopted
     }
 
-    init(kept url: URL, name: String, workspace: String? = nil, node: String? = nil, size: UInt64? = nil, mime: String? = nil) {
+    init(kept url: URL, name: String, workspace: String? = nil, node: String? = nil, family: String? = nil, size: UInt64? = nil, mime: String? = nil) {
         item = nil
         kept = url
         self.name = name
         keptWorkspace = workspace
         keptNode = node
+        keptFamily = family
         keptSize = size
         keptMime = mime
     }
@@ -174,7 +177,7 @@ struct ArchiveScreen: View {
             let open: OpenArchive
             do {
                 if let item { open = try await OpenArchive.open(item, vault: store.vault, allowLarge: listAnyway) } else if let kept {
-                    open = try await OpenArchive.openKept(kept, workspace: keptWorkspace, node: keptNode, tar: isTar)
+                    open = try await OpenArchive.openKept(kept, workspace: keptWorkspace, node: keptNode, family: keptFamily, tar: isTar)
                 } else { return }
             } catch let large as ArchiveListConfirm {
                 if !Task.isCancelled { resolvedLarge = large.size }

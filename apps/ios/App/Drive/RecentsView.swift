@@ -730,13 +730,16 @@ struct TagManagerSheet: View {
 struct OnThisPhoneView: View {
     @Environment(DriveStore.self) private var store
     @State private var action: NodeAction?
-    @State private var preview: URL?
+    /* The kept file Quick Look shows. */
+    @State private var preview: Offline.Entry?
     /* A kept zip with only its offline record: opened in the archive viewer from its copy. */
     @State private var keptArchive: Offline.Entry?
     @State private var viewing: Opened?
     @State private var showing: Opened?
     /* The opened items behind the rows, for a full row and Send a copy. */
     @State private var items: [String: Opened] = [:]
+    /* Kept folders that can't be opened just now (a family or a share not checked since HushOS started): their files are listed here themselves. */
+    @State private var closed: Set<String> = []
     @Environment(\.dismiss) private var dismissView
 
     /* "1 folder · 3 files · 1.2 GB · open without a connection", the size left out when an entry never recorded one. */
@@ -751,10 +754,10 @@ struct OnThisPhoneView: View {
         return (parts + ["open without a connection"]).joined(separator: " · ")
     }
 
-    /* Files kept on their own; those kept with a folder are counted on the folder's row. */
+    /* Files kept on their own; those kept with a folder are counted on the folder's row, and reached through it while it opens. */
     private var entries: [Offline.Entry] {
         _ = store.offlineVersion
-        let folders = Set(Offline.keptFolders().map(\.id))
+        let folders = Set(Offline.keptFolders().map(\.id)).subtracting(closed)
         return Offline.entries().filter { $0.folderId.map { !folders.contains($0) } ?? true }
     }
 
@@ -765,11 +768,11 @@ struct OnThisPhoneView: View {
 
     /* "12 files · 340 MB", or what is happening while the folder's files come down. */
     private func folderLine(_ folder: Offline.KeptFolder) -> String {
-        let files = Offline.entries(keptWith: folder.id)
-        if case .fetching = store.keptState(folder.id) { return files.isEmpty ? "Keeping on this phone…" : "\(files.count) kept so far…" }
+        let files = Offline.entries(of: folder)
+        if case .fetching = store.keptState(folder.keptID) { return files.isEmpty ? "Keeping on this phone…" : "\(files.count) kept so far…" }
         let count = files.count == 1 ? "1 file" : "\(files.count) files"
         let size = files.compactMap(\.size).reduce(0, +)
-        let failed = Offline.keepFailures(in: folder.id).count
+        let failed = Offline.keepFailures(in: folder.keptID).count
         let base = files.isEmpty ? "No files yet" : "\(count) · \(formatBytes(Int64(size)))"
         // Android's words, so both apps say the same.
         guard failed > 0 else { return base }
@@ -797,7 +800,7 @@ struct OnThisPhoneView: View {
                                             .font(Theme.Text.footnote).lineLimit(1)
                                     }
                                     Spacer(minLength: 0)
-                                    if case .fetching = store.keptState(folder.id) { ProgressView().controlSize(.small) }
+                                    if case .fetching = store.keptState(folder.keptID) { ProgressView().controlSize(.small) }
                                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
                                 }
                                 .frame(minHeight: Theme.row).contentShape(Rectangle())
@@ -826,7 +829,7 @@ struct OnThisPhoneView: View {
                                     }
                                     NodeMenu(item: item, action: $action)
                                 } else {
-                                    // Kept from a share this session hasn't opened: dropping the copy is all it can do.
+                                    // Kept from a share or a family folder this session hasn't opened: dropping the copy is all it can do.
                                     Button("Remove from this phone", systemImage: "iphone.slash", role: .destructive) { remove(entry) }
                                 }
                             }
@@ -852,10 +855,13 @@ struct OnThisPhoneView: View {
             FolderView(folderId: folder.id, title: folder.id == store.rootId ? "Files" : folder.name, isRoot: folder.id == store.rootId)
         }
         .nodeActionSheets(action: $action, store: store)
-        .quickLookPreview($preview)
+        .quickLookPreview(Binding(get: { preview.map(Offline.file(for:)) }, set: { if $0 == nil { preview = nil } }))
         .fullScreenCover(item: $keptArchive) { entry in KeptArchiveViewer(entry: entry).environment(store) }
         .fileViewer($viewing, among: entries.compactMap { items[$0.id] }, store: store)
         .task(id: "\(store.offlineVersion)-\(store.catalogueVersion)") {
+            var shut: Set<String> = []
+            for folder in keptFolders where await store.vault.openedItem(folder.id) == nil && store.known(folder.id) == nil { shut.insert(folder.id) }
+            closed = shut
             var found: [String: Opened] = [:]
             for entry in entries { if let item = await store.vault.openedItem(entry.id) { found[entry.id] = item } }
             items = found
@@ -865,15 +871,15 @@ struct OnThisPhoneView: View {
     @ViewBuilder private func row(_ entry: Offline.Entry) -> some View {
         Button {
             if let item = items[entry.id] ?? store.everything.first(where: { $0.id == entry.id }) { Opener.open(item, store: store) { viewing = $0 } }
-            // Kept from a share this session hasn't opened: the copy on the phone is all there is. A zip opens as its list,
+            // Kept from a share or a family folder this session hasn't opened: the copy on the phone is all there is. A zip opens as its list,
             // read from that copy by range into memory; anything else in QuickLook.
             else if ArchiveEntries.handles(name: entry.name, mime: entry.mime) { keptArchive = entry }
-            else { preview = Offline.file(for: entry) }
+            else { show(entry) }
         } label: {
             if let item = items[entry.id] {
                 NodeRow(item: item, note: entry.size.map { formatBytes(Int64($0)) })
             } else {
-                // Kept from a share this session hasn't opened: the name and size are all the phone knows.
+                // Kept from a share or a family folder this session hasn't opened: the name and size are all the phone knows.
                 HStack(spacing: Alpine.Space.s3) {
                     PageGlyph(label: (entry.name as NSString).pathExtension.uppercased().nilIfEmpty, name: entry.name)
                         .frame(width: Theme.mark * 0.66, height: Theme.mark * 0.66 * 54 / 44).frame(width: Theme.mark, height: Theme.mark)
@@ -890,15 +896,24 @@ struct OnThisPhoneView: View {
         .buttonStyle(.plain)
     }
 
+    /* In Quick Look, until it is closed or its copy goes from this phone, whichever process took it. */
+    private func show(_ entry: Offline.Entry) {
+        preview = entry
+        // Not the list's own task: the preview covers the list.
+        Task {
+            while preview == entry {
+                try? await Task.sleep(for: .seconds(1))
+                if preview == entry, !Offline.isKept(entry.keptID) { preview = nil }
+            }
+        }
+    }
+
     private func removeFolder(_ folder: Offline.KeptFolder) {
-        store.removeKeptFolder(folder.id)
-        store.notify("Removed “\(folder.name)” from this phone. It’s still in HushOS.")
+        store.removeKeptFolder(folder.keptID, name: folder.name)
     }
 
     private func remove(_ entry: Offline.Entry) {
-        Offline.forget(entry.id)
-        store.offlineVersion += 1
-        store.notify("Removed from this phone. It’s still in HushOS.")
+        Task { await store.removeKept(entry.keptID, in: items[entry.id]?.node.parentId) }
     }
 }
 
@@ -1012,7 +1027,7 @@ private struct KeptArchiveViewer: View {
 
     var body: some View {
         NavigationStack {
-            ArchiveScreen(kept: Offline.file(for: entry), name: entry.name, workspace: entry.workspaceId, node: entry.id, size: entry.size, mime: entry.mime)
+            ArchiveScreen(kept: Offline.file(for: entry), name: entry.name, workspace: entry.workspaceId, node: entry.id, family: entry.groupId, size: entry.size, mime: entry.mime)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -1037,7 +1052,7 @@ private struct KeptArchiveViewer: View {
     /* Only while it may still leave: its folder not proven a family's, let go of or purged since, and the copy still there. */
     private func send() {
         let file = Offline.file(for: entry)
-        guard ArchiveSessions.keptMayLeave(workspace: entry.workspaceId, node: entry.id), FileManager.default.fileExists(atPath: file.path) else {
+        guard ArchiveSessions.keptMayLeave(entry), FileManager.default.fileExists(atPath: file.path) else {
             store.notify(FamilyWords.openAgain)
             return
         }

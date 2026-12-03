@@ -20,6 +20,13 @@ final class RotationStub: @unchecked Sendable {
     }
 
     var runs: [String: Run] = [:]
+    /* The feed by change sequence, as the server keeps it, so a row changed since a cursor comes again; its tombstones; and no answer. */
+    var feedBySequence = false
+    var tombstones: [(id: String, changeSeq: Int)] = []
+    var feedFails = false
+    /* The next page asked from a cursor says to start over (the server dropped the tombstones below it), and rows the feed leaves out. */
+    var resync = false
+    var unlisted: Set<String> = []
     /* The family folder's area key by key version (1 the fixture's, 2 after replaceKeys). */
     var areaKeys: [UInt64: Data] = [:]
     /* A node's key at an epoch it has left, by "id@epoch": its unreached children are still wrapped under it. */
@@ -284,6 +291,20 @@ extension FamilyServer {
                 let since = Int(query.first { $0.name == "since" }?.value ?? "0") ?? 0
                 let asked = Int(query.first { $0.name == "limit" }?.value ?? "500") ?? 500
                 let limit = min(asked, rotations.changesPage ?? Int.max)
+                if rotations.feedFails { return (503, ["message": "Drive is temporarily unavailable. Please try again."]) }
+                if rotations.feedBySequence {
+                    if since > 0, rotations.resync {
+                        rotations.resync = false
+                        return (200, ["changes": [Any](), "resync": true, "nextCursor": since, "hasMore": false])
+                    }
+                    let rows = tree.values.filter { !rotations.unlisted.contains($0.id) && $0.workspaceId.lowercased() == rest[1].lowercased() && ($0.changeSeq ?? 0) > since }
+                        .sorted { ($0.changeSeq ?? 0, $0.id) < ($1.changeSeq ?? 0, $1.id) }
+                    let gone = rotations.tombstones.filter { $0.changeSeq > since }
+                    let head = max(since, rows.compactMap(\.changeSeq).max() ?? 0, gone.map(\.changeSeq).max() ?? 0)
+                    return (200, ["changes": rows.map { ["kind": "node", "changeSeq": $0.changeSeq ?? 0, "node": node(json: $0)] as [String: Any] }
+                                    + gone.map { ["kind": "tombstone", "changeSeq": $0.changeSeq, "nodeId": $0.id] },
+                                  "resync": false, "nextCursor": head, "hasMore": false])
+                }
                 // State, not a log: every row of the folder in change order, a page from `since`.
                 let all = tree.values.filter { $0.workspaceId.lowercased() == rest[1].lowercased() }
                     .sorted { ($0.changeSeq ?? 0, $0.id) < ($1.changeSeq ?? 0, $1.id) }

@@ -6,7 +6,7 @@ import HushOSCore
  * for this account, the settings' family pins handed to it, family folder nodes opened through
  * it, and the writes a family folder takes (new folders, uploads, renames, moves within it,
  * copies within it, trash) made only with keys the ledger hands out under its write rules.
- * Sharing, links, reports, keeping and versions stay refused there.
+ * Reports, and this account's own path for a kept file, stay refused there (a family's: FamilyKeeps).
  */
 
 extension NodeView {
@@ -22,7 +22,7 @@ extension NodeView {
 }
 
 public enum FamilyWriteError: Error, LocalizedError, Equatable {
-    /* Something family folders don't offer: sharing, links, reports, keeping, earlier versions. */
+    /* Something family folders don't offer, or not this way: reports, this account's own path for a kept file. */
     case unavailable
     /* Named a family folder this session, but its family isn't open in the ledger now. */
     case notOpen
@@ -291,8 +291,9 @@ extension Vault {
             areaIndexes[id] = nil
             ledgerOpened = ledgerOpened.filter { $0.workspaceId != id }
         }
-        // Their plaintext elsewhere too: what was kept on this phone from them (Offline), and the copies opened from their
-        // items outside a family's folder (a share's, before its folder was proven a family's). The screens drop the rows.
+        // Their plaintext elsewhere too: what was kept on this phone from them as a share's (Offline), and the copies opened from
+        // their items outside a family's folder (a share's, before its folder was proven a family's). The screens drop the rows.
+        // What was kept as the family's own stays through a refusal or a proof, and goes with the family (`forgetKept`).
         // Only while this vault's session stands: what is there once it ended may be the next session's.
         let kept = copySession.whileOpen { Offline.forgetWorkspaces(workspaces, ids: Set(gone.map { $0.lowercased() })) } ?? []
         TemporaryCopies.forgetShareWorkspaces(workspaces, session: copySession)
@@ -310,6 +311,9 @@ extension Vault {
         // as areas the workspaces a committed member list merely lists, a received share's among them, which stay shares.
         familyWorkspaces.contains(workspaceId.lowercased())
     }
+
+    /* The family a folder was proven to be of. */
+    func familyGroup(of workspaceId: String) -> String? { familyAreaGroup[workspaceId.lowercased()] }
 
     /*
      * A share or link from a family folder, refused before anything is looked up or sent unless the family's setting
@@ -329,7 +333,7 @@ extension Vault {
         guard let judge = familyJudge, try await judge.mayShareNow(in: workspaceId) else { throw DriveAPIError.server(409, familySharingRefused) }
     }
 
-    /* What family folders don't offer (reports, keeping on the phone): refused before anything is sent. */
+    /* What family folders don't offer (reports), or not through this account's own path (a kept file): refused before anything is sent. */
     func refuseFamilyWrite(_ workspaceId: String) throws {
         if isFamilyWorkspace(workspaceId) { throw FamilyWriteError.unavailable }
         WriteIntent.record(workspaceId, family: false)

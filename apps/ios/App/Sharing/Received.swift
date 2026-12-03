@@ -209,10 +209,9 @@ struct SharedView: View {
                     Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(root) }
                 }
                 if root.isFolder && can.item.keepOffline {
-                    if Offline.isFolderKept(root.id) {
+                    if Offline.isFolderKept(store.keptID(root)) {
                         Button("Remove from this phone", systemImage: "iphone.slash") {
-                            store.removeKeptFolder(root.id)
-                            store.notify("Removed “\(root.name)” from this phone. It’s still in HushOS.")
+                            store.removeKeptFolder(store.keptID(root), name: root.name)
                         }
                     } else {
                         Button("Keep on this phone", systemImage: "arrow.down.circle") { Task { await store.keepFolder(root) } }

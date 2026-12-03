@@ -103,6 +103,8 @@ public actor Vault {
      * closes on these (RowStanding); a row opened again (a restore, a sync) is no longer gone.
      */
     var removedRows = Set<NodeRef>()
+    /* Of those, the ones only a refill of a family folder's feed left out: off the screens, but no answer about what is kept of them. */
+    var omittedRows = Set<NodeRef>()
     /* The identity in use, and the earlier ones (newest first) that shares sealed before a succession still need; see Vault+Identity. */
     var identity: IdentityKeys?
     var earlierIdentities: [IdentityKeys]?
@@ -236,6 +238,8 @@ public actor Vault {
     var familyWorkspaces: Set<String> = []
     /* Each family folder's index for search and Recent (Vault+FamilyIndex), by lowercased workspace: in memory, for the session. */
     var areaIndexes: [String: AreaIndex] = [:]
+    /* Things kept from a family folder that its feed didn't name, asked about by themselves and still there (FamilyKeeps.swift). */
+    var keptAsked: Set<NodeRef> = []
     /* Tests: runs after a listing page arrives, before it is opened (a forget landing there). */
     var afterListingPage: (@Sendable () async -> Void)?
     /* The family's sync, for the forms family records are signed again with (weak: it holds this vault). */

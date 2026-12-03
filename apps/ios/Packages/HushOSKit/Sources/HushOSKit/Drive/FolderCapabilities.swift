@@ -109,9 +109,8 @@ public struct FolderCapabilities: Sendable, Equatable {
             versions = true
             // Copy stays within the place it is in; a family folder takes a paste only while this device may write there.
             copy = access.writes
-            // Not on iOS yet: a kept copy outlives the family's checks (Offline.forgetUnshared and the kept-folder sync treat
-            // every workspace but one's own as a share's) and the vault refuses it (Vault.keepDownloaded, planKeep).
-            keepOffline = false
+            // Read-only folders too: a kept copy is the family's, comes down through it alone and goes with it (FamilyKeeps).
+            keepOffline = true
             change = access.writes
             upload = access.writes
             newFolder = access == .writable

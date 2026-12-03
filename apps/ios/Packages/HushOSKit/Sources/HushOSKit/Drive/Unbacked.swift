@@ -125,17 +125,22 @@ public enum Unbacked {
         }
     }
 
-    static func read<T: Decodable>(_ type: T.Type, _ name: String) -> T? {
-        guard let data = try? Data(contentsOf: state.appendingPathComponent(name)) else { return nil }
+    static func read<T: Decodable>(_ type: T.Type, _ name: String, in folder: URL? = nil) -> T? {
+        guard let data = try? Data(contentsOf: (folder ?? state).appendingPathComponent(name)) else { return nil }
         return try? JSONDecoder().decode(type, from: data)
     }
 
-    /* nil removes the file. */
-    static func write<T: Encodable>(_ value: T?, _ name: String) {
-        let url = state.appendingPathComponent(name)
-        guard let value, let data = try? JSONEncoder().encode(value) else { try? FileManager.default.removeItem(at: url); return }
-        folder(state)
-        try? data.write(to: url, options: .atomic)
+    /* nil removes the file. False when the disk didn't take it. */
+    @discardableResult
+    static func write<T: Encodable>(_ value: T?, _ name: String, in place: URL? = nil) -> Bool {
+        let place = place ?? state
+        let url = place.appendingPathComponent(name)
+        guard let value, let data = try? JSONEncoder().encode(value) else {
+            try? FileManager.default.removeItem(at: url)
+            return !FileManager.default.fileExists(atPath: url.path)
+        }
+        folder(place)
+        return (try? data.write(to: url, options: .atomic)) != nil
     }
 
     /* Kept-file lists and the last folder from the group's defaults, and recent searches from the app's. */

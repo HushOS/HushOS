@@ -48,7 +48,7 @@ class FolderCapabilitiesTest {
      */
     @Test
     fun aWritableFamilyFolderCopiesShowsVersionsAndTags() {
-        expect(FolderPlace.Family(writable = true, waiting = false), "open", "info", "versions", "copy", "change", "add", "newFolder", "editTools", "tags", "restore", "whoCanOpen")
+        expect(FolderPlace.Family(writable = true, waiting = false), "open", "info", "versions", "copy", "keepOffline", "change", "add", "newFolder", "editTools", "tags", "restore", "whoCanOpen")
     }
 
     /*
@@ -57,14 +57,14 @@ class FolderCapabilitiesTest {
      */
     @Test
     fun aFamilyFolderWaitingOnAKeyChangeTakesUploadsAndTagsButNoNewFolderOrTools() {
-        expect(FolderPlace.Family(writable = true, waiting = true), "open", "info", "versions", "copy", "change", "add", "tags", "restore", "whoCanOpen")
+        expect(FolderPlace.Family(writable = true, waiting = true), "open", "info", "versions", "copy", "keepOffline", "change", "add", "tags", "restore", "whoCanOpen")
     }
 
-    /* Read-only (this person may not write, or this device can't check the keys): open, Info and Versions only; its tags show but don't change. */
+    /* Read-only (this person may not write, or this device can't check the keys): open, Info, Versions and Keep on this phone only; its tags show but don't change. */
     @Test
     fun aReadOnlyFamilyFolderOpensAndListsVersionsOnly() {
-        expect(FolderPlace.Family(writable = false, waiting = false), "open", "info", "versions", "whoCanOpen")
-        expect(FolderPlace.Family(writable = false, waiting = true), "open", "info", "versions", "whoCanOpen")
+        expect(FolderPlace.Family(writable = false, waiting = false), "open", "info", "versions", "keepOffline", "whoCanOpen")
+        expect(FolderPlace.Family(writable = false, waiting = true), "open", "info", "versions", "keepOffline", "whoCanOpen")
         // Nothing to select there: no Copy and no change.
         assertFalse(FolderCapabilities.of(FolderPlace.Family(writable = false, waiting = false)).selects)
         assertTrue(FolderCapabilities.of(FolderPlace.Family(writable = true, waiting = false)).selects)
@@ -78,10 +78,10 @@ class FolderCapabilitiesTest {
      */
     @Test
     fun aFamilyFolderSharesOnlyWhereTheFamilysSettingAllowsThisPerson() {
-        expect(FolderPlace.Family(writable = true, waiting = false, mayShare = true), "open", "info", "versions", "copy", "change", "add", "newFolder", "editTools", "tags", "share", "restore", "whoCanOpen")
+        expect(FolderPlace.Family(writable = true, waiting = false, mayShare = true), "open", "info", "versions", "copy", "keepOffline", "change", "add", "newFolder", "editTools", "tags", "share", "restore", "whoCanOpen")
         // Allowed, but this device may not write there, or a key change hasn't reached the folder yet: no Share.
-        expect(FolderPlace.Family(writable = false, waiting = false, mayShare = true), "open", "info", "versions", "whoCanOpen")
-        expect(FolderPlace.Family(writable = true, waiting = true, mayShare = true), "open", "info", "versions", "copy", "change", "add", "tags", "restore", "whoCanOpen")
+        expect(FolderPlace.Family(writable = false, waiting = false, mayShare = true), "open", "info", "versions", "keepOffline", "whoCanOpen")
+        expect(FolderPlace.Family(writable = true, waiting = true, mayShare = true), "open", "info", "versions", "copy", "keepOffline", "change", "add", "tags", "restore", "whoCanOpen")
         // The family's setting doesn't let them: no Share however writable.
         assertFalse(FolderCapabilities.of(FolderPlace.Family(writable = true, waiting = false, mayShare = false)).share)
         // A selection shares only when every item in it may.

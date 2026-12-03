@@ -840,6 +840,9 @@ class FakeDrive : AutoCloseable {
                     return 409 to JSONObject().put("code", "trashed").put("message", "This item is in the trash. Restore it first.")
                 ok(listing(folder))
             }
+            // As packages/db listVersions: 404 for a file that isn't there (its versions themselves are nothing a test reads yet).
+            get && at("drive", "nodes", "*", "versions") -> if (nodes[segments[2]]?.kind != "file") 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
+                else ok(JSONObject().put("versions", JSONArray()))
             get && at("drive", "versions", "*", "url") -> versionById(segments[2])?.let { ok(JSONObject().put("url", objectUrl(it.second.objectId))) }
             get && at("drive", "thumbnails") -> ok(JSONObject().put("urls", JSONArray()))
             post && at("drive", "workspaces", "*", "epochs") -> ok(JSONObject().put("from", nextEpoch++))
