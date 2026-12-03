@@ -131,6 +131,62 @@ struct NodeRow: View {
 }
 
 /*
+ * An item that doesn't open here, in a folder's list: the row's mark, the web's name for it in its muted
+ * italics, and when it changed. It opens nothing and isn't selected; its folder may offer Move to Trash on a long press.
+ */
+struct UnreadableRow: View {
+    let item: UnreadableItem
+
+    var body: some View {
+        HStack(spacing: Alpine.Space.s3) {
+            UnreadableMark(isFolder: item.isFolder)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(UnreadableItem.name).font(Theme.Text.body).italic().foregroundStyle(Alpine.inkMuted).lineLimit(1)
+                if let changed = changedLabel(item.changed) { Text(changed).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: Theme.row)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/* The same as a tile of the grid. */
+struct UnreadableTile: View {
+    let item: UnreadableItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Alpine.surface.aspectRatio(4 / 3, contentMode: .fit)
+                .overlay { UnreadableMark(isFolder: item.isFolder, box: 72) }
+                .clipShape(RoundedRectangle(cornerRadius: NodeTile.radius, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(UnreadableItem.name).font(Theme.Text.body).italic().foregroundStyle(Alpine.inkMuted).lineLimit(1)
+                if item.isFolder { Text("Folder").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct UnreadableMark: View {
+    let isFolder: Bool
+    var box: CGFloat = Theme.mark
+
+    var body: some View {
+        Group {
+            if isFolder {
+                FolderGlyph().frame(width: box * 0.9, height: box * 0.9 * 46 / 56)
+            } else {
+                PageGlyph(label: nil, name: "").frame(width: box * 0.66, height: box * 0.66 * 54 / 44)
+            }
+        }
+        .frame(width: box, height: box)
+        .accessibilityHidden(true)
+    }
+}
+
+/*
  * One node in a folder's grid: a 4:3 picture (a photo or a video frame as itself,
  * anything else its row mark centred on the surface the row's mark sits on), the
  * name, then the row's second line without the date. Selecting adds a check in the

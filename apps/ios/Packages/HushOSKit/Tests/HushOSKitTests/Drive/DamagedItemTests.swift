@@ -1,0 +1,734 @@
+import Foundation
+import HushOSCore
+import Testing
+@testable import HushOSKit
+
+/*
+ * One damaged item is one row's problem (UnreadableItem.swift). Anyone who can write in a shared folder
+ * can leave a row in it that no phone opens; its owner must still list the folder, change the keys of the
+ * file beside it, copy, move and keep the rest, and keep the copies already here.
+ */
+extension FakeDrive {
+    /* `id`'s name record replaced by bytes nothing opens, its version and place as they were. */
+    func damage(_ id: String) {
+        guard let node = nodes[id] else { return }
+        nodes[id] = node.with(metadataEnvelope: base64urlEncode(bytes: Data(repeating: 1, count: 312)))
+    }
+
+    /* `id` moved into `folder` on another device, its key wrapped under that folder's. */
+    func move(_ id: String, key: Data, into folder: String, parentKey: Data) throws {
+        let wrapped = try nodeWrap(ctx: NodeKeyContext(workspaceId: workspace, nodeId: id, parentId: folder, parentKeyEpoch: 1, keyEpoch: 1), parentKey: parentKey, nodeKey: key)
+        nodes[id] = nodes[id]!.with(parentId: .some(folder), keyEnvelope: base64urlEncode(bytes: wrapped))
+    }
+
+    /* A file made in `folder` by `writer`'s client, its key wrapped under the folder's. */
+    func add(_ kind: NodeKind, named name: String, in folder: String, key parentKey: Data) throws -> (id: String, key: Data) {
+        let (id, key) = (UUID().uuidString.lowercased(), try randomBytes(length: 32))
+        let wrapped = try nodeWrap(ctx: NodeKeyContext(workspaceId: workspace, nodeId: id, parentId: folder, parentKeyEpoch: 1, keyEpoch: 1), parentKey: parentKey, nodeKey: key)
+        let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: workspace, nodeId: id, metadataVersion: 1), nodeKey: key,
+                                      metadata: NodeMetadata(name: name, mime: nil, size: nil, modified: nil, attributes: [:]))
+        nodes[id] = NodeView(id: id, workspaceId: workspace, parentId: folder, kind: kind == .folder ? "folder" : "file", keyEpoch: 1, parentKeyEpoch: 1,
+                             keyEnvelope: base64urlEncode(bytes: wrapped), metadataVersion: 1, metadataEnvelope: base64urlEncode(bytes: sealed),
+                             currentVersion: nil, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
+        return (id, key)
+    }
+}
+
+extension OnFakeDrive {
+@Suite struct DamagedItemTests {
+    /* A vault on the server that has listed A while everything in it opened, then nothing of A's files held. */
+    private func vault(_ server: FakeDrive) async throws -> Vault {
+        FakeDrive.current = server
+        let vault = Vault(api: DriveAPI(session: server.session, configuration: FakeDrive.configuration), session: server.session)
+        await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]), key: server.workspaceKey)
+        await vault.adopt(identity: server.identity)
+        await vault.adopt(signers: try server.ownerTrusts())
+        _ = try await vault.listChildren(of: server.root)
+        return vault
+    }
+
+    /* The two files of A, the one the server lists first in front: a walk or a page meets the damaged one before the good one. */
+    private func pair(_ server: FakeDrive) -> (damaged: String, good: String) {
+        server.f < server.f2 ? (server.f, server.f2) : (server.f2, server.f)
+    }
+
+    // MARK: Listing
+
+    /*
+     * The damaged row is on the first page and the good one on the next: both pages are read, the good file
+     * is listed and usable, and the damaged one is shown as that. Fails if one row fails the folder, if the
+     * pages after it are never asked for, or if it disappears from the list.
+     */
+    @Test(arguments: ["name", "key", "key cut short"]) func aDamagedRowIsShownAndTheRestOfTheFolderIsListedPastItsPage(what: String) async throws {
+        let server = try FakeDrive(sibling: true)
+        let vault = try await vault(server)
+        let (damaged, good) = pair(server)
+        server.childrenPage = 1
+        if what == "name" { server.damage(damaged) } else {
+            server.nodes[damaged] = server.nodes[damaged]!.with(keyEnvelope: base64urlEncode(bytes: Data(repeating: 1, count: what == "key" ? 72 : 40)))
+        }
+
+        let found = try await vault.contents(of: server.a)
+        #expect(found.items.map(\.id) == [good])
+        #expect(found.unreadable.map(\.id.nodeId) == [damaged])
+        #expect(await vault.nodeKey(good) != nil)
+        // Nothing can be written to it: it has no row and no key here, and looking it up says why, never that it is gone.
+        #expect(await vault.nodeKey(damaged) == nil)
+        do {
+            _ = try await vault.rename(damaged, to: "mine.txt")
+            Issue.record("a row that doesn't open was written to")
+        } catch {
+            #expect(Damage.explains(error), "a row that is there was said to be \(error)")
+        }
+    }
+
+    /* A row held from before keeps its last good name here when a newer one doesn't open. Fails if it turns into an unreadable one mid-session. */
+    @Test func aRowHeldFromBeforeStays() async throws {
+        let server = try FakeDrive(sibling: true)
+        let vault = try await vault(server)
+        _ = try await vault.listChildren(of: server.a)
+        server.damage(server.f)
+        let found = try await vault.contents(of: server.a)
+        #expect(Set(found.items.map(\.name)) == ["f.txt", "f2.txt"] && found.unreadable.isEmpty)
+    }
+
+    /*
+     * The same once the own drive answers from the catalogue: the feed's damaged row stays in its folder's
+     * list, the folder is told, and a later row that opens takes its place. Fails if the catalogue drops it in silence.
+     */
+    @Test func theCatalogueShowsADamagedRowUntilOneThatOpensComes() async throws {
+        let feed = try FeedServer(sibling: true)
+        let server = feed.drive
+        let tree = CatalogueFeedTests.newMirror()
+        let vault = try await CatalogueFeedTests().vault(feed, at: tree)
+        #expect(await vault.buildCatalogue())
+        let whole = try #require(server.nodes[server.f])
+        feed.damage(server.f, at: 8)
+        #expect(try await vault.sync()?.contains(server.a) == true)
+        var found = try await vault.contents(of: server.a)
+        #expect(found.items.map(\.id) == [server.f2] && found.unreadable.map(\.id.nodeId) == [server.f])
+        // Built again from the phone's own copy of the tree, as at the next launch.
+        let later = Vault(api: vault.api, session: server.session)
+        await later.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]), key: server.workspaceKey)
+        await later.useMirror(try #require(Mirror(url: tree)), page: 2)
+        _ = await later.buildCatalogue()
+        #expect(await later.catalogueUnreadable(of: server.a).map(\.id.nodeId) == [server.f])
+
+        server.nodes[server.f] = whole
+        feed.show(server.f, at: 9)
+        _ = try await vault.sync()
+        found = try await vault.contents(of: server.a)
+        #expect(Set(found.items.map(\.id)) == [server.f, server.f2] && found.unreadable.isEmpty)
+    }
+
+    /* What waited for a folder that didn't open comes back with it. Fails if it is missing until the app starts again. */
+    @Test func aFolderThatOpensAgainBringsWhatIsInside() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let whole = try #require(server.nodes[server.a])
+        server.damage(server.a)
+        let vault = try await CatalogueFeedTests().vault(feed)
+        #expect(await vault.buildCatalogue())
+        #expect(await vault.catalogueUnreadable(of: server.root).map(\.id.nodeId) == [server.a])
+        #expect(await vault.item(server.f) == nil)
+        server.nodes[server.a] = whole
+        feed.show(server.a, at: 8)
+        #expect(try await vault.sync()?.contains(server.f) == true)
+        #expect(await vault.catalogueChildren(of: server.a)?.map(\.id) == [server.f])
+    }
+
+    // MARK: Key changes
+
+    /*
+     * A file's share ended, and an editor of its folder left a damaged row beside it that this phone never
+     * opened: the file gets its new key. Fails if the folder is listed whole for the chain above the file.
+     */
+    @Test func aDamagedSiblingNeverStopsAFilesKeyChange() async throws {
+        let server = try FakeDrive(sibling: true)
+        let vault = try await vault(server)
+        _ = try await vault.listChildren(of: server.a)
+        let item = try #require(await vault.item(server.f2))
+        await vault.forget(server.f)
+        server.damage(server.f)
+
+        let outcome = try await vault.rotate(item)
+        #expect(outcome.rotated == 1)
+        #expect(server.nodes[server.f2]?.keyEpoch == 2 && server.nodes[server.f]?.keyEpoch == 1)
+        #expect(try server.record(server.f2) == "f2.txt")
+        #expect(await vault.item(server.f) == nil)
+    }
+
+    /*
+     * A damaged file below a folder whose share ended, first in the work and filling a page of it: the folder
+     * and every other file get their keys, and the change is then said not to have finished. Fails if the walk stops
+     * at the damaged one, if it starts over at its page for ever, or if it is reported done.
+     */
+    @Test(arguments: [nil, 1]) func aDamagedFileBelowLeavesTheOthersTheirNewKeys(batch: Int?) async throws {
+        let server = try FakeDrive(sibling: true)
+        let vault = try await vault(server)
+        let (damaged, good) = pair(server)
+        server.damage(damaged)
+        server.batchSize = batch
+        do {
+            _ = try await vault.rotate(try #require(await vault.item(server.a)))
+            Issue.record("a key change that left a file behind was reported done")
+        } catch RotationError.stuck {
+        }
+        #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[good]?.keyEpoch == 2)
+        #expect(server.nodes[damaged]?.keyEpoch == 1)
+        let found = try await vault.contents(of: server.a)
+        #expect(found.items.map(\.id) == [good] && found.unreadable.map(\.id.nodeId) == [damaged])
+    }
+
+    /* A file whose name opens and whose content key doesn't waits the same way, and never goes out with a version missing. */
+    @Test func aFileWhoseVersionIsDamagedWaitsAndTheOthersGo() async throws {
+        let server = try FakeDrive(sibling: true)
+        let vault = try await vault(server)
+        let (damaged, good) = pair(server)
+        let version = try #require(server.nodes[damaged]?.currentVersion)
+        server.nodes[damaged] = server.nodes[damaged]!.with(version: VersionView(
+            id: version.id, objectId: version.objectId, contentKeyEnvelope: base64urlEncode(bytes: Data(repeating: 1, count: 96)), status: version.status,
+            contentSuite: version.contentSuite, chunkCount: version.chunkCount, contentNonce: version.contentNonce, plaintextSize: nil, ciphertextSize: nil, readyAt: nil))
+        await #expect(throws: RotationError.stuck) { _ = try await vault.rotate(try #require(await vault.item(server.a))) }
+        #expect(server.nodes[good]?.keyEpoch == 2 && server.nodes[damaged]?.keyEpoch == 1)
+        #expect(!server.rotationBatches.joined().contains(damaged))
+    }
+
+    /*
+     * The app ends after the folder's new key lands and before its file's does. The next start knows only what the server serves: the
+     * key before comes out of that, the file opens, and the change finishes. Fails if the key before lives only in memory (the file is skipped on every try).
+     */
+    @Test func aKeyChangeTheAppsEndStoppedGoesOnAtTheNextStart() async throws {
+        let server = try FakeDrive()
+        let first = try await vault(server)
+        server.batchSize = 1
+        server.failRotationSends = [2]
+        await #expect(throws: (any Error).self) { _ = try await first.rotate(try #require(await first.item(server.a))) }
+        #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[server.f]?.keyEpoch == 1)
+
+        let next = try await vault(server)
+        #expect(try await next.contents(of: server.a).items.map(\.name) == ["f.txt"])
+        _ = try await next.rotate(try #require(await next.item(server.a)))
+        #expect(server.nodes[server.f]?.keyEpoch == 2)
+        #expect(try server.record(server.f) == "f.txt")
+    }
+
+    /* A row in a later format waits for a newer app, though its bytes would open. Fails if it is sealed again as this app's format. */
+    @Test func aLaterFormatIsNeverSealedAgain() async throws {
+        let server = try FakeDrive(sibling: true)
+        let vault = try await vault(server)
+        server.nodes[server.f]?.envelopeSuite = 2
+        await #expect(throws: RotationError.stuck) { _ = try await vault.rotate(try #require(await vault.item(server.a))) }
+        #expect(server.nodes[server.f2]?.keyEpoch == 2)
+        #expect(!server.rotationBatches.joined().contains(server.f))
+    }
+
+    // MARK: Copy
+
+    /*
+     * A folder with a damaged file and a good one, copied: the good one is copied, and the copy says one was
+     * left out. Fails if the damaged one stops the rest, or if the copy is reported complete (the catalogue's
+     * list of a folder has no row for it).
+     */
+    @Test(arguments: [false, true]) func aCopySaysWhatItLeftOut(fromCatalogue: Bool) async throws {
+        let server = try FakeDrive(sibling: true)
+        let vault = try await vault(server)
+        _ = try await vault.listChildren(of: server.b)
+        let (damaged, good) = pair(server)
+        server.damage(damaged)
+        if fromCatalogue {
+            _ = try await vault.listChildren(of: server.a)
+            await vault.fileClosed(try #require(server.nodes[damaged]))
+        }
+        await #expect(throws: ItemsLeftOut(of: "A", count: 1)) { _ = try await vault.copy(server.a, to: server.b) }
+        let made = try #require(server.nodes.values.first { $0.parentId == server.b && $0.isFolder })
+        let inside = server.nodes.values.filter { $0.parentId == made.id }
+        #expect(try inside.map { try server.record($0.id) } == [try server.record(good)])
+    }
+
+    /* A file whose content key is cut short has a name and no content that opens: left out and counted, the next still copied. */
+    @Test func aFileWhoseContentKeyIsCutShortStopsNoCopy() async throws {
+        let server = try FakeDrive(sibling: true)
+        let vault = try await vault(server)
+        _ = try await vault.listChildren(of: server.b)
+        // Copied in name order: the damaged one first.
+        let version = try #require(server.nodes[server.f]?.currentVersion)
+        server.nodes[server.f] = server.nodes[server.f]!.with(version: VersionView(
+            id: version.id, objectId: version.objectId, contentKeyEnvelope: base64urlEncode(bytes: Data(repeating: 1, count: 20)), status: version.status,
+            contentSuite: version.contentSuite, chunkCount: version.chunkCount, contentNonce: version.contentNonce, plaintextSize: nil, ciphertextSize: nil, readyAt: nil))
+        await #expect(throws: ItemsLeftOut(of: "A", count: 1)) { _ = try await vault.copy(server.a, to: server.b) }
+        let made = try #require(server.nodes.values.first { $0.parentId == server.b && $0.isFolder })
+        #expect(try server.nodes.values.filter { $0.parentId == made.id }.map { try server.record($0.id) } == ["f2.txt"])
+    }
+
+    // MARK: Kept copies
+
+    /* Kept in a folder of the test's own, with a file of its own drive kept from A. */
+    private func keeping(_ vault: Vault, _ ids: [String], with folder: String? = nil, _ body: () async throws -> Void) async throws {
+        try await Offline.$home.withValue(FileManager.default.temporaryDirectory.appendingPathComponent("kept-\(UUID().uuidString)", isDirectory: true)) {
+            for id in ids {
+                let item = try #require(await vault.item(id))
+                let file = try #require(Offline.file(for: item))
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("kept".utf8).write(to: file)
+                #expect(Offline.remember(item, folder: folder))
+            }
+            try await body()
+        }
+    }
+
+    private func onDisk(_ id: String) -> Bool {
+        guard let entry = Offline.entries().first(where: { $0.id == id }) else { return false }
+        return FileManager.default.fileExists(atPath: Offline.file(for: entry).path)
+    }
+
+    /*
+     * A kept file's newest row doesn't open: its copy stays, through a refresh that has the whole feed and is asked about
+     * every file. The same row in the Trash takes it, and so does its tombstone. Fails if a row that doesn't open
+     * is taken for a deletion (the only good copy of the file there is, gone), or if a trashed file's copy outlives it.
+     */
+    @Test(arguments: ["trashed", "purged"]) func aKeptCopyGoesOnlyWhenTheServerSaysItsFileIsGone(how: String) async throws {
+        let feed = try FeedServer(sibling: true)
+        let server = feed.drive
+        let vault = try await CatalogueFeedTests().vault(feed)
+        #expect(await vault.buildCatalogue())
+        try await keeping(vault, [server.f, server.f2]) {
+            feed.damage(server.f, at: 8)
+            _ = try await vault.sync()
+            _ = await vault.refreshOffline([server.f, server.f2])
+            #expect(onDisk(server.f) && onDisk(server.f2))
+
+            // Nothing about the file itself, asked of a catalogue that has no row for it (its folder's is on its way).
+            server.intercept = { _, _, _ in (500, ["message": "busy"]) }
+            await vault.forgetClosed(server.f)
+            _ = await vault.refreshOffline([server.f])
+            #expect(onDisk(server.f), "no answer took a copy")
+            server.intercept = nil
+
+            if how == "trashed" { feed.trash(server.f, at: 9) } else {
+                feed.bury(server.f, at: 9)
+                server.nodes[server.f] = nil
+            }
+            _ = try await vault.sync()
+            _ = await vault.refreshOffline([server.f, server.f2])
+            #expect(!onDisk(server.f) && onDisk(server.f2))
+        }
+    }
+
+    /*
+     * A kept folder with a damaged file, and a subfolder that no longer opens with a kept file in it: both copies
+     * stay. A file that really left the folder goes. Fails if a walk that can't see a file takes it for one that left.
+     */
+    @Test func aKeptFolderKeepsWhatOnlyStoppedOpening() async throws {
+        let server = try FakeDrive(sibling: true)
+        let vault = try await vault(server)
+        _ = try await vault.listChildren(of: server.a)
+        let sub = try server.add(.folder, named: "Sub", in: server.a, key: try #require(await vault.nodeKey(server.a)))
+        let inside = try server.add(.file, named: "inside.txt", in: sub.id, key: sub.key)
+        server.nodes[inside.id] = server.nodes[inside.id]!.with(version: server.nodes[server.f]!.currentVersion)
+        _ = try await vault.listChildren(of: server.a)
+        _ = try await vault.listChildren(of: sub.id)
+        try await keeping(vault, [server.f, server.f2, inside.id], with: server.a) {
+            #expect(Offline.rememberFolder(try #require(await vault.item(server.a))))
+            let kept = try #require(Offline.keptFolders().first)
+            for id in [server.f, sub.id, inside.id] { await vault.forget(id) }
+            server.damage(server.f)
+            server.damage(sub.id)
+            var found = try await vault.filesUnder(server.a)
+            #expect(found.files.map(\.id) == [server.f2] && Set(found.unreadable.map(\.id.nodeId)) == [server.f, sub.id])
+            #expect(await vault.leftKept(kept, found).isEmpty)
+
+            // Out of A on another device, maybe into the folder that doesn't open: it stays until it is listed outside.
+            let wrapped = try nodeWrap(ctx: NodeKeyContext(workspaceId: server.workspace, nodeId: server.f2, parentId: server.b, parentKeyEpoch: 1, keyEpoch: 1),
+                                       parentKey: try #require(await vault.nodeKey(server.b)), nodeKey: try #require(await vault.nodeKey(server.f2)))
+            let moved = server.nodes[server.f2]!.with(parentId: .some(server.b), keyEnvelope: base64urlEncode(bytes: wrapped))
+            server.nodes[server.f2] = moved.with(parentId: .some(sub.id))
+            found = try await vault.filesUnder(server.a)
+            #expect(await vault.leftKept(kept, found).isEmpty, "a copy still in the kept folder went")
+            server.nodes[server.f2] = moved
+            _ = try await vault.listChildren(of: server.b)
+            found = try await vault.filesUnder(server.a)
+            #expect(await vault.leftKept(kept, found).map(\.id) == [server.f2])
+        }
+    }
+
+    /*
+     * A copy kept before its drive was recorded, or kept from a share, is never judged by this account's own drive: not by
+     * its 404 for an id it doesn't have, and not by its own trashed row that carries the same id. Fails if either takes the copy.
+     */
+    @Test(arguments: [false, true]) func thisDrivesAnswersNeverTakeAnothersCopy(recorded: Bool) async throws {
+        let feed = try FeedServer(sibling: true)
+        let server = feed.drive
+        let vault = try await CatalogueFeedTests().vault(feed)
+        #expect(await vault.buildCatalogue())
+        try await keeping(vault, [server.f]) {
+            let kept = try #require(Offline.entries().first)
+            // A share's file: of an id this drive has in its Trash, or one it never had.
+            let id = recorded ? server.f : UUID().uuidString.lowercased()
+            Offline.write([Offline.Entry(id: id, name: kept.name, versionId: kept.versionId, size: nil, mime: nil, keptAt: kept.keptAt,
+                                         workspaceId: recorded ? UUID().uuidString.lowercased() : nil)])
+            if recorded {
+                feed.trash(server.f, at: 8)
+                _ = try await vault.sync()
+            }
+            _ = await vault.refreshOffline([id])
+            #expect(Offline.entries().map(\.id) == [id])
+        }
+    }
+
+    // MARK: Files
+
+    /*
+     * The own drive's feed for Files, one file of a folder damaged and the one beside it fine: the good one is updated,
+     * only the damaged one leaves. Fails if a sibling's envelope answers for the file asked about (a deletion
+     * Files then keeps, past its anchor).
+     */
+    @Test func filesIsToldOnlyOfTheItemThatDoesNotOpen() async throws {
+        let feed = try FeedServer(sibling: true)
+        let server = feed.drive
+        feed.damage(server.f, at: 8)
+        let vault = try await CatalogueFeedTests().vault(feed)
+        let changes = try #require(try await vault.changes(since: 0))
+        #expect(changes.deleted == [server.f])
+        #expect(Set(changes.updated.map(\.id)) == [server.root, server.a, server.b, server.g, server.f2])
+    }
+
+    /*
+     * A folder that doesn't open, with changes inside it: it leaves the location, nothing is said of what is in it, and
+     * the batch answers, its cursor past them. Fails if a file is called deleted for its folder's envelope,
+     * or if the location's feed stops for good at a folder inside one that doesn't open.
+     */
+    @Test func aDamagedFolderStallsNothingAndDeletesNothingInside() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        server.nodes[server.b] = server.nodes[server.b]!.with(parentId: .some(server.a))
+        let vault = try await CatalogueFeedTests().vault(feed)
+        feed.damage(server.a, at: 8)
+        let changes = try #require(try await vault.changes(since: 0))
+        #expect(changes.deleted == [server.a])
+        #expect(changes.updated.map(\.id) == [server.root])
+        #expect(changes.nextCursor == 8)
+    }
+
+    /*
+     * A file moves out of its folder, and that folder goes to the Trash, between the feed being read and the folder being
+     * listed: the batch is asked again, and the file is read from where it is now. Fails if its former folder's answer deletes it.
+     */
+    @Test func aFormerFoldersTrashNeverDeletesTheFileThatLeftIt() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await CatalogueFeedTests().vault(feed)
+        #expect(await vault.buildCatalogue())
+        _ = try await vault.listChildren(of: server.a)
+        let (fKey, bKey) = (try #require(await vault.nodeKey(server.f)), try #require(await vault.nodeKey(server.b)))
+        let held = feed.hold(request: feed.asked.count + 1)
+        let batch = Task { try await vault.changes(since: 4) }
+        await held.arrived()
+        try server.move(server.f, key: fKey, into: server.b, parentKey: bKey)
+        feed.show(server.f, at: 8)
+        feed.trash(server.a, at: 9)
+        server.trashed.insert(server.a)
+        held.release()
+        await #expect(throws: DriveAPIError.self) { _ = try await batch.value }
+        let changes = try #require(try await vault.changes(since: 4))
+        #expect(changes.deleted == [server.a])
+        #expect(changes.updated.contains { $0.id == server.f && $0.node.parentId == server.b })
+    }
+
+    // MARK: The tree
+
+    /*
+     * X under A stops opening; another device repairs it, moves it under B and moves A into it. X leaves A's list, and the next change
+     * to B ends. Fails if X's old place is kept because it didn't open there (B, X, A and X again, for ever).
+     */
+    @Test(.timeLimit(.minutes(1))) func aFolderRepairedElsewhereLeavesWhereItWas() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await CatalogueFeedTests().vault(feed)
+        _ = try await vault.listChildren(of: server.root)
+        let (aKey, bKey) = (try #require(await vault.nodeKey(server.a)), try #require(await vault.nodeKey(server.b)))
+        let x = try server.add(.folder, named: "X", in: server.a, key: aKey)
+        feed.show(x.id, at: 7)
+        #expect(await vault.buildCatalogue())
+        let whole = try #require(server.nodes[x.id])
+        feed.damage(x.id, at: 8)
+        _ = try await vault.sync()
+        #expect(await vault.catalogueUnreadable(of: server.a).map(\.id.nodeId) == [x.id])
+
+        server.nodes[x.id] = whole
+        try server.move(x.id, key: x.key, into: server.b, parentKey: bKey)
+        try server.move(server.a, key: aKey, into: x.id, parentKey: x.key)
+        feed.show(x.id, at: 9)
+        feed.show(server.a, at: 10)
+        #expect(try await vault.sync()?.contains(server.a) == true)
+        #expect(await vault.catalogueUnreadable(of: server.a).isEmpty)
+        #expect(await vault.catalogueChildren[server.a]?.contains(x.id) != true)
+        feed.show(server.b, at: 11)
+        _ = try await vault.sync()
+        #expect(await vault.catalogueChildren(of: server.b)?.contains { $0.id == x.id } == true)
+    }
+
+    /* The same folders, however the edges came to lead round: a change under them still ends. Fails without a visited set (it never returns). */
+    @Test(.timeLimit(.minutes(1))) func foldersThatLeadRoundAreWalkedOnce() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await CatalogueFeedTests().vault(feed)
+        #expect(await vault.buildCatalogue())
+        await vault.leadRound(server.a, server.b)
+        // The folder above both changes, so neither is among the changed rows, where the walk would stop anyway.
+        feed.show(server.root, at: 8)
+        #expect(try await vault.sync()?.contains(server.root) == true)
+        #expect(await vault.catalogueChildren(of: server.root)?.count == 2)
+    }
+
+    /*
+     * A folder opened here, damaged after, and then put in the Trash: what is inside is out of Recent and search, and one
+     * trashed by itself in it goes back to the top, not into it. Fails if a row that doesn't open has no trashed mark.
+     */
+    @Test func aTrashedFolderThatDoesNotOpenHidesWhatIsInside() async throws {
+        let feed = try FeedServer(sibling: true)
+        let server = feed.drive
+        let vault = try await CatalogueFeedTests().vault(feed)
+        #expect(await vault.buildCatalogue())
+        feed.trash(server.f2, at: 8)
+        feed.damage(server.a, at: 9)
+        _ = try await vault.sync()
+        #expect(await vault.catalogueAll().contains { $0.id == server.f })
+        feed.trash(server.a, at: 10)
+        _ = try await vault.sync()
+        #expect(await !vault.catalogueAll().contains { $0.id == server.f })
+        let trash = try await vault.trashList()
+        #expect(trash.rows.map(\.id) == [server.f2] && trash.rows.first?.parentTrashed == true)
+        #expect(trash.unread.map(\.id) == [server.a])
+    }
+
+    // MARK: Move to Trash
+
+    /*
+     * The one action a row that doesn't open takes: by its id in the drive it was listed in, with nothing sent but that drive. It leaves
+     * its folder at once, the Trash says something in it isn't shown, and Undo puts it back where it was. Fails if it
+     * can't be removed from a phone, if anything is sealed for it, or if the Trash is then said to be empty.
+     */
+    @Test func anUnreadableRowGoesToTheTrashAndComesBack() async throws {
+        let feed = try FeedServer(sibling: true)
+        let server = feed.drive
+        let vault = try await CatalogueFeedTests().vault(feed)
+        #expect(await vault.buildCatalogue())
+        feed.damage(server.f, at: 8)
+        _ = try await vault.sync()
+        let row = try #require(try await vault.contents(of: server.a).unreadable.first)
+        let sent = Sent()
+        server.intercept = { method, parts, body in
+            if method == "POST" { sent.add(parts.suffix(3).joined(separator: "/"), body) }
+            return nil
+        }
+        try await vault.trash(row)
+        #expect(try await vault.contents(of: server.a).unreadable.isEmpty)
+        feed.show(server.f, at: 9)
+        _ = try await vault.sync()
+        #expect(try await vault.contents(of: server.a).unreadable.isEmpty)
+        let trash = try await vault.trashList()
+        #expect(trash.rows.isEmpty && !trash.isEmpty && trash.unread.map(\.id) == [server.f])
+
+        try await vault.restore(row)
+        feed.show(server.f, at: 10)
+        _ = try await vault.sync()
+        #expect(try await vault.contents(of: server.a).unreadable == [row])
+        #expect(sent.paths == ["nodes/\(server.f)/trash", "nodes/\(server.f)/restore"])
+        #expect(sent.bodies.allSatisfy { $0 == ["workspaceId": server.workspace] })
+    }
+
+    final class Sent: @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var paths: [String] = []
+        private(set) var bodies: [[String: String]] = []
+        func add(_ path: String, _ body: [String: Any]) { lock.withLock { paths.append(path); bodies.append(body.mapValues { "\($0)" }) } }
+    }
+
+    // MARK: Links
+
+    /* A folder shared by a link with a password, as its visitor's phone reaches it. */
+    private func link(_ server: FakeDrive, to id: String, key: Data, password: String) throws -> LinkVault {
+        let linkId = UUID().uuidString.lowercased()
+        let made = try linkCreate(ctx: LinkContext(workspaceId: server.workspace, nodeId: id, keyEpoch: 1, linkId: linkId), nodeKey: key, password: password)
+        FakeDrive.current = server
+        server.intercept = { _, parts, _ in
+            guard parts.count >= 4, parts[2] == "links" else { return nil }
+            func json(_ node: NodeView) throws -> Any { try JSONSerialization.jsonObject(with: JSONEncoder().encode(node)) }
+            if parts[3] == "open" {
+                return (200, ["link": ["id": linkId, "workspaceId": server.workspace, "keyEpoch": 1, "hasPassword": true, "linkSalt": made.linkSalt,
+                                       "linkEnvelope": made.linkEnvelope, "kdfVersion": Int(linkKdfVersion())] as [String: Any], "node": try json(server.nodes[id]!)])
+            }
+            let children = server.nodes.values.filter { $0.parentId == parts[4] }.sorted { $0.id < $1.id }
+            return (200, ["folder": try json(server.nodes[parts[4]]!), "ancestors": [Any](), "children": try children.map(json), "nextCursor": NSNull()])
+        }
+        return try LinkVault(api: PublicAPI(origin: "https://drive.test", configuration: FakeDrive.configuration),
+                             url: "https://drive.test/s/\(made.token)#\(made.secret)")
+    }
+
+    /*
+     * The right password for a link whose top folder is damaged says the item is, a wrong one is still a wrong one, and one
+     * damaged file in a folder behind a link leaves the rest listed. Fails if someone is asked for their password
+     * again and again for a link no password opens.
+     */
+    @Test func aLinksPasswordIsWrongOnlyWhenItIs() async throws {
+        let server = try FakeDrive(sibling: true)
+        let vault = try await vault(server)
+        let key = try #require(await vault.nodeKey(server.a))
+        let (damaged, good) = pair(server)
+        let visitor = try link(server, to: server.a, key: key, password: "right horse")
+        server.damage(damaged)
+        do {
+            _ = try await visitor.open(password: "wrong horse")
+            Issue.record("a wrong password opened a link")
+        } catch {
+            #expect(!(error is LinkItemUnreadable), "a wrong password was said to be a damaged item")
+        }
+        _ = try await visitor.open(password: "right horse")
+        let found = try await visitor.contents(of: server.a)
+        #expect(found.items.map(\.id) == [good] && found.unreadable.map(\.id.nodeId) == [damaged])
+
+        server.damage(server.a)
+        let another = try link(server, to: server.a, key: key, password: "right horse")
+        await #expect(throws: LinkItemUnreadable.self) { _ = try await another.open(password: "right horse") }
+    }
+
+    // MARK: Moves across drives
+
+    /*
+     * A family's folder moved into one's own files, one of its files damaged: the photo moves, and the folder stays with
+     * the damaged one, said in words rather than as done. Fails if the folder is made at the destination and nothing
+     * follows, or if the source goes to the Trash with a file nobody moved.
+     */
+    @Test func aFolderMovedAcrossMovesWhatOpensAndStaysWithTheRest() async throws {
+        let family = try FamilyFixture()
+        let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+        let wrapped = try nodeWrap(ctx: NodeKeyContext(workspaceId: family.workspaceId, nodeId: family.photo.id, parentId: family.docs.id, parentKeyEpoch: 2, keyEpoch: 3),
+                                   parentKey: family.docsKey, nodeKey: family.photoKey)
+        let bad = try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.workspaceId).id, in: family.workspaceId, parent: family.docs.id, parentKey: family.docsKey,
+                                         key: try randomBytes(length: 32), kind: .file, name: "bad.txt", writer: family.creator, parentKeyEpoch: 2)
+        server.put(family.docs, family.photo.with(parentId: .some(family.docs.id), parentKeyEpoch: 2, keyEnvelope: base64urlEncode(bytes: wrapped)),
+                   bad.with(metadataEnvelope: base64urlEncode(bytes: Data(repeating: 1, count: 312))))
+        server.objects[try #require(family.photo.currentVersion).id] = family.photoObject
+        let phone = try await family.phone(server)
+        defer { phone.done() }
+        guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+        let vault = phone.vault
+        _ = try await vault.children(of: family.rootId)
+
+        do {
+            _ = try await vault.relocate(family.docs.id, to: family.personalRoot.id)
+            Issue.record("a move that left a file behind was reported done")
+        } catch {
+            #expect(error.localizedDescription == Vault.folderStayed("Docs", count: 1))
+        }
+        #expect(server.node(family.photo.id) == nil, "the photo beside a damaged file didn't move")
+        #expect(server.node(bad.id)?.parentId == family.docs.id && server.node(bad.id)?.trashedAt == nil)
+        #expect(server.node(family.docs.id)?.trashedAt == nil)
+    }
+
+    /* The family's Docs with the photo in it, as the server has them, and a phone that has listed both. */
+    private func docs(_ body: (FamilyFixture, FamilyServer, Vault) async throws -> Void) async throws {
+        let family = try FamilyFixture()
+        let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+        let wrapped = try nodeWrap(ctx: NodeKeyContext(workspaceId: family.workspaceId, nodeId: family.photo.id, parentId: family.docs.id, parentKeyEpoch: 2, keyEpoch: 3),
+                                   parentKey: family.docsKey, nodeKey: family.photoKey)
+        server.put(family.docs, family.photo.with(parentId: .some(family.docs.id), parentKeyEpoch: 2, keyEnvelope: base64urlEncode(bytes: wrapped)))
+        server.objects[try #require(family.photo.currentVersion).id] = family.photoObject
+        let phone = try await family.phone(server)
+        defer { phone.done() }
+        guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+        _ = try await phone.vault.children(of: family.rootId)
+        _ = try await phone.vault.children(of: family.docs.id, in: family.workspaceId)
+        try await body(family, server, phone.vault)
+    }
+
+    /*
+     * A photo this phone opened before its name record was replaced by one it can't open, its version the same: moved by itself or with its
+     * folder, it stays. Fails if the row held from before is what is copied: the server sees the version named and deletes
+     * the source, with a name and a history nobody copied.
+     */
+    @Test(arguments: [false, true]) func aMoveNeverDeletesAFileFromARowHeldFromBefore(withItsFolder: Bool) async throws {
+        try await docs { family, server, vault in
+            let photo = try #require(server.node(family.photo.id))
+            server.put(photo.with(metadataVersion: photo.metadataVersion + 1, metadataEnvelope: base64urlEncode(bytes: Data(repeating: 1, count: 312))))
+            await #expect(throws: (any Error).self) {
+                _ = try await vault.relocate(withItsFolder ? family.docs.id : family.photo.id, to: family.personalRoot.id)
+            }
+            #expect(server.node(family.photo.id)?.trashedAt == nil && server.node(family.photo.id) != nil, "a file was deleted for a copy of what it was before")
+            #expect(server.node(family.docs.id)?.trashedAt == nil)
+            #expect(server.allBegins.isEmpty)
+        }
+    }
+
+    /* An empty folder someone adds while the rest moves was never made at the destination: the source folder stays with it. */
+    @Test func aFolderAddedWhileItsParentMovesIsNotTrashedWithIt() async throws {
+        try await docs { family, server, vault in
+            let added = try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.workspaceId).id, in: family.workspaceId, parent: family.docs.id, parentKey: family.docsKey,
+                                               key: try randomBytes(length: 32), kind: .folder, name: "New", writer: family.creator, parentKeyEpoch: 2)
+            server.lock.withLock {
+                server.manage.beforeAnswer = { _, path in
+                    guard path.hasSuffix("/complete") else { return }
+                    server.lock.withLock { server.manage.beforeAnswer = nil }
+                    server.put(added)
+                }
+            }
+            await #expect(throws: (any Error).self) { _ = try await vault.relocate(family.docs.id, to: family.personalRoot.id) }
+            #expect(server.node(family.photo.id) == nil)
+            #expect(server.node(family.docs.id)?.trashedAt == nil, "a folder nobody copied went to the Trash")
+        }
+    }
+
+    // MARK: Families
+
+    /*
+     * The same in a family's folder, for its list and for its Files location: a damaged file beside a good one, and a
+     * damaged folder with something in it. Fails if either hides the folder or stops the location's feed.
+     */
+    @Test func aFamilysFolderIsListedAndItsFeedGoesOnPastWhatIsDamaged() async throws {
+        let s = try await FamilyFilesSourceTests.source()
+        defer { s.phone.done() }
+        _ = try await s.source.folders()
+        let f = s.family
+        let bytes = base64urlEncode(bytes: Data(repeating: 1, count: 312))
+        func node(_ kind: NodeKind, in parent: String, _ parentKey: Data, _ key: Data, epoch: UInt64 = 1) throws -> NodeView {
+            try FamilyFixture.node(id: try newId(kind: .node, scopeId: f.workspaceId).id, in: f.workspaceId, parent: parent, parentKey: parentKey, key: key, kind: kind,
+                                   name: "x", writer: f.creator, parentKeyEpoch: epoch)
+        }
+        let folderKey = try randomBytes(length: 32)
+        let file = try node(.file, in: f.rootId, f.rootKey, randomBytes(length: 32)).with(metadataEnvelope: bytes)
+        let folder = try node(.folder, in: f.rootId, f.rootKey, folderKey).with(metadataEnvelope: bytes)
+        let inside = try node(.file, in: folder.id, folderKey, randomBytes(length: 32))
+        s.server.put(file, folder, inside)
+
+        let listed = try await s.phone.vault.contents(of: f.rootId, in: f.workspaceId)
+        #expect(listed.items.contains { $0.ref == f.photo.ref })
+        #expect(listed.unreadable.map(\.id) == [folder.ref, file.ref])
+        // What keeping the folder says it leaves out: the two that don't open, not what only waits behind one of them.
+        try await s.phone.vault.pullFamily(f.workspaceId)
+        #expect(await s.phone.vault.familyUnreadable(under: NodeRef(workspaceId: f.workspaceId, nodeId: f.rootId)) == 2)
+
+        let changes = try #require(try await s.source.changes(since: FamilyAnchor(folders: [f.workspaceId: .init(root: f.rootId, cursor: 0)])))
+        #expect(Set(changes.deleted) == [FamilyFileIds.item(file.ref), FamilyFileIds.item(folder.ref)])
+        #expect(changes.updated.contains { $0.ref == f.photo.ref })
+    }
+}
+}
+
+extension Vault {
+    /* As the catalogue holds a folder whose row for `node` came and didn't open. */
+    func fileClosed(_ node: NodeView) {
+        opened[node.ref] = nil
+        markCatalogueReady()
+        catalogueClosed[node.ref] = node
+    }
+
+    /* As places last seen at different times may say: each of two folders inside the other. */
+    func leadRound(_ a: String, _ b: String) {
+        catalogueChildren[a, default: []].insert(b)
+        catalogueChildren[b, default: []].insert(a)
+    }
+
+    /* As a vault that has no row of it at all, opened or not. */
+    func forgetClosed(_ id: String) { catalogueClosed = catalogueClosed.filter { $0.key.nodeId != id } }
+}

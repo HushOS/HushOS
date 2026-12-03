@@ -223,11 +223,12 @@ private struct UploadFlow: ViewModifier {
             if let known = listings[id] { return known }
             do {
                 let ticket = store.listingOrder.begin()
-                let children = try await store.vault.children(of: id, in: store.workspace(ofFolder: id))
+                let listed = try await store.vault.contents(of: id, in: store.workspace(ofFolder: id))
+                let children = listed.items
                 listings[id] = children
                 // A family folder's rows reach the screen only through refresh(folder:), under its guards; any folder's only
                 // when no listing begun since showed first.
-                if !store.isFamilyFolder(id), store.listingOrder.admits(ticket, of: id) { store.folders[id] = children }
+                if !store.isFamilyFolder(id), store.listingOrder.admits(ticket, of: id) { store.show(listed, in: id) }
                 return children
             } catch {
                 store.report(error)

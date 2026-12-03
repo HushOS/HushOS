@@ -192,6 +192,28 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - Select mode with copy, cut, move and trash for many.
 - A paste bar while the clipboard holds items.
 - Same-name uploads get the same replace, keep both or skip prompt the web shows.
+- An item that doesn't open here is an `UnreadableRow` after the folder's rows: the web's "Unreadable item", muted and italic, with no tap or selection. A long press offers Move to Trash where the folder may be changed (`FolderCapabilities.change`), and nothing else.
+
+#### One damaged item
+
+Anyone who can write in a shared folder can leave a row in it that no phone opens. It is that row's problem alone (`UnreadableItem.swift`).
+
+- `openChain` opens each child by itself. One whose own row doesn't open (`Damage.explains`: an envelope, or a later format) comes back as a `ClosedRow`. The core's other refusals (`CoreError.Input`: a family held back, a key this phone doesn't hold yet) still fail the listing, since every row would say them.
+- A row held from before stays, as it was.
+- `contents(of:)` is a folder's items and its `UnreadableItem`s; `children(of:)` the items alone. An `UnreadableItem` is never an `Opened`: no key and no write can take it.
+- Move to Trash alone takes one (`Vault.trash(_: UnreadableItem)`, its Undo `restore`): by its id in the workspace it was listed in, nothing sealed. Without it a damaged item can't be removed from a phone, and a key change can't finish.
+    - Only rows of the folder's own workspace are listed as unreadable, so no other drive's item is trashed by its id.
+    - This account's Trash lists only what opens here and says how many it doesn't show (`TrashList.unread`). They are counted, and Delete All takes them, offered under the list when they are all it holds (`TrashWords.empties`). A family's Trash leaves them.
+- `Damage.ofRow` turns any refusal while reading one row (a content key of the wrong length) into that row's.
+- The catalogue keeps such rows in `catalogueClosed` and tries them again at each sync that brings anything (one may have waited for its folder).
+    - Such a row still has a parent and a trashed mark. An old place is removed by the recorded parent (`recordedParent`), `descendants` visits each id once, and a trashed folder that doesn't open hides what is below it (`nearest`).
+- `resolve` throws the row's own error for one that is listed and doesn't open, never "no longer exists", which the Files app and the keeps take for a deletion.
+- What needs a whole folder:
+    - Compress refuses, as on the web.
+    - Copy, Save a copy and Keep on this phone take the rest and say how many were left out (`ItemsLeftOut`, `TransferWords.keptWithout`).
+    - A move across drives moves the rest, and the folder stays with what didn't.
+- A move across drives deletes its source, so it copies only a row as the server serves it now (`asServed`), never one held from before that a listing keeps on screen. The server checks the version alone. The source folder goes to the Trash only when all that is left in it are folders this move made at the destination.
+- Tests: `DamagedItemTests`.
 
 ### Shared
 
@@ -208,6 +230,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
     - It names that plan only while it is live (`PlanStanding`, the web's `planStanding`: not ended and active, trialing or past_due).
     - Unpaid, incomplete or paused reads Free with the lapsed plan's words (`LapsedPlan`), said and never linked. Anything ended reads Free.
 - "Not enough room" reads `StorageAllowance.free` (`availableBytes`), never quota less used.
+- An upload refused for room in someone else's shared folder says the file tools' words for it (`SaveRuns.sharedFull`) and offers Retry, never Make room: that is about this person's own storage.
 
 ### People
 
@@ -299,6 +322,10 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     - Without the lock it returns nil and nothing is read or changed. Signing out alone goes ahead.
     - It waits on a file and may delete many, so a screen's change goes through `Offline.apart`, never on the main thread.
 - A copy's bytes are deleted before its record, so plaintext always has a record that names it.
+- A copy goes only on the server's answer about its own file: a trashed row, its tombstone, or a 404 for it by itself (`Vault.isGone`). A row that stopped opening, or that the catalogue doesn't have, is no answer.
+    - In a kept folder, a file the walk of the folder doesn't find has left it, unless it doesn't open. When a folder inside couldn't be read it may be in there, wherever it was before: it goes only on that answer, or once it is listed outside the folder (`Vault.leftKept`).
+    - Only its own drive answers for it. An entry from before the drive was recorded (`workspaceId` nil) is asked about nowhere until a row or a tombstone says which it is: this drive's 404 is a share's file's too.
+    - Why: a damaged row left the catalogue, and the next refresh deleted the only good copy of the file.
 - A kept folder that can't be opened just now (a family or share not checked since a cold, offline start) has its files listed one by one in On this phone.
 
 ## Mirror and catalogue
@@ -722,6 +749,10 @@ See `docs/identity-pq-design.md`.
 - A parent another device re-keyed is read from the server (`adoptServedKey`) before its children are wrapped under it.
     - Test: `RotationTests.aFolderAnotherDeviceReKeysFirstNeverLeavesWhatItHoldsUnderAKeyNobodyKept`.
 - Previous keys are kept for children wrapped under them.
+- It opens the item and the folders above it (`openFolderChain`), and nothing beside it: an editor's damaged row in the same folder once kept a file from getting new keys after its share ended.
+- Below it, a node that doesn't open is left out of the batch (`OpenedWork`) and the rest go on. The work lists it first for good, so a page nothing of which was applied is passed (`WorkCursor`), and the change ends as `RotationError.stuck` once only such are left. Family walks share the cursor.
+- A row in a later format (`envelopeSuite`) waits too, in both kinds of walk, though its bytes may decode.
+- A change the app's end stopped goes on at the next start: the key before comes from the row (`prevKeyEnvelope`, `keepPreviousKey`), in this account's drive as in a share.
 - Shares are re-sealed only to keys the pins vouch for.
 - Password links without a kept password key are reported unsealable.
 
@@ -878,6 +909,7 @@ See `docs/identity-pq-design.md`.
     - Reporting `trashed` as a read error kept folders trashed on another device in Files indefinitely, retrying every few seconds, and a new folder of the same name showed up as "… 2".
 - In `enumerateChanges`, report deletions before updates. A folder replaced by a new one of the same name arrives in one batch.
 - The change feed marks a node deleted only on a verdict (gone, trashed, unopenable). A network or server failure fails the batch instead.
+    - Unopenable is the node's own row, never a sibling's. When its folder is what doesn't open, nothing is said of the node and the batch goes on: the folder's own row takes the folder out of the location.
 
 ## Families
 
@@ -1131,7 +1163,7 @@ Counterparts: the web's `walks.ts` and runRotation's family case.
 - It runs through `rotate_node`, never the start route (`FamilyWalks.swift`).
 - No batch holds a node beside its parent (`deferChildren`).
 - A batch holds the folder's key lock (`FamilyLocks.keys`) from its first fresh key until each is committed or dropped. `Vault.newKey`/`rewrap` take it, so no write wraps under a pending key.
-- A parent it needs that this vault hasn't opened is listed, or found through the folder's change feed from its start with no page cap (one under a trashed folder).
+- A parent it needs that this vault hasn't opened is opened with the folders above it (`openFolderChain`), or found through the folder's change feed from its start with no page cap (one under a trashed folder).
 - Only ok/already commit; the rest drop.
 - `FamilySync.releases` publishes every family let go of from any path (sync, reconcile, leave, join, background pass). `DriveStore.attachFamilies` shows them.
 - `FamilySync.familyWork` says whether the background check is wanted. A join wants it with nothing due.
@@ -1427,7 +1459,9 @@ Files: `FamilyFiles.swift`, `Files/FamilyFileProvider.swift`. The PR (#282) list
 - A node the listing of its named folder doesn't hold (moved or trashed after the feed was read) fails the batch as `.unavailable`, cursor kept. The retried feed carries its newer row.
     - The own drive's feed does the same (`Vault.listedNow`).
 - One the listing names that doesn't open here (an id clash) is deleted.
-- A listing that fails on some row asks the changed node's own envelope (`open`). One that can't be pinned on it fails the batch.
+- The own drive's feed settles a folder it can't list the same way (`Vault.settles`): a file that moved out before its former folder went is never deleted on that folder's answer.
+- A listing names every child, each opened by itself. One that fails because the folder's own row (or one above it) doesn't open says nothing of the changed node, and the batch goes on, as the own drive's does.
+- One that fails for another reason asks the changed node's own envelope (`open`). One that can't be pinned on it fails the batch.
 - Tests: `FamilyDomainsTests`, `FamilyFilesSourceTests`.
 
 ## Notifications

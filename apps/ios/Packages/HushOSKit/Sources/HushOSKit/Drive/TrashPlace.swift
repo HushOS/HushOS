@@ -72,6 +72,9 @@ public struct TrashList: Sendable {
     /* Nothing in it, and nothing missing from it. */
     public var isEmpty: Bool { rows.isEmpty && !unopened && unread.isEmpty }
 
+    /* How many items are in it by themselves (not with a folder that is too), what doesn't open here included. */
+    public var count: Int { rows.filter { !$0.parentTrashed }.count + unread.count }
+
     /* Several folders' Trash as one list, newest first, with all that is missing from any of them. */
     public static func joined(_ lists: [TrashList]) -> TrashList {
         TrashList(rows: lists.flatMap(\.rows).sorted { Opened.byTrashed($0.item, $1.item) }, unopened: lists.contains(where: \.unopened),
@@ -254,14 +257,27 @@ public enum TrashWords {
             : one ? "It goes for everyone in the family. " : "They go for everyone in the family. ") + after
     }
 
-    public static func emptyTitle(_ plan: EmptyTrashPlan) -> String {
-        let count = plan.going.count
+    /* Whether there is anything to delete: in My files what didn't open here too, which the server's batches take with the rest. */
+    public static func empties(_ plan: EmptyTrashPlan, in place: TrashPlace) -> Bool { !plan.going.isEmpty || (place == .mine && !plan.unread.isEmpty) }
+
+    public static func emptyTitle(_ plan: EmptyTrashPlan, in place: TrashPlace) -> String {
+        let count = plan.going.count + (place == .mine ? plan.unread.count : 0)
         if count == 1 { return "Delete this item forever?" }
+        if place == .mine { return "Delete all \(count) items forever?" }
         return plan.stays == 0 && !plan.unopened && plan.unread.isEmpty ? "Delete all \(count) items forever?" : "Delete \(count) items forever?"
     }
 
     /* What Delete All says: what goes and for whom, and what stays. */
     public static func emptying(_ plan: EmptyTrashPlan, in place: TrashPlace) -> String {
+        // My files' is emptied by the server whole, with what this phone can't list.
+        if place == .mine, !plan.unread.isEmpty {
+            let one = plan.unread.count == 1, shut = "\(items(plan.unread.count)) this phone couldn’t open"
+            let folders = plan.going.filter(\.item.isFolder)
+            var parts: [String] = []
+            if !folders.isEmpty { parts.append("Everything inside\(plan.going.count == 1 ? "" : " the folders") goes too.") }
+            parts.append(plan.going.isEmpty ? "\(shut) \(one ? "is" : "are") deleted for good." : "\(shut) \(one ? "goes" : "go") too.")
+            return (parts + ["This can’t be undone."]).joined(separator: " ")
+        }
         var parts = [delete(plan.going, in: place)]
         if plan.stays > 0 { parts.append("\(items(plan.stays)) in folders this phone can’t change \(plan.stays == 1 ? "stays" : "stay").") }
         let inside = plan.unreadInside(Set(plan.going.map(\.id))), left = plan.unread.count - inside
