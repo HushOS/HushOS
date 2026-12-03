@@ -1,0 +1,377 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { driveRepository } from '@hushos/db';
+import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import { db } from '../../db/src/client';
+import {
+    closeDatabase,
+    createTestAccount,
+    createTestFamily,
+    createTestIdentity,
+    holdOwnWorkspace,
+    resetDatabase,
+} from '../../db/test/helpers';
+import * as signed from '../../db/test/signed';
+import { file, folder, member, root, share, uploadInput, type Account } from '../test/fixtures';
+import { expireUploads } from './jobs';
+import * as server from './server';
+import type { ObjectStore } from './storage';
+
+/*
+ * An upload into someone else's folder whose uploader's access ends, or drops to viewer, after it
+ * began. What it stores is charged to the folder's owner: it must not be published, by the route
+ * (which waits for the object store between its own check and the publishing) nor by the expiry
+ * job that finishes what a route left, and its uploader must still be able to cancel it.
+ */
+
+const MiB = 1024n * 1024n;
+/* What happens while a completion waits for the store, and the uploads the store was told to drop. */
+const store = vi.hoisted(() => ({
+    meanwhile: async () => {},
+    opening: async () => {},
+    dropped: [] as string[],
+}));
+vi.mock('./storage', () => ({
+    objectKey: (workspaceId: string, objectId: string) => `ws/${workspaceId}/${objectId}`,
+    primaryStore: () => ({
+        createMultipart: async (key: string) => {
+            await store.opening();
+            return `multipart-${key}`;
+        },
+        abortMultipart: async (key: string) => void store.dropped.push(key),
+        completeMultipart: async () => {
+            await store.meanwhile();
+            return { size: 1024 * 1024 };
+        },
+        presignPart: async (key: string, _id: string, part: number) =>
+            `https://store.test/${key}?part=${part}`,
+    }),
+}));
+
+let owner: Account;
+let guest: Account;
+let project: Awaited<ReturnType<typeof folder>>;
+let shareId: string;
+
+beforeEach(async () => {
+    await resetDatabase();
+    store.meanwhile = async () => {};
+    store.opening = async () => {};
+    store.dropped.length = 0;
+    owner = await member();
+    guest = await createTestAccount();
+    await createTestIdentity(guest.userId);
+    project = await folder(owner, await root(owner));
+    shareId = await share(owner, project, guest, 'editor');
+});
+afterAll(closeDatabase);
+
+const ended = async () => {
+    await server.revokeShare(owner.userId, owner.workspaceId, shareId);
+};
+const lowered = async () => {
+    await share(owner, project, guest, 'viewer');
+};
+const changes = [
+    ['the share ended', ended, { code: 'not-found', status: 404 }],
+    ['the role lowered to viewer', lowered, { code: 'forbidden', status: 403 }],
+] as const;
+
+async function begun(by = guest) {
+    const { upload } = await server.beginUpload(
+        by.userId,
+        owner.workspaceId,
+        await uploadInput(by, owner, project),
+    );
+    return upload.id;
+}
+/* The upload's folder gets a new key while it is on its way: its completion conflicts. */
+const rekeyed = async () => {
+    await db.$client.query('update drive_nodes set key_epoch = key_epoch + 1 where id = $1', [
+        project.id,
+    ]);
+};
+const complete = (uploadId: string) =>
+    server.completeUpload(guest.userId, owner.workspaceId, uploadId, [
+        { partNumber: 1, etag: 'e' },
+    ]);
+const files = async () =>
+    (await server.listChildren(owner.userId, owner.workspaceId, project.id)).children.length;
+async function storage() {
+    const figures = await driveRepository.getStorage(owner.workspaceId);
+    return { used: figures!.used, reserved: figures!.reserved };
+}
+const NOTHING = { used: 0n, reserved: 0n };
+const RESERVED = { used: 0n, reserved: MiB };
+
+describe('beginning', () => {
+    test.each(changes)(
+        '%s while the store opened the upload: refused, nothing reserved, and it is closed there',
+        async (_how, change, refusal) => {
+            store.opening = change;
+            await expect(begun()).rejects.toMatchObject(refusal);
+            expect(await storage()).toEqual(NOTHING);
+            expect(store.dropped).toHaveLength(1);
+        },
+    );
+
+    test('a family member a manager paused meanwhile: the same, as a pause', async () => {
+        const { groupId, areaIds } = await createTestFamily({ organizerId: owner.userId });
+        const area = { ...owner, workspaceId: areaIds[0]! };
+        await holdOwnWorkspace(area);
+        const top = await root(area);
+        const input = await uploadInput(owner, area, top);
+        store.opening = async () => {
+            await db.$client.query(
+                `insert into group_holds (group_id, user_id, expires_at) values ($1, $2, now() + interval '1 day')`,
+                [groupId, owner.userId],
+            );
+        };
+        await expect(
+            server.beginUpload(owner.userId, area.workspaceId, input),
+        ).rejects.toMatchObject({ name: 'AccessEndedError', reason: 'held' });
+        expect((await driveRepository.getStorage(area.workspaceId))!.reserved).toBe(0n);
+        expect(store.dropped).toHaveLength(1);
+    });
+});
+
+describe('completing', () => {
+    test.each(changes)(
+        '%s while the store finished the object: refused, nothing published or charged, the reservation gone',
+        async (_how, change, refusal) => {
+            const uploadId = await begun();
+            store.meanwhile = change;
+            await expect(complete(uploadId)).rejects.toMatchObject(refusal);
+            expect(await files()).toBe(0);
+            expect(await storage()).toEqual(NOTHING);
+        },
+    );
+
+    test.each(changes)(
+        '%s for someone completing another’s upload: it lands, and they are handed nothing of it',
+        async (_how, change, refusal) => {
+            const uploadId = await begun(owner);
+            store.meanwhile = change;
+            await expect(complete(uploadId)).rejects.toMatchObject(refusal);
+            expect(await files()).toBe(1);
+        },
+    );
+
+    test.each(changes)(
+        '%s for someone completing another’s upload that conflicted: not told that either',
+        async (_how, change, refusal) => {
+            const uploadId = await begun(owner);
+            store.meanwhile = async () => {
+                await change();
+                await rekeyed();
+            };
+            const answer = await complete(uploadId).catch((error: unknown) => error);
+            expect(answer).toMatchObject(refusal);
+            expect((answer as server.DriveError).data).toBeUndefined();
+        },
+    );
+
+    test('nothing changed: the file lands, charged to the folder’s owner', async () => {
+        expect(await complete(await begun())).toMatchObject({ status: 'completed' });
+        expect(await files()).toBe(1);
+        expect(await storage()).toEqual({ used: MiB, reserved: 0n });
+    });
+});
+
+/* The job finishes, an hour on, an upload whose object the store has and whose route went away. */
+describe('the expiry job', () => {
+    async function stranded() {
+        const uploadId = await begun();
+        store.meanwhile = async () => {
+            throw new Error('The server stopped.');
+        };
+        await expect(complete(uploadId)).rejects.toThrow('The server stopped.');
+        await db.$client.query(
+            `update drive_uploads set completing_at = now() - interval '2 hours' where id = $1`,
+            [uploadId],
+        );
+    }
+    const run = () =>
+        expireUploads({
+            primary: {
+                head: async () => ({ size: Number(MiB) }),
+                abortMultipart: async () => {},
+            } as unknown as ObjectStore,
+            replica: null,
+        });
+
+    test.each(changes)(
+        '%s meanwhile: nothing published or charged, the reservation gone',
+        async (_how, change) => {
+            await stranded();
+            await change();
+            // Counted once, as let go of: an operator reads these.
+            expect(await run()).toEqual({ examined: 1, aborted: 1, finalised: 0 });
+            expect(await files()).toBe(0);
+            expect(await storage()).toEqual(NOTHING);
+        },
+    );
+
+    test('nothing changed: it publishes the file', async () => {
+        await stranded();
+        expect(await run()).toMatchObject({ examined: 1, finalised: 1 });
+        expect(await files()).toBe(1);
+        expect(await storage()).toEqual({ used: MiB, reserved: 0n });
+    });
+});
+
+describe('cancelling', () => {
+    const abort = (by: Account, uploadId: string) =>
+        server.abortUpload(by.userId, owner.workspaceId, uploadId);
+
+    test.each(changes)(
+        '%s: whoever began it still may, and gets nothing else out of it',
+        async (_how, change, refusal) => {
+            const uploadId = await begun();
+            await change();
+            expect(await storage()).toEqual(RESERVED);
+            // Only cancelling it: not its state, not where to send more, not finishing it.
+            for (const more of [
+                () => server.getUploadState(guest.userId, owner.workspaceId, uploadId),
+                () => server.uploadPartUrls(guest.userId, owner.workspaceId, uploadId, 1, 1),
+                () => complete(uploadId),
+            ])
+                await expect(more()).rejects.toMatchObject(refusal);
+            expect(await abort(guest, uploadId)).toEqual({ aborted: true });
+            expect(await storage()).toEqual(NOTHING);
+            expect(store.dropped).toHaveLength(1);
+        },
+    );
+
+    test.each(changes)(
+        '%s: of one that is finishing, whoever began it learns nothing',
+        async (_how, change, refusal) => {
+            const uploadId = await begun();
+            store.meanwhile = async () => {
+                throw new Error('The server stopped.');
+            };
+            await expect(complete(uploadId)).rejects.toThrow('The server stopped.');
+            // While they may still write there they are told to ask again.
+            await expect(abort(guest, uploadId)).rejects.toMatchObject({
+                code: 'conflict',
+                data: { upload: 'completing' },
+            });
+            await change();
+            const answer = await abort(guest, uploadId).catch((error: unknown) => error);
+            expect(answer).toMatchObject(refusal);
+            expect((answer as server.DriveError).data).toBeUndefined();
+            // Word for word what an id that never was gets, with no access at all.
+            if (refusal.status === 404)
+                await expect(abort(guest, randomUUID())).rejects.toMatchObject({
+                    message: (answer as Error).message,
+                });
+        },
+    );
+
+    test.each(changes)(
+        '%s: an upload someone else began is refused and goes on',
+        async (_how, change, refusal) => {
+            const uploadId = await begun(owner);
+            await change();
+            await expect(abort(guest, uploadId)).rejects.toMatchObject(refusal);
+            expect(await storage()).toEqual(RESERVED);
+            expect(store.dropped).toEqual([]);
+            // The owner's own still cancels.
+            expect(await abort(owner, uploadId)).toEqual({ aborted: true });
+        },
+    );
+
+    test('a finished upload stays, and says nothing once the access that made it ended', async () => {
+        const uploadId = await begun();
+        await complete(uploadId);
+        await expect(abort(guest, uploadId)).rejects.toMatchObject({
+            code: 'conflict',
+            data: { upload: 'completed' },
+        });
+        await ended();
+        await expect(abort(guest, uploadId)).rejects.toMatchObject({
+            code: 'not-found',
+            message: 'This upload no longer exists.',
+        });
+        expect(await files()).toBe(1);
+        expect(await storage()).toEqual({ used: MiB, reserved: 0n });
+    });
+});
+
+/*
+ * A move out of My files into a family folder names its source as the mover's device listed it.
+ * The client reads this very answer (`stale`, `data.move`): it ends the move in these words
+ * instead of looking the folder it goes to up again.
+ */
+test('a move whose file was renamed since it was listed is refused before anything is copied', async () => {
+    const { areaIds } = await createTestFamily({ organizerId: owner.userId });
+    // The family folder, as a workspace the owner holds.
+    const area = { ...owner, workspaceId: areaIds[0]! };
+    await holdOwnWorkspace(area);
+    const top = await root(area);
+    const source = await file(owner, project);
+    const move = async (changeSeq?: number) =>
+        server.beginUpload(owner.userId, area.workspaceId, {
+            ...(await uploadInput(owner, area, top)),
+            moveOf: {
+                workspaceId: owner.workspaceId,
+                nodeId: source.id,
+                versionId: source.currentVersionId!,
+                changeSeq,
+            },
+        });
+    const renamed = await signed.renameNode({
+        workspaceId: owner.workspaceId,
+        userId: owner.userId,
+        nodeId: source.id,
+        metadataVersion: source.metadataVersion,
+        keyEpoch: source.keyEpoch,
+        metadataEnvelope: randomBytes(100),
+    });
+    if (renamed.status !== 'ok') throw new Error(renamed.status);
+    await expect(move(source.changeSeq!)).rejects.toMatchObject({
+        code: 'stale',
+        status: 409,
+        message:
+            'This file changed while it was being moved, so it stayed where it was. Nothing was copied.',
+        data: { move: true },
+    });
+    expect(store.dropped).toHaveLength(1);
+    expect((await driveRepository.getStorage(area.workspaceId))!.reserved).toBe(0n);
+    // Listed again, it goes: but a new version of the file is on its way, which the move would
+    // throw away. Said apart (`data.move`), since the same move goes through once that has ended.
+    const going = await move(renamed.node.changeSeq!);
+    const version = await signed.beginUpload({
+        workspaceId: owner.workspaceId,
+        userId: owner.userId,
+        node: {
+            existing: true,
+            id: source.id,
+            keyEpoch: source.keyEpoch,
+            expectedVersionId: source.currentVersionId,
+        },
+        version: { id: randomUUID(), contentKeyEnvelope: randomBytes(84) },
+        object: {
+            id: randomUUID(),
+            objectKey: `ws/${owner.workspaceId}/busy`,
+            contentSuite: 3,
+            chunkSize: Number(8n * MiB),
+            chunkCount: 1,
+            contentNonce: randomBytes(16),
+            ciphertextSize: MiB,
+        },
+        multipartId: 'busy',
+        expiresAt: new Date(Date.now() + 3600_000),
+    });
+    expect(version.status).toBe('ok');
+    await expect(
+        server.completeUpload(owner.userId, area.workspaceId, going.upload.id, [
+            { partNumber: 1, etag: 'e' },
+        ]),
+    ).rejects.toMatchObject({
+        code: 'stale',
+        status: 409,
+        message:
+            'Another upload of this file was still running, so it stayed where it was. Try again once that has finished.',
+        data: { move: 'busy' },
+    });
+});

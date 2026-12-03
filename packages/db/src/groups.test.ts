@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
-import { and, count, eq, isNull, sql } from 'drizzle-orm';
+import { and, count, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { registered, signedIn } from '../test/accounts';
 import {
@@ -36,6 +36,7 @@ import {
     groupInvitations,
     groupKeySeals,
     groupKeySuccessions,
+    groupHolds,
     groupMemberships,
     groupRosters,
     groups as groupsTable,
@@ -2905,7 +2906,7 @@ describe('departures', () => {
         async function complete(group: Family, uploadId: string, writer: string) {
             const started = await drive.startCompleting(group.areaId, uploadId, writer);
             if (started.status !== 'ok') return started;
-            return drive.finishCompleting(group.areaId, uploadId, 1024n, writer);
+            return drive.finishCompleting(group.areaId, uploadId, 1024n);
         }
 
         async function file(
@@ -3148,21 +3149,133 @@ describe('departures', () => {
                 (await drive.startCompleting(group.areaId, theirs.uploadId, stayer.userId)).status,
             ).toBe('ok');
             const commit = await removalHoldingArea(group, stayer.userId);
-            let finishing: Promise<unknown> | null = null;
+            let finishing: ReturnType<typeof drive.finishCompleting> | null = null;
             try {
-                finishing = drive
-                    .finishCompleting(group.areaId, theirs.uploadId, 1024n, stayer.userId)
-                    .then(
-                        (result) => result,
-                        (error: unknown) => error,
-                    );
+                finishing = drive.finishCompleting(group.areaId, theirs.uploadId, 1024n);
                 expect(await someoneWaits()).toBe(true);
                 expect(await settled(finishing)).toBe(false);
             } finally {
                 await commit();
             }
-            expect(await finishing).toBeInstanceOf(drive.AccessEndedError);
-            expect((await nodeRow(theirs.nodeId)).currentVersionId).toBeNull();
+            expect(await finishing).toEqual({ status: 'not-found', released: true });
+            // Released with it: the file nobody saw is gone, and the folder holds nothing for it.
+            expect(await nodeRow(theirs.nodeId)).toBeUndefined();
+            expect((await drive.getStorage(group.areaId))!.reserved).toBe(0n);
+        });
+
+        /*
+         * A manager's hold against an upload of the person held (docs/groups-server.md, route 27):
+         * once the hold is answered nothing of theirs may still land, or the removal it precedes
+         * could be overtaken. Both take the area's row, the hold after the group's.
+         */
+        describe('a hold racing the held member’s upload', () => {
+            /* Another session keeps `row` locked; what needs it stops there, holding what it has. */
+            async function keeping(row: SQL) {
+                let release!: () => void;
+                const released = new Promise<void>((resolve) => (release = resolve));
+                let held!: () => void;
+                const holding = new Promise<void>((resolve) => (held = resolve));
+                const done = db.transaction(async (tx) => {
+                    await tx.execute(row);
+                    held();
+                    await released;
+                });
+                await holding;
+                return async () => {
+                    release();
+                    await done;
+                };
+            }
+            async function racing() {
+                const { creator, stayer, group, trips } = await familyFolder();
+                const theirs = await begin(group, stayer.userId, { parent: trips });
+                expect((await drive.startCompleting(group.areaId, theirs.uploadId)).status).toBe(
+                    'ok',
+                );
+                const used = (await drive.getStorage(group.areaId))!.used;
+                return {
+                    stayer,
+                    group,
+                    theirs,
+                    used,
+                    finish: () => drive.finishCompleting(group.areaId, theirs.uploadId, 1024n),
+                    hold: () =>
+                        groups.placeHold({
+                            groupId: group.groupId,
+                            holderUserId: creator.userId,
+                            userId: stayer.userId,
+                            minutes: 15,
+                        }),
+                };
+            }
+
+            test('the upload is being published: the hold is not answered until it has landed', async () => {
+                const { group, theirs, finish, hold } = await racing();
+                // Publishing charges the folder after its last check: stopped there.
+                const release = await keeping(
+                    sql`select 1 from workspace_storage where workspace_id = ${group.areaId} for update`,
+                );
+                const finishing = finish();
+                let placing: ReturnType<typeof hold> | null = null;
+                try {
+                    expect(await someoneWaits()).toBe(true);
+                    placing = hold();
+                    expect(await settled(placing)).toBe(false);
+                } finally {
+                    await release();
+                }
+                expect((await finishing).status).toBe('published');
+                expect(await placing).toMatchObject({ status: 'placed' });
+                expect((await nodeRow(theirs.nodeId)).currentVersionId).not.toBeNull();
+            });
+
+            test('the hold is being placed: the upload waits for it, and is refused', async () => {
+                const { stayer, group, theirs, used, finish, hold } = await racing();
+                // The hold's row names its target, whose own row is kept: stopped as it is written.
+                const release = await keeping(
+                    sql`select 1 from users where id = ${stayer.userId} for update`,
+                );
+                const placing = hold();
+                let finishing: ReturnType<typeof finish> | null = null;
+                try {
+                    expect(await someoneWaits()).toBe(true);
+                    finishing = finish();
+                    expect(await settled(finishing)).toBe(false);
+                } finally {
+                    await release();
+                }
+                expect(await placing).toMatchObject({ status: 'placed' });
+                expect(await finishing).toEqual({ status: 'held', released: true });
+                expect(await nodeRow(theirs.nodeId)).toBeUndefined();
+                expect(await drive.getStorage(group.areaId)).toMatchObject({ used, reserved: 0n });
+            });
+
+            test('at once, again and again: one waits for the other, neither ever deadlocks', async () => {
+                const { creator, stayer, group, trips } = await familyFolder();
+                for (let round = 0; round < 8; round++) {
+                    const uploads = [];
+                    for (const userId of [stayer.userId, creator.userId]) {
+                        const begun = await begin(group, userId, { parent: trips });
+                        await drive.startCompleting(group.areaId, begun.uploadId);
+                        uploads.push(begun.uploadId);
+                    }
+                    const [held, theirs, own] = await Promise.all([
+                        groups.placeHold({
+                            groupId: group.groupId,
+                            holderUserId: creator.userId,
+                            userId: stayer.userId,
+                            minutes: 15,
+                        }),
+                        drive.finishCompleting(group.areaId, uploads[0]!, 1024n),
+                        drive.finishCompleting(group.areaId, uploads[1]!, 1024n),
+                    ]);
+                    // A deadlock is answered `unavailable`, or thrown by the upload.
+                    expect(held.status).toBe('placed');
+                    expect(['published', 'held']).toContain(theirs.status);
+                    expect(own.status).toBe('published');
+                    await db.delete(groupHolds);
+                }
+            });
         });
 
         test('emptying the trash mid-walk: refused to the removed member; a member’s purge drops out of the walk, which still finishes', async () => {
@@ -3244,7 +3357,7 @@ describe('departures', () => {
             const target = await removeStayer(family);
 
             // The removed member's upload never becomes a file: refused under the area's lock at
-            // either step (as if the first had landed before the removal).
+            // either step (as if the first had landed before the removal), and released.
             await expect(
                 drive.startCompleting(group.areaId, theirs.uploadId, stayer.userId),
             ).rejects.toBeInstanceOf(drive.AccessEndedError);
@@ -3252,13 +3365,14 @@ describe('departures', () => {
                 .update(driveUploads)
                 .set({ status: 'completing', completingAt: new Date() })
                 .where(eq(driveUploads.id, theirs.uploadId));
-            await expect(
-                drive.finishCompleting(group.areaId, theirs.uploadId, 1024n, stayer.userId),
-            ).rejects.toBeInstanceOf(drive.AccessEndedError);
+            expect(await drive.finishCompleting(group.areaId, theirs.uploadId, 1024n)).toEqual({
+                status: 'not-found',
+                released: true,
+            });
 
             const read = await work(group, root.id, target);
             expect(read.map((node) => node.id).sort()).toEqual(
-                [trips.id, photo.node.id, doc.node.id, fresh.nodeId, theirs.nodeId].sort(),
+                [trips.id, photo.node.id, doc.node.id, fresh.nodeId].sort(),
             );
             // Before the walk reaches Trips: two uploads finish. They publish under keys the
             // walk has yet to replace (their envelopes were written at begin, before the
@@ -3306,7 +3420,6 @@ describe('departures', () => {
                 [photo.node.id]: 'stale',
                 [doc.node.id]: 'ok',
                 [fresh.nodeId]: 'stale',
-                [theirs.nodeId]: 'ok',
             });
             const again = await work(group, root.id, target);
             expect(again.map((node) => node.id).sort()).toEqual(
@@ -3355,7 +3468,7 @@ describe('departures', () => {
                     fresh.contentKeyEnvelope,
                 ]),
             ).toEqual([]);
-            expect((await nodeRow(theirs.nodeId)).currentVersionId).toBeNull();
+            expect(await nodeRow(theirs.nodeId)).toBeUndefined();
         });
     });
 });
@@ -3979,6 +4092,7 @@ describe('deleting a family folder (groups design 2.10)', () => {
         // The expiry job finds the object stored at its size and finishes the upload: refused.
         expect(await drive.finishCompleting(photos, begun.uploadId, size)).toEqual({
             status: 'purged',
+            released: true,
         });
         // The never-published node goes, and its upload row with it.
         expect(

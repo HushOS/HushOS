@@ -247,4 +247,35 @@ class ViewerPagesTest {
         // Not found here: it would fall back to this account's workspace, so not offered either.
         assertFalse(ViewerPages.trashTargets(theirs, null))
     }
+
+    /*
+     * A page from On this phone shows the copy kept here, version 1; another device's version 2 reaches the folder's listing
+     * while it is open. The page keeps version 1's row, so the name, size, date and mark are those of the picture shown. Fails
+     * if the newer row describes the older copy. A page read from the drive takes the newer row, and a rename of the kept
+     * version shows.
+     */
+    @Test
+    fun aKeptPageKeepsTheDetailsOfTheVersionItShows() {
+        val kept = inFolder("beach.jpg")
+        val replaced = Opened(kept.node.copy(changeSeq = 9, metadataVersion = 2uL, currentVersion = kept.node.currentVersion!!.copy(id = "v-2")),
+            NodeMetadata("beach, cropped.jpg", null, null, null, emptyMap()))
+        val listing = mapOf("folder" to listOf(replaced))
+        val (shown, _) = ViewerPages.reconcile(listOf(kept), listing, emptySet(), fromKept = setOf(ViewerPages.key(kept)))
+        assertEquals(listOf("beach.jpg" to "v-beach.jpg"), shown.map { it.name to it.node.currentVersion?.id })
+        assertEquals(listOf("beach, cropped.jpg"), ViewerPages.reconcile(listOf(kept), listing, emptySet()).first.map { it.name })
+        val renamed = Opened(kept.node.copy(changeSeq = 8, metadataVersion = 2uL), NodeMetadata("sea.jpg", null, null, null, emptyMap()))
+        assertEquals(listOf("sea.jpg"), ViewerPages.reconcile(listOf(kept), mapOf("folder" to listOf(renamed)), emptySet(), setOf(ViewerPages.key(kept))).first.map { it.name })
+    }
+
+    /*
+     * b.jpg opened from Recent and moved to the Trash from the viewer: its folder was never open, so no listing shows it gone,
+     * and the server's own answer takes the page away. Fails if the viewer goes on showing a file that is in the Trash, with
+     * its menu.
+     */
+    @Test
+    fun aFileTrashedFromAPageOpenedFromRecentLeavesThePages() {
+        val a = inFolder("a.jpg"); val b = inFolder("b.jpg")
+        val (shown, _) = ViewerPages.reconcile(listOf(a, b), emptyMap(), emptySet()) { it.id == b.id }
+        assertEquals(listOf("a.jpg"), shown.map { it.name })
+    }
 }

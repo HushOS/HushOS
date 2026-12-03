@@ -663,7 +663,7 @@ let own = SaveSources.ownWriting
         let doc = opened("doc", parent: "f", version: "v1")
         let run = try await SaveRun.start(writer: writer, targets: [doc], results: [], journal: rows)
         let saving = Task { try await run.version(Data([1]), of: doc, in: opened("f"), startedFrom: "v1", sources: own) }
-        try await Task.sleep(for: .milliseconds(50))
+        try await gate.reached()
         await writer.set(held: true)
         let stopped = await run.cancel()
         #expect(stopped.cleanup == .left)
@@ -767,7 +767,7 @@ let own = SaveSources.ownWriting
         await writer.set(listing: { await gate.wait() })
         let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: journal())
         let late = Task { try await run.file(Data([1]), name: "late", mime: nil, sources: own) }
-        try await Task.sleep(for: .milliseconds(50))
+        try await gate.reached()
         _ = await run.cancel()
         await gate.open()
         await #expect(throws: SaveRunStopped.self) { _ = try await late.value }
@@ -937,7 +937,7 @@ let own = SaveSources.ownWriting
         let gate = AsyncGate()
         await writer.set(making: { await gate.wait() })
         let making = Task { try await run.folder("Archive", sources: own) }
-        try await Task.sleep(for: .milliseconds(50))
+        try await gate.reached()
         // The stop's clean-up fails for the file it made and for the folder, whose creation it waits for.
         await writer.refuse("node-1")
         await writer.refuse("made-Archive")
@@ -956,7 +956,7 @@ let own = SaveSources.ownWriting
         let session = SaveRunJournal.Epoch()
         let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: journal(session))
         let saving = Task { try await run.file(Data([1]), name: "a", mime: nil, sources: own) }
-        try await Task.sleep(for: .milliseconds(50))
+        try await gate.reached()
         // What AccountStore.wipe does through SaveRuns.abandonAll(), on this run's own session.
         SaveRuns.abandonAll(session)
         await gate.open()
@@ -966,7 +966,9 @@ let own = SaveSources.ownWriting
         } catch let stopped as SaveRunStopped {
             #expect(stopped.reason == .signedOut)
         }
-        #expect(await writer.trashed.isEmpty)
+        // Still there, and no request was sent for it: a clean-up trashes and then purges, which leaves `trashed` empty too.
+        #expect(await writer.live == ["node-1"])
+        #expect(await writer.sent.isEmpty)
         #expect(await writer.aborted.isEmpty)
     }
 
@@ -980,7 +982,7 @@ let own = SaveSources.ownWriting
         let doc = opened("doc", parent: "f", version: "v1")
         let run = try await SaveRun.start(writer: writer, targets: [doc], results: [], journal: rows)
         let saving = Task { try await run.version(Data([1]), of: doc, in: opened("f"), startedFrom: "v1", sources: own) }
-        try await Task.sleep(for: .milliseconds(50))
+        try await gate.reached()
         let stopped = await run.cancel()
         #expect(stopped.cleanup == .left)
         #expect(stopped.keptVersions == 0)
@@ -1044,7 +1046,7 @@ let own = SaveSources.ownWriting
         let rows = journal()
         let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: rows)
         let saving = Task { try await run.file(Data([1]), name: "a", mime: nil, sources: own) }
-        try await Task.sleep(for: .milliseconds(50))
+        try await gate.reached()
         let stopped = await run.cancel()
         #expect(stopped.cleanup == .nothing)
         await gate.open()
@@ -1064,7 +1066,7 @@ let own = SaveSources.ownWriting
         let doc = opened("doc", parent: "f", version: "v1")
         let run = try await SaveRun.start(writer: writer, targets: [doc], results: [], journal: rows)
         let saving = Task { try await run.version(Data([1]), of: doc, in: opened("f"), startedFrom: "v1", sources: own) }
-        try await Task.sleep(for: .milliseconds(50))
+        try await gate.reached()
         let stopped = await run.cancel()
         #expect(stopped.message == SaveRuns.cancelled)
         await gate.open()
@@ -1126,7 +1128,7 @@ let own = SaveSources.ownWriting
         let doc = opened("doc", parent: "f", version: "v1")
         let versions = try await SaveRun.start(writer: denied, targets: [doc], results: [], journal: journal())
         let saved = Task { try await versions.version(Data([1]), of: doc, in: opened("f"), startedFrom: "v1", sources: own) }
-        try await Task.sleep(for: .milliseconds(50))
+        try await held.reached()
         await denied.set(denied: true)
         let stopped = await versions.cancel()
         #expect(stopped.uncertainVersions == 1)
@@ -1168,7 +1170,7 @@ let own = SaveSources.ownWriting
         let rows = journal()
         let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: rows)
         let folder = Task { try await run.folder("Out", sources: own) }
-        try await Task.sleep(for: .milliseconds(50))
+        try await gate.reached()
         let cancel = Task { await run.cancel() }
         try await Task.sleep(for: .milliseconds(50))
         await gate.open()
@@ -1188,7 +1190,7 @@ let own = SaveSources.ownWriting
         let gate = AsyncGate()
         await writer.set(making: { await gate.wait() })
         let folder = Task { try await run.folder("Out", sources: own) }
-        try await Task.sleep(for: .milliseconds(50))
+        try await gate.reached()
         let cancel = Task { await run.cancel() }
         try await Task.sleep(for: .milliseconds(50))
         // Signed out while the stop waits for the creation to settle.
@@ -1276,7 +1278,7 @@ let own = SaveSources.ownWriting
         let rows = journal()
         let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: rows)
         let folder = Task { try await run.folder("Out", sources: own) }
-        try await Task.sleep(for: .milliseconds(50))
+        try await gate.reached()
         let saving = Task { try await run.file(Data([1]), name: "a", mime: nil, sources: own) }
         await begun.wait()
         try await Task.sleep(for: .milliseconds(50))
@@ -1351,7 +1353,7 @@ let own = SaveSources.ownWriting
         let start = Date(timeIntervalSince1970: 1_000)
         let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: rows, now: { start })
         let making = Task { try await run.folder("Out", sources: own) }
-        try await Task.sleep(for: .milliseconds(50))
+        try await gate.reached()
         // The app ends here: the row on disk is all the next open has.
         let row = try #require(rows.list().first)
         #expect(row.uncertain == ["made-Out": start])
@@ -1445,7 +1447,7 @@ let own = SaveSources.ownWriting
         await writer.set(listing: { await gate.wait() })
         await writer.set(namesFail: true)
         let next = Task { try await run.file(Data([2]), name: "b", mime: nil, sources: own, in: opened("g")) }
-        try await Task.sleep(for: .milliseconds(50))
+        try await gate.reached()
         await #expect(throws: RunBusy.self) { try await run.finish() }
         // The listing fails: the run was never finished, so it stops all or nothing.
         await gate.open()
@@ -1593,7 +1595,7 @@ let own = SaveSources.ownWriting
         let rows = journal()
         let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: rows)
         let making = Task { try await run.folder("Out", sources: own) }
-        try await Task.sleep(for: .milliseconds(50))
+        try await gate.reached()
         await #expect(throws: RunBusy.self) { try await run.finish() }
         #expect(rows.list().first?.nodeIds == ["made-Out"])
         await gate.open()
@@ -1675,7 +1677,7 @@ let own = SaveSources.ownWriting
         await writer.set(uploading: { await gate.wait() })
         let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: journal())
         let saving = Task { try await run.file(Data([1]), name: "a", mime: nil, sources: own) }
-        try await Task.sleep(for: .milliseconds(50))
+        try await gate.reached()
         await writer.set(offline: true)
         let stopped = await run.cancel()
         #expect(stopped.cleanup == .left)
@@ -1855,7 +1857,7 @@ let own = SaveSources.ownWriting
         let doc = opened("doc", parent: "f", version: "v1")
         let run = try await SaveRun.start(writer: writer, targets: [doc], results: [], journal: rows)
         let saving = Task { try await run.version(Data([1]), of: doc, in: opened("f"), startedFrom: "v1", sources: own) }
-        try await Task.sleep(for: .milliseconds(50))
+        try await gate.reached()
         await writer.set(offline: true)
         let stopped = await run.cancel()
         #expect(stopped.cleanup == .left)
@@ -1910,6 +1912,14 @@ actor AsyncGate {
         opened = true
         for waiter in waiters { waiter.resume() }
         waiters = []
+    }
+    /*
+     * Returns once something waits at the gate: beside the other suites a task can start long after a fixed sleep
+     * is over, and the step under test would not have begun. Bounded only so a step that never comes fails.
+     */
+    func reached() async throws {
+        for _ in 0 ..< 4000 where waiters.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(!waiters.isEmpty, "nothing reached the gate")
     }
 }
 

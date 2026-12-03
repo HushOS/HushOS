@@ -254,15 +254,17 @@ test('without billing a move into a family folder needs the folder’s room, and
 });
 
 /*
- * The expiry job completes a move with no writer: it must hold the mover to the destination as
- * well as the source. Ben moves his own file into the family's folder and, while the upload is
- * completing, leaves the family or is held ahead of a removal. The route refuses to finish it
- * (his access to the folder ended); the job, an hour later, must not publish the copy into a
- * folder he can't open and delete his original: the move is stale, and his file stays his.
+ * A completion, the route's or the expiry job's, holds the mover to the destination as well as
+ * the source. Ben moves his own file into the family's folder and, while the upload is
+ * completing, leaves the family or is held ahead of a removal. The copy must not be published
+ * into a folder he can't write to, and his original deleted: it is released, and his file stays his.
  */
-test.each(['leaves the family', 'is held ahead of a removal'])(
+test.each([
+    ['leaves the family', 'not-found'],
+    ['is held ahead of a removal', 'held'],
+])(
     'without billing a mover who %s while the move completes keeps their original',
-    async (change) => {
+    async (change, refusal) => {
         const ana = await createTestAccount({ quotaBytes: 1000n });
         const ben = await createTestAccount({ quotaBytes: 1000n });
         await createTestIdentity(ben.userId);
@@ -298,14 +300,10 @@ test.each(['leaves the family', 'is held ahead of a removal'])(
                 userId: ben.userId,
                 expiresAt: new Date(Date.now() + 86_400_000),
             });
-        // The route, as Ben: refused, the upload left completing.
-        await expect(
-            drive.finishCompleting(areaId, moved.result.uploadId, 100n, ben.userId),
-        ).rejects.toThrow(drive.AccessEndedError);
-        // The expiry job, as no one: stale, the copy released, the original untouched.
-        expect((await drive.finishCompleting(areaId, moved.result.uploadId, 100n)).status).toBe(
-            'move-stale',
-        );
+        expect(await drive.finishCompleting(areaId, moved.result.uploadId, 100n)).toEqual({
+            status: refusal,
+            released: true,
+        });
         const [original] = await db
             .select({ purgedAt: driveNodes.purgedAt })
             .from(driveNodes)

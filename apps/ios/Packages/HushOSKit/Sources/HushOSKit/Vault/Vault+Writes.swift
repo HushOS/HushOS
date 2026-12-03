@@ -223,16 +223,19 @@ extension Vault {
     /*
      * A file a move upload names in another of this person's workspaces (begin's `moveOf`): the
      * server deletes it in the transaction that completes the upload, at the version read, or fails
-     * the move `stale` and keeps it.
+     * the move `stale` and keeps it. `changeSeq`: the row's as it was listed, so one renamed or moved
+     * since is refused at begin, its version being the same (a server without it looks only at the version).
      */
     public struct MoveSource: Sendable, Equatable {
         public let workspaceId: String
         public let nodeId: String
         public let versionId: String
-        public init(workspaceId: String, nodeId: String, versionId: String) {
-            self.workspaceId = workspaceId
-            self.nodeId = nodeId
-            self.versionId = versionId
+        public let changeSeq: Int?
+
+        var wire: [String: Any] {
+            var wire: [String: Any] = ["workspaceId": workspaceId, "nodeId": nodeId, "versionId": versionId]
+            if let changeSeq { wire["changeSeq"] = changeSeq }
+            return wire
         }
     }
 
@@ -373,19 +376,27 @@ extension Vault {
         // The bytes of the version named in `moveOf`, never a newer one a listing learned meanwhile.
         try await download(source.id, ref: source.ref, expectedVersionId: current.id, to: file) { progress($0 / 2) }
         let thumbnail = try? await self.thumbnail(source.id)
-        let from = MoveSource(workspaceId: source.node.workspaceId, nodeId: source.id, versionId: current.id)
+        let from = MoveSource(workspaceId: source.node.workspaceId, nodeId: source.id, versionId: current.id, changeSeq: source.node.changeSeq)
+        func send() async throws -> Opened {
+            try await upload(fileURL: file, name: name ?? source.name, mime: source.metadata.mime, in: parentId, replacing: nil, thumbnail: thumbnail,
+                             signing: (metadata, version), attributes: source.metadata.attributes, moveOf: from) { progress(0.5 + $0 / 2) }
+        }
         do {
-            let moved = try await upload(fileURL: file, name: name ?? source.name, mime: source.metadata.mime, in: parentId, replacing: nil, thumbnail: thumbnail,
-                                         signing: (metadata, version), attributes: source.metadata.attributes, moveOf: from) { progress(0.5 + $0 / 2) }
+            let moved: Opened
+            do { moved = try await send() } catch DriveAPIError.stale {
+                // The folder it goes to got new keys since it was listed: listed again, and wrapped under them once, as any upload is.
+                try await lookAgain(parentId, in: try await resolve(parentId).node.workspaceId)
+                moved = try await send()
+            }
             remove(source.id, in: source.node.workspaceId)
             return moved
         } catch is UploadLanded {
             // Completed: the server deleted the source with it, whatever this process can open of the new row.
             remove(source.id, in: source.node.workspaceId)
             return nil
-        } catch DriveAPIError.stale {
-            // At begin or at completion: the source changed after it was read (a new version, trashed, moved), so it stays.
-            throw DriveAPIError.stale(Self.movedMeanwhile(source.name))
+        } catch DriveAPIError.notMoved(_, changed: true) {
+            // At begin or at completion: the source changed after it was listed (a new version, trashed, moved), so it stays.
+            throw DriveAPIError.notMoved(Self.movedMeanwhile(source.name), changed: true)
         }
     }
 
@@ -1007,7 +1018,7 @@ extension Vault {
             "contentSuite": Int(suite), "chunkCount": Int(layout.chunkCount), "ciphertextSize": String(layout.ciphertextSize),
         ]
         // A move: the server deletes the source when this completes, in the same transaction (packages/db `moveSourceAtBegin`).
-        if let moveOf { body["moveOf"] = ["workspaceId": moveOf.workspaceId, "nodeId": moveOf.nodeId, "versionId": moveOf.versionId] }
+        if let moveOf { body["moveOf"] = moveOf.wire }
         let begun = try await api.beginUpload(workspaceId: workspace.workspaceId, body: body)
         begunHere = true
         var urls: [Int: PartUrl] = [:]
@@ -1213,6 +1224,14 @@ extension Vault {
                 try? await lookAgain(begun.parentId, in: begun.workspaceId)
                 guard let item = opened[NodeRef(workspaceId: begun.workspaceId, nodeId: begun.nodeId)] else { throw landed }
                 return item
+            } catch {
+                // Refused because this person may no longer write there: what it reserved is the folder owner's room, let go now
+                // rather than when it expires. Not a family manager's pause (`held`): nothing ended.
+                switch error {
+                case DriveAPIError.forbidden, DriveAPIError.notFound: await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
+                default: break
+                }
+                throw error
             }
         }
     }

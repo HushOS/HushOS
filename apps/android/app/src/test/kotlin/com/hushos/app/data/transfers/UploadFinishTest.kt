@@ -1,6 +1,7 @@
 package com.hushos.app.data.transfers
 
 import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Unreachable
 import java.io.IOException
 import org.junit.Assert.assertEquals
@@ -76,6 +77,20 @@ class UploadFinishTest {
         assertEquals(1, server.completes)
     }
 
+    /*
+     * The share ended (404) or dropped to a viewer's (403) while the parts went up: the room held is the folder owner's, and it
+     * is let go at once. Fails if the 404, which isn't an ApiError here, leaves it held until the upload expires.
+     */
+    @Test
+    fun anUploadRefusedBecauseAccessEndedIsAborted() {
+        for (refusal in listOf(NotFound("This upload no longer exists."), ApiError(403, "You can’t change this item.", "forbidden"))) {
+            val server = Server(refusal)
+            assertSame(refusal, failsWith(server))
+            assertEquals("$refusal", 1, server.aborts)
+            assertEquals(1, server.completes)
+        }
+    }
+
     @Test
     fun aTimeoutOrTooManyRequestsIsNeverTakenAsDefinite() {
         for (answer in listOf(ApiError(408, "Request timeout"), ApiError(429, "Too many requests"), ApiError(500, "Internal"))) {
@@ -83,5 +98,26 @@ class UploadFinishTest {
             assertEquals("node", server.finish())
             assertEquals("aborted after ${answer.status}", 0, server.aborts)
         }
+    }
+
+    /*
+     * A family manager pauses this person's changes while the parts go up: the upload and its parts are kept, the completion is
+     * asked for again every half minute, and lands once the pause is over. One nobody waits for, or a pause that never ends, is
+     * thrown on, never aborted. Fails if a pause is taken for access that ended, which threw the whole upload away.
+     */
+    @Test
+    fun aManagersPauseKeepsTheUploadAndItIsFinishedAfterIt() {
+        val pause = ApiError(403, "A group manager has paused changes to this folder.", "held")
+        val server = Server(pause, pause, "node")
+        assertEquals("node", UploadFinish.complete({ server.complete() }, { server.aborts++ }, heldFor = UploadFinish.HELD_WAIT_MS, sleep = { server.waits.add(it) }))
+        assertEquals(listOf(30_000L, 30_000L), server.waits)
+        assertEquals(0, server.aborts)
+        val now = Server(pause)
+        assertSame(pause, failsWith(now))
+        assertEquals(0, now.aborts)
+        val endless = Server(*Array(60) { pause })
+        assertSame(pause, runCatching { UploadFinish.complete({ endless.complete() }, { endless.aborts++ }, heldFor = UploadFinish.HELD_WAIT_MS, sleep = {}) }.exceptionOrNull())
+        assertEquals(41, endless.completes)
+        assertEquals(0, endless.aborts)
     }
 }

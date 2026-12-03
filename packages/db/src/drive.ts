@@ -1,4 +1,18 @@
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import {
+    and,
+    asc,
+    desc,
+    eq,
+    gt,
+    inArray,
+    isNotNull,
+    isNull,
+    lt,
+    ne,
+    notExists,
+    or,
+    sql,
+} from 'drizzle-orm';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
 import {
@@ -442,7 +456,8 @@ export async function requireStillWriter(
                   and(
                       eq(groupHolds.groupId, groupId),
                       eq(groupHolds.userId, writer),
-                      gt(groupHolds.expiresAt, sql`now()`),
+                      // Not now(), the transaction's start: the lock may have been waited for since.
+                      gt(groupHolds.expiresAt, sql`statement_timestamp()`),
                   ),
               );
     if (held) throw new AccessEndedError('held');
@@ -918,24 +933,6 @@ export async function listChildren(input: {
             ancestors: ordered,
             children,
             nextCursor: ids.length > limit ? page.at(-1)! : null,
-        };
-    });
-}
-
-export async function getNode(workspaceId: string, nodeId: string) {
-    return db.transaction(async (tx) => {
-        const chain = await walk(tx, nodeId);
-        if (!chain || chain.node.workspace_id !== workspaceId || chain.purged) return null;
-        const [node] = await selectNodes(tx, [nodeId]);
-        const ancestors = await selectNodes(
-            tx,
-            chain.ancestors.map((ancestor) => ancestor.id),
-        );
-        return {
-            node: node!,
-            ancestors: chain.ancestors.map((a) => ancestors.find((row) => row.id === a.id)!),
-            trashed: chain.trashed,
-            depth: chain.depth,
         };
     });
 }
@@ -1794,8 +1791,11 @@ export type UploadBegin = {
     moveOf?: MoveOf;
 };
 
-/* A move's source as the client names it: the file and the version it read. */
-export type MoveOf = { workspaceId: string; nodeId: string; versionId: string };
+/*
+ * A move's source as the client names it: the file and the version it read, and the change
+ * sequence its listing had for it (absent from clients released before it was asked for).
+ */
+export type MoveOf = { workspaceId: string; nodeId: string; versionId: string; changeSeq?: number };
 
 /* A move's source as begin found it, which completion holds it to. */
 type MoveRecord = MoveOf & { changeSeq: number; freedBytes: bigint; by: string };
@@ -1811,12 +1811,11 @@ async function bytesFreedBy(tx: Tx, nodeId: string) {
 }
 
 /*
- * Whether `userId` may still delete what `workspaceId` holds: they hold it (its
- * owner, or an active member of the family whose folder it is) and no holder holds
- * them ahead of a removal (requireStillWriter's rule, without the throw).
+ * A manager of the family whose folder `workspaceId` is has paused `userId`'s writes there
+ * (group_holds). As of this statement: now() is the transaction's start, and the folder's lock may
+ * have been waited for since, past the pause's end.
  */
-async function mayStillRemove(tx: Tx, userId: string, workspaceId: string) {
-    if (!(await holdsWorkspace(tx, userId, workspaceId))) return false;
+async function isHeld(tx: Tx, userId: string, workspaceId: string) {
     const [held] = await tx
         .select({ userId: groupHolds.userId })
         .from(groupHolds)
@@ -1825,10 +1824,10 @@ async function mayStillRemove(tx: Tx, userId: string, workspaceId: string) {
             and(
                 eq(workspaces.id, workspaceId),
                 eq(groupHolds.userId, userId),
-                gt(groupHolds.expiresAt, sql`now()`),
+                gt(groupHolds.expiresAt, sql`statement_timestamp()`),
             ),
         );
-    return held === undefined;
+    return held !== undefined;
 }
 
 /*
@@ -1868,21 +1867,24 @@ async function samePool(tx: Tx, destination: StorageFigures, sourceWorkspaceId: 
 /*
  * A move's source at begin (docs/families-shared-pool.md 3.8): a file in another
  * workspace, which the mover holds as a member (never through a share) and may
- * delete, at the version they read, and not in the Trash. The destination must be
- * the mover's too: a move lands in their own files or their family's folders, not
- * in a folder someone shares with them. What its versions free is what the move's
- * reservation is lowered by.
+ * delete, at the version they read, and not in the Trash. With the listed change
+ * sequence named, nothing at all has been done to it since (a rename or a move keeps
+ * its version): completion deletes it, so it must be where the mover saw it. Anything
+ * that changed is `move-stale`, as at completion. The destination must be the mover's
+ * too: a move lands in their own files or their family's folders, not in a folder
+ * someone shares with them. What its versions free is what the move's reservation is
+ * lowered by.
  */
 async function moveSourceAtBegin(
     tx: Tx,
     input: UploadBegin & { moveOf: MoveOf },
-): Promise<MoveRecord | { status: 'invalid' | 'not-found' | 'policy' | 'stale' }> {
+): Promise<MoveRecord | { status: 'invalid' | 'not-found' | 'policy' | 'move-stale' | 'held' }> {
     const { moveOf } = input;
     if (input.node.existing || moveOf.workspaceId === input.workspaceId)
         return { status: 'invalid' };
     if (!(await holdsWorkspace(tx, input.userId, input.workspaceId)))
         return { status: 'not-found' };
-    if (!(await mayStillRemove(tx, input.userId, moveOf.workspaceId)))
+    if (!(await holdsWorkspace(tx, input.userId, moveOf.workspaceId)))
         return { status: 'not-found' };
     if (!(await movePolicyAllows(tx, moveOf.workspaceId, input.userId)))
         return { status: 'policy' };
@@ -1894,13 +1896,20 @@ async function moveSourceAtBegin(
         chain.node.kind !== 'file'
     )
         return { status: 'not-found' };
-    if (chain.trashed) return { status: 'stale' };
+    if (chain.trashed) return { status: 'move-stale' };
     const [node] = await tx
         .select({ currentVersionId: driveNodes.currentVersionId, changeSeq: driveNodes.changeSeq })
         .from(driveNodes)
         .where(eq(driveNodes.id, moveOf.nodeId));
-    if (!node || node.changeSeq === null || node.currentVersionId !== moveOf.versionId)
-        return { status: 'stale' };
+    if (
+        !node ||
+        node.changeSeq === null ||
+        node.currentVersionId !== moveOf.versionId ||
+        (moveOf.changeSeq !== undefined && node.changeSeq !== moveOf.changeSeq)
+    )
+        return { status: 'move-stale' };
+    // Last, as at completion: a pause ends, and the same move can be made then.
+    if (await isHeld(tx, input.userId, moveOf.workspaceId)) return { status: 'held' };
     return {
         ...moveOf,
         changeSeq: node.changeSeq,
@@ -1931,7 +1940,8 @@ async function amendable(
         at: Date | null;
     },
 ) {
-    const at = input.at ? sql`${input.at.toISOString()}::timestamptz` : sql`now()`;
+    // As of this statement, not the transaction's start: begin waited for the folder's lock first.
+    const at = input.at ? sql`${input.at.toISOString()}::timestamptz` : sql`statement_timestamp()`;
     const [row] = await tx
         .select({ id: fileVersions.id })
         .from(fileVersions)
@@ -1968,7 +1978,9 @@ export async function beginUpload(input: UploadBegin) {
 
 async function beginUploadOnce(input: UploadBegin) {
     return transactionKeeping(['ok'], async (tx) => {
-        await nextChangeSeq(tx, input.workspaceId, input.userId);
+        // Whether they may write there is asked below, of the very folder or file (`standing`), and
+        // answered, not thrown: the caller has an upload open at the store to let go of.
+        await nextChangeSeq(tx, input.workspaceId);
         let keyEpoch: number;
         let expectedVersionId: string | null = null;
         if (input.node.existing) {
@@ -1980,6 +1992,8 @@ async function beginUploadOnce(input: UploadBegin) {
                 chain.node.kind !== 'file'
             )
                 return { status: 'not-found' as const };
+            const { refused } = await standing(tx, input.userId, chain);
+            if (refused) return { status: refused };
             // An editor's save (held to a folder) finds a trashed file, or one in a trashed folder,
             // gone from where it looked: stale, so it offers the moved-or-deleted choices. Naming
             // no current version, as completion does for a file gone from its folder.
@@ -1996,6 +2010,8 @@ async function beginUploadOnce(input: UploadBegin) {
                 .from(driveNodes)
                 .where(eq(driveNodes.id, input.node.id));
             const currentVersionId = current?.currentVersionId ?? null;
+            // Nobody's yet: its first upload has not published it, so there is nothing to add to.
+            if (currentVersionId === null) return { status: 'not-found' as const };
             // Moved since the editor looked: refused as a version race is (the client finds it gone
             // from its folder), naming no version. Asked first: a file moved and re-keyed must never
             // be answered with a version, which a client would offer to save on top of where it isn't.
@@ -2035,6 +2051,8 @@ async function beginUploadOnce(input: UploadBegin) {
                 parent.node.kind !== 'folder'
             )
                 return { status: 'not-found' as const };
+            const { refused } = await standing(tx, input.userId, parent);
+            if (refused) return { status: refused };
             if (parent.trashed) return { status: 'parent-trashed' as const };
             if (await underUnrotatedParent(tx, input.workspaceId, parent))
                 return { status: 'rotating' as const };
@@ -2231,6 +2249,7 @@ export async function getUpload(workspaceId: string, uploadId: string): Promise<
  * Step one of complete: open -> completing. A repeat while completing is allowed (a retry).
  * With the writer named, a group area re-checks under the area's lock that they may still
  * write there; the area row first, as finishCompleting takes it, then the upload.
+ * And what the upload came to is told only to someone who may still write its file.
  */
 export async function startCompleting(workspaceId: string, uploadId: string, writer?: string) {
     return db.transaction(async (tx) => {
@@ -2242,7 +2261,15 @@ export async function startCompleting(workspaceId: string, uploadId: string, wri
             .where(and(eq(driveUploads.id, uploadId), eq(driveUploads.workspaceId, workspaceId)))
             .for('update', { of: driveUploads });
         if (!upload) return { status: 'not-found' as const };
-        if (upload.status === 'completed') return { status: 'completed' as const, upload };
+        const landed = upload.status === 'completed' ? await nodeOf(tx, upload.nodeId) : null;
+        const asks = writer ? await standing(tx, writer, await walk(tx, upload.nodeId)) : null;
+        if (asks?.refused) return { status: asks.refused };
+        if (upload.status === 'completed')
+            return {
+                status: 'completed' as const,
+                node: landed,
+                shareId: asks?.shareId ?? null,
+            };
         if (upload.status === 'aborted') return { status: 'aborted' as const };
         if (upload.status === 'conflicted') return { status: 'conflicted' as const, upload };
         if (upload.status === 'open' && upload.expiresAt.getTime() <= Date.now())
@@ -2271,6 +2298,35 @@ export async function startCompleting(workspaceId: string, uploadId: string, wri
     });
 }
 
+/* A finished upload's file as it is now. */
+async function nodeOf(tx: Tx, nodeId: string) {
+    const [node] = await selectNodes(tx, [nodeId]);
+    return node ?? null;
+}
+
+/* Who began an upload: its version's signer, which nothing changes while the upload is live. */
+async function uploaderOf(tx: Tx, versionId: string) {
+    const [version] = await tx
+        .select({ signerId: fileVersions.signerId })
+        .from(fileVersions)
+        .where(eq(fileVersions.id, versionId));
+    return version?.signerId ?? null;
+}
+
+/*
+ * Whether `userId` may write this node now, asked in the transaction that publishes on it or
+ * answers about it: `refused` says why not (no access, an account deleted since included; a
+ * viewer's; or, in a family folder, a manager's pause: requireStillWriter's rule, which throws
+ * instead and so can release nothing), else the share they write through (null: a member).
+ */
+async function standing(tx: Tx, userId: string | null, chain: Walk | null) {
+    const access = userId && chain && !chain.purged ? await accessFor(tx, userId, chain) : null;
+    if (!userId || !chain || !access) return { refused: 'not-found' as const };
+    if (!atLeast(access.role, 'editor')) return { refused: 'forbidden' as const };
+    if (await isHeld(tx, userId, chain.node.workspace_id)) return { refused: 'held' as const };
+    return { refused: null, shareId: access.shareId };
+}
+
 /*
  * Releases what an upload holds: bytes back from reserved, the pending version
  * purged, the object retired through the outbox (a delete at the store for a key
@@ -2296,10 +2352,38 @@ async function releaseUpload(tx: Tx, upload: UploadRow, status: 'aborted' | 'com
         .set({ status, reservedBytes: 0n })
         .where(eq(driveUploads.id, upload.id));
     if (upload.objectId) await retireObjectIfUnreferenced(tx, upload.objectId);
-    if (upload.newNode) {
-        await tx.delete(fileVersions).where(eq(fileVersions.nodeId, upload.nodeId));
-        await tx.delete(driveNodes).where(eq(driveNodes.id, upload.nodeId));
-    }
+    if (upload.newNode) await dropUnseenNode(tx, upload.nodeId);
+}
+
+/*
+ * Removes the node an upload of a new file made, under the workspace's lock, its tombstoned
+ * versions and settled uploads with it: only one that was never published and that nothing else
+ * is on (another upload, or a version of one). Whatever else is there is not this upload's.
+ */
+async function dropUnseenNode(tx: Tx, nodeId: string) {
+    const versions = tx
+        .select({ id: fileVersions.id })
+        .from(fileVersions)
+        .where(and(eq(fileVersions.nodeId, nodeId), ne(fileVersions.status, 'purged')));
+    const uploads = tx
+        .select({ id: driveUploads.id })
+        .from(driveUploads)
+        .where(
+            and(
+                eq(driveUploads.nodeId, nodeId),
+                inArray(driveUploads.status, ['open', 'completing', 'conflicted']),
+            ),
+        );
+    await tx
+        .delete(driveNodes)
+        .where(
+            and(
+                eq(driveNodes.id, nodeId),
+                isNull(driveNodes.currentVersionId),
+                notExists(versions),
+                notExists(uploads),
+            ),
+        );
 }
 
 /*
@@ -2377,22 +2461,45 @@ async function lockForCompletion(
  * leaned on the source's bytes is still within one pool (a member who left, or a
  * plan that ended, makes it two), and the file is as begin found it: not trashed
  * or deleted, nothing written to it (its change sequence: no rename, move, new or
- * restored version), its versions free what begin counted (none discarded), and
- * no upload of a new version of it is under way (deleting the file would throw
- * that version away). Anything else is stale: the copy is released and the
- * source left as it is, newer version and all.
+ * restored version), its versions free what begin counted (none discarded).
+ * Anything else is `stale`: the copy is released and the source left as it is,
+ * newer version and all. A source where all that holds but an upload of a new
+ * version is under way is `busy`: deleting it would throw that version away, so the
+ * copy is released too, but the same move can be made again once that upload ended.
  */
-async function moveStillHolds(tx: Tx, row: UploadRow, move: MoveRecord, sourceSeq: number | null) {
+async function moveStanding(
+    tx: Tx,
+    row: UploadRow,
+    move: MoveRecord,
+    sourceSeq: number | null,
+): Promise<'holds' | 'move-stale' | 'move-busy' | 'held'> {
+    if (!(await sourceAsBegun(tx, row, move, sourceSeq))) return 'move-stale';
+    for (const workspaceId of [move.workspaceId, row.workspaceId])
+        if (await isHeld(tx, move.by, workspaceId)) return 'held';
+    const [pending] = await tx
+        .select({ id: driveUploads.id })
+        .from(driveUploads)
+        .where(
+            and(
+                eq(driveUploads.nodeId, move.nodeId),
+                inArray(driveUploads.status, ['open', 'completing', 'conflicted']),
+            ),
+        )
+        .limit(1);
+    return pending ? 'move-busy' : 'holds';
+}
+
+async function sourceAsBegun(tx: Tx, row: UploadRow, move: MoveRecord, sourceSeq: number | null) {
     if (sourceSeq === null) return false;
     const [space] = await tx
         .select({ deletedAt: workspaces.deletedAt })
         .from(workspaces)
         .where(eq(workspaces.id, move.workspaceId));
     if (!space || space.deletedAt) return false;
-    if (!(await mayStillRemove(tx, move.by, move.workspaceId))) return false;
+    if (!(await holdsWorkspace(tx, move.by, move.workspaceId))) return false;
     // And the destination still theirs: the expiry job completes with no writer, and must not
     // land the copy where its mover can no longer open it while deleting their original.
-    if (!(await mayStillRemove(tx, move.by, row.workspaceId))) return false;
+    if (!(await holdsWorkspace(tx, move.by, row.workspaceId))) return false;
     // Charged in full, the copy spends nothing of the source's: one pool or two, it may land.
     if (row.ciphertextSize === null || row.reservedBytes < row.ciphertextSize) {
         const destination = await freeBytes(tx, row.workspaceId);
@@ -2413,17 +2520,6 @@ async function moveStillHolds(tx: Tx, row: UploadRow, move: MoveRecord, sourceSe
         .where(eq(driveNodes.id, move.nodeId));
     if (!node || node.currentVersionId !== move.versionId || node.changeSeq !== move.changeSeq)
         return false;
-    const [pending] = await tx
-        .select({ id: driveUploads.id })
-        .from(driveUploads)
-        .where(
-            and(
-                eq(driveUploads.nodeId, move.nodeId),
-                inArray(driveUploads.status, ['open', 'completing', 'conflicted']),
-            ),
-        )
-        .limit(1);
-    if (pending) return false;
     return (await bytesFreedBy(tx, move.nodeId)) === move.freedBytes;
 }
 
@@ -2456,17 +2552,25 @@ async function settleMove(tx: Tx, uploadId: string, move: MoveRecord, sourceSeq:
  * same transaction as the copy's publish: deleted outright, never to the Trash,
  * so no commit leaves both counted or neither there. A source that changed is
  * `stale`: the copy is released, the source untouched.
+ *
+ * Whoever completes it, the route or the expiry job, it is the account that began the
+ * upload which must still be able to write there: an editor whose share ended or
+ * dropped to viewer, a family member who left or whom a manager paused, publishes
+ * nothing and charges the folder's owner nothing.
+ *
+ * What is answered is asked of whoever is asking (`asker`, which the expiry job has
+ * none of), in the same transaction: someone who completes another's upload and lost
+ * the folder while the store worked learns nothing of what became of it. `released`
+ * says the upload was let go of here, its object queued for deletion.
  */
 export async function finishCompleting(
     workspaceId: string,
     uploadId: string,
     storedSize: bigint | null,
-    writer?: string,
+    asker?: string,
 ) {
     const move = await moveOfUpload(workspaceId, uploadId);
-    return settlingPool(() =>
-        finishCompletingOnce(workspaceId, uploadId, storedSize, move, writer),
-    );
+    return settlingPool(() => finishCompletingOnce(workspaceId, uploadId, storedSize, move, asker));
 }
 
 async function finishCompletingOnce(
@@ -2474,10 +2578,10 @@ async function finishCompletingOnce(
     uploadId: string,
     storedSize: bigint | null,
     move: MoveRecord | null,
-    writer?: string,
+    asker?: string,
 ) {
     return db.transaction(async (tx) => {
-        const { changeSeq, sourceSeq } = await lockForCompletion(tx, workspaceId, writer, move);
+        const { changeSeq, sourceSeq } = await lockForCompletion(tx, workspaceId, undefined, move);
         const [upload] = await tx
             .select(uploadColumns)
             .from(driveUploads)
@@ -2485,89 +2589,102 @@ async function finishCompletingOnce(
             .where(and(eq(driveUploads.id, uploadId), eq(driveUploads.workspaceId, workspaceId)))
             .for('update', { of: driveUploads });
         if (!upload) return { status: 'not-found' as const };
-        if (upload.status === 'completed') return { status: 'completed' as const, upload };
-        if (upload.status !== 'completing' && upload.status !== 'conflicted')
-            return { status: 'not-completing' as const, uploadStatus: upload.status };
         const row = upload as UploadRow;
-        // A deleted family folder takes nothing more (the expiry job reaches this without any
-        // route's check): the upload is released, its object retired, as for a purged node.
-        const [space] = await tx
-            .select({ deletedAt: workspaces.deletedAt })
-            .from(workspaces)
-            .where(eq(workspaces.id, workspaceId));
-        if (space?.deletedAt) {
-            await releaseUpload(tx, row, 'aborted');
-            return { status: 'purged' as const };
-        }
-        if (
-            storedSize === null ||
-            row.ciphertextSize === null ||
-            storedSize !== row.ciphertextSize
-        ) {
-            await releaseUpload(tx, row, 'aborted');
-            return { status: 'size-mismatch' as const, storedSize };
-        }
         const chain = await walk(tx, row.nodeId);
-        if (!chain || chain.purged) {
-            await releaseUpload(tx, row, 'aborted');
-            return { status: 'purged' as const };
-        }
-        if (move && !(await moveStillHolds(tx, row, move, sourceSeq))) {
-            await releaseUpload(tx, row, 'aborted');
-            return { status: 'move-stale' as const };
-        }
-        // A new file whose folder (or a folder above it) went to the trash after begin: trashing
-        // changes no epoch, so nothing else here would stop it landing in the trash. Released, as
-        // begin refuses it (`parent-trashed`): an upload, an editor's copy or a tool's result alike.
-        if (row.newNode && chain.trashed) {
-            await releaseUpload(tx, row, 'aborted');
-            return { status: 'parent-trashed' as const };
-        }
-        let conflicted = chain.node.key_epoch !== row.keyEpoch;
-        const [node] = await tx
-            .select({
-                currentVersionId: driveNodes.currentVersionId,
-                parentId: driveNodes.parentId,
-                parentKeyEpoch: driveNodes.parentKeyEpoch,
-            })
-            .from(driveNodes)
-            .where(eq(driveNodes.id, row.nodeId));
-        if (!node) return { status: 'not-found' as const };
-        if (row.newNode) {
-            const parent = chain.ancestors.at(-1);
-            if (!parent || parent.keyEpoch !== node.parentKeyEpoch) conflicted = true;
-        } else if (node.currentVersionId !== row.expectedVersionId) conflicted = true;
-        // An amend asks begin's question again under the lock: its version (the one expected, so
-        // current) still the session's own and still there.
-        else if (!(await stillAmendable(tx, row, null, chain))) conflicted = true;
-        // Moved since the editor looked, under the lock: nothing is published there. Answered as
-        // conflicted naming no current version, which a client takes for a file gone from its folder.
-        // Trashing (the file or a folder above it) moves nothing and changes no version: for a
-        // save held to a folder, a file in the trash is gone from it too.
-        const moved =
-            row.expectedParentId !== null &&
-            (node.parentId !== row.expectedParentId || chain.trashed);
-        if (conflicted || moved) {
-            await tx
-                .update(driveUploads)
-                .set({ status: 'conflicted' })
-                .where(eq(driveUploads.id, uploadId));
-            return {
-                status: 'conflicted' as const,
-                currentVersionId: moved ? null : node.currentVersionId,
-            };
-        }
-
-        const published = await publishUpload(
-            tx,
-            row,
-            chain.ancestors,
-            node.currentVersionId,
+        const asks = asker ? await standing(tx, asker, chain) : null;
+        const outcome = await settleCompletion(tx, row, chain, storedSize, move, {
             changeSeq,
-        );
-        if (move) await settleMove(tx, uploadId, move, sourceSeq!);
-        return published;
+            sourceSeq,
+        });
+        if (asks?.refused) return { status: asks.refused };
+        return 'node' in outcome ? { ...outcome, shareId: asks?.shareId ?? null } : outcome;
     });
+}
+
+/* What becomes of a completing upload, under the locks finishCompletingOnce took. */
+async function settleCompletion(
+    tx: Tx,
+    row: UploadRow,
+    chain: Walk | null,
+    storedSize: bigint | null,
+    move: MoveRecord | null,
+    { changeSeq, sourceSeq }: { changeSeq: number; sourceSeq: number | null },
+) {
+    const { workspaceId, id: uploadId } = row;
+    const released = async <T extends { status: string }>(answer: T) => {
+        await releaseUpload(tx, row, 'aborted');
+        return { ...answer, released: true as const };
+    };
+    if (row.status === 'completed')
+        return { status: 'completed' as const, node: await nodeOf(tx, row.nodeId) };
+    if (row.status !== 'completing' && row.status !== 'conflicted')
+        return { status: 'not-completing' as const, uploadStatus: row.status };
+    // A deleted family folder takes nothing more (the expiry job reaches this without any
+    // route's check): the upload is released, its object retired, as for a purged node.
+    const [space] = await tx
+        .select({ deletedAt: workspaces.deletedAt })
+        .from(workspaces)
+        .where(eq(workspaces.id, workspaceId));
+    if (space?.deletedAt) return released({ status: 'purged' as const });
+    if (storedSize === null || row.ciphertextSize === null || storedSize !== row.ciphertextSize)
+        return released({ status: 'size-mismatch' as const, storedSize });
+    if (!chain || chain.purged) return released({ status: 'purged' as const });
+    // Begin asked whether the uploader may write here; the object store was waited for since.
+    const { refused } = await standing(tx, await uploaderOf(tx, row.versionId), chain);
+    if (refused) return released({ status: refused });
+    if (move) {
+        const held = await moveStanding(tx, row, move, sourceSeq);
+        if (held !== 'holds') return released({ status: held });
+    }
+    // A new file whose folder (or a folder above it) went to the trash after begin: trashing
+    // changes no epoch, so nothing else here would stop it landing in the trash. Released, as
+    // begin refuses it (`parent-trashed`): an upload, an editor's copy or a tool's result alike.
+    if (row.newNode && chain.trashed) return released({ status: 'parent-trashed' as const });
+    let conflicted = chain.node.key_epoch !== row.keyEpoch;
+    const [node] = await tx
+        .select({
+            currentVersionId: driveNodes.currentVersionId,
+            parentId: driveNodes.parentId,
+            parentKeyEpoch: driveNodes.parentKeyEpoch,
+        })
+        .from(driveNodes)
+        .where(eq(driveNodes.id, row.nodeId));
+    if (!node) return { status: 'not-found' as const };
+    // For a new file too (null): never over a version someone else published on it.
+    if (node.currentVersionId !== row.expectedVersionId) conflicted = true;
+    else if (row.newNode) {
+        const parent = chain.ancestors.at(-1);
+        if (!parent || parent.keyEpoch !== node.parentKeyEpoch) conflicted = true;
+    }
+    // An amend asks begin's question again under the lock: its version (the one expected, so
+    // current) still the session's own and still there.
+    else if (!(await stillAmendable(tx, row, null))) conflicted = true;
+    // Moved since the editor looked, under the lock: nothing is published there. Answered as
+    // conflicted naming no current version, which a client takes for a file gone from its folder.
+    // Trashing (the file or a folder above it) moves nothing and changes no version: for a
+    // save held to a folder, a file in the trash is gone from it too.
+    const moved =
+        row.expectedParentId !== null && (node.parentId !== row.expectedParentId || chain.trashed);
+    if (conflicted || moved) {
+        await tx
+            .update(driveUploads)
+            .set({ status: 'conflicted' })
+            .where(eq(driveUploads.id, uploadId));
+        return {
+            status: 'conflicted' as const,
+            currentVersionId: moved ? null : node.currentVersionId,
+        };
+    }
+
+    const published = await publishUpload(
+        tx,
+        row,
+        chain.ancestors,
+        node.currentVersionId,
+        changeSeq,
+    );
+    if (move) await settleMove(tx, uploadId, move, sourceSeq!);
+    return published;
 }
 
 /*
@@ -2575,32 +2692,15 @@ async function finishCompletingOnce(
  * begin's check (amendable), with the hour counted to the upload's begin, so only
  * the amended version going (purged, discarded) changes the answer. `signer`: the
  * account signing the version now (an attach), which must be the session's; null at
- * completion, whose signature begin checked. The session's account must still be able to
- * write the file (`chain`, as walked under this lock). Any other upload amends nothing and passes.
+ * completion, whose signature begin checked. Whether that account may still write the file is
+ * asked of every upload before this (standing). Any other upload amends nothing and passes.
  */
-async function stillAmendable(tx: Tx, row: UploadRow, signer: string | null, chain: Walk) {
+async function stillAmendable(tx: Tx, row: UploadRow, signer: string | null) {
     if (row.amendsVersionId === null) return true;
     if (row.editSessionId === null || row.editedBy === null) return false;
     // An attach signs the version afresh, as the account attaching: only the session's own account
     // may publish over (and purge) the session's version. Completion keeps begin's signature.
     if (signer !== null && signer !== row.editedBy) return false;
-    // And that account may still write the file, now, under this lock: an editor whose share went
-    // while the bytes were stored (or before the expiry job finished the upload) purges nothing,
-    // nor does a family member a manager paused (a hold), whoever completes the upload.
-    const access = await accessFor(tx, row.editedBy, chain);
-    if (!access || !atLeast(access.role, 'editor')) return false;
-    const [held] = await tx
-        .select({ userId: groupHolds.userId })
-        .from(groupHolds)
-        .innerJoin(workspaces, eq(workspaces.groupId, groupHolds.groupId))
-        .where(
-            and(
-                eq(workspaces.id, row.workspaceId),
-                eq(groupHolds.userId, row.editedBy),
-                gt(groupHolds.expiresAt, sql`now()`),
-            ),
-        );
-    if (held) return false;
     return amendable(tx, {
         nodeId: row.nodeId,
         versionId: row.amendsVersionId,
@@ -2750,11 +2850,6 @@ async function attachUploadOnce(
 ) {
     return db.transaction(async (tx) => {
         const { changeSeq, sourceSeq } = await lockForCompletion(tx, workspaceId, writer, move);
-        // A move's source goes with the copy's publish, in this transaction (finishCompleting).
-        const settled = async <T>(published: T) => {
-            if (move) await settleMove(tx, uploadId, move, sourceSeq!);
-            return published;
-        };
         const [upload] = await tx
             .select(uploadColumns)
             .from(driveUploads)
@@ -2762,10 +2857,24 @@ async function attachUploadOnce(
             .where(and(eq(driveUploads.id, uploadId), eq(driveUploads.workspaceId, workspaceId)))
             .for('update', { of: driveUploads });
         if (!upload) return { status: 'not-found' as const };
-        if (upload.status === 'completed') return { status: 'completed' as const, upload };
-        if (upload.status !== 'conflicted')
-            return { status: 'not-conflicted' as const, uploadStatus: upload.status };
         const row = upload as UploadRow;
+        // The version will be the attaching account's, and so is the answer: as completion asks.
+        const chain = await walk(tx, row.nodeId);
+        const { refused, shareId } = await standing(tx, input.userId, chain);
+        if (refused) return { status: refused };
+        // A move's source goes with the copy's publish, in this transaction (finishCompleting).
+        const settled = async <T extends object>(published: T) => {
+            if (move) await settleMove(tx, uploadId, move, sourceSeq!);
+            return { ...published, shareId };
+        };
+        if (row.status === 'completed')
+            return {
+                status: 'completed' as const,
+                node: await nodeOf(tx, row.nodeId),
+                shareId,
+            };
+        if (row.status !== 'conflicted')
+            return { status: 'not-conflicted' as const, uploadStatus: row.status };
         if (row.objectId === null || row.ciphertextSize === null)
             return { status: 'not-conflicted' as const, uploadStatus: row.status };
         const [object] = await tx
@@ -2773,9 +2882,12 @@ async function attachUploadOnce(
             .from(driveObjects)
             .where(eq(driveObjects.id, row.objectId));
         if (!object) return { status: 'not-conflicted' as const, uploadStatus: row.status };
-        if (move && !(await moveStillHolds(tx, row, move, sourceSeq))) {
-            await releaseUpload(tx, row, 'aborted');
-            return { status: 'move-stale' as const };
+        if (move) {
+            const held = await moveStanding(tx, row, move, sourceSeq);
+            if (held !== 'holds') {
+                await releaseUpload(tx, row, 'aborted');
+                return { status: held };
+            }
         }
         const nodeId = input.mode === 'same-node' ? row.nodeId : input.node.id;
         const statements = [
@@ -2800,7 +2912,6 @@ async function attachUploadOnce(
         };
 
         if (input.mode === 'same-node') {
-            const chain = await walk(tx, row.nodeId);
             if (!chain || chain.purged) {
                 await releaseUpload(tx, row, 'aborted');
                 return { status: 'purged' as const };
@@ -2825,7 +2936,7 @@ async function attachUploadOnce(
             if (
                 row.newNode ||
                 node.currentVersionId !== row.expectedVersionId ||
-                !(await stillAmendable(tx, row, input.userId, chain))
+                !(await stillAmendable(tx, row, input.userId))
             )
                 return { status: 'conflicted' as const, currentVersionId: node.currentVersionId };
             await tx
@@ -2913,10 +3024,7 @@ async function attachUploadOnce(
                 newNode: true,
             })
             .where(eq(driveUploads.id, uploadId));
-        if (row.newNode) {
-            await tx.delete(fileVersions).where(eq(fileVersions.nodeId, row.nodeId));
-            await tx.delete(driveNodes).where(eq(driveNodes.id, row.nodeId));
-        }
+        if (row.newNode) await dropUnseenNode(tx, row.nodeId);
         const ancestors: Ancestor[] = [
             ...parent.ancestors,
             {
@@ -2943,22 +3051,53 @@ async function attachUploadOnce(
     });
 }
 
-/* Abort, from the client or from expiry. Refuses an upload that is completing. */
+/*
+ * Why `by` may not cancel this upload (null when they may), as its row and their access are in
+ * this transaction. An editor of its file may, and is told what became of it. Whoever began it may
+ * also once that ended, the bytes it holds being the folder owner's, but only while there is
+ * something to cancel: of one that is finishing, finished or gone they learn nothing.
+ */
+async function abortRefusal(tx: Tx, row: UploadRow, by: string) {
+    const own = (await uploaderOf(tx, row.versionId)) === by;
+    if (own && (row.status === 'open' || row.status === 'conflicted')) return null;
+    const { refused } = await standing(tx, by, await walk(tx, row.nodeId));
+    // A pause stops what they do to others' uploads, not hearing of their own.
+    return own && refused === 'held' ? null : refused;
+}
+
+/*
+ * Abort, from the client (`by`, whose right to it is settled here, under the lock) or from
+ * expiry. Refuses an upload that is completing.
+ */
 export async function abortUpload(
     workspaceId: string,
     uploadId: string,
-    options: { force?: boolean } = {},
+    options: { force?: boolean; by?: string } = {},
 ) {
     return db.transaction(async (tx) => {
+        const read = () =>
+            tx
+                .select(uploadColumns)
+                .from(driveUploads)
+                .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
+                .where(
+                    and(eq(driveUploads.id, uploadId), eq(driveUploads.workspaceId, workspaceId)),
+                );
+        const { by } = options;
+        if (by) {
+            // Before the lock as well: nobody moves the change count of a workspace they have no
+            // business in by naming an id.
+            const [seen] = await read();
+            if (!seen) return { status: 'not-found' as const };
+            const refused = await abortRefusal(tx, seen as UploadRow, by);
+            if (refused) return { status: refused };
+        }
         await nextChangeSeq(tx, workspaceId);
-        const [upload] = await tx
-            .select(uploadColumns)
-            .from(driveUploads)
-            .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
-            .where(and(eq(driveUploads.id, uploadId), eq(driveUploads.workspaceId, workspaceId)))
-            .for('update', { of: driveUploads });
+        const [upload] = await read().for('update', { of: driveUploads });
         if (!upload) return { status: 'not-found' as const };
         const row = upload as UploadRow;
+        const refused = by ? await abortRefusal(tx, row, by) : null;
+        if (refused) return { status: refused };
         // Only the expiry sweep, which has asked the store what happened, may abort
         // an upload that is completing.
         if (row.status === 'completing' && !options.force) return { status: 'completing' as const };

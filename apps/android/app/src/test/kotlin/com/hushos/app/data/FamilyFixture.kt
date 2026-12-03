@@ -127,7 +127,7 @@ class FamilyFixture(val server: FakeDrive) {
     @Volatile var chain: List<SignedGroupStatement> = listOf(r1, r2)
     /* The family folder's key version route 25 serves, and the grant of it to Maya. */
     @Volatile private var areaVersion = 1L
-    @Volatile private var grantRow: JSONObject = JSONObject().put("workspaceKeyVersion", 1).put("granteeKeyVersion", member.keys.keyVersion.toLong())
+    @Volatile var grantRow: JSONObject = JSONObject().put("workspaceKeyVersion", 1).put("granteeKeyVersion", member.keys.keyVersion.toLong())
         .put("granterUserId", creator.id).put("rosterVersion", 2).put("rosterDigest", rosterDigest(r2.statement)).put("envelope", base64urlEncode(grant))
     /* The key change route 25 names in the folder: its run id, from the top folder, to this epoch. */
     @Volatile var run: Triple<String, String, Long>? = null

@@ -100,9 +100,9 @@ final class DriveStore {
     }
     var rootId: String?
     /* My files' tag list. */
-    var tags: TagRegistry = .empty
-    /* Each family folder's own tag list, shared with the family, by its workspace (lowercased): never mixed with My files'. */
-    var familyTags: [String: TagRegistry] = [:]
+    var tags: TagRegistry { tagLists[nil] }
+    /* Every list as last read or saved: My files', and each family folder's own, shared with the family and never mixed with it. */
+    var tagLists = TagLists()
     /* What Copy or Cut picked up, until Paste places it. */
     var clipboard: (items: [Opened], cut: Bool)?
     var error: String?
@@ -122,6 +122,8 @@ final class DriveStore {
     var catalogueReady = false
     /* Every live row of the family folders' indexes, by id (Vault+FamilyIndex): searched and listed beside the catalogue. */
     var familyIndexed: [String: Opened] = [:]
+    /* The family folders `familyIndexed` and Recent were last built over; nil: to be built again (rows were dropped from them). */
+    @ObservationIgnored var familyIndexedAreas: Set<String>?
     @ObservationIgnored var familyIndexing = false
     @ObservationIgnored var familyIndexAgain = false
     /* The family folders' rows search shows now: judged again with the listings and Recent (`rejudgeFamilies`). */
@@ -294,7 +296,11 @@ final class DriveStore {
         intentDropped = nil
         if let link { routing = link }
         intent?()
+        editorLeft?()
     }
+
+    /* The shell's: a session found over while the editor was up closes the drive now (SessionWatch). */
+    @ObservationIgnored var editorLeft: (@MainActor () -> Void)?
 
     /* The person kept editing: what was held meanwhile is let go. */
     func dropRoute() {
@@ -1194,8 +1200,8 @@ final class DriveStore {
         guard let session = beginSession() else { return false }
         let mark = tagMark(workspace)
         do {
-            guard let registry = try await inSession(session, { try await $0.tags(in: workspace).registry }) else { return false }
-            return publishTags(registry, in: workspace, session: session, mark: mark)
+            guard let read = try await inSession(session, { try await $0.tags(in: workspace) }) else { return false }
+            return publishTags(read, in: workspace, session: session, mark: mark)
         } catch {
             if current(session) { report(error) }
             return false
@@ -1211,8 +1217,8 @@ final class DriveStore {
         guard let session = beginSession() else { return }
         let mark = tagMark(workspace)
         do {
-            guard let registry = try await inSession(session, { try await $0.saveTags(in: workspace, change) }) else { return }
-            _ = publishTags(registry, in: workspace, session: session, mark: mark)
+            guard let saved = try await inSession(session, { try await $0.saveTags(in: workspace, change) }) else { return }
+            _ = publishTags(saved, in: workspace, session: session, mark: mark)
         } catch {
             if current(session) { report(error) }
         }
@@ -1228,12 +1234,12 @@ final class DriveStore {
      * stands as it did then: a clear (a removal, a fork, a refusal) that landed meanwhile keeps the list out, as a
      * folder listing that was out is kept out (refresh(folder:)). familyAreaGroups only grows, so it can't say this alone.
      */
-    private func publishTags(_ registry: TagRegistry, in workspace: String?, session: Session, mark: FamilyListings.Mark) -> Bool {
+    private func publishTags(_ list: (registry: TagRegistry, version: Int), in workspace: String?, session: Session, mark: FamilyListings.Mark) -> Bool {
         guard current(session) else { return false }
-        guard let workspace else { tags = registry; return true }
-        let key = workspace.lowercased()
-        guard familyAreaGroups[key] != nil, familyListings.admits(mark, states: familyStates) else { return false }
-        familyTags[key] = registry
+        if let workspace {
+            guard familyAreaGroups[workspace.lowercased()] != nil, familyListings.admits(mark, states: familyStates) else { return false }
+        }
+        tagLists.show(list.registry, version: list.version, in: workspace)
         return true
     }
 
@@ -1253,8 +1259,7 @@ final class DriveStore {
     func tagRegistry(ofFolder id: String) -> TagRegistry { registry(in: tagWorkspace(ofFolder: id)) }
 
     func registry(in workspace: String?) -> TagRegistry {
-        guard let workspace else { return tags }
-        return familyTags[workspace.lowercased()] ?? .empty
+        tagLists[workspace]
     }
 
     /*
@@ -2497,13 +2502,14 @@ final class DriveStore {
         }
     }
 
-    @discardableResult
-    func restoreVersion(_ version: VersionListView, of item: Opened) async -> Bool {
+    /* The file as the restore left it (the server's own answer), or nil when it wasn't restored (said). */
+    func restoreVersion(_ version: VersionListView, of item: Opened) async -> Opened? {
         let top = isShareTop(item)
+        var restored: Opened?
         // A file shared on its own sits in its owner's folder, which this account can't list: Shared reads it again instead.
-        let ok = await perform(in: top ? nil : item.node.parentId) { _ = try await vault.restoreVersion(version, of: item.ref) }
-        if ok && top { await refreshMounts() }
-        return ok
+        guard await perform(in: top ? nil : item.node.parentId, { restored = try await vault.restoreVersion(version, of: item.ref) }) else { return nil }
+        if top { await refreshMounts() }
+        return restored
     }
 
     /* What to do with a picked file whose name a file in the folder already has, as the web asks. */

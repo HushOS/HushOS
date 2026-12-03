@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { DriveApiError, type DriveApi } from './api';
+import { DriveApiError, LostAccessError, type DriveApi } from './api';
 import type { DriveNode } from './client';
 import { scopedId } from '../../db/src/ids';
 import { createMemoryJournal } from './journal';
@@ -46,8 +46,8 @@ function shared(options: Parameters<typeof harness>[0] = {}) {
             error instanceof DriveApiError && error.status === 404 ? ENDED : null,
         openNodes: async (entry, look = {}) => {
             looks.push(look);
-            if (now.access === 'none') throw new Error(ENDED);
-            if (now.access === 'viewer') throw new Error('You can only view this.');
+            if (now.access === 'none') throw new LostAccessError(ENDED);
+            if (now.access === 'viewer') throw new LostAccessError('You can only view this.');
             return {
                 parent: folder(),
                 ...('replacesId' in entry && entry.replacesId ? { replaces: file() } : {}),
@@ -142,6 +142,112 @@ describe('an upload into someone else’s folder', () => {
         expect(h.published).toEqual([]);
         expect(h.server.completed).toEqual([]);
         expect(h.server.attached).toEqual([]);
+        // The room it held is the folder owner's: given back now, not when it expires.
+        expect(h.server.aborted).toEqual([...h.server.uploads.keys()]);
+        // Shared again: a retry sends it as a new upload, and it lands.
+        h.now.access = 'editor';
+        await h.manager.retry(id!);
+        await settle(3_000);
+        expect(h.item(id!)).toMatchObject({ status: 'done', error: null });
+    });
+
+    test('that conflicted as the share ended lets go of its room when the folder is looked up for the attach', async () => {
+        const h = shared({ conflict: true });
+        const complete = h.api.completeUpload.bind(h.api);
+        // The owner's key change first, so the completion conflicts; then the share ends.
+        h.api.completeUpload = (async (...args: Parameters<typeof complete>) => {
+            try {
+                return await complete(...args);
+            } finally {
+                h.now.access = 'none';
+            }
+        }) as typeof complete;
+        const [id] = h.manager.enqueue([{ file: fakeFile(CHUNK), parent: h.folder() }]);
+        await settle(3_000);
+        expect(h.item(id!)).toMatchObject({ status: 'failed', error: ENDED });
+        expect(h.server.attached).toEqual([]);
+        expect(h.server.aborted).toEqual([...h.server.uploads.keys()]);
+    });
+
+    test('paused as a lock took its keys, whose share ended meanwhile, lets go of its room when resumed', async () => {
+        let locked = false;
+        const h = shared({
+            send: async (_objectId, index) => {
+                if (index === 1 && !locked) {
+                    locked = true;
+                    throw new Error('Your account was locked. Please try again.');
+                }
+                return { ok: true, etag: `e-${index}`, bytes: CHUNK + 16 };
+            },
+        });
+        const [id] = h.manager.enqueue([{ file: fakeFile(3 * CHUNK), parent: h.folder() }]);
+        await settle(1_000);
+        expect(h.item(id!).status).toBe('paused');
+        h.now.access = 'none';
+        await h.manager.resume(id!);
+        await settle(1_000);
+        expect(h.item(id!)).toMatchObject({ status: 'failed', error: ENDED });
+        expect(h.server.aborted).toEqual([...h.server.uploads.keys()]);
+    });
+
+    test('is let go of before a retry looks at it: never sent on into an upload being cancelled', async () => {
+        const h = shared();
+        const asked: string[] = [];
+        let answer!: () => void;
+        const slow = new Promise<void>((resolve) => (answer = resolve));
+        const abort = h.api.abortUpload.bind(h.api);
+        h.api.abortUpload = (async (ws, uploadId) => {
+            asked.push(uploadId);
+            await slow;
+            return abort(ws, uploadId);
+        }) as typeof abort;
+        const complete = h.api.completeUpload.bind(h.api);
+        // As the server does: an upload that was cancelled never finishes.
+        h.api.completeUpload = (async (ws, uploadId, parts) => {
+            if (h.server.aborted.includes(uploadId)) throw gone('This upload no longer exists.');
+            return complete(ws, uploadId, parts);
+        }) as typeof complete;
+        const [id] = h.manager.enqueue([{ file: fakeFile(2 * CHUNK), parent: h.folder() }]);
+        await settle(50);
+        h.now.access = 'none';
+        await settle(3_000);
+        expect(h.item(id!).status).toBe('failed');
+        const [first] = [...h.server.uploads.keys()];
+        // Shared again before the cancel is answered, which still says the upload is open.
+        h.now.access = 'editor';
+        const retried = h.manager.retry(id!);
+        await settle(1_000);
+        expect(h.server.uploads.get(first!)!.status).toBe('open');
+        expect(h.server.completed).toEqual([]);
+        answer();
+        await retried;
+        await settle(3_000);
+        expect(h.item(id!).status).toBe('done');
+        expect(h.server.completed.map((done) => done.id)).toEqual([
+            [...h.server.uploads.keys()].at(-1),
+        ]);
+        expect(h.server.completed[0]!.id).not.toBe(first);
+        // And it is asked once, whoever lets go of it.
+        expect(asked).toEqual([first]);
+    });
+
+    test('that a family manager’s pause stops keeps what it sent: the pause ends, and a retry finishes it', async () => {
+        const h = shared();
+        const complete = h.api.completeUpload.bind(h.api);
+        let held = true;
+        h.api.completeUpload = (async (...args: Parameters<typeof complete>) => {
+            if (held) throw new DriveApiError('A group manager has paused changes.', 'held', 403);
+            return complete(...args);
+        }) as typeof complete;
+        const [id] = h.manager.enqueue([{ file: fakeFile(2 * CHUNK), parent: h.folder() }]);
+        await settle(3_000);
+        expect(h.item(id!).status).toBe('failed');
+        expect(h.server.aborted).toEqual([]);
+        held = false;
+        await h.manager.retry(id!);
+        await settle(3_000);
+        expect(h.item(id!).status).toBe('done');
+        expect(h.server.uploads.size).toBe(1);
     });
 
     test('that the owner’s key change overtakes between the look and the begin waits it out and lands', async () => {
@@ -233,7 +339,7 @@ describe('after a reload', () => {
             { file: fakeFile(CHUNK, 'mine.bin'), parent: node('mine', null) },
         ]);
         await settle(1_000);
-        return shared({ journal });
+        return { ...shared({ journal }), first };
     }
 
     test('every upload into other people’s drives comes back, and only those', async () => {
@@ -250,7 +356,7 @@ describe('after a reload', () => {
     });
 
     test('one whose share ended meanwhile says so when its file is chosen, and writes nothing', async () => {
-        const h = await reloaded();
+        const { first, ...h } = await reloaded();
         await h.manager.restore({ shared: true });
         h.now.access = 'none';
         for (const item of h.state().uploads)
@@ -263,6 +369,13 @@ describe('after a reload', () => {
         ]);
         expect(h.sent).toEqual([]);
         expect(h.server.completed).toEqual([]);
+        // The ones that had begun hold room in the owner's drive: given back, each once.
+        const begun = first.server.begins.filter(
+            ({ node }) => 'parentId' in node && node.parentId === 'trips',
+        );
+        expect(begun.length).toBeGreaterThan(0);
+        expect(h.server.aborted).toHaveLength(begun.length);
+        expect(new Set(h.server.aborted).size).toBe(begun.length);
     });
 });
 

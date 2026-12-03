@@ -84,6 +84,7 @@ import com.hushos.app.data.families.noteFamilyShare
 import com.hushos.app.data.families.requireMayShare
 import com.hushos.app.data.families.endGrant
 import com.hushos.app.data.families.FamilyWords
+import com.hushos.app.data.families.catchUpFamily
 import com.hushos.app.data.families.GuardDebt
 import com.hushos.app.data.families.pending
 import com.hushos.app.data.transfers.Reservations
@@ -196,6 +197,8 @@ data class Opened(
     /* In Recent: when it sorts there (`collapseRecents`), which a folder takes from the newest of what it stands in for. */
     val recentMillis: Long? = null,
 ) {
+    /* Where its name sorts in the phone's language, made once for the row (NameOrder). */
+    @Volatile internal var nameKey: com.hushos.app.data.drive.NameOrder.Key? = null
     val id get() = node.id
     val name get() = metadata.name
     val isFolder get() = node.isFolder
@@ -276,7 +279,8 @@ class Recents(items: List<Opened>, limit: Int, keep: (Opened) -> Boolean, parent
  * current version's size from that version's own envelope. After a restore the metadata
  * still describes the newer upload; the envelope is what the file is now.
  */
-internal fun openedRow(node: NodeView, metadata: NodeMetadata, key: ByteArray) = Opened(node, metadata, sealedSize(node, key))
+/* Its place among names is worked out here, off the main thread, so a list or a search of thousands sorts as it is drawn. */
+internal fun openedRow(node: NodeView, metadata: NodeMetadata, key: ByteArray) = Opened(node, metadata, sealedSize(node, key)).also(com.hushos.app.data.drive.NameOrder::place)
 
 /* The current version's size from its own envelope, or null when it doesn't open with this key. */
 internal fun sealedSize(node: NodeView, key: ByteArray): Long? {
@@ -1394,13 +1398,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // The bytes of the version named in `moveOf`, never a newer one a listing learned meanwhile.
             download(source.id, file, expectedVersionId = current.id, workspaceId = source.node.workspaceId) { progress(it / 2f) }
             val thumb = runCatching { thumbnail(source.id, source.node.workspaceId) }.getOrNull()
-            val from = MoveOf(source.node.workspaceId, source.id, current.id)
-            val moved = try {
+            val from = MoveOf(source.node.workspaceId, source.id, current.id, source.node.changeSeq)
+            val moved = movingInto(source, parentId) {
                 upload(file, name, source.metadata.mime, parentId, null, thumb, prior, source.metadata.attributes, moveOf = from) { progress(0.5f + it / 2f) }
-            } catch (error: ApiError) {
-                // At begin or at completion: the source changed after it was read (a new version, trashed, moved), so it stays.
-                if (error.status == 409 && error.code == "stale") throw Refused(MOVE_REFUSED_TITLE, movedMeanwhile(source.name))
-                throw error
             }
             sourceMoved(source)
             return moved
@@ -1410,6 +1410,32 @@ class Vault(internal val context: Context, val api: DriveApi) {
             return null
         } finally {
             directory.deleteRecursively()
+        }
+    }
+
+    /*
+     * A move's upload, its refusals told apart. Only an answer with `data.move` is about the file moved: it changed after it
+     * was listed (a new version, renamed, trashed, moved), or another upload of it is running (`busy`); it stays, and so it
+     * does while a manager of its family has paused this person's changes. Any other says the folder it goes into was
+     * re-keyed since it was opened here: looked up again, once, and sealed afresh under the key it has now.
+     */
+    private fun movingInto(source: Opened, parentId: String, send: () -> Opened): Opened {
+        var looked = false
+        while (true) {
+            try {
+                return send()
+            } catch (error: ApiError) {
+                val stale = error.status == 409 && error.code == "stale"
+                when {
+                    stale && error.data?.opt("move") == true -> throw Refused(MOVE_REFUSED_TITLE, movedMeanwhile(source.name))
+                    (stale && error.data?.opt("move") != null) || error.held -> throw Refused(MOVE_REFUSED_TITLE, error.message.orEmpty())
+                    looked || !(stale || error is KeyChangeConflict || (error.status == 409 && error.data?.optBoolean("conflicted") == true)) -> throw error
+                }
+                looked = true
+                val ws = resolve(parentId).node.workspaceId
+                familyOf(ws)?.let { group -> catchUpFamily(group) }
+                list(parentId, ws, fresh = true)
+            }
         }
     }
 
@@ -2030,7 +2056,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
         newer?.let { return it }
         if (!kept) return result
         fileWritten(node, previous)
-        node.parentId?.let { rememberParent(node.id, it) }
+        // A share's top sits in its owner's folder, which this phone never opened: kept out of this index by id, as mountShares
+        // keeps it, or one carrying the id of this account's own item would move that item's place.
+        node.parentId?.let { parent ->
+            if (node.workspaceId.equals(workspace?.workspaceId, ignoreCase = true) || nodes.key(node.workspaceId, parent) != null) rememberParent(node.id, parent)
+        }
         return result
     }
 
@@ -2141,7 +2171,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             after = page.nextCursor
         } while (after != null)
         saveIndex()
-        return Listed(children.sortedWith(compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }), unread.values.toList())
+        return Listed(children.sortedWith(com.hushos.app.data.drive.NameOrder.rows), unread.values.toList())
     }
 
     /* `list`'s rows that opened: for what acts on them or only needs the names there are. */
@@ -2394,7 +2424,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return Recents(items, limit, keep) { nodes.find(it)?.node?.parentId ?: parents[it] }
     }
 
-    fun versions(id: String): List<VersionListView> = api.versions(id, resolve(id).node.workspaceId)
+    /* The versions of exactly this file, in its own workspace: a share's top can carry the id of one of this account's files. */
+    fun versions(item: Opened): List<VersionListView> = api.versions(item.id, item.node.workspaceId)
 
     // Writes
 
@@ -3095,7 +3126,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
             .put("versionSignature", versionSignature)
             .put("contentSuite", suite.toInt()).put("chunkCount", layout.chunkCount.toLong()).put("ciphertextSize", layout.ciphertextSize.toString())
             // A move: the server deletes the source when this completes, in the same transaction (packages/db moveSourceAtBegin).
-            .also { body -> moveOf?.let { body.put("moveOf", JSONObject().put("workspaceId", it.workspaceId).put("nodeId", it.nodeId).put("versionId", it.versionId)) } }
+            .also { body -> moveOf?.let { body.put("moveOf", JSONObject().put("workspaceId", it.workspaceId).put("nodeId", it.nodeId).put("versionId", it.versionId)
+                .also { of -> it.changeSeq?.let { seq -> of.put("changeSeq", seq) } }) } }
             .also { sendingIntoFamily(ws) })
         } catch (error: Exception) {
             madeKey?.let { areaLedger.forgetNodeKey(ws, it) }
@@ -3181,7 +3213,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
             UploadFinish.complete({
                 if (sends++ > 0) onCompleting(begun.uploadId)
                 refusedHere { api.completeUpload(begun.uploadId, ws, etags) }
-            }, { abortReserved(begun.uploadId, ws) })
+            }, { abortReserved(begun.uploadId, ws) },
+                // A queued job and a move have a row that says they are on their way: they wait a manager's pause out.
+                heldFor = if (job.isNotEmpty() || moved) UploadFinish.HELD_WAIT_MS else 0)
         } catch (refused: UploadFinish.RefusedHere) {
             madeKey?.let { areaLedger.forgetNodeKey(ws, it) }
             throw refused.cause!!
@@ -3348,9 +3382,11 @@ class ResultLanded(val nodeId: String, cause: Throwable) : Exception("Saved. It 
 
 /*
  * A file a move upload names in another of this person's workspaces (begin's `moveOf`): the server deletes it in the
- * transaction that completes the upload, at the version read, or fails the move `stale` and keeps it.
+ * transaction that completes the upload, at the version read, or fails the move `stale` and keeps it. `changeSeq`: the
+ * file's change number as it was listed, so one renamed or moved since (its version the same) stays too; a server that
+ * doesn't know the field ignores it.
  */
-data class MoveOf(val workspaceId: String, val nodeId: String, val versionId: String)
+data class MoveOf(val workspaceId: String, val nodeId: String, val versionId: String, val changeSeq: Int? = null)
 
 /* An upload refused for room in a folder someone shared with this person, in the words file tools use there. */
 class SharedFolderFull : Refused("Not enough room", "There isn’t enough room in this shared folder for this.")

@@ -336,6 +336,10 @@ extension FamilySync {
         return parsed.members.first { $0.userId.lowercased() == userId.lowercased() }?.roles
     }
 
+    private static func gives(_ body: String, to userId: String, exactly roles: [GroupRole]) -> Bool {
+        Set(admittedRoles(body: body, userId: userId) ?? []) == Set(roles)
+    }
+
     /*
      * What Let them in will give `person`, as this device checks their invitation's statement on the
      * member list it committed (the web's invitedRolesFor): the roles it gives, none without a signed
@@ -430,9 +434,11 @@ extension FamilySync {
      * One kept call, in the family's turn: the settings read afresh, the core's judgement of it,
      * then sent (as the same bytes, a few times on no answer) and its answer followed. `only`: a
      * call on that route (a person's admission, a change of their roles) looks only at its own;
-     * anyone else's is `other`, untouched.
+     * anyone else's is `other`, untouched. `sendable`: asked of its bytes before they go; one it
+     * refuses is dropped unsent, `stale`.
      */
-    func sendKept(_ groupId: String, outboxId: String, entry: String, only: ChainRoute?, saysLater: Bool = false) async throws -> CallEnd {
+    func sendKept(_ groupId: String, outboxId: String, entry: String, only: ChainRoute?, saysLater: Bool = false,
+                  sendable: (String) -> Bool = { _ in true }) async throws -> CallEnd {
         var sends = 0
         var fixes = 0
         // `saysLater`: a call nobody waits on for its own answer (the resume, the gate) keeps what it came to to be said,
@@ -497,6 +503,10 @@ extension FamilySync {
                 try await drop(.stale, route)
                 return .stale
             case .send(_, _, let body):
+                guard sendable(body) else {
+                    try await drop(.stale, route)
+                    return .stale
+                }
                 let answer = try await api.sendCall(groupId, route: route, body: body)
                 sends += 1
                 switch outboxStep(status: UInt16(clamping: max(0, answer.status)), code: answer.code) {
@@ -628,7 +638,8 @@ extension FamilySync {
      * `expected`: the roles Let them in showed (`invitedRoles`). A newly staged admission whose member
      * list gives the newcomer other roles (the invitation or the chain changed since, or its expiry
      * passed) is never written to the outbox nor sent, and is said as changed; nil checks nothing. A
-     * kept one sent again isn't judged: it was checked before it was kept.
+     * kept one that gives others (an earlier Let them in showed those) is dropped unsent, and the one
+     * confirmed now is staged in its place.
      */
     public func letIn(_ summary: GroupSummary, _ person: PendingPerson, expected: [GroupRole]? = nil,
                       trustMoved: (@Sendable () async -> Void)? = nil) async throws -> LetIn {
@@ -655,8 +666,12 @@ extension FamilySync {
         let groupId = summary.id
         let first = person.name.split(whereSeparator: \.isWhitespace).first.map(String.init)
         for kept in try records.outboxList(userId: userId, groupId: groupId) {
-            switch try await sendKept(groupId, outboxId: kept.outboxId, entry: kept.entry, only: .admit(userId: person.userId.lowercased())) {
-            case .other, .stale: continue
+            switch try await sendKept(groupId, outboxId: kept.outboxId, entry: kept.entry, only: .admit(userId: person.userId.lowercased()),
+                                      sendable: { body in expected.map { Self.gives(body, to: person.userId, exactly: $0) } ?? true }) {
+            case .other: continue
+            // Dropped, overtaken or giving other roles than these: it may have landed with its answer lost, so the member
+            // list says whether they are in before anyone says they aren't waiting any more.
+            case .stale: if try await !stillWaiting(groupId, person) { return await letInMeanwhile(summary, person, first: first) }
             case .landed: if try await !stillWaiting(groupId, person) { return .landed }
             case .pending(let words): return .pending(words)
             case .refused(let words): return .refused(words)
@@ -713,7 +728,7 @@ extension FamilySync {
         // Never kept when its member list gives them other roles than Let them in showed (`expected`): refused before the outbox write.
         let check: ((StagedCall) throws -> Void)? = expected.map { expected in
             { call in
-                if Set(Self.admittedRoles(body: call.body, userId: person.userId) ?? []) != Set(expected) {
+                if !Self.gives(call.body, to: person.userId, exactly: expected) {
                     throw StageRefused(words: ManageWords.invitationChanged(first))
                 }
             }

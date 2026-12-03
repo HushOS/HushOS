@@ -26,6 +26,10 @@ public struct AccountStore: Sendable {
     let guardGeneration: GuardGeneration
     /* Moved by every wipe before anything goes: a copy begun before writes nothing after (the process's own in the app). */
     let copies: CopyEpoch
+    /* The file tools' runs, budget and padding drains, ended by every wipe (the process's own in the app, a store's own in a test). */
+    let tools: ToolWork
+    /* Whose open archives every wipe closes (`ArchiveSessions.account`: the app's "", a store's own in a test). */
+    let archives: String
 
     /* Under the group container: kept files, the queue's copies, Save to HushOS's staged copies, the
      * lists of kept files, the last folder, recent searches and the last email (`Unbacked.state`), the
@@ -34,18 +38,21 @@ public struct AccountStore: Sendable {
      * device does, the cost the web accepted too (docs/integrity-design.md, "Rollback marks"). */
     static let accountFiles = [
         "offline", "transfers", "share-staging", "state", "local/files-parents.json", "local/groups", "local/marks", "local/guard",
-        "local/drafts", "local/settings-marks.json", "local/settings-marks.json.lock", "local/identity-marks.json", "local/identity-marks.json.lock",
+        "local/drafts", SessionVerdicts.path, "local/settings-marks.json", "local/settings-marks.json.lock", "local/identity-marks.json", "local/identity-marks.json.lock",
     ]
 
     private var ownerFile: URL { root.appendingPathComponent("local/account-owner") }
 
     init(root: URL, temporary: URL, marksFloor: MarkFloor = MarkFloor(), guardGeneration: GuardGeneration = GuardGeneration(),
-         copies: CopyEpoch = CopyEpoch(), forgetStores: @escaping @Sendable () -> Void = {}) {
+         copies: CopyEpoch = CopyEpoch(), tools: ToolWork = ToolWork(), archives: String = UUID().uuidString,
+         forgetStores: @escaping @Sendable () -> Void = {}) {
         self.root = root
         self.temporary = temporary
         self.marksFloor = marksFloor
         self.guardGeneration = guardGeneration
         self.copies = copies
+        self.tools = tools
+        self.archives = archives
         self.forgetStores = forgetStores
     }
 
@@ -109,12 +116,8 @@ public struct AccountStore: Sendable {
      * a join's escalation on this phone (docs/groups-mobile-plan.md).
      */
     public func wipe() {
-        // No file tool goes on reading the account's files, and none starts. The results runs
-        // handed on are the save path's to drop; the budget they were counted in starts empty.
-        ToolRuns.shared.cancelAll()
-        ToolRuns.budget.clear()
-        // The background padding drains too: they hold the old account's address and API client.
-        PaddingDrains.shared.cancelAll()
+        // No file tool goes on reading the account's files, and none starts.
+        tools.end()
         let files = FileManager.default
         // First: every download of the session, family or personal, stops writing before its folder goes.
         TemporaryCopies.endAccount(copies)
@@ -124,7 +127,7 @@ public struct AccountStore: Sendable {
         SaveRunJournal.endAccount()
         // Every zip open in a viewer closes, its password wiped, and its reads stop. After the session's end, so a late
         // let-go or proof of it (refused from here on) can't refill what the next session's zips are held to.
-        ArchiveSessions.closeAll()
+        ArchiveSessions.closeAll(archives)
         // Under the marks' lock, so a raise from before the sign-out can't write them back after.
         RollbackMarkStore(folder: root.appendingPathComponent("local/marks", isDirectory: true), floor: marksFloor).deleteAll()
         // The contact guard too, under its own lock, so an act's write that waited through the sign-out writes nothing back.
@@ -155,7 +158,7 @@ public struct AccountStore: Sendable {
         let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: SharedKeychain.accessGroup)
             ?? FileManager.default.temporaryDirectory.appendingPathComponent("group", isDirectory: true)
         return AccountStore(root: group, temporary: FileManager.default.temporaryDirectory, marksFloor: .process, guardGeneration: .process,
-                            copies: .process) {
+                            copies: .process, tools: .process, archives: "") {
             Offline.forgetAll()
             Places.forget()
             // Emptied and vacuumed, so ids and sealed rows don't linger in free pages or the WAL.

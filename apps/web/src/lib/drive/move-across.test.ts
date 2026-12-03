@@ -12,7 +12,7 @@ import { describe, expect, test, vi } from 'vitest';
 
 const world = vi.hoisted(() => ({
     made: [] as { name: string; attributes: unknown }[],
-    queued: [] as { name?: string; attributes?: unknown }[],
+    queued: [] as { name?: string; attributes?: unknown; move?: unknown }[],
     /* The write state either end has as each item goes: a family sync may change it mid-move. */
     refusal: null as string | null,
 }));
@@ -24,6 +24,7 @@ const file = {
     workspaceId: 'mine',
     name: 'payroll.xlsx',
     kind: 'file',
+    changeSeq: 41,
     currentVersion: { id: 'v1', plaintextSize: '12' },
     content: { plaintextSize: 12, thumbnailBytes: 0 },
     metadata: { name: 'payroll.xlsx', mime: 'text/plain', attributes: fileAttributes },
@@ -88,6 +89,21 @@ describe('a move across spaces', () => {
         expect(world.made).toEqual([{ name: 'Plans', attributes: folderAttributes }]);
         expect(world.queued).toHaveLength(1);
         expect(world.queued[0]).toMatchObject({ name: 'payroll.xlsx', attributes: fileAttributes });
+    });
+
+    test('a file moves as it was listed: renamed or moved since, the server leaves it where it is', async () => {
+        world.queued.length = 0;
+        await moveAcross(queryClient, [file], destination);
+        expect(world.queued.map((input) => input.move)).toEqual([
+            {
+                of: {
+                    workspaceId: 'mine',
+                    nodeId: 'source-file',
+                    versionId: 'v1',
+                    changeSeq: 41,
+                },
+            },
+        ]);
     });
 
     test('never takes anything out of someone else’s drive, nor into it, whatever was picked', async () => {

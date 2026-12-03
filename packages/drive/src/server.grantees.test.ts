@@ -9,7 +9,17 @@ import {
     signerFor,
     testKeyEpochSeq,
 } from '../../db/test/helpers';
-import { epoch, file, folder, member, minted, root, share, type Account } from '../test/fixtures';
+import {
+    epoch,
+    file,
+    folder,
+    member,
+    minted,
+    root,
+    share,
+    uploadInput,
+    type Account,
+} from '../test/fixtures';
 import * as server from './server';
 
 /*
@@ -55,57 +65,11 @@ afterAll(closeDatabase);
 
 /* A new file's begin as `writer` signs it, into the shared folder. */
 async function beginAs(writer: Account, size: bigint, keyEpoch?: number) {
-    const node = minted('node', owner.workspaceId);
-    const version = minted('version', owner.workspaceId);
-    const object = minted('object', owner.workspaceId);
-    const [nodeId, versionId, objectId] = [node.id, version.id, object.id];
-    const metadata = paddedMetadata();
-    const content = randomBytes(84);
-    const sign = signerFor(writer.userId).sign;
-    return server.beginUpload(writer.userId, owner.workspaceId, {
-        node: {
-            existing: false,
-            id: nodeId,
-            idSeed: node.seed,
-            parentId: project.id,
-            keyEpoch: keyEpoch ?? (await epoch(owner.workspaceId)),
-            parentKeyEpoch: project.keyEpoch,
-            keyEnvelope: b64(randomBytes(72)),
-            metadataEnvelope: b64(metadata),
-            metadataSignature: b64(
-                sign(
-                    metadataStatement({
-                        workspaceId: owner.workspaceId,
-                        nodeId,
-                        kind: 'file',
-                        metadataVersion: 1,
-                        metadataEnvelope: metadata,
-                    }),
-                ),
-            ),
-        },
-        versionId,
-        versionIdSeed: version.seed,
-        objectId,
-        objectIdSeed: object.seed,
-        contentKeyEnvelope: b64(content),
-        versionSignature: b64(
-            sign(
-                versionStatement({
-                    workspaceId: owner.workspaceId,
-                    nodeId,
-                    versionId,
-                    objectId,
-                    contentSuite: 3,
-                    contentKeyEnvelope: content,
-                }),
-            ),
-        ),
-        contentNonce: b64(randomBytes(16)),
-        contentSuite: 3,
-        chunkCount: 1,
-        ciphertextSize: size.toString(),
-    });
+    return server.beginUpload(
+        writer.userId,
+        owner.workspaceId,
+        await uploadInput(writer, owner, project, size, keyEpoch),
+    );
 }
 
 /* A copy of `source` into the shared folder as `writer` signs it. */

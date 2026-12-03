@@ -283,8 +283,9 @@ public actor Vault {
      * ledgers and, through `FamilySync.shared(for:)`, two family syncs, so a join, a sync and a
      * queued family upload would no longer take turns per family.
      */
+    /* None under a session the server said is over, whichever process heard it. */
     public static func fromKeychain() -> Vault? {
-        guard let session = SharedKeychain.session else { return nil }
+        guard let session = SharedKeychain.sessionInUse else { return nil }
         return current.vault(for: session)
     }
 
@@ -1257,9 +1258,10 @@ public actor Vault {
         return Recents(items, limit: limit) { self.opened[$0]?.node.parentId ?? self.parents[$0] }
     }
 
-    public func versions(of nodeId: String) async throws -> [VersionListView] {
-        let item = try await resolve(nodeId)
-        return try await api.versions(of: nodeId, workspaceId: item.node.workspaceId)
+    /* Of exactly the file `ref` names, as `restoreVersion(_:of:)`: a share's file never answers with the own one's history of the same id. */
+    public func versions(of ref: NodeRef) async throws -> [VersionListView] {
+        let item = try await exactRow(ref)
+        return try await api.versions(of: item.id, workspaceId: item.node.workspaceId)
     }
 }
 

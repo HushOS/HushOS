@@ -15,6 +15,7 @@ import com.hushos.app.ui.drive.placeLine
 import com.hushos.app.ui.drive.searchHits
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -185,5 +186,50 @@ class AreaIndexTest {
         assertNull(vault.item(family.workspaceId, family.fileId))
         assertTrue(vault.removed(family.workspaceId, family.fileId))
         assertEquals(emptyList<String>(), search(vault, "recipes").map { it.id })
+    }
+
+    /*
+     * Sam changes the folder's keys and adds a file; this phone's index reads the feed before its family check has caught up,
+     * so the file doesn't open. Once the check has, the next pull opens it though the feed brings nothing, and says something
+     * changed, which is what has Recent read again. Fails if only the feed's own rows count as a change.
+     */
+    @Test
+    fun aRowThatOpensOnAnEmptyFeedIsAChange() {
+        freshMirror()
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        phone.vault.buildCatalogue()
+        val areas = mapOf(family.workspaceId to family.groupId)
+        phone.vault.indexAreas(areas)
+        family.replaceKeys()
+        val lease = server.file(family.rootId, "Lease.pdf", "lease".toByteArray())
+        phone.vault.indexAreas(areas)
+        assertEquals(emptyList<String>(), search(phone.vault, "lease").map { it.id })
+        assertFalse("nothing new opened", phone.vault.indexAreas(areas))
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        assertTrue("a row opened and nobody was told", phone.vault.indexAreas(areas))
+        assertEquals(listOf(lease), search(phone.vault, "lease").map { it.id })
+        assertFalse("told again for nothing", phone.vault.indexAreas(areas))
+    }
+
+    /*
+     * Sam renames "Recipes.txt" with a newer HushOS, in a format this one can't open: search and Recent leave the file out
+     * rather than show it as it was, and a later copy this phone can open brings it back under its name now. Fails if the row
+     * opened before stands in for the one that replaced it.
+     */
+    @Test
+    fun aFileWhoseNewerCopyDoesNotOpenIsNotShownAsItWas() {
+        val vault = indexed()
+        val areas = mapOf(family.workspaceId to family.groupId)
+        assertEquals(1, search(vault, "recipes").size)
+        server.renameAs(family.fileId, "Cookbook.txt")
+        server.node(family.fileId).envelopeSuite = ENVELOPE_SUITE + 1
+        assertTrue(vault.indexAreas(areas))
+        assertEquals(emptyList<String>(), search(vault, "recipes").map { it.name })
+        assertTrue(vault.recents(families = true).rows.none { it.id == family.fileId })
+        server.node(family.fileId).envelopeSuite = ENVELOPE_SUITE
+        server.touch(family.fileId)
+        assertTrue(vault.indexAreas(areas))
+        assertEquals(listOf("Cookbook.txt"), search(vault, "cookbook").map { it.name })
     }
 }

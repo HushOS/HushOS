@@ -136,6 +136,35 @@ import Testing
         #expect(FamilyAccess.of(writable: false, keyEpoch: 4, parentKeyEpoch: 4, rotationTarget: nil) == .readOnly)
     }
 
+    /*
+     * The top folder is in no listing, so nothing on screen holds its row: what lands beside an item at the top is judged by the
+     * family's own answer for it. The change has re-keyed the top folder and not yet the item: writable. Not the top folder
+     * either: waiting, whatever the item says. Fails if the item's own envelope speaks for its folder, which held the tools
+     * back until the walk reached the item, as it does in no other folder.
+     */
+    @Test func whatLandsAtAFamilyFoldersTopIsJudgedByItsRootsOwnEpoch() {
+        func row(_ id: String, parent: String?, keyEpoch: UInt64, parentKeyEpoch: UInt64) -> NodeView {
+            NodeView(id: id, workspaceId: "area", parentId: parent, kind: "folder", keyEpoch: keyEpoch, parentKeyEpoch: parentKeyEpoch, keyEnvelope: "", metadataVersion: 1,
+                     metadataEnvelope: "", currentVersion: nil, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
+        }
+        func area(rootEpoch: UInt64) -> FamilyArea {
+            var area = FamilyArea(workspaceId: "area")
+            // Its envelope is under the folder's key version (1), which is no node epoch.
+            area.root = row("top", parent: nil, keyEpoch: rootEpoch, parentKeyEpoch: 1)
+            area.rotation = SpaceList.Rotation(id: "walk", nodeId: "top", targetEpoch: 5)
+            return area
+        }
+        #expect(FamilyAccess.inside("top", area: area(rootEpoch: 5), held: nil, wrapped: 4) == .writable)
+        #expect(FamilyAccess.inside("TOP", area: area(rootEpoch: 5), held: nil) == .writable)
+        #expect(FamilyAccess.inside("top", area: area(rootEpoch: 4), held: nil, wrapped: 5) == .waiting)
+        // A folder inside it by its own row, and by what an item in it is under while its row isn't here.
+        #expect(FamilyAccess.inside("docs", area: area(rootEpoch: 5), held: row("docs", parent: "top", keyEpoch: 6, parentKeyEpoch: 4)) == .waiting)
+        #expect(FamilyAccess.inside("docs", area: area(rootEpoch: 5), held: row("docs", parent: "top", keyEpoch: 6, parentKeyEpoch: 5)) == .writable)
+        #expect(FamilyAccess.inside("docs", area: area(rootEpoch: 5), held: nil, wrapped: 4) == .waiting)
+        // Not writable here.
+        #expect(FamilyAccess.inside("top", area: nil, held: nil, wrapped: 9) == .readOnly)
+    }
+
     // MARK: Where a copy may go
 
     /* Copy stays within its place: never between one's own files and a family folder, either way, nor between two families. */

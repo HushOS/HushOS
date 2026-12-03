@@ -15,6 +15,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /*
  * Move to Trash for many: only what the server moved is counted, offered back by the notice's
@@ -22,6 +25,8 @@ import org.junit.Test
  * layer in one call (Vault.trashMany, the seam a batch route replaces); and the follow-up (feed,
  * listings, the system's view) runs once for the batch, after the last answer and the notice.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class TrashBatchTest {
     private fun item(id: String, parent: String = "work") = Opened(
         NodeView(id, "ws", parent, "file", 1uL, 1uL, "", 1uL, "", null, null, null, null),

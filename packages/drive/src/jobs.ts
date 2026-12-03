@@ -42,6 +42,12 @@ export async function expireUploads({ primary }: Stores, limit = 200) {
                     finalised++;
                     continue;
                 }
+                // Let go of there (its folder gone, its uploader's access ended, its move's file
+                // changed): a new file's upload row went with it, so there is nothing left to abort.
+                if ('released' in result) {
+                    aborted++;
+                    continue;
+                }
             }
         }
         const result = await driveRepository.abortUpload(row.workspaceId, row.id, { force: true });

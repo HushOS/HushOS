@@ -17,7 +17,7 @@ public struct FamilyVersionBook: Sendable {
         public let versions: [VersionListView]
 
         public init(ref: NodeRef, groupId: String, node: NodeView, versions: [VersionListView]) {
-            (self.ref, self.groupId, self.node, self.versions) = (ref, groupId, node, versions)
+            (self.ref, self.groupId, self.node, self.versions) = (ref, groupId.lowercased(), node, versions)
         }
     }
 
@@ -29,6 +29,8 @@ public struct FamilyVersionBook: Sendable {
 
     private var entries: [NodeRef: [String: Entry]] = [:]
     private var groups: [NodeRef: String] = [:]
+    /* Versions that carried a warning when the family's trust moved, until they are judged again: never shown as if they had none. */
+    private var rechecking: [NodeRef: Set<String>] = [:]
     /* The lists last shown, newest last: the few still open are judged again when trust moves. */
     private var shown: [Shown] = []
     private var generations: [String: UInt64] = [:]
@@ -43,24 +45,38 @@ public struct FamilyVersionBook: Sendable {
         return entry.verdict
     }
 
+    /* Whether this version's warning was dropped to be judged again, and hasn't been yet. */
+    public func isRechecking(_ ref: NodeRef, _ versionId: String) -> Bool { rechecking[ref]?.contains(versionId) ?? false }
+
+    private mutating func recheck(_ ref: NodeRef) {
+        let warned = (entries[ref] ?? [:]).filter { $0.value.verdict.provenance != nil }.map(\.key)
+        if !warned.isEmpty { rechecking[ref, default: []].formUnion(warned) }
+    }
+
     public func capture(_ groupId: String) -> FamilyVerdictBook.Trust { FamilyVerdictBook.Trust(epoch: epoch, generation: generations[groupId.lowercased(), default: 0]) }
 
     /* A list on screen, to judge again when its family's trust moves. */
     public mutating func show(_ list: Shown) {
         shown.removeAll { $0.ref == list.ref }
-        shown.append(Shown(ref: list.ref, groupId: list.groupId.lowercased(), node: list.node, versions: list.versions))
+        shown.append(list)
         if shown.count > Self.shownKept { shown.removeFirst(shown.count - Self.shownKept) }
     }
 
-    /* A judgement begun under `trust`, published; false, and nothing changed, when the family's trust moved since. */
+    /*
+     * Whether this very list is still on screen: one handed back by `moved` is judged again only while it is. Its family may
+     * have been cleared meanwhile, or the file's versions listed afresh, and an older list never comes back over either.
+     */
+    public func shows(_ list: Shown) -> Bool { shown.contains(list) }
+
+    /* A judgement of `list` begun under `trust`, its verdicts in the list's order; false, and nothing changed, when the family's trust moved or the list went since. */
     @discardableResult
-    public mutating func publish(_ groupId: String, trust: FamilyVerdictBook.Trust, ref: NodeRef, node: NodeView,
-                                 _ judged: [(version: VersionListView, verdict: FamilyVerdict)]) -> Bool {
-        guard trust == capture(groupId) else { return false }
-        var list: [String: Entry] = [:]
-        for row in judged { list[row.version.id] = Entry(node: node, version: row.version, verdict: row.verdict) }
-        entries[ref] = list
-        groups[ref] = groupId.lowercased()
+    public mutating func publish(_ list: Shown, trust: FamilyVerdictBook.Trust, _ verdicts: [FamilyVerdict]) -> Bool {
+        guard trust == capture(list.groupId), shows(list) else { return false }
+        var judged: [String: Entry] = [:]
+        for (version, verdict) in zip(list.versions, verdicts) { judged[version.id] = Entry(node: list.node, version: version, verdict: verdict) }
+        entries[list.ref] = judged
+        groups[list.ref] = list.groupId
+        rechecking[list.ref] = nil
         return true
     }
 
@@ -69,19 +85,22 @@ public struct FamilyVersionBook: Sendable {
     public mutating func moved(_ groupId: String?) -> [Shown] {
         guard let groupId else {
             epoch += 1
+            for ref in entries.keys { recheck(ref) }
             entries = [:]
             groups = [:]
             return shown
         }
         let id = groupId.lowercased()
         generations[id, default: 0] += 1
-        for (ref, group) in groups where group == id { entries[ref] = nil; groups[ref] = nil }
+        for (ref, group) in groups where group == id { recheck(ref); entries[ref] = nil; groups[ref] = nil }
         return shown.filter { $0.groupId == id }
     }
 
     /* A family cleared (removed, forked, refused): its verdicts and lists go, and nothing is judged again. */
     public mutating func cleared(_ groupId: String) {
+        let gone = groups.filter { $0.value == groupId.lowercased() }.map(\.key) + shown.filter { $0.groupId == groupId.lowercased() }.map(\.ref)
         _ = moved(groupId)
+        for ref in gone { rechecking[ref] = nil }
         shown.removeAll { $0.groupId == groupId.lowercased() }
     }
 
@@ -90,6 +109,7 @@ public struct FamilyVersionBook: Sendable {
         epoch += 1
         entries = [:]
         groups = [:]
+        rechecking = [:]
         shown = []
     }
 }

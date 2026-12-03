@@ -1,11 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
-import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
     closeDatabase,
     createTestAccount,
     createTestFamily,
     createTestIdentity,
+    lockObserver,
     resetDatabase,
 } from '../test/helpers';
 import * as signed from '../test/signed';
@@ -129,6 +130,23 @@ async function save(
     const done = await complete(begun.result.uploadId, begun.ciphertext);
     if (done.status !== 'published') throw new Error(`complete: ${done.status}`);
     return { ...begun, node: done.node };
+}
+
+/* Another account, with a signing identity and an editor's share of everything. */
+async function editor() {
+    const other = await createTestAccount();
+    await createTestIdentity(other.userId);
+    const shared = await drive.createShare({
+        workspaceId: account.workspaceId,
+        nodeId: rootId,
+        granterUserId: account.userId,
+        granteeUserId: other.userId,
+        role: 'editor',
+        keyEpoch: rootEpoch,
+        shareEnvelope: randomBytes(4565),
+    });
+    if (shared.status !== 'ok') throw new Error(shared.status);
+    return other;
 }
 
 async function versionsOf(nodeId: string) {
@@ -300,8 +318,7 @@ describe('an amend that isn’t the session’s own current version is refused s
 
     test('by another account, even naming the session', async () => {
         const { session, v1, node } = await fileWithSessionVersion();
-        const other = await createTestAccount();
-        await createTestIdentity(other.userId);
+        const other = await editor();
         await refused(
             {
                 nodeId: node.id,
@@ -594,8 +611,7 @@ describe('between begin and complete', () => {
 
     test('attached to the same file by another account, an amend publishes nothing and purges nothing', async () => {
         const { session, v1, node } = await fileWithSessionVersion();
-        const other = await createTestAccount();
-        await createTestIdentity(other.userId);
+        const other = await editor();
         const mine = await begin(1n * MiB, {
             nodeId: node.id,
             keyEpoch: node.keyEpoch,
@@ -671,13 +687,6 @@ describe('between begin and complete', () => {
 });
 
 describe('another account', () => {
-    /* A second account with a signing identity. */
-    async function editor() {
-        const other = await createTestAccount();
-        await createTestIdentity(other.userId);
-        return other;
-    }
-
     test('attaching a session’s first save signs it as theirs: the session can’t amend (and purge) it later', async () => {
         const session = randomUUID();
         const v0 = await save(1n * MiB);
@@ -732,16 +741,6 @@ describe('another account', () => {
         });
         expect((await complete(mine.result.uploadId, mine.ciphertext)).status).toBe('conflicted');
         const other = await editor();
-        // An editor of the folder too: a file of its own goes nowhere else.
-        await drive.createShare({
-            workspaceId: account.workspaceId,
-            nodeId: rootId,
-            granterUserId: account.userId,
-            granteeUserId: other.userId,
-            role: 'editor',
-            keyEpoch: rootEpoch,
-            shareEnvelope: randomBytes(4565),
-        });
         const copyId = randomUUID();
         const copyEpoch = await epoch();
         const attached = await signed.attachUpload(account.workspaceId, mine.result.uploadId, {
@@ -772,7 +771,8 @@ describe('another account', () => {
     });
 
     test('an editor whose share goes while the amend’s bytes are stored publishes nothing and purges nothing', async () => {
-        const guest = await editor();
+        const guest = await createTestAccount();
+        await createTestIdentity(guest.userId);
         const folderId = randomUUID();
         const folderEpoch = await epoch();
         const folders = await signed.createFolders({
@@ -835,7 +835,7 @@ describe('another account', () => {
             mine.result.uploadId,
             mine.ciphertext,
         );
-        expect(done).toEqual({ status: 'conflicted', currentVersionId: v1.versionId });
+        expect(done).toEqual({ status: 'not-found', released: true });
         const versions = await versionsOf(v0.node.id);
         expect(versions.find((v) => v.id === v1.versionId)?.status).toBe('ready');
         expect(versions.find((v) => v.id === v0.versionId)?.status).toBe('ready');
@@ -1030,6 +1030,144 @@ describe('a family folder', () => {
         return done.node;
     }
 
+    test('a new file by a member a manager paused meanwhile is released, and lands once the pause is over', async () => {
+        const { ben, groupId, areaId, top } = await family();
+        const held = await beginIn(areaId, ben.userId, { top });
+        expect((await drive.startCompleting(areaId, held.uploadId, ben.userId)).status).toBe('ok');
+        const pausedUntil = (expiresAt: Date) =>
+            db
+                .insert(groupHolds)
+                .values({ groupId, userId: ben.userId, expiresAt })
+                .onConflictDoUpdate({
+                    target: [groupHolds.groupId, groupHolds.userId],
+                    set: { expiresAt },
+                });
+        await pausedUntil(new Date(Date.now() + 86_400_000));
+        expect(await drive.finishCompleting(areaId, held.uploadId, held.ciphertext)).toEqual({
+            status: 'held',
+            released: true,
+        });
+        expect(await drive.getStorage(areaId)).toMatchObject({ used: 0n, reserved: 0n });
+        // A pause that lapsed stops nothing.
+        await pausedUntil(new Date(Date.now() - 1000));
+        expect((await publishIn(areaId, await beginIn(areaId, ben.userId, { top }))).kind).toBe(
+            'file',
+        );
+    });
+
+    test('a paused member cancels their own upload, and nobody else’s until the pause ended', async () => {
+        const { ben, groupId, areaId, top } = await family();
+        const theirs = await beginIn(areaId, account.userId, { top });
+        const own = await beginIn(areaId, ben.userId, { top });
+        // As a key change leaves it: its bytes stored, for its uploader to attach.
+        await db
+            .update(driveUploads)
+            .set({ status: 'conflicted' })
+            .where(eq(driveUploads.id, theirs.uploadId));
+        await db.insert(groupHolds).values({
+            groupId,
+            userId: ben.userId,
+            expiresAt: new Date(Date.now() + 86_400_000),
+        });
+        const cancel = (uploadId: string) =>
+            drive.abortUpload(areaId, uploadId, { by: ben.userId });
+        expect(await cancel(theirs.uploadId)).toEqual({ status: 'held' });
+        expect((await drive.getUpload(areaId, theirs.uploadId))?.status).toBe('conflicted');
+        expect((await cancel(own.uploadId)).status).toBe('ok');
+        expect((await drive.getStorage(areaId))!.reserved).toBe(theirs.ciphertext);
+        await db.update(groupHolds).set({ expiresAt: new Date(Date.now() - 1000) });
+        expect((await cancel(theirs.uploadId)).status).toBe('ok');
+    });
+
+    /*
+     * Each of these begins its transaction, waits for the folder's lock, and asks what time it is
+     * after. The database's now() would still say the time it began.
+     */
+    describe('time that passed while the folder’s lock was waited for', () => {
+        /*
+         * `work` (`count` writes) queued behind the folder's lock, then `passes` given the moment
+         * something is to end, shortly after they began, and the lock let go once that has gone by.
+         */
+        async function behind<T>(
+            areaId: string,
+            count: number,
+            work: () => Promise<T>,
+            passes: (ends: Date) => Promise<unknown>,
+        ) {
+            const observer = lockObserver();
+            try {
+                await observer.query('begin');
+                await observer.query('select id from workspaces where id = $1 for update', [
+                    areaId,
+                ]);
+                const done = work();
+                await vi.waitFor(
+                    async () => {
+                        const { rows } = await db.execute<{ waiting: number }>(
+                            sql`select count(*)::int as waiting from pg_stat_activity
+                                where datname = current_database() and wait_event_type = 'Lock'`,
+                        );
+                        expect(rows[0]!.waiting).toBe(count);
+                    },
+                    { timeout: 10_000 },
+                );
+                await passes(new Date(Date.now() + 100));
+                await new Promise((resolve) => setTimeout(resolve, 300));
+                await observer.query('commit');
+                return await done;
+            } finally {
+                await observer.query('rollback').catch(() => {});
+                await observer.end();
+            }
+        }
+
+        test('a pause that ended meanwhile stops neither the upload’s completion nor another write', async () => {
+            const { ben, groupId, areaId, top } = await family();
+            const node = await publishIn(areaId, await beginIn(areaId, account.userId, { top }));
+            const mine = await beginIn(areaId, ben.userId, { top });
+            expect((await drive.startCompleting(areaId, mine.uploadId)).status).toBe('ok');
+            await db.insert(groupHolds).values({
+                groupId,
+                userId: ben.userId,
+                expiresAt: new Date(Date.now() + 86_400_000),
+            });
+            const work = () =>
+                Promise.all([
+                    drive.finishCompleting(areaId, mine.uploadId, mine.ciphertext),
+                    drive.trashNode({
+                        workspaceId: areaId,
+                        nodeId: node.id,
+                        writer: ben.userId,
+                    }),
+                ]);
+            const [finished, trashed] = await behind(areaId, 2, work, (expiresAt) =>
+                db.update(groupHolds).set({ expiresAt }),
+            );
+            expect(finished.status).toBe('published');
+            expect(trashed.status).toBe('ok');
+        });
+
+        test('a save that could still amend when it was sent, and no longer once it got there, amends nothing', async () => {
+            const { session, v1, node } = await fileWithSessionVersion();
+            const save = () =>
+                begin(1n * MiB, {
+                    nodeId: node.id,
+                    keyEpoch: node.keyEpoch,
+                    expectedVersionId: v1.versionId,
+                    editSession: { id: session, amends: v1.versionId },
+                });
+            const late = await behind(account.workspaceId, 1, save, (ends) =>
+                db
+                    .update(fileVersions)
+                    .set({
+                        createdAt: new Date(ends.getTime() - drive.AMEND_WINDOW_SECONDS * 1000),
+                    })
+                    .where(eq(fileVersions.id, v1.versionId)),
+            );
+            expect(late.result).toMatchObject({ status: 'stale', amendRefused: true });
+        });
+    });
+
     test.each(['without a writer (the expiry job)', 'by another member'])(
         'an amend whose editor a manager paused meanwhile publishes nothing when completed %s',
         async (how) => {
@@ -1055,13 +1193,8 @@ describe('a family folder', () => {
             });
             const writer = how === 'by another member' ? account.userId : undefined;
             expect((await drive.startCompleting(areaId, mine.uploadId, writer)).status).toBe('ok');
-            const done = await drive.finishCompleting(
-                areaId,
-                mine.uploadId,
-                mine.ciphertext,
-                writer,
-            );
-            expect(done).toEqual({ status: 'conflicted', currentVersionId: v1.versionId });
+            const done = await drive.finishCompleting(areaId, mine.uploadId, mine.ciphertext);
+            expect(done).toEqual({ status: 'held', released: true });
             const versions = await versionsOf(node.id);
             expect(versions.find((v) => v.id === v1.versionId)?.status).toBe('ready');
             expect(versions.find((v) => v.id === node.currentVersionId)?.status).toBe('ready');

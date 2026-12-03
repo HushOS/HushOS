@@ -218,25 +218,41 @@ struct RollbackMarkStoreTests {
 
     /*
      * The app and its extensions raise the same record at once. Each raise opens, raises and seals
-     * the whole record, so without the lock a raise written over another's loses it.
+     * the whole record, so without the lock a raise written over another's loses it. A raise that
+     * couldn't have the lock in time says so and keeps nothing (the test below): tried again here,
+     * as the app's next step does, since this is about the ones that said they were kept.
      */
     @Test func raisesFromSeparateWritersAtOnceAreAllKept() async throws {
         defer { cleanUp() }
         let writers = 8
         let raises = 10
-        await withTaskGroup(of: Void.self) { group in
+        try await withThrowingTaskGroup(of: Void.self) { group in
             for writer in 0..<writers {
                 group.addTask { [folder, me] in
                     for step in 1...raises {
-                        // Each its own process: nothing raised in memory reaches another.
-                        let store = RollbackMarkStore(folder: folder, floor: MarkFloor())
                         let value = UInt64(writer * raises + step)
-                        _ = try? await store.raise(userId: me, to: writer % 2 == 0
+                        let raised = writer % 2 == 0
                             ? RollbackMarks(settings: value, settingsDocument: false, identity: 0, identityVersion: 0)
-                            : RollbackMarks(settings: 0, settingsDocument: false, identity: value, identityVersion: 0), keys: Self.key(1))
+                            : RollbackMarks(settings: 0, settingsDocument: false, identity: value, identityVersion: 0)
+                        var tries = 0
+                        while true {
+                            // Each its own process: nothing raised in memory reaches another, nor the next try.
+                            let store = RollbackMarkStore(folder: folder, floor: MarkFloor())
+                            do {
+                                _ = try await store.raise(userId: me, to: raised, keys: Self.key(1))
+                                // Kept: whoever wrote since put theirs over it, never over what they had read before it.
+                                let kept = try await RollbackMarkStore(folder: folder, floor: MarkFloor()).read(userId: me, keys: Self.key(1))
+                                #expect(kept.holds(raised), "a raise that was kept was lost to another's write")
+                                break
+                            } catch AuthError.message(MarksWords.unsaved) where tries < 200 {
+                                tries += 1
+                                try await Task.sleep(for: .milliseconds(10))
+                            }
+                        }
                     }
                 }
             }
+            try await group.waitForAll()
         }
         let kept = try await RollbackMarkStore(folder: folder, floor: MarkFloor()).read(userId: me, keys: Self.key(1))
         #expect(kept.settings == UInt64((writers - 2) * raises + raises))

@@ -111,8 +111,14 @@ data class Viewing(
     }
 }
 
-/* A kept copy a page shows: the file, and the name and type it was kept under (what Open with and Send a copy hand on). */
-data class KeptCopy(val file: java.io.File, val name: String, val mime: String?)
+/*
+ * A kept copy a page shows: the name and type it was kept under (what Open with and Send a copy hand on; a type nobody
+ * recorded goes by the name), and its file, looked for on disk only when its own page needs it.
+ */
+class KeptCopy(val name: String, recorded: String?, find: () -> java.io.File) {
+    val mime: String? by lazy { com.hushos.app.ui.drive.mimeFor(name, recorded) }
+    val file: java.io.File by lazy(find)
+}
 
 /* An image or PDF bigger than a third of the app's heap: refused before a byte is read, as One PDF refuses one. */
 class ViewerTooLarge(val size: Long) : Exception("Too large to show here.")
@@ -144,19 +150,26 @@ object ViewerPages {
      * The pages as the listings now stand, and which pages a listing has shown (`seen`). A loaded listing that holds a
      * page gives its row (a rename shows); one that doesn't removes the page only once a listing has shown it, so a
      * listing older than the row it was opened from (Recent, a search) never closes the viewer or moves it off the file.
-     * Each folder's listing is indexed once.
+     * Each folder's listing is indexed once. `fromKept`: a page that shows its kept copy keeps that version's row, whatever
+     * newer version a listing holds: its name, size, date and mark are the copy's. `gone`: the server said the file is gone
+     * (trashed from here), which no listing says of one opened from Recent whose folder was never open.
      */
-    fun reconcile(pages: List<Opened>, listings: Map<String, List<Opened>>, seen: Set<String>): Pair<List<Opened>, Set<String>> {
+    fun reconcile(pages: List<Opened>, listings: Map<String, List<Opened>>, seen: Set<String>, fromKept: Set<String> = emptySet(),
+                  gone: (Opened) -> Boolean = { false }): Pair<List<Opened>, Set<String>> {
         val index = HashMap<String, Map<String, Opened>?>()
         val nowSeen = HashSet(seen)
         val shown = pages.mapNotNull { page ->
+            if (gone(page)) return@mapNotNull null
             val parent = page.node.parentId ?: return@mapNotNull page
             val listed = index.getOrPut(parent) { listings[parent]?.associateBy(::key) } ?: return@mapNotNull page
             val key = key(page)
             val row = listed[key]
             when {
                 // The newer of the two: a listing loaded before the row it was opened from (Recent, a search) never wins.
-                row != null -> { nowSeen.add(key); com.hushos.app.ui.drive.freshest(page, row) }
+                row != null -> {
+                    nowSeen.add(key)
+                    if (key in fromKept && row.node.currentVersion?.id != page.node.currentVersion?.id) page else com.hushos.app.ui.drive.freshest(page, row)
+                }
                 key in seen -> null
                 else -> page
             }
@@ -247,7 +260,7 @@ object ViewerRead {
     suspend fun bytes(asked: Opened, heap: Long, local: java.io.File?, admitted: Boolean, keptOnly: Boolean,
                       current: suspend (Opened) -> Opened, read: suspend (Opened) -> ByteArray): ByteArray {
         if (local != null || keptOnly) {
-            if (local == null || !admitted) throw ViewerRefused(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
+            if (local == null || !admitted || !local.isFile) throw ViewerRefused(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
             val size = local.length()
             if (!ViewerPages.fits(size, heap)) throw ViewerTooLarge(size)
             return withContext(Dispatchers.IO) { local.readBytes() }
@@ -303,7 +316,10 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
     // A file trashed, moved or deleted (a loaded listing that showed it no longer does) leaves the pages; a rename shows.
     // A listing that never showed it (older than the Recent or search row it was opened from) removes nothing.
     var seen by retain(viewing.token) { mutableStateOf(emptySet<String>()) }
-    val (pages, seenNow) = remember(viewing.pages, state.folders, seen) { ViewerPages.reconcile(viewing.pages, state.folders, seen) }
+    val (pages, seenNow) = remember(viewing.pages, state.folders, state.recents, state.trashing, seen) {
+        // A kept page with no row of the tree (no version) is its copy alone: nothing in the tree takes it away.
+        ViewerPages.reconcile(viewing.pages, state.folders, seen, viewing.fromKept) { it.node.currentVersion != null && model.isGone(it) }
+    }
     LaunchedEffect(seenNow) { if (seenNow != seen) seen = seenNow }
     if (pages.isEmpty()) {
         LaunchedEffect(Unit) { close() }
@@ -362,7 +378,9 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
                 topBar = {
                     DestinationBar(current.name, onBack = close) {
                         // A row of the tree has its item sheet; a kept page with no row (or an older version than the tree's) only its copy.
-                        val can = if (current.node.currentVersion == null) null else capabilitiesOf(model, state, current)
+                        val can = if (current.node.currentVersion == null || (fromKept(current) &&
+                                model.itemIn(current.node.workspaceId, current.id)?.node?.currentVersion?.id != current.node.currentVersion.id)) null
+                            else capabilitiesOf(model, state, current)
                         val handsOn = if (fromKept(current)) keptCopy(current) != null else can?.open == true
                         if (handsOn) IconButton(onClick = { send(current) }) { Icon(Icons.AutoMirrored.Outlined.Send, "Send a copy") }
                         if (handsOn) IconButton(onClick = { openWith(current) }) { Icon(Icons.AutoMirrored.Outlined.OpenInNew, "Open with") }

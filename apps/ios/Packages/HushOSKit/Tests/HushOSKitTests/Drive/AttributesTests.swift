@@ -70,6 +70,57 @@ extension OnFakeDrive {
         #expect(try await record(server.a, server, vault).name == "A renamed")
     }
 
+    /*
+     * A file shared on its own whose id is one of the own drive's files': its versions are asked of its owner's drive, and once
+     * an earlier one is restored there the row handed back is the restored one, which still lists and opens its versions.
+     * Nothing is asked of the own file. Fails if the list is found by id alone (the own file's history under the share's
+     * name), or if what is shown after a restore is read through the owner's folder, which this account can't list.
+     */
+    @Test func aReceivedFilesVersionsAreItsOwnersNeverTheOwnFilesOfTheSameId() async throws {
+        let server = try FakeDrive(attributed: true)
+        let vault = try await readyVault(server)
+        let owners = UUID().uuidString.lowercased()
+        let key = try randomBytes(length: 32)
+        func sealed(_ size: UInt64) throws -> VersionView {
+            let id = UUID().uuidString.lowercased(), object = UUID().uuidString.lowercased()
+            let envelope = try versionSeal(ctx: VersionContext(workspaceId: owners, nodeId: server.f, versionId: id, objectId: object), nodeKey: key,
+                                           contentKey: try randomBytes(length: 32), plaintextSize: size, thumbnailBytes: 0).envelope
+            return VersionView(id: id, objectId: object, contentKeyEnvelope: base64urlEncode(bytes: envelope), status: "ready", contentSuite: HushOSCore.contentSuite(),
+                               chunkCount: 1, contentNonce: base64urlEncode(bytes: try randomBytes(length: 16)), plaintextSize: nil, ciphertextSize: nil, readyAt: nil)
+        }
+        let (now, earlier) = (try sealed(200), try sealed(100))
+        let metadata = NodeMetadata(name: "Maya’s.pdf", mime: nil, size: 200, modified: nil, attributes: [:])
+        let record = try metadataSeal(ctx: MetadataContext(workspaceId: owners, nodeId: server.f, metadataVersion: 1), nodeKey: key, metadata: metadata)
+        func row(_ version: VersionView) -> NodeView {
+            NodeView(id: server.f, workspaceId: owners, parentId: UUID().uuidString.lowercased(), kind: "file", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "",
+                     metadataVersion: 1, metadataEnvelope: base64urlEncode(bytes: record), currentVersion: version, trashedAt: nil, changeSeq: nil, createdAt: nil, updatedAt: nil)
+        }
+        let top = try await vault.adopt(row(now), nodeKey: key, metadata: metadata, in: owners)
+
+        var asked: [String] = []
+        server.onRequest = { request in
+            let url = request.url!
+            if url.path.hasSuffix("/versions") { asked.append(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "workspaceId" }?.value ?? "") }
+        }
+        server.intercept = { method, parts, body in
+            if method == "GET", parts.last == "versions" {
+                let listed = [FamilyWriteTests.listed(now, current: true), FamilyWriteTests.listed(earlier)]
+                return (200, ["versions": try listed.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }])
+            }
+            if method == "POST", parts.last == "restore", parts.contains(earlier.id) {
+                #expect(body["workspaceId"] as? String == owners)
+                return (200, ["node": try JSONSerialization.jsonObject(with: JSONEncoder().encode(row(earlier)))])
+            }
+            return nil
+        }
+        #expect(try await vault.versions(of: top.ref).map(\.id) == [now.id, earlier.id])
+        let restored = try await vault.restoreVersion(FamilyWriteTests.listed(earlier), of: top.ref)
+        #expect(restored.ref == top.ref && restored.node.currentVersion?.id == earlier.id && restored.size == 100)
+        #expect(try await vault.versions(of: restored.ref).count == 2)
+        #expect(try await vault.openVersion(restored, version: FamilyWriteTests.listed(now)).content.plaintextSize == 200)
+        #expect(asked == [owners, owners])
+    }
+
     @Test func aColourChangeKeepsTheNameAndEveryOtherAttribute() async throws {
         let server = try FakeDrive(attributed: true)
         let vault = try await readyVault(server)

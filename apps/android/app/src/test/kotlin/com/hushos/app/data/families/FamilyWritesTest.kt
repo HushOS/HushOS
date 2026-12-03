@@ -28,6 +28,7 @@ import com.hushos.app.data.vault.movedMeanwhile
 import com.hushos.app.data.vault.oweFamilyGuard
 import com.hushos.core.Integrity
 import com.hushos.core.pinOfServed
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -523,6 +524,81 @@ class FamilyWritesTest {
             server.moveSourceChangesAfterBegin = false
             vault.close()
         }
+    }
+
+    /*
+     * A move out of the family folder names its file as it was listed, the change number with the version. Sam renames it
+     * between that listing and the upload's begin, which leaves its version as it was: the server refuses the move, the phone
+     * says the file changed and stayed, and nothing is made at the destination. Fails if the change number isn't sent, or is
+     * another than the listing's: the file would be moved under its old name and Sam's deleted.
+     */
+    @Test
+    fun aFileRenamedSinceItWasListedStaysWhereItWas() {
+        val phone = opened()
+        val listed = server.node(family.fileId).changeSeq
+        var sent: JSONObject? = null
+        server.extraRoutes = { method, segments, _, body ->
+            if (sent == null && method == "POST" && segments == listOf("drive", "uploads")) {
+                sent = body.getJSONObject("moveOf")
+                server.renameAs(family.fileId, "Sam renamed it.txt")
+            }
+            null
+        }
+        val refused = assertThrows(Refused::class.java) { phone.vault.moveAcross(family.fileId, server.root, family.workspaceId) }
+        assertEquals(movedMeanwhile("Recipes.txt"), refused.message)
+        assertEquals(listed, sent!!.getInt("changeSeq"))
+        assertEquals("Sam renamed it.txt", server.record(family.fileId).name)
+        assertEquals(family.rootId, server.node(family.fileId).parentId)
+        assertTrue(server.children(server.root).none { it.kind == "file" })
+        // Asked again, it moves as it is listed now.
+        assertEquals("Sam renamed it.txt", phone.vault.moveAcross(family.fileId, server.root, family.workspaceId)!!.name)
+    }
+
+    /*
+     * The folder a file is moved into is re-keyed on another device just before the upload begins: the server's `stale` names no
+     * move, so the folder is looked up again and the file moves, sealed under the key it has now. Refused the same way again,
+     * the file stays, and is never said to be the one that changed. Fails if any `stale` is taken for the source file's.
+     */
+    @Test
+    fun aDestinationReKeyedMeanwhileIsNotTheFilesFault() {
+        val phone = opened()
+        val saved = phone.vault.createFolder(server.root, "Saved")
+        var rekeys = 1
+        server.extraRoutes = { method, segments, _, _ ->
+            if (method == "POST" && segments == listOf("drive", "uploads") && rekeys-- > 0) server.rekeyFolderAs(saved.id)
+            null
+        }
+        val moved = phone.vault.moveAcross(family.fileId, saved.id, family.workspaceId)!!
+        assertEquals("marker-family", read(phone.vault, moved))
+        assertNull("the server kept a moved file", runCatching { server.node(family.fileId) }.getOrNull())
+
+        val plan = phone.vault.upload(local("Plan.txt", "day one"), "Plan.txt", "text/plain", family.rootId, null)
+        rekeys = 2
+        val refused = assertThrows(ApiError::class.java) { phone.vault.moveAcross(plan.id, saved.id, family.workspaceId) }
+        assertEquals("stale", refused.code)
+        assertEquals(family.rootId, server.node(plan.id).parentId)
+    }
+
+    /*
+     * Another upload of the file is still running, or a manager has paused this person's changes: the move says that, in the
+     * server's words, and sends nothing twice. Fails if either is said as the file having changed, or tried again at once.
+     */
+    @Test
+    fun aMoveRefusedForAnotherReasonSaysIt() {
+        val phone = opened()
+        val busy = "Another upload of this file was still running, so it stayed where it was. Try again once that has finished."
+        val paused = "A group manager has paused changes to this folder."
+        for ((answer, words) in listOf(
+            (409 to JSONObject().put("code", "stale").put("message", busy).put("data", JSONObject().put("move", "busy"))) to busy,
+            (403 to JSONObject().put("code", "held").put("message", paused)) to paused,
+        )) {
+            var begins = 0
+            server.extraRoutes = { method, segments, _, _ -> if (method == "POST" && segments == listOf("drive", "uploads")) { begins++; answer } else null }
+            val refused = assertThrows(Refused::class.java) { phone.vault.moveAcross(family.fileId, server.root, family.workspaceId) }
+            assertEquals(words, refused.message)
+            assertEquals(1, begins)
+        }
+        assertEquals(family.rootId, server.node(family.fileId).parentId)
     }
 
     /*

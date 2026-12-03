@@ -747,7 +747,7 @@ public enum ImageSave {
 
         /* Through the vault, as the Versions screen deletes: its family guard checked before every request. */
         public static func vault(_ vault: Vault, file: Opened) -> History {
-            History(versions: { try await vault.versions(of: file.id) },
+            History(versions: { try await vault.versions(of: file.ref) },
                     discard: { version, current in try await vault.discardVersion(version, of: file, whileCurrent: current) })
         }
     }

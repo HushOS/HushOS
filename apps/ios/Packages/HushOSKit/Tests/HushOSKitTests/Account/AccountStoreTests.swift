@@ -47,6 +47,7 @@ extension OfflineStore {
             // A family's join check, named by account and family.
             root.appendingPathComponent("local/groups/alice_family.holds"),
             root.appendingPathComponent("local/settings-marks.json"),
+            root.appendingPathComponent("local/sessions/0a1b2c.good"),
             root.appendingPathComponent("local/identity-marks.json.lock"),
             temporary.appendingPathComponent("opened/node-a/version-1/Tax return.pdf"),
             temporary.appendingPathComponent("links/node-d/version-3/Shared.pdf"),
@@ -101,6 +102,73 @@ extension OfflineStore {
         for file in alicesFiles { #expect(!exists(file), "\(file.lastPathComponent) survived sign-out") }
         #expect(counter.count == 1)
         #expect(store.owner() == nil)
+    }
+
+    /*
+     * A run reading the account's files ends with its sign-out, what it made no longer counted, and no padding of it is
+     * fetched after; an archive still opening is refused. The app's store holds the process's own tools and the app's
+     * archives, where every screen's are: with a set of its own, as a test's has, a sign-out would leave them going.
+     */
+    @Test(.timeLimit(.minutes(5))) func signingOutEndsTheFileToolsAtWork() async throws {
+        let tools = store.tools
+        let (run, held) = await atWork(store)
+        #expect(tools.budget.waiting() == 1000)
+        let born = tools.drains.generation
+        let opening = ArchiveSessions.$account.withValue(store.archives) { ArchiveSessions.generation }
+        store.wipe()
+        // Whoever waits on the run is let go at once, its thread still held. Only the test's time limit, a failure, frees it before.
+        await withTaskCancellationHandler {
+            await #expect(throws: ToolCancelled.self) { try await run.value }
+        } onCancel: { held.signal() }
+        held.signal()
+        #expect(tools.budget.waiting() == 0)
+        #expect(tools.drains.generation != born, "padding owed from before the sign-out would still be fetched")
+
+        #expect(ArchiveSessions.$account.withValue(store.archives) { ArchiveSessions.generation } != opening, "an archive opened across the sign-out would stay open")
+
+        let app = AccountStore.shared
+        #expect(app.tools.runs === ToolRuns.shared)
+        #expect(app.tools.budget === ToolRuns.budget)
+        #expect(app.tools.drains === PaddingDrains.shared)
+        #expect(app.archives == ArchiveSessions.account)
+    }
+
+    /*
+     * Another store's sign-out is nothing to this one: its run goes on to its end, what it made stays counted, its padding
+     * is still fetched and its archives stay open. Fails if stores share the process's tools or the app's archives, when a
+     * sign-out in one suite ended the work of every other beside it.
+     */
+    @Test(.timeLimit(.minutes(10))) func signingOutOfOneStoreLeavesAnothersFileToolsAtWork() async throws {
+        let base = root.deletingLastPathComponent()
+        let other = AccountStore(root: base.appendingPathComponent("other", isDirectory: true), temporary: base.appendingPathComponent("other-tmp", isDirectory: true)) {}
+        let (run, held) = await atWork(other)
+        let drains = other.tools.drains.generation
+        let archives = ArchiveSessions.$account.withValue(other.archives) { ArchiveSessions.generation }
+        store.wipe()
+        held.signal()
+        try await run.value
+        #expect(other.tools.budget.waiting() == 1000)
+        #expect(other.tools.drains.generation == drains)
+        #expect(ArchiveSessions.$account.withValue(other.archives) { ArchiveSessions.generation } == archives)
+    }
+
+    /* A run of the store's tools, what it made counted, its thread held until `held` is signalled; or one that failed before that. */
+    private func atWork(_ store: AccountStore) async -> (run: Task<Void, Error>, held: DispatchSemaphore) {
+        let held = DispatchSemaphore(value: 0)
+        let (begun, begin) = AsyncStream.makeStream(of: Void.self)
+        let tools = store.tools
+        let run = Task {
+            // A run that fails before its work is held ends the wait too, and its error is the test's.
+            defer { begin.finish() }
+            // Never the watchdog's to end: a held thread makes no progress, however long a full run keeps this test waiting.
+            try await tools.runs.run("Extracting Photos.zip", watchdog: .seconds(3600)) { control in
+                _ = try tools.budget.produce(bytes: 1000, control: control)
+                begin.finish()
+                held.wait()
+            }
+        }
+        for await _ in begun {}
+        return (run, held)
     }
 
     @Test func aRemovedDeviceKeepsNothingOfTheAccountEither() throws {

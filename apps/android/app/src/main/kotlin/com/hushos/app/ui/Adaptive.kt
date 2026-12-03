@@ -81,8 +81,9 @@ private const val SheetMinBelowFold = 240f
  * A sheet's tallest right now: below the fold while the device stands half open, unless the keyboard is
  * up. The keyboard takes most of the lower half itself, so a sheet held there would leave its field a
  * strip too thin to see; it rises over the fold until the keyboard goes, then settles below it again.
+ * Otherwise up to the status bar (`belowStatusDp`), never under it.
  */
-fun sheetLimit(belowFoldDp: Float?, keyboard: Boolean): Float? = if (keyboard) null else belowFoldDp
+fun sheetLimit(belowFoldDp: Float?, keyboard: Boolean, belowStatusDp: Float): Float = if (keyboard || belowFoldDp == null) belowStatusDp else belowFoldDp
 
 /*
  * The content's tallest so that the whole sheet fits `limitDp`: the limit less what the sheet adds around its

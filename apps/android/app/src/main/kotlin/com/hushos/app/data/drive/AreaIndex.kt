@@ -138,7 +138,7 @@ private fun Vault.pullArea(index: AreaIndex): Boolean {
         cursor = page.nextCursor
         if (!page.hasMore) break
     }
-    fileArea(index, lastCopies(rows))
+    val opened = fileArea(index, lastCopies(rows))
     for (id in gone) {
         index.pending.remove(id)
         index.tombstones.add(id)
@@ -146,22 +146,31 @@ private fun Vault.pullArea(index: AreaIndex): Boolean {
     }
     index.cursor = cursor
     index.check = check
-    return rows.isNotEmpty() || gone.isNotEmpty()
+    // Rows that waited for a key and open now are news too, on a feed that brought nothing.
+    return rows.isNotEmpty() || gone.isNotEmpty() || opened
 }
 
-/* Rows opened through the ledger, parents first; one that won't open (no key for its folder yet) stays out until it does. */
-private fun Vault.fileArea(index: AreaIndex, rows: List<NodeView>) {
+/*
+ * Rows opened through the ledger, parents first; one that won't open (no key for its folder yet) stays out until it does.
+ * Whether any of them opened that had waited, or that the index didn't hold.
+ */
+private fun Vault.fileArea(index: AreaIndex, rows: List<NodeView>): Boolean {
     // What waited from earlier pulls first, each at its newest copy: this batch may bring the folder it waited for.
     val fresh = rows.filter { it.workspaceId.equals(index.workspaceId, ignoreCase = true) }
     val batch = LinkedHashMap<String, NodeView>()
     for (row in index.pending.values) batch[row.id] = row
     for (row in fresh) { batch.remove(row.id); batch[row.id] = row }
     val (ordered, orphans) = parentsFirst(batch.values.toList()) { id -> index.ids.containsKey(id) }
+    var opened = false
     for (row in ordered + orphans) {
         runCatching { open(row) }
-            .onSuccess { index.ids[row.id] = row.workspaceId; index.pending.remove(row.id) }
+            .onSuccess {
+                val added = index.ids.put(row.id, row.workspaceId) == null
+                if (index.pending.remove(row.id) != null || added) opened = true
+            }
             .onFailure { index.pending[row.id] = row }
     }
+    return opened
 }
 
 /* Each node of a batch once, at its last copy (it changed again between two pages of one pull). */
@@ -176,7 +185,9 @@ internal class FamilyIndexStale : Exception("This family folder was let go of me
 /*
  * Every live row of every family folder indexed: not trashed, and every folder above it up to the folder's top held and
  * live (a folder purged takes what was in it, whose own tombstones come later). The folders' tops are in it, so search
- * finds a family folder by its name; Recent leaves them out, as it does this account's top folder.
+ * finds a family folder by its name; Recent leaves them out, as it does this account's top folder. A row whose newer copy
+ * doesn't open here yet (`pending`) is left out until it does, never shown as it was before; where that copy sits, and
+ * whether it is in the Trash, still counts for what is inside it.
  */
 fun Vault.areaAll(): List<Opened> {
     val out = ArrayList<Opened>()
@@ -184,13 +195,13 @@ fun Vault.areaAll(): List<Opened> {
         if (!stands(index)) continue
         val live = HashMap<String, Boolean>()
         fun row(id: String): Opened? = index.ids[id]?.let { item(it, id) }
-        fun isLive(item: Opened, depth: Int = 0): Boolean = live[item.id] ?: run {
-            val parent = item.node.parentId
-            val value = item.node.trashedAt == null && depth < 256 &&
-                (parent == null || row(parent)?.let { isLive(it, depth + 1) } == true)
-            value.also { live[item.id] = it }
+        fun isLive(id: String, depth: Int = 0): Boolean = live[id] ?: run {
+            val node = row(id)?.node?.let { index.pending[id] ?: it }
+            val parent = node?.parentId
+            val value = node != null && node.trashedAt == null && depth < 256 && (parent == null || isLive(parent, depth + 1))
+            value.also { live[id] = it }
         }
-        for (id in index.ids.keys) row(id)?.takeIf { isLive(it) }?.let(out::add)
+        for (id in index.ids.keys) if (!index.pending.containsKey(id) && isLive(id)) row(id)?.let(out::add)
     }
     return out
 }

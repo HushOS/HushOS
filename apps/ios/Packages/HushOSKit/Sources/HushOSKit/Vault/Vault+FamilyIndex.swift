@@ -19,13 +19,18 @@ struct AreaIndex: Sendable {
     var ids: Set<String> = []
     /* Rows that didn't open when they came (their folder not opened yet, a key the ledger holds back): tried again at each pull. */
     var waiting: [String: NodeView] = [:]
+    /* What pulls changed and no `indexFamilyAreas` returned yet: a kept copy's look pulls this feed too. */
+    var untold: Set<String> = []
+    /* Pulls filed so far: one that began before another was filed is out of date, and reads again from where that one left it. */
+    var filed = 0
 }
 
 extension Vault {
     /*
      * Indexes these family folders (route 25's workspaces of the accepted families), pulling each one's
      * feed from where its index stands; folders not named any more are dropped. Returns the ids that
-     * came, changed or went. A folder whose pull fails keeps what it had and is asked again next time.
+     * came, changed or went since it last said so: none, and what the screens show stands. A folder
+     * whose pull fails keeps what it had and is asked again next time.
      */
     @discardableResult
     public func indexFamilyAreas(_ workspaceIds: [String]) async -> Set<String> {
@@ -33,7 +38,9 @@ extension Vault {
         for gone in areaIndexes.keys where !wanted.contains(gone) { areaIndexes[gone] = nil }
         var touched: Set<String> = []
         for workspaceId in wanted.sorted() {
-            if let pulled = try? await pullArea(workspaceId) { touched.formUnion(pulled) }
+            _ = try? await pullArea(workspaceId)
+            touched.formUnion(areaIndexes[workspaceId]?.untold ?? [])
+            areaIndexes[workspaceId]?.untold = []
         }
         return touched
     }
@@ -65,16 +72,24 @@ extension Vault {
             if !page.hasMore { break }
         }
         guard var index = areaIndexes[workspaceId], index.token == token, isFamilyWorkspace(workspaceId) else { return [] }
+        if index.filed != start.filed { return try await pullArea(workspaceId) }
         var touched: Set<String> = []
         if refill {
-            // What the refill doesn't name is gone.
+            // What the refill doesn't name is gone, unless it changed after the refill ended (a write landing meanwhile): the next
+            // pull brings that one (the catalogue's rule, `letGo`).
             let named = Set(arrived.compactMap { $0.node?.id.lowercased() })
+            var later: Set<String> = []
             for id in index.ids where !named.contains(id) {
-                remove(NodeRef(workspaceId: workspaceId, nodeId: id))
-                omittedRows.insert(NodeRef(workspaceId: workspaceId, nodeId: id))
+                let ref = NodeRef(workspaceId: workspaceId, nodeId: id)
+                if let seq = opened[ref]?.node.changeSeq, seq > cursor {
+                    later.insert(id)
+                    continue
+                }
+                remove(ref)
+                omittedRows.insert(ref)
                 touched.insert(id)
             }
-            index.ids = []
+            index.ids = later
             index.waiting = [:]
         }
         var rows = index.waiting
@@ -95,6 +110,7 @@ extension Vault {
         }
         // Parents first: the ledger opens a row only under a folder it has opened. A parent filed before starts a chain.
         let (ordered, orphans) = parentsFirst(Array(rows.values)) { index.ids.contains($0.lowercased()) }
+        let waited = index.waiting
         index.waiting = [:]
         for row in ordered {
             let id = row.id.lowercased()
@@ -108,8 +124,12 @@ extension Vault {
             }
         }
         for row in orphans { index.waiting[row.id.lowercased()] = row }
+        // One that came and didn't open is a change too: the row it replaces is no longer answered (`familyIndexed`).
+        for (id, row) in index.waiting where waited[id] != row { touched.insert(id) }
         index.cursor = cursor
         index.pulled = true
+        index.filed += 1
+        index.untold.formUnion(touched)
         areaIndexes[workspaceId] = index
         return touched
     }
@@ -117,22 +137,26 @@ extension Vault {
     /*
      * Every live row the family folders' indexes hold: opened from the ledger, not trashed, and every
      * folder above it held and live up to the family folder's top. A row whose folder isn't held is
-     * not answered (it can't be placed, or its folder was purged).
+     * not answered (it can't be placed, or its folder was purged), nor is one the feed has a newer row
+     * of that doesn't open here: what is held says where it was and what it was called before.
      */
     public func familyIndexed() -> [Opened] {
         var out: [Opened] = []
         for (workspaceId, index) in areaIndexes {
             var live: [String: Bool] = [:]
-            func row(_ id: String) -> Opened? { trustedRow(NodeRef(workspaceId: workspaceId, nodeId: id)) }
-            func isLive(_ item: Opened, depth: Int) -> Bool {
-                let id = item.id.lowercased()
+            func held(_ id: String) -> Opened? { trustedRow(NodeRef(workspaceId: workspaceId, nodeId: id)) }
+            /* The newer row of it that came and didn't open here: where it is, and whether it's in the Trash, is that one's to say. */
+            func newer(than row: NodeView) -> NodeView? { index.waiting[row.id.lowercased()].flatMap { row.isOlder(than: $0) ? $0 : nil } }
+            func isLive(_ row: NodeView, depth: Int) -> Bool {
+                let id = row.id.lowercased()
                 if let known = live[id] { return known }
-                var value = item.node.trashedAt == nil && depth < 256
-                if value, let parent = item.node.parentId { value = row(parent).map { isLive($0, depth: depth + 1) } ?? false }
+                let now = newer(than: row) ?? row
+                var value = now.trashedAt == nil && depth < 256
+                if value, let parent = now.parentId { value = held(parent).map { isLive($0.node, depth: depth + 1) } ?? false }
                 live[id] = value
                 return value
             }
-            for id in index.ids { if let item = row(id), isLive(item, depth: 0) { out.append(item) } }
+            for id in index.ids { if let item = held(id), newer(than: item.node) == nil, isLive(item.node, depth: 0) { out.append(item) } }
         }
         return out
     }

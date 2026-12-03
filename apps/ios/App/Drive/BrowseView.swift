@@ -216,6 +216,8 @@ struct FolderView: View {
         }
         .refreshable {
             await store.refresh(folder: folderId)
+            // A family folder's tag list is the family's: what others tagged in it comes with the rows.
+            if let workspace = store.tagWorkspace(ofFolder: folderId) { await store.refreshTags(in: workspace) }
             await store.refreshSharing()
             // Kept folders catch up on a pull too, a share's included.
             await store.syncKeptNow()
@@ -261,6 +263,8 @@ struct FolderView: View {
         .nodeActionSheets(action: $action, store: store)
         .fileViewer($viewing, among: children, store: store)
         .onChange(of: children.map(\.id)) { _, ids in selection.formIntersection(ids) }
+        // Its tag deleted, here or by someone else in the family: the folder again, never an empty list under no tag.
+        .onChange(of: tagFilter != nil && tagList.standing(tagFilter) == nil) { _, gone in if gone { tagFilter = nil } }
         // Typing into a grid's search swaps the tiles for rows, and the field moves with them; the keyboard stays.
         .onChange(of: gridShown) {
             guard searchFocused else { return }

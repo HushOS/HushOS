@@ -1241,19 +1241,21 @@ extension OnFakeDrive {
         }
 
         /*
-         * Versions in a writable family folder, with two of them: the earlier one restored becomes
-         * current and the one it displaced becomes the earlier one, which is then deleted, all in the
-         * family's workspace. Fails if either write is still refused as "not available in family
-         * folders" (the old gate), or lands anywhere but the family's own history.
+         * Versions in a writable family folder, with two of them, each with content of its own: the earlier
+         * one restored becomes current, and its own bytes are what opens, and the one it displaced becomes
+         * the earlier one, which is then deleted, all in the family's workspace. Fails if either write is
+         * still refused as "not available in family folders" (the old gate), lands anywhere but the family's
+         * own history, or leaves this phone on the version that was replaced.
          */
         @Test func anEarlierVersionIsRestoredAndTheDisplacedOneDeletedInAWritableFamilyFolder() async throws {
             let family = try FamilyFixture()
             let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
             let current = try #require(family.photo.currentVersion)
-            let older = VersionView(id: UUID().uuidString.lowercased(), objectId: current.objectId, contentKeyEnvelope: current.contentKeyEnvelope, status: "ready",
-                                contentSuite: current.contentSuite, chunkCount: current.chunkCount, contentNonce: current.contentNonce,
-                                plaintextSize: nil, ciphertextSize: current.ciphertextSize, readyAt: "2026-10-17T10:00:00.000Z")
+            let before = Data((0 ..< 1700).map { UInt8(($0 * 5) % 251) })
+            let (older, object) = try sealVersion(before, of: family.photo.id, family)
             server.put(family.photo)
+            server.objects[current.id] = family.photoObject
+            server.objects[older.id] = object
             server.earlier[family.photo.id] = [older]
             let phone = try await family.phone(server)
             defer { phone.done() }
@@ -1261,18 +1263,22 @@ extension OnFakeDrive {
             #expect(view.areas.first?.write == .writable)
             let vault = phone.vault
             _ = try await vault.children(of: family.rootId)
-            let before = try await vault.versions(of: family.photo.id)
-            #expect(before.map(\.id) == [current.id, older.id] && before.map(\.current) == [true, false])
-            let earlierOne = try #require(before.first { !$0.current })
+            let listed = try await vault.versions(of: family.photo.ref)
+            #expect(listed.map(\.id) == [current.id, older.id] && listed.map(\.current) == [true, false])
+            let earlierOne = try #require(listed.first { !$0.current })
 
             let restored = try await vault.restoreVersion(earlierOne, of: family.photo.id)
             #expect(restored.node.currentVersion?.id == older.id && restored.node.workspaceId == family.workspaceId)
-            let after = try await vault.versions(of: family.photo.id)
+            let folder = try temporaryFolder()
+            let (shown, file) = try await vault.downloadCurrent(restored, to: { folder.appendingPathComponent($0.node.currentVersion?.id ?? "none") })
+            #expect(shown.node.currentVersion?.id == older.id)
+            #expect(try Data(contentsOf: file) == before, "the restored version's own bytes didn't open")
+            let after = try await vault.versions(of: family.photo.ref)
             #expect(after.map(\.id) == [older.id, current.id] && after.map(\.current) == [true, false])
 
             let displaced = try #require(after.first { !$0.current })
             try await vault.discardVersion(displaced, of: restored)
-            #expect(try await vault.versions(of: family.photo.id).map(\.id) == [older.id])
+            #expect(try await vault.versions(of: family.photo.ref).map(\.id) == [older.id])
             #expect(server.sent("/api/drive/versions/\(current.id)", method: "DELETE").first?["workspaceId"] as? String == family.workspaceId)
         }
 
@@ -1301,7 +1307,7 @@ extension OnFakeDrive {
             _ = try await vault.children(of: family.rootId)
             let photo = try #require(await vault.item(family.photo.id))
             #expect(await ImageSave.purge(keeping: current.id, history: .vault(vault, file: photo)) == .deleted)
-            #expect(try await vault.versions(of: family.photo.id).map(\.id) == [current.id])
+            #expect(try await vault.versions(of: family.photo.ref).map(\.id) == [current.id])
             // Held to the current version on its own route, never the plain one.
             let sent = server.sent("/api/drive/versions/\(older.id)/beneath/\(current.id)", method: "DELETE")
             #expect(sent.count == 1 && sent.first?["workspaceId"] as? String == family.workspaceId)
@@ -1556,6 +1562,8 @@ extension OnFakeDrive {
             #expect(source["workspaceId"] as? String == family.workspaceId)
             #expect(source["nodeId"] as? String == family.photo.id)
             #expect(source["versionId"] as? String == family.photo.currentVersion?.id)
+            // The row's own change number, as it was just listed: the move within the folder was its last.
+            #expect((source["changeSeq"] as? NSNumber)?.intValue == (family.photo.changeSeq ?? 0) + 1)
             let node = try #require(begin.body["node"] as? [String: Any])
             let nodeId = try #require(node["id"] as? String)
             let key = try nodeOpen(ctx: NodeKeyContext(workspaceId: family.personal, nodeId: nodeId, parentId: family.personalRoot.id, parentKeyEpoch: 1,
@@ -1585,6 +1593,86 @@ extension OnFakeDrive {
             #expect(!server.writes.contains { $0.hasSuffix("/trash") || $0.hasSuffix("/trash-batch") })
             #expect(await vault.item(NodeRef(workspaceId: family.workspaceId, nodeId: family.photo.id)) == nil)
             #expect(await vault.item(NodeRef(workspaceId: family.personal, nodeId: nodeId)) != nil)
+        }
+
+        /*
+         * The photo is moved into Docs on another device once this phone listed it and is reading it: its version is the
+         * same, so only its change number tells. The server refuses the move at begin, the phone says the photo changed
+         * and stayed where it was, and it is in Docs, untouched. Fails if the move names no change number: the copy
+         * landed and the photo was deleted from the folder someone had just put it in.
+         */
+        @Test func aFileMovedElsewhereWhileItIsBeingMovedStaysThere() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            server.put(family.photo, family.docs)
+            server.objects[try #require(family.photo.currentVersion).id] = family.photoObject
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let vault = phone.vault
+            _ = try await vault.children(of: family.rootId)
+            server.onVersionURL = { [docs = family.docs, photo = family.photo] in server.put(photo.with(parentId: docs.id)) }
+
+            do {
+                _ = try await vault.relocate(family.photo.id, to: family.personalRoot.id)
+                Issue.record("a file moved elsewhere meanwhile was moved all the same")
+            } catch {
+                #expect(error.localizedDescription == Vault.movedMeanwhile("Beach.jpg"))
+            }
+            #expect(server.node(family.photo.id)?.parentId == family.docs.id && server.node(family.photo.id)?.trashedAt == nil)
+            #expect(server.allBegins.isEmpty)
+        }
+
+        /*
+         * The folder a file moves to gets new keys as it goes: begin refuses the envelope, saying nothing of the source. The folder is
+         * listed again and the move goes through. Refused again, it is said as any upload's, never as the file having
+         * changed. Fails if every `stale` is blamed on the source.
+         */
+        @Test(arguments: [1, 2]) func aKeyChangeWhereAFileMovesToIsNotTheFilesChange(refusals: Int) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            server.put(family.photo)
+            server.objects[try #require(family.photo.currentVersion).id] = family.photoObject
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let vault = phone.vault
+            _ = try await vault.children(of: family.rootId)
+            server.staleBegins = refusals
+            if refusals == 1 {
+                #expect(try await vault.relocate(family.photo.id, to: family.personalRoot.id).across)
+                #expect(server.node(family.photo.id) == nil)
+            } else {
+                do {
+                    _ = try await vault.relocate(family.photo.id, to: family.personalRoot.id)
+                    Issue.record("a move refused twice was taken for done")
+                } catch {
+                    guard case DriveAPIError.stale = error else { Issue.record("said as \(error)"); return }
+                }
+                #expect(server.node(family.photo.id)?.trashedAt == nil && server.allBegins.isEmpty)
+            }
+        }
+
+        /* Another upload of the file is running: it stays, and the server's words say it is only to be waited for. */
+        @Test func aMoveHeldUpByAnotherUploadSaysToTryAgain() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            server.put(family.photo)
+            server.objects[try #require(family.photo.currentVersion).id] = family.photoObject
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let vault = phone.vault
+            _ = try await vault.children(of: family.rootId)
+            let words = "Another upload of this file was still running, so it stayed where it was. Try again once that has finished."
+            server.beginAnswers = [(409, ["code": "stale", "message": words, "data": ["move": "busy"]])]
+            do {
+                _ = try await vault.relocate(family.photo.id, to: family.personalRoot.id)
+                Issue.record("a move held up was taken for done")
+            } catch {
+                #expect(error.localizedDescription == words)
+            }
+            #expect(server.allBegins.isEmpty && server.node(family.photo.id) != nil)
         }
 
         /*

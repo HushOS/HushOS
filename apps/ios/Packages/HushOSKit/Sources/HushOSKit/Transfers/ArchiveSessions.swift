@@ -301,8 +301,10 @@ public enum ArchiveSessions {
     }
 
     /* Sign-out: every call in flight is cancelled, and every archive is closed, its password wiped. */
-    public static func closeAll() {
-        let account = account
+    public static func closeAll() { closeAll(account) }
+
+    /* The archives of one account: a store's own in a test (`AccountStore.archives`). */
+    static func closeAll(_ account: String) {
         let (closes, controls) = lock.withLock {
             live.generations[account, default: 0] &+= 1
             // The next session proves its own family folders.

@@ -13,6 +13,8 @@ import com.hushos.app.data.families.PendingPerson
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.families.letIn
+import com.hushos.app.data.trust.addContact
+import com.hushos.app.data.trust.continueWith
 import com.hushos.app.data.families.changeRole
 import com.hushos.app.ui.NoticeQueue
 import com.hushos.app.ui.drive.DriveState
@@ -454,6 +456,81 @@ class FamilyManageModelTest {
         model.confirmLetIn()
         until("Let them in landed") { host.shown?.text?.startsWith("Grace is in") == true }
         assertEquals(1, family.callBodies.size)
+    }
+
+    /*
+     * Let them in said Grace will manage the family and got no answer; then her account changed, so the kept admission is held
+     * and the row offers Drop it and let them in. Her invitation gives nothing by then: the admission made in its place is held
+     * to what the dialog showed, so it isn't sent, and the row says to open Let them in again. Fails if the replacement goes
+     * with whatever roles it has, which nobody was shown.
+     */
+    @Test
+    fun dropItAndLetThemInIsHeldToTheRolesTheDialogShowed() {
+        val unanswered = { repeat(3) { family.admitAnswers.add { _ -> 503 to JSONObject().put("message", "Try again.") } } }
+        val letIn = {
+            runBlocking { model.loadManaged(family.groupId) }
+            model.askLetIn(family.groupId, model.waiting[family.groupId]!!.single())
+            until("the invitation was checked") { model.lettingIn?.roles != null }
+            assertEquals(true, model.lettingIn?.manages)
+            model.confirmLetIn()
+        }
+        fun row() = model.waitingRow(family.groupId, server.grace.id)
+        model.askInvite(family.groupId)
+        model.typeInvite("grace@example.org")
+        model.inviteManages(true)
+        model.sendInvite()
+        until("the invitation was sent") { model.inviting == null }
+        val invitation = family.served(family.invites.single())
+        family.accepted(server.grace, invitation)
+        unanswered()
+        letIn()
+        until("it was kept") { host.vault.families.outbox.list(family.member.id, family.groupId).isNotEmpty() && row().busy == null }
+
+        server.startOverGrace()
+        family.pendingRows.clear()
+        family.waiting(server.grace, "grace@example.org", "Grace Hopper")
+        family.accepted(server.grace, invitation)
+        val added = host.vault.addContact("grace@example.org", writer = server.grace.id, firstSeen = "family")
+        host.vault.continueWith((added as com.hushos.app.data.trust.Added.Changed).change)
+        letIn()
+        until("the kept one is held") { row().keptOther }
+
+        val forged = com.hushos.core.base64urlDecode(invitation.getString("signature")).also { it[it.size / 2] = (it[it.size / 2].toInt() xor 1).toByte() }
+        family.accepted(server.grace, JSONObject(invitation.toString()).put("signature", com.hushos.core.base64urlEncode(forged)))
+        val sends = family.callBodies.size
+        model.dropAndLetIn(family.groupId, model.waiting[family.groupId]!!.single())
+        until("it ended") { row().busy == null && !row().keptOther }
+        assertEquals(com.hushos.app.data.families.invitationChanged("Grace"), row().error)
+        assertEquals("an admission nobody was shown was sent", sends, family.callBodies.size)
+
+        // Her invitation as it was: let in with what the dialog says.
+        family.accepted(server.grace, invitation)
+        letIn()
+        until("Let them in landed") { host.shown?.text?.startsWith("Grace is in") == true }
+    }
+
+    /*
+     * Each tapped notice starts afresh. Grace's opened her Let them in; the next names someone who isn't waiting any more, or
+     * is for a family this account isn't in: neither leaves Grace's dialog up as its answer, and an ask whose list never came
+     * is not answered by the next visit. Fails if what one notice opened or asked for stays for the next.
+     */
+    @Test
+    fun aNoticeNeverInheritsWhatTheLastOneOpened() {
+        for (next in listOf(family.groupId to UUID.randomUUID().toString(), UUID.randomUUID().toString() to server.grace.id)) {
+            model.openLetIn(family.groupId, server.grace.id)
+            until("Let them in opened") { model.lettingIn?.roles != null }
+            model.openLetIn(next.first, next.second)
+            until("the ask was answered") { model.letInOpening == null }
+            assertEquals(null, model.lettingIn)
+        }
+        // No answer for the waiting list: the ask waits on the page, and goes when the page is left.
+        server.dropReply = { _, path -> path.endsWith("/pending") }
+        model.openLetIn(family.groupId, server.grace.id)
+        until("the list's read failed") { model.managedErrors[family.groupId] != null }
+        model.dropOpening(family.groupId)
+        server.dropReply = null
+        runBlocking { model.loadManaged(family.groupId) }
+        assertEquals(null, model.lettingIn)
     }
 
     /* A notice for a family this account isn't in keeps no Let them in to open later. */

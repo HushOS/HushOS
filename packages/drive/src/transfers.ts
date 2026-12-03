@@ -19,7 +19,7 @@ import { ITEM_CHANGED, KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { newId as mintScopedId, type IdKind } from '@hushos/crypto/ids';
 import type { DriveApi, NodeView, PartUrl } from './api';
 import type { DriveErrorCode } from './protocol';
-import { DriveApiError, heldCode } from './api';
+import { DriveApiError, heldCode, LostAccessError } from './api';
 import type { DriveNode, Rpc } from './client';
 import { holdFolder } from './walk-holds';
 import type { UploadFeed } from './upload-feed';
@@ -544,7 +544,7 @@ const pendingKeyChange = () => new DriveApiError(KEY_CHANGE_PENDING, 'rotating',
 function isItemChanged(error: unknown) {
     return error instanceof Error && error.message === ITEM_CHANGED;
 }
-/* An abort refused with an answer that settles it: gone, no longer this person's, or finished. */
+/* A refusal that settles an upload: gone, no longer this person's, or (an abort's) finished. */
 function abortSettled(failure: unknown) {
     if (!(failure instanceof DriveApiError)) return false;
     // A family manager's pause refused it: nothing ended, and the reservation stays.
@@ -580,6 +580,16 @@ function sameDestination(
 /* The server refused envelopes under a key epoch that is no longer the node's (or its parent's). */
 function isStale(error: unknown) {
     return error instanceof DriveApiError && error.code === 'stale';
+}
+/*
+ * A refusal about the file a move takes from its place, never about the keys of the folder it goes
+ * to: `true`, it changed since it was listed, for good; `busy`, only another upload of it is in the
+ * way, and the same move can be made once that has ended.
+ */
+function moveRefused(error: unknown) {
+    return isStale(error)
+        ? ((error as DriveApiError).data as { move?: true | 'busy' } | undefined)?.move
+        : undefined;
 }
 /* A new version that waited out a key change, while someone else's version became current. */
 /* A replacement brought back after a reload whose file left its folder, or whose chosen version isn't known. */
@@ -841,6 +851,34 @@ export function createTransferManager(options: TransferManagerOptions) {
             options.failureWords?.(error, u.item) ??
             (error instanceof Error ? error.message : otherwise)
         );
+    }
+    /*
+     * An upload refused because this person may no longer write where it goes: what it reserves
+     * there is the folder owner's room, let go now rather than when it expires. The server's
+     * refusal, or what looking the folder up found (LostAccessError). A produced result's run
+     * lets go of its own.
+     */
+    function letGo(u: Internal, error: unknown) {
+        if (!u.produced && (error instanceof LostAccessError || abortSettled(error))) void abort(u);
+    }
+    /*
+     * Asks the server to let go of an upload, once: whoever asks again waits for the first answer.
+     * One that went unanswered may be asked again.
+     */
+    const aborts = new Map<string, Promise<void>>();
+    function abort(u: Internal) {
+        const { uploadId } = u;
+        if (!uploadId) return Promise.resolve();
+        const asked =
+            aborts.get(uploadId) ??
+            api.abortUpload(workspaceOf(u), uploadId).then(
+                () => {},
+                (failure: unknown) => {
+                    if (!abortSettled(failure)) aborts.delete(uploadId);
+                },
+            );
+        aborts.set(uploadId, asked);
+        return asked;
     }
     function fail(u: Internal, message: string, code: UploadItem['errorCode'] = null) {
         clearBackoff(u);
@@ -1171,22 +1209,38 @@ export function createTransferManager(options: TransferManagerOptions) {
      * again. The row stays in the list as failed, without a retry.
      */
     async function lost(u: Internal) {
+        await endForGood(u, 'This copy did not finish before the page closed. Save it again.');
+        options.onEvent?.({ type: 'lost', item: u.item });
+    }
+    /*
+     * A move refused because its file changed since it was listed: no retry and no reload can send
+     * it, since what it names is no longer there. The person moves the file again from where it is.
+     */
+    async function movedOn(u: Internal, error: unknown) {
+        await endForGood(u, wordsOf(u, error, 'The upload failed.'));
+        options.onEvent?.({ type: 'failed', item: u.item });
+        void schedule();
+    }
+    /* Failed with nothing left to retry with: its reservation, its rows and its bytes here go. */
+    async function endForGood(u: Internal, message: string) {
         u.generation++;
         clearBackoff(u);
         u.inFlight.clear();
-        if (u.uploadId) await api.abortUpload(workspaceOf(u), u.uploadId).catch(() => {});
+        await abort(u);
         await rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
         await journalForget(u);
         u.uploadId = null;
+        u.prepared = false;
+        u.file = null;
         set(u, {
             status: 'failed',
-            error: 'This copy did not finish before the page closed. Save it again.',
+            error: message,
             errorCode: null,
             needsFile: true,
             hasHandle: false,
             finishedAt: now(),
+            waitingFor: null,
         });
-        options.onEvent?.({ type: 'lost', item: u.item });
     }
     /*
      * Reopens a restored upload's bytes from its stash, as the file the journal
@@ -1726,7 +1780,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                     continue;
                 }
                 // Without a way to look the folder up again there is nothing to seal afresh from.
-                if (!openNodes || !u.queued) throw error;
+                if (!openNodes || !u.queued || moveRefused(error)) throw error;
                 if (u.generation !== generation) return;
                 // The server asks `rotating` before `stale`: once this upload has waited, a walk
                 // that reached the folder between the look and the begin answers `stale`, and it
@@ -1987,6 +2041,8 @@ export function createTransferManager(options: TransferManagerOptions) {
         } catch (error) {
             if (u.generation !== generation) return;
             if (error instanceof StaleVersionError) return await staleOut(u, error);
+            if (moveRefused(error) === true) return await movedOn(u, error);
+            letGo(u, error);
             fail(u, wordsOf(u, error, 'The upload could not be finished.'));
         } finally {
             void schedule();
@@ -2004,7 +2060,9 @@ export function createTransferManager(options: TransferManagerOptions) {
         } catch (error) {
             if (u.generation !== generation) return;
             if (error instanceof StaleVersionError) return await staleOut(u, error);
+            if (moveRefused(error) === true) return await movedOn(u, error);
             if (isLockError(error)) return locked();
+            letGo(u, error);
             fail(u, wordsOf(u, error, 'The upload could not be finished.'));
         } finally {
             void schedule();
@@ -2036,7 +2094,9 @@ export function createTransferManager(options: TransferManagerOptions) {
                 // Nor is a first `stale` in someone else's drive: its owner's next key change, reaching
                 // the folder between the look and the attach with no wait before it.
                 const keyMoved =
-                    isStale(error) && (u.keyChangePauses > 0 || u.item.shared === true);
+                    isStale(error) &&
+                    !moveRefused(error) &&
+                    (u.keyChangePauses > 0 || u.item.shared === true);
                 if (!pending && !isRotating(error) && !keyMoved) throw error;
                 const target = u.parent ?? u.replaces;
                 if (!target) throw error;
@@ -2196,6 +2256,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                         if (u.generation !== generation || uploads.get(u.item.id) !== u) return;
                         if (u.item.status === 'cancelled') return;
                         if (error instanceof StaleVersionError) return void staleOut(u, error);
+                        if (moveRefused(error) === true) return void movedOn(u, error);
                         if (isLockError(error)) return locked();
                         fail(
                             u,
@@ -2235,6 +2296,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                     void putPart(u, part).catch((error: unknown) => {
                         u.inFlight.delete(part);
                         if (isLockError(error)) return locked();
+                        letGo(u, error);
                         fail(u, wordsOf(u, error, 'The upload failed.'));
                     });
                 }
@@ -2443,6 +2505,8 @@ export function createTransferManager(options: TransferManagerOptions) {
     type Reconciled = 'ok' | 'conflicted' | 'completed' | 'completing' | 'restart';
     async function reconcile(u: Internal): Promise<Reconciled> {
         if (!u.uploadId) return 'restart';
+        // Being let go of (letGo): what it is once that is answered, never sent on into.
+        await aborts.get(u.uploadId);
         const state = await api.uploadState(workspaceOf(u), u.uploadId);
         if (state.upload.status === 'conflicted') return 'conflicted';
         // The complete request got through as the page went away: the server holds
@@ -2489,7 +2553,7 @@ export function createTransferManager(options: TransferManagerOptions) {
 
     /* Throws everything away and begins again with a fresh object, key and nonce. */
     async function startOver(u: Internal) {
-        if (u.uploadId) await api.abortUpload(workspaceOf(u), u.uploadId).catch(() => {});
+        await abort(u);
         await rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
         await journalRemove(u);
         // A fed file whose first bytes were let go of can't be read again from its start: it
@@ -2605,6 +2669,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 if (await settleReconciled(u, await standing(u, await reopen(u)))) return;
             } catch (error) {
                 if (isLockError(error)) return locked();
+                letGo(u, error);
                 fail(u, wordsOf(u, error, 'The upload could not resume.'));
                 return;
             }
@@ -2672,6 +2737,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             await sourceGone(u);
             return { ok: false as const, reason: 'failed' as const };
         }
+        letGo(u, error);
         fail(u, wordsOf(u, error, otherwise));
         return { ok: false as const, reason: 'failed' as const };
     }
@@ -2857,7 +2923,7 @@ export function createTransferManager(options: TransferManagerOptions) {
     async function release(u: Internal) {
         if (!u.uploadId || u.released) return;
         u.released = true;
-        await api.abortUpload(workspaceOf(u), u.uploadId).catch(() => {});
+        await abort(u);
     }
     /* The upload's session is still the browser's (no sign-out since it was queued). */
     function sessionStill(u: Internal) {
@@ -3058,7 +3124,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (!u) return;
         if (u.item.status !== 'paused' && u.item.status !== 'failed') return;
         u.generation++;
-        if (u.uploadId) await api.abortUpload(workspaceOf(u), u.uploadId).catch(() => {});
+        await abort(u);
         await rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
         await journalForget(u);
         uploads.delete(id);

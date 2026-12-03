@@ -363,6 +363,8 @@ final class FakeDrive: @unchecked Sendable {
      */
     var intercept: ((_ method: String, _ parts: [String], _ body: [String: Any]) throws -> (Int, Any)?)?
     var afterAnswer: ((_ method: String, _ parts: [String]) throws -> Void)?
+    /* Each request as it came, its query included, before any answer. */
+    var onRequest: ((URLRequest) -> Void)?
     func locked<T>(_ body: () throws -> T) rethrows -> T { try lock.withLock(body) }
     private let lock = NSLock()
     private var target: UInt64 = 0
@@ -708,6 +710,7 @@ final class FakeDrive: @unchecked Sendable {
     func answer(_ request: URLRequest, body: Data?) throws -> (Int, Any) {
         let method = request.httpMethod ?? "GET"
         let path = (request.url?.path ?? "").split(separator: "/").map(String.init)
+        onRequest?(request)
         if let intercept, let reply = try intercept(method, path, (try? JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any]) ?? [:]) {
             return reply
         }

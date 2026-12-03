@@ -14,8 +14,8 @@ struct WaitingRow: Equatable {
     enum Busy: Equatable { case send, decline }
     var busy: Busy?
     var error: String?
-    /* An earlier Let them in for them is kept for keys they had before: drop it first. */
-    var keptOther = false
+    /* An earlier Let them in for them is kept for keys they had before: drop it first. The roles this one showed, checked again once it goes on. */
+    var keptOther: [GroupRole]?
 }
 
 struct InviteAsk: Equatable {
@@ -85,7 +85,7 @@ struct ManageChangeAsk: Identifiable {
     let summary: GroupSummary
     let person: PendingPerson
     /* The roles Let them in showed, checked again once it goes on. */
-    let expected: [GroupRole]?
+    let expected: [GroupRole]
     var id: AccountChange.ID { change.id }
 }
 
@@ -320,7 +320,7 @@ extension DriveStore {
         if manages(groupId), let summary = familyList?.first(where: { $0.id == groupId }) { await loadManaged(summary) }
     }
 
-    func letIn(_ summary: GroupSummary, _ person: PendingPerson, expected: [GroupRole]? = nil, dropKept: Bool = false) {
+    func letIn(_ summary: GroupSummary, _ person: PendingPerson, expected: [GroupRole], dropKept: Bool = false) {
         let key = Self.waitingKey(summary.id, person.userId)
         guard waitingRows[key]?.busy == nil else { return }
         guard let session = beginSession() else { return }
@@ -335,7 +335,7 @@ extension DriveStore {
             do {
                 if dropKept {
                     guard case .answered = try await familyAnswer(session, { try await $0.dropKeptAdmission(summary.id, userId: person.userId) }) else { return }
-                    waitingRows[key]?.keptOther = false
+                    waitingRows[key]?.keptOther = nil
                 }
                 // Pinning them may have moved trust: what they and anyone else signed is judged again, as after Contacts' add.
                 let trustMoved: @Sendable () async -> Void = { await self.trustMovedByLetIn(session) }
@@ -375,7 +375,7 @@ extension DriveStore {
             case .changed(let change):
                 manageChange = ManageChangeAsk(change: change, summary: summary, person: person, expected: expected)
             case .keptOther:
-                waitingRows[key]?.keptOther = true
+                waitingRows[key]?.keptOther = expected
             case .wiped:
                 await refreshFamilies(force: true, session: session)
             }
@@ -748,11 +748,11 @@ struct FamilyManageSections: View {
             if person.inFamily {
                 Text("Already in a family").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
             } else {
-                if row.keptOther {
+                if let shown = row.keptOther {
                     VStack(alignment: .leading, spacing: Alpine.Space.s2) {
                         Text("An earlier Let them in for \(first) hasn’t reached the server, and it was made before \(first)’s account changed. Drop it and let \(first) in again.")
                             .font(Theme.Text.callout).foregroundStyle(Alpine.ink)
-                        Button("Drop it and let them in") { store.letIn(summary, person, dropKept: true) }
+                        Button("Drop it and let them in") { store.letIn(summary, person, expected: shown, dropKept: true) }
                             .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary).buttonStyle(.borderless)
                     }
                     .padding(Alpine.Space.s2)
@@ -765,7 +765,7 @@ struct FamilyManageSections: View {
                     .foregroundStyle(Alpine.ink).buttonStyle(.borderless).disabled(row.busy != nil)
                     Button(row.busy == .send ? "Letting them in" : "Let them in") { store.askLetIn(summary, person) }
                         .fontWeight(.semibold).foregroundStyle(Alpine.primary).buttonStyle(.borderless)
-                        .disabled(row.busy != nil || row.keptOther)
+                        .disabled(row.busy != nil || row.keptOther != nil)
                 }
                 .font(Theme.Text.callout)
             }

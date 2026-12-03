@@ -479,6 +479,7 @@ export const driveApi = new Elysia()
                                 workspaceId: uuidSchema,
                                 nodeId: uuidSchema,
                                 versionId: uuidSchema,
+                                changeSeq: t.Optional(t.Integer({ minimum: 1 })),
                             }),
                         ),
                     }),

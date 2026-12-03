@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { Client } from 'pg';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import type { GroupSubscriptionSnapshot } from './billing';
@@ -639,10 +639,16 @@ describe('a move whose source changed', () => {
         },
     );
 
-    test('a new version still uploading when the move completes: stale, and the new version lands on the original', async () => {
+    /* A move of Ana's file that met an upload of a new version of it, begun and not landed. */
+    async function metByUpload() {
         const { ana, area } = await family(4n * GIB);
         const file = await stored(ana.userId, ana, 300n * MIB);
-        const moved = await begin(ana.userId, area, 300n * MIB, moveOf(file));
+        const [listed] = await db
+            .select({ changeSeq: driveNodes.changeSeq })
+            .from(driveNodes)
+            .where(eq(driveNodes.id, file.nodeId));
+        const seen = { ...moveOf(file), changeSeq: listed!.changeSeq! };
+        const moved = await begin(ana.userId, area, 300n * MIB, seen);
         if (moved.result.status !== 'ok') throw new Error(moved.result.status);
         // Someone uploads a new version of the original; it has begun, not landed.
         const [row] = await db
@@ -674,12 +680,19 @@ describe('a move whose source changed', () => {
             expiresAt: new Date(Date.now() + DAY),
         });
         if (update.status !== 'ok') throw new Error(update.status);
-        // The move finishes first: deleting the original would throw the new version away.
-        expect((await complete(area.workspaceId, moved.result.uploadId, 300n * MIB)).status).toBe(
-            'move-stale',
-        );
+        // The move finishes first: deleting the original would throw the new version away. Said
+        // apart from a source that changed, which nothing sent again can move.
+        expect(await complete(area.workspaceId, moved.result.uploadId, 300n * MIB)).toEqual({
+            status: 'move-busy',
+            released: true,
+        });
         expect(await node(moved.nodeId)).toBeNull();
         expect(await own(area.workspaceId)).toEqual({ used: 0n, reserved: 0n });
+        return { ana, area, file, seen, update, versionId };
+    }
+
+    test('a new version still uploading when the move completes: busy, and the new version lands on the original', async () => {
+        const { ana, file, update, versionId } = await metByUpload();
         // Then the new version lands, on the original, which is still there.
         expect((await complete(ana.workspaceId, update.uploadId, 100n * MIB)).status).toBe(
             'published',
@@ -688,6 +701,30 @@ describe('a move whose source changed', () => {
             purgedAt: null,
             currentVersionId: versionId,
         });
+    });
+
+    test('that new version cancelled: the same move, as it was listed, goes through', async () => {
+        const { ana, area, file, seen, update } = await metByUpload();
+        expect((await drive.abortUpload(ana.workspaceId, update.uploadId)).status).toBe('ok');
+        const again = await begin(ana.userId, area, 300n * MIB, seen);
+        if (again.result.status !== 'ok') throw new Error(again.result.status);
+        expect((await complete(area.workspaceId, again.result.uploadId, 300n * MIB)).status).toBe(
+            'published',
+        );
+        expect((await node(file.nodeId))?.purgedAt).not.toBeNull();
+    });
+
+    test('a new version still uploading over a file that changed besides: stale, the change is not undone by waiting', async () => {
+        const { ana, area, file, seen, update } = await metByUpload();
+        const going = await begin(ana.userId, area, 300n * MIB, seen);
+        if (going.result.status !== 'ok') throw new Error(going.result.status);
+        await db.execute(
+            sql`update drive_nodes set change_seq = change_seq + 1 where id = ${file.nodeId}`,
+        );
+        expect((await complete(area.workspaceId, going.result.uploadId, 300n * MIB)).status).toBe(
+            'move-stale',
+        );
+        expect((await drive.getUpload(ana.workspaceId, update.uploadId))?.status).toBe('open');
     });
 
     test('an earlier version discarded meanwhile: the source frees less than begin counted, so it is stale', async () => {
@@ -712,7 +749,7 @@ describe('a move whose source changed', () => {
         const first = await stored(ana.userId, ana, 400n * MIB);
         await newVersion(ana.userId, first);
         expect((await begin(ana.userId, area, 400n * MIB, moveOf(first))).result.status).toBe(
-            'stale',
+            'move-stale',
         );
         expect(await own(area.workspaceId)).toEqual({ used: 0n, reserved: 0n });
     });
@@ -748,7 +785,7 @@ describe('a move whose source changed', () => {
         expect(await own(area.workspaceId)).toEqual({ used: 0n, reserved: 0n });
     });
 
-    test('a member who leaves before it finishes: no longer one pool, so it is stale and their file stays', async () => {
+    test('a member who leaves before it finishes: nothing lands in a folder they can’t open, and their file stays', async () => {
         const { ben, groupId, area } = await family(4n * GIB);
         const file = await stored(ben.userId, ben, 300n * MIB);
         const moved = await begin(ben.userId, area, 300n * MIB, moveOf(file));
@@ -760,10 +797,111 @@ describe('a move whose source changed', () => {
         expect(
             (await drive.finishCompleting(area.workspaceId, moved.result.uploadId, 300n * MIB))
                 .status,
-        ).toBe('move-stale');
+        ).toBe('not-found');
         expect((await node(file.nodeId))?.purgedAt).toBeNull();
         expect(await own(ben.workspaceId)).toEqual({ used: 300n * MIB, reserved: 0n });
         expect(await own(area.workspaceId)).toEqual({ used: 0n, reserved: 0n });
+    });
+});
+
+/*
+ * A rename or a move keeps the file's version, so only the change sequence the mover's listing
+ * had (`changeSeq`) says the file is no longer where they saw it, and completing the move
+ * would delete it from its new place.
+ */
+describe('a move whose source changed between the listing and the begin', () => {
+    /* Ana's file as her device listed it, change sequence included. */
+    async function listed() {
+        const { ana, area } = await family(4n * GIB);
+        const file = await stored(ana.userId, ana, 300n * MIB);
+        const listing = await drive.listChildren({
+            workspaceId: ana.workspaceId,
+            parentId: ana.root.id,
+        });
+        if (listing.status !== 'ok') throw new Error(listing.status);
+        const row = listing.children.find((child) => child.id === file.nodeId)!;
+        return { ana, area, file, row, seen: { ...moveOf(file), changeSeq: row.changeSeq! } };
+    }
+    type Listed = Awaited<ReturnType<typeof listed>>;
+
+    async function renamed({ ana, row }: Listed) {
+        const result = await signed.renameNode({
+            workspaceId: ana.workspaceId,
+            userId: ana.userId,
+            nodeId: row.id,
+            metadataVersion: row.metadataVersion,
+            keyEpoch: row.keyEpoch,
+            metadataEnvelope: randomBytes(100),
+        });
+        expect(result.status).toBe('ok');
+    }
+    /* Into a folder made beside it. */
+    async function moved({ ana, row }: Listed) {
+        const made = await signed.createFolders({
+            workspaceId: ana.workspaceId,
+            userId: ana.userId,
+            folders: [
+                {
+                    id: randomUUID(),
+                    parentId: ana.root.id,
+                    envelopes: {
+                        keyEpoch: (await drive.allocateKeyEpochs(ana.workspaceId, 1))!.from,
+                        parentKeyEpoch: ana.root.epoch,
+                        keyEnvelope: randomBytes(72),
+                        metadataEnvelope: randomBytes(100),
+                    },
+                },
+            ],
+        });
+        if (made.status !== 'created') throw new Error(made.status);
+        const result = await drive.moveNode({
+            workspaceId: ana.workspaceId,
+            nodeId: row.id,
+            parentId: made.nodes[0]!.id,
+            parentKeyEpoch: made.nodes[0]!.keyEpoch,
+            keyEnvelope: randomBytes(72),
+        });
+        expect(result.status).toBe('ok');
+    }
+
+    test.each([
+        ['moved', moved],
+        ['renamed', renamed],
+    ])('%s: refused at begin, nothing reserved, the file where it is now', async (_how, change) => {
+        const world = await listed();
+        const { ana, area, file, seen } = world;
+        await change(world);
+        const after = await node(file.nodeId);
+        const refused = await begin(ana.userId, area, 300n * MIB, seen);
+        expect(refused.result).toEqual({ status: 'move-stale' });
+        expect(await node(refused.nodeId)).toBeNull();
+        expect(await own(area.workspaceId)).toEqual({ used: 0n, reserved: 0n });
+        expect(await node(file.nodeId)).toEqual(after);
+        expect(await own(ana.workspaceId)).toEqual({ used: 300n * MIB, reserved: 0n });
+    });
+
+    test('nothing changed: the move begins and completes, whatever else changed beside it', async () => {
+        const { ana, area, file, seen } = await listed();
+        // Another file lands in the same folder: the workspace moved on, this file did not.
+        await stored(ana.userId, ana, 100n * MIB);
+        const going = await begin(ana.userId, area, 300n * MIB, seen);
+        if (going.result.status !== 'ok') throw new Error(going.result.status);
+        expect((await complete(area.workspaceId, going.result.uploadId, 300n * MIB)).status).toBe(
+            'published',
+        );
+        expect((await node(file.nodeId))?.purgedAt).not.toBeNull();
+    });
+
+    test('a client that sends no change sequence moves the file as it is at begin, as released ones do', async () => {
+        const world = await listed();
+        const { ana, area, file } = world;
+        await renamed(world);
+        const going = await begin(ana.userId, area, 300n * MIB, moveOf(file));
+        if (going.result.status !== 'ok') throw new Error(going.result.status);
+        expect((await complete(area.workspaceId, going.result.uploadId, 300n * MIB)).status).toBe(
+            'published',
+        );
+        expect((await node(file.nodeId))?.purgedAt).not.toBeNull();
     });
 });
 
@@ -815,27 +953,48 @@ describe('a move finished by attach or by the expiry job', () => {
         expect(await own(area.workspaceId)).toEqual({ used: 0n, reserved: 0n });
     });
 
-    test('a mover held ahead of a removal after begin: the expiry job finds it stale, and the family’s file stays', async () => {
+    test('a mover held ahead of a removal after begin: not moved, and the same move goes through once the pause ended', async () => {
         const { ben, groupId, area } = await family(4n * GIB);
         const file = await stored(ben.userId, area, 300n * MIB);
-        const moved = await begin(ben.userId, ben, 300n * MIB, moveOf(file));
+        const [listed] = await db
+            .select({ changeSeq: driveNodes.changeSeq })
+            .from(driveNodes)
+            .where(eq(driveNodes.id, file.nodeId));
+        const seen = { ...moveOf(file), changeSeq: listed!.changeSeq! };
+        const pausedUntil = (expiresAt: Date) =>
+            db
+                .insert(groupHolds)
+                .values({ groupId, userId: ben.userId, expiresAt })
+                .onConflictDoUpdate({
+                    target: [groupHolds.groupId, groupHolds.userId],
+                    set: { expiresAt },
+                });
+        const moved = await begin(ben.userId, ben, 300n * MIB, seen);
         if (moved.result.status !== 'ok') throw new Error(moved.result.status);
         expect((await drive.startCompleting(ben.workspaceId, moved.result.uploadId)).status).toBe(
             'ok',
         );
-        await db.insert(groupHolds).values({
-            groupId,
-            userId: ben.userId,
-            expiresAt: new Date(Date.now() + DAY),
-        });
-        // No writer: the expiry job's completion, which holds the mover to the same rules.
+        await pausedUntil(new Date(Date.now() + DAY));
+        // The file is as it was: a wait, not the end of the move, at completion and at a new begin.
         expect(
-            (await drive.finishCompleting(ben.workspaceId, moved.result.uploadId, 300n * MIB))
-                .status,
-        ).toBe('move-stale');
+            await drive.finishCompleting(ben.workspaceId, moved.result.uploadId, 300n * MIB),
+        ).toEqual({ status: 'held', released: true });
+        expect((await begin(ben.userId, ben, 300n * MIB, seen)).result).toEqual({ status: 'held' });
         expect((await node(file.nodeId))?.purgedAt).toBeNull();
         expect(await own(area.workspaceId)).toEqual({ used: 300n * MIB, reserved: 0n });
         expect(await own(ben.workspaceId)).toEqual({ used: 0n, reserved: 0n });
+        // A file that changed besides is final, paused or not.
+        const changed = { ...seen, changeSeq: seen.changeSeq - 1 };
+        expect((await begin(ben.userId, ben, 300n * MIB, changed)).result).toEqual({
+            status: 'move-stale',
+        });
+        await pausedUntil(new Date(Date.now() - 1000));
+        const again = await begin(ben.userId, ben, 300n * MIB, seen);
+        if (again.result.status !== 'ok') throw new Error(again.result.status);
+        expect((await complete(ben.workspaceId, again.result.uploadId, 300n * MIB)).status).toBe(
+            'published',
+        );
+        expect((await node(file.nodeId))?.purgedAt).not.toBeNull();
     });
 });
 

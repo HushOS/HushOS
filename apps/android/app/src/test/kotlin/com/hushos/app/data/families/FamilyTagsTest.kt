@@ -158,4 +158,31 @@ class FamilyTagsTest {
         val plain = com.hushos.app.data.drive.familyTagRefusal("Tags weren’t saved", other)
         assertTrue(plain is Refused && plain !is TagKeysMoved)
     }
+
+    /*
+     * The same refusal from the last write gate, as the list is sent: this phone learns of a key change (another check of the
+     * family) after the list was sealed. It is the cue to catch up too, with nothing sent, and the write lands after a check.
+     * Fails if only the refusals before the send are, and the tag edit is dropped with an error.
+     */
+    @Test
+    fun aKeyChangeLearnedOfAsTheListIsSentIsTheCueToCatchUp() {
+        val phone = opened()
+        val grant = family.grantRow
+        phone.vault.beforeWriteGate = {
+            phone.vault.beforeWriteGate = null
+            family.replaceKeys()
+            // The member list says the keys changed before this phone's own new key is served.
+            val served = family.grantRow
+            family.grantRow = grant
+            phone.sync.sync(family.summary)
+            family.grantRow = served
+        }
+        val refused = assertThrows(Exception::class.java) { phone.vault.saveTags(family.workspaceId) { it.add("Late") } }
+        assertTrue("$refused", refused is TagKeysMoved)
+        assertEquals(null, family.documents["tags"])
+        accepted(phone)
+        phone.vault.listChildren(family.rootId, family.workspaceId)
+        phone.vault.saveTags(family.workspaceId) { it.add("Late") }
+        assertEquals(1, family.documents.getValue("tags").first)
+    }
 }

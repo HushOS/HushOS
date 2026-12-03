@@ -94,6 +94,9 @@ struct FileVerdict: View {
     @ViewBuilder private var line: some View {
         if let provenance = TextEditing.headerProvenance(version.map { store.provenance(of: $0, in: item) } ?? store.provenance(of: item), contentKnown: contentKnown) {
             UnverifiedMark(provenance: provenance).frame(minHeight: 16)
+        } else if let version, store.familyVersions.isRechecking(item.ref, version.id) {
+            // It had a warning, and is being judged again: never shown as if it had none.
+            quiet(Text("Checking"))
         } else if let saved = version.map({ store.savedCopy(of: $0, in: item) }) ?? store.savedCopy(of: item) {
             quiet(VStack(spacing: 0) {
                 Text(saved.saved).lineLimit(2).truncationMode(.middle)
