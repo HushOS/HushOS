@@ -294,6 +294,12 @@ extension Vault {
     }
 }
 
+/* What a link opens is itself damaged, its key and password being right. */
+public struct LinkItemUnreadable: WordedError {
+    public init() {}
+    public var errorDescription: String? { "This item could not be opened. It may be damaged." }
+}
+
 /*
  * A visitor's view through one link: the root opened with the fragment secret
  * (and the password when the link has one), every node below it under the
@@ -307,9 +313,11 @@ public actor LinkVault {
     private var nodeKeys: [String: Data] = [:]
     private var opened: [String: Opened] = [:]
 
-    public init(origin: String, url: String) throws {
+    public init(origin: String, url: String) throws { try self.init(api: PublicAPI(origin: origin), url: url) }
+
+    init(api: PublicAPI, url: String) throws {
         let parts = try linkParse(url: url)
-        api = PublicAPI(origin: origin)
+        self.api = api
         token = parts.token
         secret = parts.secret
     }
@@ -333,7 +341,11 @@ public actor LinkVault {
 
     public func rootId() async throws -> String { try await load().node.id }
 
-    /* Opens the root: the node key from the secret and password, then its name. */
+    /*
+     * Opens the root: the node key from the secret and password, then its name. Only the key's own
+     * refusal can be a wrong password. With the key opened, a name that doesn't open under it is the
+     * item's (`LinkItemUnreadable`), whatever was typed.
+     */
     public func open(password: String?) async throws -> Opened {
         let fetched = try await load()
         let ctx = LinkContext(workspaceId: fetched.link.workspaceId, nodeId: fetched.node.id, keyEpoch: fetched.link.keyEpoch, linkId: fetched.link.id)
@@ -342,10 +354,15 @@ public actor LinkVault {
             password: password, salt: try base64urlDecode(value: fetched.link.linkSalt)
         )
         let node = fetched.node
-        let metadata = try metadataOpen(
-            ctx: MetadataContext(workspaceId: node.workspaceId, nodeId: node.id, metadataVersion: node.metadataVersion),
-            nodeKey: key, envelope: try base64urlDecode(value: node.metadataEnvelope)
-        )
+        let metadata: NodeMetadata
+        do {
+            metadata = try metadataOpen(
+                ctx: MetadataContext(workspaceId: node.workspaceId, nodeId: node.id, metadataVersion: node.metadataVersion),
+                nodeKey: key, envelope: try base64urlDecode(value: node.metadataEnvelope)
+            )
+        } catch {
+            throw LinkItemUnreadable()
+        }
         nodeKeys[node.id] = key
         let root = Opened(node: node, metadata: metadata, nodeKey: key)
         opened[node.id] = root
@@ -372,26 +389,32 @@ public actor LinkVault {
         return result
     }
 
-    /* A folder's children, opened and sorted folders first. */
-    public func children(of folderId: String) async throws -> [Opened] {
+    /* A folder's children, opened and sorted folders first; each by itself, as a folder of one's own lists them (Vault.openChain). */
+    public func contents(of folderId: String) async throws -> FolderContents {
         var after: String? = nil
-        var all: [Opened] = []
+        var found = FolderContents()
         repeat {
             let page = try await api.linkChildren(token: token, nodeId: folderId, after: after)
-            for child in page.children { all.append(try open(child)) }
+            for child in page.children {
+                do { found.items.append(try open(child)) } catch where Damage.explains(error) { found.unreadable.append(UnreadableItem(child)) }
+            }
             after = page.nextCursor
         } while after != nil
-        return all.sorted(by: Opened.byName)
+        found.items.sort(by: Opened.byName)
+        found.unreadable.sort(by: UnreadableItem.inOrder)
+        return found
     }
 
     private func openVersion(_ item: Opened) throws -> OpenedVersion {
         guard let nodeKey = nodeKeys[item.id] else { throw DriveAPIError.server(500, "Node not opened") }
         guard let current = item.node.currentVersion else { throw DriveAPIError.notFound("This file has no content yet.") }
-        let opened = try HushOSCore.versionOpen(
-            ctx: VersionContext(workspaceId: item.node.workspaceId, nodeId: item.id, versionId: current.id, objectId: current.objectId),
-            suite: current.contentSuite, nodeKey: nodeKey, envelope: try base64urlDecode(value: current.contentKeyEnvelope),
-            rowSize: current.plaintextSize.flatMap { UInt64($0) }
-        )
+        let opened = try Damage.ofRow {
+            try HushOSCore.versionOpen(
+                ctx: VersionContext(workspaceId: item.node.workspaceId, nodeId: item.id, versionId: current.id, objectId: current.objectId),
+                suite: current.contentSuite, nodeKey: nodeKey, envelope: try base64urlDecode(value: current.contentKeyEnvelope),
+                rowSize: current.plaintextSize.flatMap { UInt64($0) }
+            )
+        }
         let content = Content(
             workspaceId: item.node.workspaceId, objectId: current.objectId, suite: current.contentSuite, key: opened.key,
             nonce: try base64urlDecode(value: current.contentNonce), plaintextSize: opened.plaintextSize, thumbnailBytes: opened.thumbnailBytes

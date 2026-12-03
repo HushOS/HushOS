@@ -5,6 +5,7 @@ import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.TestPins
 import com.hushos.app.data.account.Auth
 import com.hushos.app.data.account.AuthFailure
+import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Shared
@@ -404,6 +405,23 @@ class ContactTrustTest {
         vault.resealLedgerShares()
         // Restored, it would still hold the old keys: she stays owed.
         assertTrue(server.grace.id.lowercase() in seals.queued)
+    }
+
+    /* Fails if a share the pass couldn't reach, its item's records not opening, counts as sealed under the new keys. */
+    @Test
+    fun aReSealPassNeverEndsAKeyReplacementOverAnItemThatDoesntOpen() {
+        vault.addContact(email)
+        val folder = server.folder(server.root, "Plans")
+        val file = server.file(folder, "plan.md", ByteArray(64) { 1 })
+        server.damage(file)
+        vault.list(server.root)
+        vault.list(folder)
+        server.editSettings { it.addShare(file, server.grace.id) }
+        val seals = ShareSeals.of(context)
+        seals.pending = 1uL
+        assertThrows(ItemUnreadable::class.java) { vault.resolve(file) }
+        assertTrue(vault.resealLedgerShares().skipped.isNotEmpty())
+        assertEquals(1uL, seals.pending)
     }
 
     @Test

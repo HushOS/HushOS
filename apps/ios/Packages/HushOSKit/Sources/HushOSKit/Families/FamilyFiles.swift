@@ -1046,11 +1046,12 @@ public actor FamilyFilesSource {
     private func lookUp(_ ref: NodeRef) async throws -> Opened {
         let area = try area(ref, in: try await currentView())
         if let held = await vault.item(ref) { return held }
+        let found: Vault.OpenedListing
         if let root = area.root, root.id.lowercased() == ref.nodeId {
-            _ = try await vault.listChildren(of: root.id, in: ref.workspaceId)
+            found = try await vault.openListing(of: root.id, in: ref.workspaceId)
         } else if let parent = await vault.knownParent(ref.nodeId) {
             do {
-                _ = try await vault.listChildren(of: parent, in: ref.workspaceId)
+                found = try await vault.openListing(of: parent, in: ref.workspaceId)
             } catch DriveAPIError.notFound, DriveAPIError.trashed {
                 // The folder it was indexed in is gone, not the item for certain (it may have moved out first).
                 throw FamilyFilesError.unavailable
@@ -1058,6 +1059,8 @@ public actor FamilyFilesSource {
         } else {
             throw FamilyFailure(message: FamilyWords.openAgain)
         }
+        // There, and its own row doesn't open: its own answer, never asked for again and again.
+        if let closed = found.closed[ref] { throw closed.error }
         // Not in the folder the index last saw it in: maybe moved since (an index from before a cold launch), which only
         // the folder's feed can tell from a deletion. Files asks again; a deletion reaches it through the feed.
         guard let opened = await vault.item(ref) else { throw FamilyFilesError.unavailable }

@@ -23,6 +23,7 @@ import com.hushos.app.data.drive.EmptyTrashResult
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.drive.FilesRoots
 import com.hushos.app.data.drive.IdField
+import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.KeepRules
 import com.hushos.app.data.drive.KeyChangeConflict
 import com.hushos.app.data.drive.LinkKdf
@@ -53,10 +54,13 @@ import com.hushos.app.data.drive.WorkspaceView
 import com.hushos.app.data.drive.catalogueChildren
 import com.hushos.app.data.drive.catalogueRecents
 import com.hushos.app.data.drive.catalogueTrash
+import com.hushos.app.data.drive.catalogueUnread
+import com.hushos.app.data.drive.catalogueUnreadTrash
 import com.hushos.app.data.drive.checkShare
 import com.hushos.app.data.drive.checkSuite
 import com.hushos.app.data.drive.checkWritten
 import com.hushos.app.data.drive.familyReading
+import com.hushos.app.data.drive.heldNode
 import com.hushos.app.data.drive.keptAsIs
 import com.hushos.app.data.drive.refreshFamilyKept
 import com.hushos.app.data.drive.ensureRoot
@@ -174,6 +178,15 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.time.Instant
 import java.util.UUID
+
+/* What an item that doesn't open here is called, its own name unread (the web's word for it). */
+const val UNREADABLE_NAME = "Unreadable item"
+
+/*
+ * A folder as it lists here: the rows that opened, and the ones that didn't as they were served (Vault.list), which a screen
+ * shows are there and nothing acts on: without a key or a name, their ids say only that.
+ */
+data class Listed(val rows: List<Opened>, val unread: List<NodeView> = emptyList())
 
 /* A node with its metadata opened: what every list, row and provider cursor is built from. */
 data class Opened(
@@ -520,6 +533,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal fun forgetParents(ids: Collection<String>) {
         if (ids.isEmpty()) return
         ids.forEach { parents.remove(it) }
+        saveIndex()
+    }
+
+    /* Many at once, the index written once. */
+    internal fun rememberParents(found: Map<String, String>) {
+        if (found.isEmpty()) return
+        parents.putAll(found)
         saveIndex()
     }
 
@@ -1105,6 +1125,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 } catch (gone: NotFound) {
                     if (nodeId in trashed) people.forEach { failedFor.add(it.lowercase()) }
                     continue
+                } catch (unread: ItemUnreadable) {
+                    // Nothing here can seal it again until it opens: its share still holds the old keys, so a replacement isn't done.
+                    people.forEach { failedFor.add(it.lowercase()) }
+                    failed++
+                    continue
                 }
                 if (item.node.workspaceId != workspaceId) continue
                 if (item.node.trashedAt != null) { people.forEach { failedFor.add(it.lowercase()) }; continue }
@@ -1191,19 +1216,28 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun finishRotations(): Int {
         val pending = PendingRotations.of(context)
         var finished = 0
+        var stuck: Exception? = null
         for ((ws, nodeId) in pending.all()) {
             if (ws != workspaceId) { pending.remove(ws, nodeId); continue }
-            val item = try {
-                resolve(nodeId)
-            } catch (error: NotFound) {
-                // In the Trash it is left out of its folder's listing as a deleted item is; restored, it would still open
-                // with the keys the stopped share had, so the rotation stays owed. Only a deletion lets it go.
-                if (nodeId !in trashedIds()) pending.remove(ws, nodeId)
-                continue
+            try {
+                val item = try {
+                    resolve(nodeId)
+                } catch (error: NotFound) {
+                    // In the Trash it is left out of its folder's listing as a deleted item is; restored, it would still open
+                    // with the keys the stopped share had, so the rotation stays owed. Only a deletion lets it go.
+                    if (nodeId !in trashedIds()) pending.remove(ws, nodeId)
+                    continue
+                }
+                rotate(item)
+                finished++
+            } catch (error: Exception) {
+                // One that can't finish (its item, or one below it, doesn't open here) stays owed and never holds up the rest.
+                if (error !is ItemUnreadable && error !is RotationStuck && error !is NewerFormat) throw error
+                stuck = stuck ?: error
             }
-            rotate(item)
-            finished++
         }
+        // None finished and one couldn't: said as that one's failure, as before.
+        if (finished == 0) stuck?.let { throw it }
         return finished
     }
 
@@ -1216,9 +1250,25 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * node. Each record is signed as its source checks here, now (Prior): a
      * verified original, in this drive or a share from a checked contact, gets
      * the ordinary statement; one saved from a link stays saved; anything else
-     * is re-sealed. Without the trust set nothing is copied.
+     * is re-sealed. Without the trust set nothing is copied. What in a folder doesn't open here is left out and said
+     * (CopiedInPart), the rest copied.
      */
-    fun copyAcross(id: String, parentId: String, name: String? = null, trust: Trust? = null, progress: (Float) -> Unit = {}): Opened {
+    fun copyAcross(id: String, parentId: String, name: String? = null, trust: Trust? = null, progress: (Float) -> Unit = {}): Opened =
+        leavingOut { left -> acrossInside(id, parentId, name, trust, left, progress) }
+
+    /* A copy that counts what in its folders didn't open here; any says so once the rest is copied. */
+    private fun leavingOut(copy: (left: () -> Unit) -> Opened): Opened {
+        var left = 0
+        val made = copy { left++ }
+        if (left > 0) throw CopiedInPart(made.name, left)
+        return made
+    }
+
+    /* Whether a file's current version opens with its key: one whose name does and whose content doesn't can't be copied either. */
+    private fun contentOpens(item: Opened): Boolean = item.isFolder || item.node.currentVersion == null ||
+        try { openVersion(item); true } catch (_: com.hushos.core.CoreException) { false }
+
+    private fun acrossInside(id: String, parentId: String, name: String?, trust: Trust?, left: () -> Unit, progress: (Float) -> Unit): Opened {
         val source = resolve(id)
         // Out of a family folder or into one: a change family folders don't take on Android yet.
         refuseFamilyWrite(source.node.workspaceId)
@@ -1227,7 +1277,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val prior = Prior.of(source.node, checked)
         if (source.isFolder) {
             val made = createFolder(parentId, name ?: source.name, prior, source.metadata.attributes)
-            for (child in listChildren(source.id)) copyAcross(child.id, made.id, null, checked, progress)
+            val listed = list(source.id)
+            repeat(listed.unread.size) { left() }
+            for (child in listed.rows) if (contentOpens(child)) acrossInside(child.id, made.id, null, checked, left, progress) else left()
             return made
         }
         val directory = File(context.cacheDir, "copy-" + UUID.randomUUID())
@@ -1266,41 +1318,59 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * doesn't open here.
      */
     fun moveAcross(id: String, parentId: String, workspaceId: String? = null, progress: (Float) -> Unit = {}): Opened? = writing {
-        val source = workspaceId?.let { item(it, id) } ?: resolve(id)
+        val held = workspaceId?.let { item(it, id) } ?: resolve(id)
         val parent = resolve(parentId)
-        if (source.node.workspaceId.equals(parent.node.workspaceId, ignoreCase = true)) throw ApiError(400, "Move it within one drive.")
-        if (!ownPlace(source.node.workspaceId) || !ownPlace(parent.node.workspaceId)) throw Refused(MOVE_REFUSED_TITLE, SHARE_MOVE_REFUSED)
+        if (held.node.workspaceId.equals(parent.node.workspaceId, ignoreCase = true)) throw ApiError(400, "Move it within one drive.")
+        if (!ownPlace(held.node.workspaceId) || !ownPlace(parent.node.workspaceId)) throw Refused(MOVE_REFUSED_TITLE, SHARE_MOVE_REFUSED)
         // A family folder that may not be written now gives nothing up: checked before anything is read out of it.
-        familyTarget(source.node.workspaceId)
+        familyTarget(held.node.workspaceId)
+        val source = servedNow(held)
         // Under a name free where it lands (the web's nextName): two "Trips" side by side can't be told apart.
-        val taken = listedNow(parent.id, parent.node.workspaceId).map { it.name.lowercase() }.toSet()
-        moveTree(source, parent.id, UploadNames.freeName(source.name, taken), progress)
+        val taken = listedNow(parent.id, parent.node.workspaceId).rows.map { it.name.lowercase() }.toSet()
+        moveTree(source, parent.id, UploadNames.freeName(source.name, taken), HashSet(), progress)
     }
 
-    /* A folder's children as the server lists them now, never the catalogue, which may not have what another device added. */
-    private fun listedNow(folderId: String, workspaceId: String): List<Opened> {
-        val rows = ArrayList<NodeView>()
+    /*
+     * A folder's children as the server lists them now, never the catalogue, which may not have what another device added:
+     * each opened by itself, with the ones that didn't said beside them, whatever older row of one is held here (`served`).
+     */
+    private fun listedNow(folderId: String, workspaceId: String): Listed =
+        list(folderId, workspaceId, fresh = true, served = true).let { listed -> Listed(listed.rows.filter { it.node.trashedAt == null }, listed.unread) }
+
+    /* `item` as its folder serves it now, opened: what a move may take and have the server delete, never the row held here. */
+    private fun servedNow(item: Opened): Opened {
+        val ws = item.node.workspaceId
+        val parent = item.node.parentId ?: throw Refused(MOVE_REFUSED_TITLE, SHARE_MOVE_REFUSED)
         var after: String? = null
         do {
-            val page = api.children(folderId, workspaceId, after)
-            rows.addAll(page.children.filter { it.trashedAt == null && it.workspaceId.equals(workspaceId, ignoreCase = true) })
+            val page = api.children(parent, ws, after)
+            page.children.firstOrNull { it.id == item.id && it.workspaceId == ws }?.let { row ->
+                openFolder(page, ws)
+                val family = isFamilyWorkspace(ws)
+                val epoch = familyEpoch(ws)
+                val opened = try { open(row, replace = true) } catch (error: Exception) { wholeFolders(error, ws, parent, family, epoch); throw ItemUnreadable() }
+                return opened.takeIf { sameRecords(it.node, row) } ?: throw Refused(MOVE_REFUSED_TITLE, movedMeanwhile(item.name))
+            }
             after = page.nextCursor
         } while (after != null)
-        // Opened through the vault's own listing, which keeps every key along the way (and the ledger's rows in a family folder).
-        val opened = listChildren(folderId, workspaceId).associateBy { it.id }
-        return rows.map { row -> opened[row.id] ?: openAnywhere(row) ?: throw ApiError(500, "Node not opened") }
+        throw Refused(MOVE_REFUSED_TITLE, movedMeanwhile(item.name))
     }
 
-    private fun moveTree(source: Opened, parentId: String, name: String, progress: (Float) -> Unit): Opened? {
+    /* `taken`: the source folders made at the destination so far, so the last look knows each one it finds (`onlyFolders`). */
+    private fun moveTree(source: Opened, parentId: String, name: String, taken: MutableSet<String>, progress: (Float) -> Unit): Opened? {
         val prior = movePrior(source)
         if (source.isFolder) {
             val made = createFolder(parentId, name, prior, source.metadata.attributes, moving = true)
+            taken.add(source.id)
             // Every item is tried, as the web does: one that fails stays, with the folder, and the rest still move. Only no
             // answer or a signed-out session stops the walk: every other item would fail the same way.
             val failures = ArrayList<Exception>()
-            for (child in listedNow(source.id, source.node.workspaceId)) {
+            val listed = listedNow(source.id, source.node.workspaceId)
+            // One that doesn't open here has nothing to move by: it stays with the folder, and the rest go.
+            repeat(listed.unread.size) { failures.add(Refused(MOVE_REFUSED_TITLE, folderStayed(source.name, 1))) }
+            for (child in listed.rows) {
                 try {
-                    moveTree(child, made.id, child.name, progress)
+                    moveTree(child, made.id, child.name, taken, progress)
                 } catch (error: Exception) {
                     if (error is Unreachable || error is NotAuthenticated || error is java.io.IOException || error is SessionEnded) throw error
                     error.rethrowIfCancelled()
@@ -1309,7 +1379,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             }
             if (failures.size == 1) throw failures[0]
             if (failures.isNotEmpty()) throw Refused(MOVE_REFUSED_TITLE, folderStayed(source.name, failures.size))
-            if (!onlyFolders(source)) throw Refused(MOVE_REFUSED_TITLE, folderStayed(source.name, 1))
+            if (!onlyFolders(source, taken)) throw Refused(MOVE_REFUSED_TITLE, folderStayed(source.name, 1))
             // Everything moved: the emptied folder goes to the Trash. Refused now (no answer, a key change), it only stays empty
             // where it was; the move itself happened, and is never reported as failed.
             runCatching { trash(source.id) }
@@ -1384,12 +1454,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /*
-     * Whether nothing is listed in a moved folder, at any depth, but folders: then it goes to the Trash. Only to the Trash:
+     * Whether nothing is listed in a moved folder, at any depth, but folders this move made at the destination (`taken`; one
+     * added since, or one that doesn't open here, is none of them): then it goes to the Trash. Only to the Trash:
      * a listing leaves out what was trashed inside it, and someone may add a file between the look and the trash, so
      * deleting it for good could take files nobody moved. Listed from the server, never the catalogue, which still holds
      * what just moved.
      */
-    private fun onlyFolders(folder: Opened): Boolean {
+    private fun onlyFolders(folder: Opened, taken: Set<String>): Boolean {
         val ws = folder.node.workspaceId
         val pending = ArrayDeque(listOf(folder.id))
         while (pending.isNotEmpty()) {
@@ -1399,7 +1470,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 val page = api.children(id, ws, after)
                 for (child in page.children) {
                     if (child.trashedAt != null) continue
-                    if (!child.isFolder) return false
+                    if (!child.isFolder || child.id !in taken) return false
                     pending.add(child.id)
                 }
                 after = page.nextCursor
@@ -1422,20 +1493,45 @@ class Vault(internal val context: Context, val api: DriveApi) {
             links.map { (link, node) -> SharedByMe("link-" + link.id, openAnywhere(node), node, null, link) }
     }
 
-    /* Every file in a folder and its subfolders, not counting what is in the Trash. */
-    fun filesUnder(folderId: String): List<Opened> {
+    /*
+     * Every file in a folder and its subfolders, not counting what is in the Trash, and what there didn't open: a folder among
+     * those may hold more files, so nothing missing from `rows` is then known to have left.
+     */
+    internal fun filesUnder(folderId: String): Listed {
         val out = ArrayList<Opened>()
+        val unread = ArrayList<NodeView>()
         val pending = ArrayDeque(listOf(folderId))
         val seen = HashSet<String>()
         while (pending.isNotEmpty()) {
             val id = pending.removeFirst()
             if (!seen.add(id)) continue
-            for (child in listChildren(id)) {
+            val listed = list(id)
+            unread.addAll(listed.unread)
+            for (child in listed.rows) {
                 if (child.node.trashedAt != null) continue
                 if (child.isFolder) pending.add(child.id) else if (child.node.currentVersion != null) out.add(child)
             }
         }
-        return out
+        return Listed(out, unread)
+    }
+
+    /*
+     * Whether a kept item this device holds no opened row of is gone: in the Trash, or deleted as its tombstone said, as far as
+     * this device knows, else by the server's own answer for it (`ask`), its 404 or that it is in the Trash. A row that doesn't
+     * open, a listing without it and a request that failed say nothing, and what is kept stays.
+     */
+    internal fun keptGone(workspaceId: String, id: String, folder: Boolean, ask: Boolean = true): Boolean {
+        heldNode(workspaceId, id)?.let { return it.trashedAt != null }
+        if (removed(workspaceId, id) || (id in cataloguePurged && workspaceId.equals(ownWorkspaceId, ignoreCase = true))) return true
+        if (!ask) return false
+        return try {
+            if (folder) api.children(id, workspaceId, null) else api.versions(id, workspaceId)
+            false
+        } catch (_: NotFound) {
+            true
+        } catch (error: ApiError) {
+            if (error.status == 409 && error.code == "trashed") true else throw error
+        }
     }
 
     /*
@@ -1481,7 +1577,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         recordingKept(folder, family, epoch) { Offline.rememberFolder(context, folder, shareRoot, family, seq) }
         // What left a family's goes first, while the check its feed was read under is the latest.
         reading?.forgetWhatLeft(key)
-        val files = reading?.files ?: filesUnder(folder.id)
+        val listed = if (reading != null) Listed(reading.files, reading.unread) else filesUnder(folder.id)
+        val files = listed.rows
         val bytes = files.sumOf { it.size ?: 0L }.coerceAtLeast(1L).toDouble()
         var doneBytes = 0L
         var doneFiles = 0
@@ -1507,10 +1604,39 @@ class Vault(internal val context: Context, val api: DriveApi) {
             doneFiles++
             progress((doneBytes / bytes).toFloat().coerceIn(0f, 1f), doneFiles, files.size)
         }
+        // What doesn't open here can't be kept: the folder says so, as of any file that couldn't be, unless an earlier copy is here.
+        // It waits for nothing: the first run that finds it open keeps it.
+        for (node in unsaid(key, listed.unread)) {
+            val failed = com.hushos.app.data.drive.KeepFailure(node.id, folder.id, UNREADABLE_NAME, ItemUnreadable().message!!, 1, 0L, key.workspaceId, key.groupId)
+            recordingKept(folder, family, epoch) { Offline.recordFailure(context, failed) }
+        }
         if (family != null) return
-        val ids = files.map { it.id }.toSet()
-        for (entry in Offline.entries(context).filter { key.brought(it) && it.id !in ids }) Offline.forget(context, entry.key)
+        val left = leftFolder(folder.node.workspaceId, listed)
+        for (entry in Offline.entries(context).filter { key.brought(it) && left(it) }) Offline.forget(context, entry.key)
+        val ids = (files.map { it.id } + listed.unread.map { it.id }).toSet()
         for (gone in Offline.failures(context).filter { key.brought(it) && it.fileId !in ids }) Offline.clearFailure(context, Offline.Key(gone.fileId, gone.workspaceId))
+    }
+
+    /*
+     * Whether a file kept with a folder is no longer in it (moved out, trashed or deleted), by what the folder holds now. Never
+     * one that only doesn't open; and while a folder in it doesn't, which may hold the file, only one that is itself gone.
+     * `workspaceId`: the folder's, whose answer alone is asked. The sets are built once, for every entry of the walk.
+     */
+    private fun leftFolder(workspaceId: String, listed: Listed, ask: Boolean = true): (Offline.Entry) -> Boolean {
+        val there = HashSet<String>(listed.rows.size + listed.unread.size)
+        listed.rows.mapTo(there) { it.id }
+        listed.unread.mapTo(there) { it.id }
+        val whole = listed.unread.none { it.isFolder }
+        return { entry -> entry.id !in there && (whole || keptGone(workspaceId, entry.id, folder = false, ask = ask)) }
+    }
+
+    /* What in a kept folder doesn't open here, with neither an earlier copy kept nor the failure recorded: still to be said. */
+    internal fun unsaid(folder: Offline.Key, unread: List<NodeView>): List<NodeView> {
+        if (unread.isEmpty()) return unread
+        val said = HashSet<String>()
+        Offline.failures(context).filter(folder::brought).mapTo(said) { it.fileId }
+        Offline.entries(context).filter { folder.copy(id = it.id).names(it) }.mapTo(said) { it.id }
+        return unread.filter { it.id !in said }
     }
 
     /*
@@ -1519,12 +1645,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * folder this session hasn't opened is looked at through its share.
      */
     fun keptFolderStale(id: String, shareRoot: String? = null): Boolean {
-        val folder = item(id) ?: if (shareRoot != null) runCatching { openKeptFolder(id, shareRoot) }.getOrElse { return false } ?: return true else return true
+        val folder = item(id) ?: if (shareRoot != null) runCatching { openKeptFolder(id, shareRoot) }.getOrElse { return false } ?: return true
+            // One that doesn't open here has nothing to fetch, and is no news until it is in the Trash.
+            else return nodes.unread(workspaceId, id)?.let { it.trashedAt != null } ?: true
         if (folder.node.trashedAt != null) return true
-        val files = runCatching { filesUnder(id) }.getOrElse { return false }
-        val ids = files.map { it.id }.toSet()
+        val listed = runCatching { filesUnder(id) }.getOrElse { return false }
         val key = Offline.Key(id, folder.node.workspaceId)
-        return keptDiffers(key, files) || Offline.entries(context).any { key.brought(it) && it.id !in ids }
+        if (keptDiffers(key, listed.rows) || unsaid(key, listed.unread).isNotEmpty()) return true
+        val left = leftFolder(folder.node.workspaceId, listed, ask = false)
+        return Offline.entries(context).any { key.brought(it) && left(it) }
     }
 
     /* Whether any of a kept folder's `files` is to be kept again: not here, another version or name, and not waiting after a failure. */
@@ -1622,8 +1751,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* Brings the named kept files up to their current version (replaced elsewhere: fetched again; trashed: forgotten); returns the ids that failed. */
     /*
      * Brings kept copies up to the current version; returns the ones that could not be, with why.
-     * A file gone from this account's drive loses its copy: trashed, or purged and so missing from
-     * a catalogue the server sent this session (its tombstone went by once, then nothing names it).
+     * A file gone from this account's drive loses its copy: trashed, purged (its tombstone), or a 404 for it when
+     * nothing this phone holds names it (its tombstone went by once). One whose row doesn't open any more keeps it.
      * A file kept out of a share this session has not opened is left alone until it is.
      */
     fun refreshOffline(ids: Collection<String>, progress: (String, Float) -> Unit = { _, _ -> }): Map<String, Exception> {
@@ -1640,24 +1769,20 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 }
                 continue
             }
-            // Entries from before the workspace was recorded count as this drive's: kept shares were rare, and a copy
-            // wrongly dropped comes down again, while one of a purged file would stay readable here for good.
+            // An entry from before its workspace was recorded may be this drive's or a share's: what this drive holds of it is
+            // proof, and what it answers to a request isn't (a share's file asked for there is a 404 too).
             val mine = (entry.workspaceId ?: own) == own
-            // Only this drive's answers are proof: a share's folder asked for under this account's workspace is a 404 too.
-            val item = nodes.row(entry.workspaceId ?: own, entry.id) ?: if (!mine) null else try {
-                resolve(entry.id)
-            } catch (error: NotFound) {
-                Offline.forget(context, entry.key)
-                continue
-            } catch (error: Exception) {
-                null
-            }
+            val item = nodes.row(entry.workspaceId ?: own, entry.id) ?: if (!mine) null
+                else runCatching { resolve(entry.id) }.getOrNull()?.takeIf { entry.workspaceId == null || it.node.workspaceId == entry.workspaceId }
             if (item == null) {
-                if (mine && cataloguePulled) Offline.forget(context, entry.key)
+                if (mine && runCatching { keptGone(own, entry.id, folder = false, ask = entry.workspaceId != null) }.getOrDefault(false)) Offline.forget(context, entry.key)
                 continue
             }
             Offline.recordWorkspace(context, item)
-            if (item.isFolder || item.node.trashedAt != null) { Offline.forget(context, entry.key); continue }
+            if (item.isFolder || item.node.trashedAt != null) {
+                if (item.node.workspaceId == (entry.workspaceId ?: own)) Offline.forget(context, entry.key)
+                continue
+            }
             if (keptAsIs(entry, item)) continue
             try {
                 keepDownloaded(item) { progress(entry.id, it) }
@@ -1949,20 +2074,28 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /*
-     * Every page of a folder, every key along the way opened; parents first, folders before files. `strict` (Compress, which
-     * must hold every file the folder holds now and nothing else): from the server, never the catalogue, which may be behind
-     * it; a row the page files under another folder or workspace throws ListingMismatch before anything of the page is
-     * opened; and a row that doesn't open as listed (a later format, or one only an older held row stands in for) throws
-     * ChildUnreadable rather than being left out or answered by the older row. `onPage`: each page's rows as they open, before
-     * the next is asked for (Compress counts them, and stops between pages).
+     * Every page of a folder, every key along the way opened; parents first, folders before files. Each row is opened by
+     * itself: one that doesn't open (damaged, sealed by a changed client, a name the core refuses, a later format) is that
+     * row's problem, said in `unread`, and the rows and pages after it go on. `fresh`: from the server, never the catalogue,
+     * which may be behind it. `strict` (Compress, which must hold every file the folder holds now and nothing else): fresh,
+     * and a row the page files under another folder or workspace throws ListingMismatch before anything of the page is
+     * opened; a row that doesn't open as listed (or that only an older held row stands in for) throws ChildUnreadable
+     * rather than being left out or answered by the older row. `onPage`: each page's rows as they open, before the next is
+     * asked for (Compress counts them, and stops between pages). `served` (a move, whose source the server deletes): a row
+     * counts as open only when it is the one just served, never an older or a newer one held here in its place.
      */
-    fun listChildren(folderId: String, workspaceId: String? = null, strict: Boolean = false, onPage: ((List<Opened>) -> Unit)? = null): List<Opened> {
+    fun list(folderId: String, workspaceId: String? = null, fresh: Boolean = false, strict: Boolean = false, served: Boolean = false, onPage: ((List<Opened>) -> Unit)? = null): Listed {
         // The catalogue answers first when it can, so a folder draws before the server is asked: only this account's own.
-        if (!strict && (workspaceId == null || workspaceId.equals(this.workspaceId, ignoreCase = true))) catalogueChildren(folderId)?.let { return it }
+        if (!strict && !fresh && (workspaceId == null || workspaceId.equals(this.workspaceId, ignoreCase = true))) {
+            catalogueChildren(folderId)?.let { return Listed(it, catalogueUnread(folderId)) }
+        }
         // The workspace asked for (a family folder's), never one guessed by id alone.
         val ws = workspaceId ?: workspaceOf(folderId)
+        val family = isFamilyWorkspace(ws)
+        val epoch = familyEpoch(ws)
         var after: String? = null
         val children = ArrayList<Opened>()
+        val unread = LinkedHashMap<String, NodeView>()
         do {
             val page = api.children(folderId, ws, after)
             // Rows are opened only in the workspace asked about; one claiming another is not this folder's.
@@ -1971,32 +2104,31 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 throw ListingMismatch()
             }
             val rows = ArrayList<Opened>()
-            // Parents first: the ancestors, then the folder, each refreshed from the page's own row where it differs (an owner's
-            // re-key included), so the children open under the keys their new envelopes are wrapped in. Above a share's root
-            // the keys are the granter's: those stay closed, and a row the page can't open keeps the one held.
-            var pending = page.ancestors.filter { it.workspaceId == ws }
-            repeat(pending.size) { pending = pending.filter { runCatching { open(it, replace = true) }.isFailure } }
-            runCatching { open(page.folder, replace = true) }.onFailure { if (nodes.row(ws, page.folder.id) == null) throw it }
+            openFolder(page, ws)
             for (child in page.children) {
                 if (child.workspaceId != ws) continue
                 // The listing's row is kept over a cached one that is older, or tied on every counter but different (a share's
                 // row has no change order, and restoring an earlier version moves neither its key epoch nor its metadata
                 // version), a move included. Nothing is evicted before the fresh row opened: one this phone can't open (a
-                // parent key the page didn't carry) keeps the row held. A row in a later format stays out of the list;
-                // anything else wrong with one it never held fails the folder, as before.
+                // parent key the page didn't carry) keeps the row held.
                 val row = try {
                     open(child, replace = true)
-                } catch (error: NewerFormat) {
-                    if (strict) throw ChildUnreadable()
-                    continue
-                } catch (error: OldKeyNotHeld) {
-                    // In a received share whose old key didn't open here: what the key change has reached still lists.
-                    if (strict) throw ChildUnreadable()
-                    nodes.row(ws, child.id) ?: continue
                 } catch (error: Exception) {
                     if (strict) throw ChildUnreadable()
-                    nodes.row(ws, child.id) ?: throw error
+                    wholeFolders(error, ws, folderId, family, epoch)
+                    // A later format is said as that, never answered by the row from before it.
+                    val held = if (error is NewerFormat) null else nodes.row(ws, child.id)
+                    if (held != null && served) { unread[child.id] = child; continue }
+                    if (held == null) {
+                        if (child.trashedAt == null) unread[child.id] = child
+                        nodes.putUnread(child)
+                        // Where to look for it again, never over where an item by that id was seen before.
+                        parents.putIfAbsent(child.id, folderId)
+                        continue
+                    }
+                    held
                 }
+                if (served && !sameRecords(row.node, child)) { unread[child.id] = child; continue }
                 // Only when the cache knows of a move this listing doesn't (its row is newer and under another folder) is
                 // the row left out here: it belongs to its new folder.
                 if (child.olderThan(row.node) && !row.node.parentId.equals(folderId, ignoreCase = true)) continue
@@ -2009,14 +2141,61 @@ class Vault(internal val context: Context, val api: DriveApi) {
             after = page.nextCursor
         } while (after != null)
         saveIndex()
-        return children.sortedWith(compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+        return Listed(children.sortedWith(compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }), unread.values.toList())
+    }
+
+    /* `list`'s rows that opened: for what acts on them or only needs the names there are. */
+    fun listChildren(folderId: String, workspaceId: String? = null, strict: Boolean = false, onPage: ((List<Opened>) -> Unit)? = null): List<Opened> =
+        list(folderId, workspaceId, strict = strict, onPage = onPage).rows
+
+    /*
+     * A page's folder and those above it, each refreshed from the page's own row where it differs (an owner's re-key
+     * included), so the children open under the keys their new envelopes are wrapped in. Parents first. Above a share's root
+     * the keys are the granter's: those stay closed, and a row the page can't open keeps the one held.
+     */
+    private fun openFolder(page: com.hushos.app.data.drive.Listing, ws: String) {
+        var pending = page.ancestors.filter { it.workspaceId == ws }
+        repeat(pending.size) { pending = pending.filter { runCatching { open(it, replace = true) }.isFailure } }
+        runCatching { open(page.folder, replace = true) }.onFailure {
+            if (nodes.row(ws, page.folder.id) != null) return
+            // This folder, or one above it, doesn't open here: said as that, not as whichever key it stopped at. A family
+            // folder's is its ledger's to say, and a refusal's its own words.
+            throw if (it is Refused || it is FamilyFailure || it is SessionEnded || isFamilyWorkspace(ws)) it else ItemUnreadable()
+        }
+    }
+
+    /*
+     * A folder and the folders above it opened as the server has them, and nothing in it: what a key change needs of where its
+     * item is, which no row beside the item may stop. Not asked when this account's catalogue already holds it open.
+     */
+    internal fun openChain(folderId: String, ws: String) {
+        if (ws.equals(workspaceId, ignoreCase = true) && catalogueState == CatalogueState.READY && nodes.row(ws, folderId) != null && nodes.key(ws, folderId) != null) return
+        val page = api.children(folderId, ws, null)
+        if (page.folder.workspaceId != ws || page.folder.id != folderId) throw ApiError(502, "HushOS answered with a different folder.")
+        openFolder(page, ws)
+    }
+
+    /*
+     * Throws on what opening a row said of more than that row: the session over, its folder let go of or proven a family's
+     * meanwhile, or the folder itself not open, when every row in it would fail alike. Returns when it is the row's own problem.
+     */
+    private fun wholeFolders(error: Exception, ws: String, folderId: String, family: Boolean, epoch: Long) {
+        error.rethrowIfCancelled()
+        if (error is NotAuthenticated || error is Unreachable) throw error
+        if (closed) throw SessionEnded()
+        if (family) requireFamilyEpoch(ws, epoch)
+        if (isFamilyWorkspace(ws) != family) throw error
+        if (nodes.key(ws, folderId) == null) throw error
     }
 
     fun resolve(id: String): Opened {
         nodes.find(id)?.let { return it }
         if (id == rootId) listChildren(id) else parents[id]?.let { listChildren(it) }
             ?: throw ApiError(500, "This item has not been seen yet; open its folder first.")
-        return nodes.find(id) ?: throw NotFound("This item no longer exists.")
+        nodes.find(id)?.let { return it }
+        // There, where it was looked for, and not opening here: never taken for gone.
+        if (nodes.unread(parents[id]?.let { workspaceOf(it) } ?: workspaceId, id) != null) throw ItemUnreadable()
+        throw NotFound("This item no longer exists.")
     }
 
     fun openVersion(item: Opened, version: VersionListView? = null): OpenedVersion {
@@ -2124,11 +2303,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return thumbnailDecrypt(v.content, ciphertext)
     }
 
-    fun trash(): List<TrashItem> {
-        catalogueTrash()?.let { return it }
+    fun trash(): List<TrashItem> = ownTrash().rows
+
+    /* This account's own Trash, with what in it doesn't open here said to be missing (`unread`), as a family's is. */
+    fun ownTrash(): TrashList {
+        catalogueTrash()?.let { return TrashList(it, unread = catalogueUnreadTrash()) }
         val ws = workspaceId
         var after: String? = null
         val result = ArrayList<TrashItem>()
+        val unread = ArrayList<UnreadTrash>()
         do {
             val page = api.trashListing(ws, after)
             for (entry in page.items) {
@@ -2138,10 +2321,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 entry.ancestors.forEach { runCatching { open(it) } }
                 forget(entry.node.workspaceId, entry.node.id)
                 runCatching { open(entry.node) }.onSuccess { result.add(TrashItem(it, entry.parentTrashed, folderName(entry.node.parentId), foldersAbove(it))) }
+                    .onFailure { unread.add(UnreadTrash(entry.node.id, entry.ancestors.map { above -> above.id }.toSet())) }
             }
             after = page.nextCursor
         } while (after != null)
-        return result
+        return TrashList(result, unread = unread)
     }
 
     /* The folders above an item in its own workspace, nearest first, as far as this device holds them. */
@@ -2374,11 +2558,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * A copy under `parentId`: the server keeps the object; the envelopes are resealed here under a fresh node key.
      * Folders go node by node. Each record is checked first, as a reading would: the copy is signed with the ordinary
      * statement where its source verified, the saved one where it was saved from a link, re-sealed otherwise. Without
-     * a trust set nothing is copied.
+     * a trust set nothing is copied. What in a folder doesn't open here is left out and said (CopiedInPart), the rest copied.
      */
-    fun copy(id: String, parentId: String, name: String? = null, trust: Trust? = null): Opened = writing { copyInside(id, parentId, name, trust) }
+    fun copy(id: String, parentId: String, name: String? = null, trust: Trust? = null): Opened = writing { leavingOut { left -> copyInside(id, parentId, name, trust, left) } }
 
-    private fun copyInside(id: String, parentId: String, name: String? = null, trust: Trust? = null): Opened {
+    private fun copyInside(id: String, parentId: String, name: String?, trust: Trust?, left: () -> Unit): Opened {
         val source = resolve(id)
         val parent = resolve(parentId)
         val ws = parent.node.workspaceId
@@ -2396,7 +2580,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val prior = if (checked != null) Prior.of(source.node, checked) else movePrior(source)
         if (source.isFolder) {
             val made = createFolder(parent.id, newName, prior, source.metadata.attributes, copyWithin = family)
-            for (child in listChildren(source.id, source.node.workspaceId.takeIf { family })) copyInside(child.id, made.id, null, checked)
+            val listed = list(source.id, source.node.workspaceId.takeIf { family })
+            repeat(listed.unread.size) { left() }
+            for (child in listed.rows) if (contentOpens(child)) copyInside(child.id, made.id, null, checked, left) else left()
             return made
         }
         val version = source.node.currentVersion ?: throw NotFound("This file has no content yet.")
@@ -2436,6 +2622,29 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val workspace = sendTrash(id)
         remove(workspace, id)
         foldersChanged(listOf(parent))
+    }
+
+    /*
+     * Move to Trash for a row that doesn't open here, the one thing that may be done with it: by its id, in the workspace it
+     * was listed in, with nothing sealed or read. Only while it is still what was listed: one that opened since, or went, is
+     * looked at again first. A family folder takes it as any trash, only while this device may write there.
+     */
+    fun trashUnread(node: NodeView) = writing {
+        val ws = node.workspaceId
+        if (nodes.unread(ws, node.id)?.parentId != node.parentId) throw Refused("Nothing was changed", "This item changed since it was opened. Refresh and retry.")
+        familyTarget(ws)
+        sendingIntoFamily(ws)
+        api.trash(node.id, ws)
+        remove(ws, node.id)
+        foldersChanged(listOf(node.parentId))
+    }
+
+    /* Its Undo: back in place by its id, as the server kept it. Nothing is sealed here either. */
+    fun restoreUnread(node: NodeView) = writing {
+        familyTarget(node.workspaceId)
+        sendingIntoFamily(node.workspaceId)
+        nodes.putUnread(api.restore(node.id, node.workspaceId, null).also { checkWritten(it, node.workspaceId, node.id) })
+        foldersChanged(listOf(node.parentId))
     }
 
     /* The single route's trash, without forgetting the row: its workspace, for the caller to forget it once the lists let go. */
@@ -2679,7 +2888,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     fun upload(file: File, name: String, mime: String?, parentId: String, replacing: Opened?, thumbnail: ByteArray? = null, copy: Prior? = null,
                attributes: Map<String, String> = emptyMap(), job: String = "", moveOf: MoveOf? = null, progress: (Float) -> Unit = {}): Opened = writing {
-        uploadInside(Plain.OnDisk(file), name, mime, parentId, replacing, thumbnail, copy, attributes, job, moveOf, progress)
+        try {
+            uploadInside(Plain.OnDisk(file), name, mime, parentId, replacing, thumbnail, copy, attributes, job, moveOf, progress)
+        } catch (error: ApiError) {
+            // Refused for room in someone's shared folder: that is its owner's storage, never this person's to make room in.
+            val ws = replacing?.node?.workspaceId ?: workspaceOf(parentId)
+            if (error.status == 402 && !ownPlace(ws)) throw SharedFolderFull()
+            throw error
+        }
     }
 
     /* The ids a result's upload was begun under, for its run's row (SaveRuns.kt). */
@@ -3136,6 +3352,9 @@ class ResultLanded(val nodeId: String, cause: Throwable) : Exception("Saved. It 
  */
 data class MoveOf(val workspaceId: String, val nodeId: String, val versionId: String)
 
+/* An upload refused for room in a folder someone shared with this person, in the words file tools use there. */
+class SharedFolderFull : Refused("Not enough room", "There isn’t enough room in this shared folder for this.")
+
 /* What a move that didn't happen is titled, and why it didn't when it would cross into or out of someone's share. */
 const val MOVE_REFUSED_TITLE = "Nothing was moved"
 const val SHARE_MOVE_REFUSED = "Items can’t move into or out of a folder shared with you. Copy them instead."
@@ -3147,6 +3366,13 @@ fun movedMeanwhile(name: String) = "“$name” changed while it was being moved
 fun folderStayed(name: String, count: Int) =
     if (count == 1) "One item in “$name” didn’t move, so the folder stayed where it was with it."
     else "$count items in “$name” didn’t move, so the folder stayed where it was with them."
+
+/* A folder copied without what in it doesn't open here: the rest is copied, and this is said rather than a finished copy. */
+class CopiedInPart(name: String, count: Int) : Refused(
+    "Not everything was copied",
+    if (count == 1) "One item in “$name” can’t be read here, so it wasn’t copied. Everything else was."
+    else "$count items in “$name” can’t be read here, so they weren’t copied. Everything else was.",
+)
 
 /* A download whose session ended while it ran: nothing more of it is written. */
 class SessionEnded : java.io.IOException("You signed out.")

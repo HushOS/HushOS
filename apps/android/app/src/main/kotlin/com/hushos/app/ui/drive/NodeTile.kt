@@ -48,11 +48,13 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.sharing.label
@@ -142,6 +144,17 @@ fun NodeTile(
         }
         // The press ripple, rounded like the picture, on its own layer: clipping the tile itself would cut the line's first letter at the corner.
         Box(Modifier.matchParentSize().clip(tileShape).indication(presses, ripple()))
+    }
+}
+
+/* `UnreadableRow` as a tile: no room for ⋮, so its menu is a long press, and an action to accessibility services. */
+@Composable
+fun UnreadableTile(node: NodeView, onMore: (() -> Unit)? = null) {
+    Column(Modifier.fillMaxWidth().longPress(onMore).semantics(mergeDescendants = true) {
+        if (onMore == null) disabled() else customActions = listOf(CustomAccessibilityAction("Actions") { onMore(); true })
+    }) {
+        Box(Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(tileShape).background(Alpine.colors.surface), contentAlignment = Alignment.Center) { UnreadableMark(node, 72.dp) }
+        Box(Modifier.padding(top = 6.dp)) { UnreadableName() }
     }
 }
 

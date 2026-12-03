@@ -72,6 +72,27 @@ extension OnFakeDrive {
         }
 
         /*
+         * One file in a later format than this app reads and one that is damaged: every other item gets its new key, those two are
+         * never sent, and the walk says it isn't finished. Fails if either stops the rest, or if a row this app can't
+         * read is sealed again as its own format because its bytes happened to open.
+         */
+        @Test func aWalkLeavesWhatItCantReadAndReKeysTheRest() async throws {
+            let (family, server, deep) = try await Self.walkable()
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            var later = try #require(server.node(family.fileId))
+            later.envelopeSuite = 2
+            server.put(later, deep.with(metadataEnvelope: base64urlEncode(bytes: Data(repeating: 1, count: 312))))
+            try server.replaceKeys(target: 100)
+            let target = try await Self.dueWalk(phone, family)
+            await #expect(throws: WalkStopped.couldNotFinish) { _ = try await phone.sync.walk(family.groupId, target) }
+            for id in [family.rootId, family.docs.id, family.photo.id] { #expect(server.node(id)?.keyEpoch == 100, "\(id) wasn't re-keyed") }
+            for id in [family.fileId, deep.id] { #expect(server.node(id)?.keyEpoch != 100, "\(id) was sealed again") }
+        }
+
+        /*
          * Only a key change this device saw re-key the top folder is walked: a run from another node,
          * to another epoch, or one route 25 names in a form that doesn't read is never walked on the
          * server's word, and a malformed one never keeps the list from loading. Fails if the walk

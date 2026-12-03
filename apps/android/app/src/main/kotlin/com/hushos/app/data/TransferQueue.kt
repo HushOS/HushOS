@@ -1274,8 +1274,11 @@ class KeepWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 val item = try {
                     if (folder) vault.openKeptFolder(id, shareRoot) else vault.resolve(id)
                 } catch (error: NotFound) {
-                    // A kept folder deleted from the drive: its files leave the phone with it.
-                    if (folder) { forgetFolder(); return@stoppable Result.success() }
+                    // A kept folder deleted from the drive, or trashed: its files leave the phone with it. One only not where it
+                    // was looked for stays, and so does what is kept of it.
+                    val record = Offline.folders(applicationContext).firstOrNull { it.id == id && it.family == null && it.shareRoot == shareRoot }
+                    val gone = folder && (record == null || vault.keptGone(record.workspaceId, id, folder = true))
+                    if (gone) { forgetFolder(); return@stoppable Result.success() }
                     throw error
                 }
                 if (item == null) {

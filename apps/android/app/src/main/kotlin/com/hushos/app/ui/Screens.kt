@@ -379,7 +379,7 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
                 IconButton(enabled = !busy && chosen.isNotEmpty(), onClick = { confirmMany = true }) { Icon(Icons.Outlined.DeleteForever, "Delete forever") }
             },
         ) else DestinationBar("Trash", onBack = onBack) {
-            if (shown.emptying == null && plan.going.isNotEmpty()) TextButton(onClick = { confirmEmpty = true }) { Text("Empty Trash") }
+            if (shown.emptying == null && TrashWords.empties(plan, place)) TextButton(onClick = { confirmEmpty = true }) { Text("Empty Trash") }
         }
     }) { padding ->
         Column(Modifier.padding(padding)) {
@@ -480,7 +480,7 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
             dismissButton = { TextButton(onClick = { confirmMany = false }) { Text("Cancel") } },
         )
     }
-    if (confirmEmpty && plan.going.isNotEmpty()) {
+    if (confirmEmpty && TrashWords.empties(plan, place)) {
         AlertDialog(
             onDismissRequest = { confirmEmpty = false },
             title = { Text(TrashWords.emptyTitle(place, inFamily = family != null)) },

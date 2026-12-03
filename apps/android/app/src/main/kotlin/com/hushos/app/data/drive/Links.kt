@@ -3,6 +3,8 @@ package com.hushos.app.data.drive
 import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.trust.Prior
 import com.hushos.app.data.trust.ServedIdentity
+import com.hushos.app.data.vault.CopiedInPart
+import com.hushos.app.data.vault.Listed
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.OpenedVersion
 import com.hushos.app.data.vault.Vault
@@ -263,7 +265,12 @@ class LinkVault(origin: String, url: String, val api: PublicApi = PublicApi(orig
         val ctx = LinkContext(fetched.workspaceId, fetched.node.id, fetched.keyEpoch, fetched.id)
         val key = linkOpen(ctx, base64urlDecode(fetched.linkEnvelope), base64urlDecode(secret), password, base64urlDecode(fetched.linkSalt))
         val node = fetched.node
-        val metadata = metadataOpen(MetadataContext(node.workspaceId, node.id, node.metadataVersion), key, base64urlDecode(node.metadataEnvelope))
+        // The link's own key opened, so the password (when it has one) was right: what doesn't open now is the item itself.
+        val metadata = try {
+            metadataOpen(MetadataContext(node.workspaceId, node.id, node.metadataVersion), key, base64urlDecode(node.metadataEnvelope))
+        } catch (_: com.hushos.core.CoreException) {
+            throw ItemUnreadable()
+        }
         return openedRow(node, metadata, key).also { nodes.put(it, key) }
     }
 
@@ -280,16 +287,24 @@ class LinkVault(origin: String, url: String, val api: PublicApi = PublicApi(orig
         return openedRow(node, metadata, key).also { nodes.put(it, key) }
     }
 
-    fun children(folderId: String): List<Opened> {
+    /* Every page of a folder, each row opened by itself: one that doesn't open is that row's problem, said in `unread`. */
+    fun list(folderId: String): Listed {
         var after: String? = null
         val all = ArrayList<Opened>()
+        val unread = ArrayList<NodeView>()
+        val ws = load().workspaceId
+        // Reached only through a folder this link opened; without its key every row would fail alike.
+        if (nodes.key(ws, folderId) == null) throw ApiError(500, "This item is outside the link.")
         do {
             val page = api.linkChildren(token, folderId, after)
-            // A row in a later format stays out of the list; anything else wrong with one fails the folder, as before.
-            page.children.forEach { child -> runCatching { open(child) }.onSuccess { all.add(it) }.onFailure { if (it !is NewerFormat) throw it } }
+            for (child in page.children) try {
+                all.add(open(child))
+            } catch (_: Exception) {
+                if (child.workspaceId == ws) unread.add(child)
+            }
             after = page.nextCursor
         } while (after != null)
-        return all.sortedWith(compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+        return Listed(all.sortedWith(compareBy<Opened> { !it.isFolder }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }), unread)
     }
 
     private fun openVersion(item: Opened): OpenedVersion {
@@ -299,6 +314,10 @@ class LinkVault(origin: String, url: String, val api: PublicApi = PublicApi(orig
             base64urlDecode(current.contentKeyEnvelope), current.plaintextSize?.toULongOrNull())
         return OpenedVersion(Content(item.node.workspaceId, current.objectId, current.contentSuite, v.key, base64urlDecode(current.contentNonce), v.plaintextSize, v.thumbnailBytes), current.id)
     }
+
+    /* Whether a file's current version opens with its key: one whose name does and whose content doesn't can't be saved either. */
+    fun contentOpens(item: Opened): Boolean = item.isFolder || item.node.currentVersion == null ||
+        try { openVersion(item); true } catch (_: com.hushos.core.CoreException) { false }
 
     fun download(item: Opened, destination: File, progress: (Float) -> Unit = {}) {
         val v = openVersion(item)
@@ -329,19 +348,27 @@ class LinkVault(origin: String, url: String, val api: PublicApi = PublicApi(orig
  * Save to my Drive from a link (DriveViewModel.saveLinkCopy): the item read through the link and uploaded under this
  * account's keys, folders node by node, each record keeping its attributes. A visitor sees no signatures, so everything
  * saved from a link, every folder the save creates included, is signed with the saved statements: no mark, and Info
- * says who saved it and that the original can't be confirmed.
+ * says who saved it and that the original can't be confirmed. What in a folder doesn't open is left out and said
+ * (CopiedInPart), the rest saved.
  */
 fun Vault.saveFromLink(link: LinkVault, item: Opened, parent: String, name: String) {
+    val left = saveInside(link, item, parent, name)
+    if (left > 0) throw CopiedInPart(name, left)
+}
+
+/* How many items in it didn't open, so weren't saved. */
+private fun Vault.saveInside(link: LinkVault, item: Opened, parent: String, name: String): Int {
     if (item.isFolder) {
         val made = createFolder(parent, name, Prior.FROM_LINK, item.metadata.attributes)
-        for (child in link.children(item.id)) saveFromLink(link, child, made.id, child.name)
-        return
+        val listed = link.list(item.id)
+        return listed.unread.size + listed.rows.sumOf { if (link.contentOpens(it)) saveInside(link, it, made.id, it.name) else 1 }
     }
     val directory = File(context.cacheDir, "copy-" + java.util.UUID.randomUUID())
     try {
         val file = File(directory, name)
         link.download(item, file)
         upload(file, name, item.metadata.mime, parent, null, makeThumbnail(file, item.metadata.mime), Prior.FROM_LINK, item.metadata.attributes)
+        return 0
     } finally {
         directory.deleteRecursively()
     }
