@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
-import { cutJpeg, exifOrientation, iccProfile, JpegRefused } from './jpeg';
+import { cutJpeg, exifOrientation, JpegRefused } from './jpeg';
 import { contains, expected, fixture, leaks } from './pdf-reader.testkit';
 
 /*
@@ -42,9 +42,8 @@ describe('every fixture cuts as expected.json says', () => {
         });
         expect(leaks(cut.bytes)).toEqual([]);
         // The profile the PDF may draw it in, as make.py found it on its own: or none.
-        const profile = iccProfile(cut.bytes, cut.components);
-        if (!c.icc) expect(profile).toBeNull();
-        else expect(profile && sha256(profile)).toBe(c.icc.sha256);
+        if (!c.icc) expect(cut.icc).toBeNull();
+        else expect(cut.icc && sha256(cut.icc)).toBe(c.icc.sha256);
     });
 });
 
@@ -60,8 +59,16 @@ test('the fixtures carry what the cutter must cut', () => {
     has('progressive.jpg', 'HUSHOS-CANARY-COM');
     has('jfif-thumbnail.jpg', 'HUSHOS-CANARY-JFIF');
     has('adobe-trailing.jpg', 'HUSHOS-CANARY-ADOBE');
-    const icc = new TextEncoder().encode('ICC_PROFILE\0');
-    expect(contains(cutJpeg(fixture('icc.jpg')).bytes, icc)).toBe(true);
+    has('icc.jpg', 'ICC_PROFILE\0');
+    for (const name of [
+        'icc-trailing.jpg',
+        'icc-trailing-chunk.jpg',
+        'icc-cut-tag.jpg',
+        'icc-bad-sequence.jpg',
+        'icc-between-scans.jpg',
+    ])
+        has(name, 'HUSHOS-CANARY-ICC');
+    has('padded-segments.jpg', 'HUSHOS-CANARY-TABLE');
     expect(
         contains(cutJpeg(fixture('adobe-cmyk.jpg')).bytes, new TextEncoder().encode('Adobe')),
     ).toBe(true);

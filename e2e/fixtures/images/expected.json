@@ -7,7 +7,9 @@
             "HUSHOS-CANARY-COM-913a",
             "HUSHOS-CANARY-MPF-4e07",
             "HUSHOS-CANARY-JFIF-8c2b",
-            "HUSHOS-CANARY-ADOBE-51d7"
+            "HUSHOS-CANARY-ADOBE-51d7",
+            "HUSHOS-CANARY-ICC-6f32",
+            "HUSHOS-CANARY-TABLE-b8e4"
         ],
         "gpsLatitudeHex": [
             "33000000010000001e000000010000005a0a000064000000",
@@ -70,8 +72,8 @@
         {
             "file": "icc.jpg",
             "outcome": "ok",
-            "sha256": "c017c78a79f6254abacbcae3fe8b964ec75b362282cf7c2dcab6a0de561730d8",
-            "length": 3307,
+            "sha256": "5193d7b4134642cb8b416741335f205ef626283807d74b39abda65da07537562",
+            "length": 2701,
             "width": 240,
             "height": 160,
             "components": 3,
@@ -81,13 +83,58 @@
                 "n": 3,
                 "sha256": "34efca496c838031330fdf805e0f2ae65234c79f88e126a6b5a26c2c0eae8d7b"
             },
-            "note": "ICC profile kept, EXIF dropped"
+            "note": "ICC profile for the PDF, not in the JPEG, EXIF dropped"
+        },
+        {
+            "file": "icc-trailing.jpg",
+            "outcome": "ok",
+            "sha256": "5193d7b4134642cb8b416741335f205ef626283807d74b39abda65da07537562",
+            "length": 2701,
+            "width": 240,
+            "height": 160,
+            "components": 3,
+            "orientation": 1,
+            "adobe": false,
+            "icc": {
+                "n": 3,
+                "sha256": "34efca496c838031330fdf805e0f2ae65234c79f88e126a6b5a26c2c0eae8d7b"
+            },
+            "note": "a profile with bytes after its declared end: the profile, without them"
+        },
+        {
+            "file": "icc-trailing-chunk.jpg",
+            "outcome": "ok",
+            "sha256": "5193d7b4134642cb8b416741335f205ef626283807d74b39abda65da07537562",
+            "length": 2701,
+            "width": 240,
+            "height": 160,
+            "components": 3,
+            "orientation": 1,
+            "adobe": false,
+            "icc": {
+                "n": 3,
+                "sha256": "34efca496c838031330fdf805e0f2ae65234c79f88e126a6b5a26c2c0eae8d7b"
+            },
+            "note": "a profile with bytes after its declared end: the profile, without them"
+        },
+        {
+            "file": "icc-cut-tag.jpg",
+            "outcome": "ok",
+            "sha256": "5193d7b4134642cb8b416741335f205ef626283807d74b39abda65da07537562",
+            "length": 2701,
+            "width": 240,
+            "height": 160,
+            "components": 3,
+            "orientation": 1,
+            "adobe": false,
+            "icc": null,
+            "note": "a profile that ends inside a tag: the device space instead"
         },
         {
             "file": "icc-bad-sequence.jpg",
             "outcome": "ok",
-            "sha256": "40236a45df7cab740278613197ebd6195527e1fcfd0b9dd48bb90c1cb8b0e709",
-            "length": 3307,
+            "sha256": "5193d7b4134642cb8b416741335f205ef626283807d74b39abda65da07537562",
+            "length": 2701,
             "width": 240,
             "height": 160,
             "components": 3,
@@ -99,8 +146,8 @@
         {
             "file": "icc-mismatch.jpg",
             "outcome": "ok",
-            "sha256": "e9e26748d558887ca4488478163632a1b9dfccf254193922e995f10cc0e0c954",
-            "length": 1653,
+            "sha256": "0a9aa1e408a34770fd6952b0aeb69cf67c5797929cdc7c20be8749adac5febf6",
+            "length": 1047,
             "width": 120,
             "height": 90,
             "components": 1,
@@ -108,6 +155,19 @@
             "adobe": false,
             "icc": null,
             "note": "an RGB profile on one component: the device space instead"
+        },
+        {
+            "file": "padded-segments.jpg",
+            "outcome": "ok",
+            "sha256": "7076929e46482646d950b8dd25cd7f7e3e555f497be8f19672d282242d82f285",
+            "length": 2707,
+            "width": 240,
+            "height": 160,
+            "components": 3,
+            "orientation": 1,
+            "adobe": false,
+            "icc": null,
+            "note": "bytes after a frame's, a table's and a scan's own: cut"
         },
         {
             "file": "adobe-cmyk.jpg",
@@ -318,6 +378,19 @@
             "note": "a JFIF thumbnail: the header kept, its thumbnail cut"
         },
         {
+            "file": "icc-between-scans.jpg",
+            "outcome": "ok",
+            "sha256": "f17504b638d8839924786cc2e0591dfdd07f7f05f1c61feb9bbad2520549b0b0",
+            "length": 1809,
+            "width": 240,
+            "height": 160,
+            "components": 3,
+            "orientation": 1,
+            "adobe": false,
+            "icc": null,
+            "note": "a profile after the first scan: the device space instead"
+        },
+        {
             "file": "two-exif.jpg",
             "outcome": "ok",
             "sha256": "d6dbcbb3547d9d5cac1224d8d9e2ac816a5175b1a0357cdad429d3aaa7fcf763",
@@ -386,6 +459,11 @@
             "adobe": false,
             "icc": null,
             "note": "ends inside the image data: kept, end marker added"
+        },
+        {
+            "file": "empty-table.jpg",
+            "outcome": "damaged",
+            "note": "a table segment with nothing in it"
         },
         {
             "file": "arithmetic.jpg",

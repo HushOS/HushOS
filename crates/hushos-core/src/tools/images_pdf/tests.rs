@@ -78,7 +78,7 @@ fn every_jpeg_cuts_as_expected_json_says() {
                 assert_eq!(cut.orientation as u64, case["orientation"].as_u64().unwrap(), "{name}");
                 assert_eq!(cut.adobe, case["adobe"].as_bool().unwrap(), "{name}");
                 assert_eq!(leaks(&cut.bytes), Vec::<String>::new(), "{name}");
-                let profile = jpeg_icc_profile(&cut.bytes, cut.components);
+                let profile = cut.icc;
                 match &case["icc"] {
                     Value::Null => assert_eq!(profile, None, "{name}"),
                     icc => assert_eq!(
@@ -108,11 +108,16 @@ fn the_fixtures_carry_what_the_cutter_must_cut() {
         ("progressive.jpg", b"HUSHOS-CANARY-COM"),
         ("jfif-thumbnail.jpg", b"HUSHOS-CANARY-JFIF"),
         ("adobe-trailing.jpg", b"HUSHOS-CANARY-ADOBE"),
+        ("icc.jpg", b"ICC_PROFILE\0"),
+        ("icc-trailing.jpg", b"HUSHOS-CANARY-ICC"),
+        ("icc-trailing-chunk.jpg", b"HUSHOS-CANARY-ICC"),
+        ("icc-cut-tag.jpg", b"HUSHOS-CANARY-ICC"),
+        ("icc-bad-sequence.jpg", b"HUSHOS-CANARY-ICC"),
+        ("icc-between-scans.jpg", b"HUSHOS-CANARY-ICC"),
+        ("padded-segments.jpg", b"HUSHOS-CANARY-TABLE"),
     ] {
         assert!(contains(&fixture(name), needle), "{name}");
     }
-    assert!(contains(&fixture("icc.jpg"), b"ICC_PROFILE\0"));
-    assert!(contains(&cut_jpeg(&fixture("icc.jpg")).unwrap().bytes, b"ICC_PROFILE\0"));
     assert!(contains(&cut_jpeg(&fixture("adobe-cmyk.jpg")).unwrap().bytes, b"Adobe"));
 }
 
@@ -502,25 +507,35 @@ fn an_image_past_the_limit_is_refused_before_the_pdf_grows() {
 #[test]
 fn a_jpeg_with_its_profile_is_drawn_in_it() {
     let control = RunControl::new(30_000, None);
-    for (name, icc) in [("icc.jpg", true), ("icc-mismatch.jpg", false), ("plain.jpg", false)] {
+    for (name, icc) in [
+        ("icc.jpg", true),
+        ("icc-trailing.jpg", true),
+        ("icc-trailing-chunk.jpg", true),
+        ("icc-cut-tag.jpg", false),
+        ("icc-bad-sequence.jpg", false),
+        ("icc-between-scans.jpg", false),
+        ("icc-mismatch.jpg", false),
+        ("padded-segments.jpg", false),
+        ("plain.jpg", false),
+    ] {
         let writer = ImagesPdfWriter::new(PageSize::Fit, false);
         writer.add_jpeg(fixture(name), control.clone()).unwrap();
         let pdf = writer.finish().unwrap();
+        assert_eq!(leaks(&pdf), Vec::<String>::new(), "{name}");
         let found = objects(&pdf);
         let image =
             found.iter().map(|(_, body)| body).find(|body| find(body, b"/DCTDecode").is_some()).unwrap();
         let dictionary = stream_data(image).0;
         assert_eq!(dictionary.contains("/ColorSpace [/ICCBased"), icc, "{name}: {dictionary}");
         if icc {
-            let cut = cut_jpeg(&fixture(name)).unwrap();
-            let profile = jpeg_icc_profile(&cut.bytes, cut.components).unwrap();
+            let profile = cut_jpeg(&fixture(name)).unwrap().icc.unwrap();
             let stream = found
                 .iter()
                 .filter(|(_, body)| find(body, b"/N 3 /Alternate /DeviceRGB").is_some())
                 .map(|(_, body)| stream_data(body))
                 .next()
                 .unwrap();
-            assert_eq!(stream.1, profile, "the profile as the JPEG carries it");
+            assert_eq!(stream.1, profile, "the profile, whole and alone");
         }
     }
 }

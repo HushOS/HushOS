@@ -4,12 +4,15 @@
  * a location riding along inside a PDF would be invisible to the person who shares it.
  *
  * It walks every segment, between the scans of a progressive JPEG too, and keeps the frame
- * header, the tables, the restart interval and the scans, plus three application segments:
- * APP0 `JFIF` (rewritten without its thumbnail), APP2 `ICC_PROFILE` (the colour profile) and APP14
+ * header, the tables, the restart interval and the scans, each as long as what it holds and no
+ * longer, plus two application segments: APP0 `JFIF` (rewritten without its thumbnail) and APP14
  * `Adobe` (how CMYK is stored).
  * Every other application segment (EXIF, XMP, IPTC, MPF, makers' own) and every comment is cut,
  * and so is anything after the end of the image (a second picture, as MPF files carry). The
  * scans are copied unchanged, so the picture is the same to the bit.
+ *
+ * The colour profile (APP2 `ICC_PROFILE`) is cut too and handed over on its own: the PDF says what
+ * colours an image is in, and a reader asks it, not the JPEG.
  *
  * The orientation the first EXIF block names is read before it goes, so the page can turn the
  * picture instead of re-encoding it.
@@ -18,6 +21,8 @@
  * e2e/fixtures/images/expected.json, whose expected outputs make.py works out on its own. Pure
  * and dependency-free: it runs in the PDF tools worker.
  */
+
+import { declaredProfile } from '@/lib/images/icc';
 
 export type JpegRefusal = 'damaged' | 'unsupported';
 
@@ -39,6 +44,8 @@ export type CutJpeg = {
     orientation: number;
     /* An APP14 Adobe segment was kept. */
     adobe: boolean;
+    /* Its colour profile, when it has a whole one that fits it. */
+    icc: Uint8Array | null;
 };
 
 const startsWith = (bytes: Uint8Array, prefix: string) => {
@@ -50,9 +57,33 @@ const startsWith = (bytes: Uint8Array, prefix: string) => {
 /* What is kept of an application segment or comment, by marker and identifier. */
 function keeps(marker: number, payload: Uint8Array) {
     if (marker === 0xe0) return startsWith(payload, 'JFIF\0');
-    if (marker === 0xe2) return startsWith(payload, 'ICC_PROFILE\0');
     if (marker === 0xee) return startsWith(payload, 'Adobe');
     return false;
+}
+
+/*
+ * How much of a picture's own segment is what it holds, by its marker: a frame's and a scan's components, the
+ * restart interval, whole tables one after another. Less than it says where something was put after them; null
+ * when it doesn't hold even one.
+ */
+function held(marker: number, payload: Uint8Array): number | null {
+    const whole = (size: number) => (size <= payload.length ? size : null);
+    if (marker >= 0xc0 && marker <= 0xc2) return whole(6 + 3 * (payload[5] ?? 0));
+    if (marker === 0xdd) return whole(2);
+    if (marker === 0xda) return whole(4 + 2 * (payload[0] ?? 0));
+    let at = 0;
+    while (at < payload.length) {
+        const [kind, id] = [payload[at]! >> 4, payload[at]! & 15];
+        if (kind > 1 || id > 3) break;
+        let size = 1 + 64 * (kind + 1);
+        if (marker === 0xc4) {
+            size = 17;
+            for (const count of payload.subarray(at + 1, at + 17)) size += count;
+        }
+        if (at + size > payload.length) break;
+        at += size;
+    }
+    return at || null;
 }
 
 /* The orientation an EXIF block's first image directory gives, if it gives one that makes sense. */
@@ -111,6 +142,7 @@ export function cutJpeg(input: Uint8Array): CutJpeg {
     // undefined: no EXIF block met yet; null: the first one named no orientation.
     let orientation: number | null | undefined;
     let adobe = false;
+    const profile: Uint8Array[] = [];
     let scanned = false;
     // The cut JPEG, ended with its end-of-image marker (one the file stopped short of is added).
     const ended = (): CutJpeg => {
@@ -123,6 +155,7 @@ export function cutJpeg(input: Uint8Array): CutJpeg {
             components: frame.components,
             orientation: orientation ?? 1,
             adobe,
+            icc: iccProfile(profile, frame.components),
         };
     };
     for (;;) {
@@ -159,7 +192,6 @@ export function cutJpeg(input: Uint8Array): CutJpeg {
             const height = (payload[1]! << 8) | payload[2]!;
             const width = (payload[3]! << 8) | payload[4]!;
             const components = payload[5]!;
-            if (payload.length < 6 + 3 * components) throw damaged();
             if (
                 precision !== 8 ||
                 (components !== 1 && components !== 3 && components !== 4) ||
@@ -190,6 +222,8 @@ export function cutJpeg(input: Uint8Array): CutJpeg {
                 // The first EXIF block decides, as browsers decide; a broken one says upright.
                 orientation = exifOrientation(payload.subarray(6));
             }
+            if (marker === 0xe2 && !scanned && startsWith(payload, 'ICC_PROFILE\0'))
+                profile.push(payload);
             keep = keeps(marker, payload);
             if (keep && marker === 0xee) {
                 // Adobe's marker, rewritten to its 12 bytes ("Adobe", version, two flags, the colour
@@ -215,8 +249,10 @@ export function cutJpeg(input: Uint8Array): CutJpeg {
             throw damaged();
         }
         if (keep) {
-            out.pushBytes(0xff, marker);
-            out.push(input.subarray(pos, segmentEnd));
+            const size = held(marker, payload);
+            if (size === null) throw damaged();
+            out.pushBytes(0xff, marker, (size + 2) >> 8, (size + 2) & 0xff);
+            out.push(payload.subarray(0, size));
         }
         pos = segmentEnd;
         if (marker !== 0xda) continue;
@@ -244,46 +280,30 @@ export function cutJpeg(input: Uint8Array): CutJpeg {
 }
 
 /*
- * The ICC profile a cut JPEG carries, when the PDF may use it as the image's colour space: every
- * APP2 `ICC_PROFILE` chunk there once and in sequence, the profile's declared length and `acsp`
- * signature right, and its colour space (`GRAY`, `RGB `, `CMYK`) matching the image's components.
- * Null otherwise, and the writer uses the device space. Twin of `jpeg_icc_profile` in the core.
+ * The colour profile a JPEG's APP2 `ICC_PROFILE` segments hold before its first scan, when the PDF may use it as
+ * the image's colour space: every chunk there once and in sequence, the profile whole as its header declares it
+ * (icc.ts: without whatever comes after it), and its colour space (`GRAY`, `RGB `, `CMYK`) matching the image's
+ * components. Null otherwise, and the writer uses the device space.
  */
-export function iccProfile(cut: Uint8Array, components: number): Uint8Array | null {
-    let chunks: (Uint8Array | null)[] = [];
-    let pos = 2;
-    while (pos + 4 <= cut.length && cut[pos] === 0xff) {
-        const marker = cut[pos + 1]!;
-        if (marker === 0xda) break;
-        const end = pos + 2 + ((cut[pos + 2]! << 8) | cut[pos + 3]!);
-        if (end > cut.length) return null;
-        const payload = cut.subarray(pos + 4, end);
-        if (marker === 0xe2 && startsWith(payload, 'ICC_PROFILE\0') && payload.length >= 14) {
-            const seq = payload[12]!;
-            const total = payload[13]!;
-            // Numbered 1 to its count, every chunk the same count, none twice: anything else is no profile.
-            if (total === 0 || seq === 0 || seq > total) return null;
-            if (chunks.length === 0) chunks = Array.from({ length: total }, () => null);
-            if (total !== chunks.length || chunks[seq - 1]) return null;
-            chunks[seq - 1] = payload.subarray(14);
-        }
-        pos = end;
+function iccProfile(parts: readonly Uint8Array[], components: number): Uint8Array | null {
+    const total = parts[0]?.[13] ?? 0;
+    const chunks: Uint8Array[] = [];
+    for (const part of parts) {
+        const seq = part[12] ?? 0;
+        // Numbered 1 to its count, every chunk the same count, none twice: anything else is no profile.
+        if (part.length < 14 || part[13] !== total || seq === 0 || seq > total || chunks[seq - 1])
+            return null;
+        chunks[seq - 1] = part.subarray(14);
     }
-    if (chunks.length === 0 || chunks.some((part) => !part)) return null;
-    const profile = new Uint8Array(chunks.reduce((sum, part) => sum + part!.length, 0));
+    if (total === 0 || parts.length !== total) return null;
+    const whole = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
     let at = 0;
-    for (const part of chunks) {
-        profile.set(part!, at);
-        at += part!.length;
+    for (const chunk of chunks) {
+        whole.set(chunk, at);
+        at += chunk.length;
     }
-    const view = new DataView(profile.buffer);
-    if (
-        profile.length < 128 ||
-        view.getUint32(0) !== profile.length ||
-        !startsWith(profile.subarray(36), 'acsp')
-    )
-        return null;
-    const space = String.fromCharCode(...profile.subarray(16, 20));
+    const profile = declaredProfile(whole);
+    const space = profile && String.fromCharCode(...profile.subarray(16, 20));
     const n = space === 'GRAY' ? 1 : space === 'RGB ' ? 3 : space === 'CMYK' ? 4 : 0;
     return n === components ? profile : null;
 }

@@ -41,6 +41,8 @@ CANARY_COMMENT = b"HUSHOS-CANARY-COM-913a"
 CANARY_TRAILER = b"HUSHOS-CANARY-MPF-4e07"
 CANARY_JFIF = b"HUSHOS-CANARY-JFIF-8c2b"
 CANARY_ADOBE = b"HUSHOS-CANARY-ADOBE-51d7"
+CANARY_ICC = b"HUSHOS-CANARY-ICC-6f32"
+CANARY_TABLE = b"HUSHOS-CANARY-TABLE-b8e4"
 # The GPS latitude 51 deg 30' 26.5" as little-endian rationals, the bytes a GPS IFD carries.
 GPS_LATITUDE_LE = struct.pack("<6I", 51, 1, 30, 1, 2650, 100)
 GPS_LATITUDE_BE = struct.pack(">6I", 51, 1, 30, 1, 2650, 100)
@@ -76,8 +78,6 @@ def kept_header(segment):
     payload = segment[4:]
     if marker == 0xE0:
         return payload.startswith(b"JFIF\x00")
-    if marker == 0xE2:
-        return payload.startswith(b"ICC_PROFILE\x00")
     if marker == 0xEE:
         return payload.startswith(b"Adobe")
     if 0xE0 <= marker <= 0xEF or marker == 0xFE:
@@ -263,8 +263,9 @@ def write(name, data):
 
 def icc_of(jpeg, components):
     """The ICC profile a PDF may use as the image's colour space: every APP2 ICC_PROFILE chunk present
-    once and in sequence, its declared length and `acsp` signature right, its colour space matching
-    the image's components. None otherwise (the writers fall back to the device space)."""
+    once and in sequence, as long as its header declares with each of its tags inside that and nothing
+    after it, its `acsp` signature there, its colour space matching the image's components. None
+    otherwise (the writers fall back to the device space)."""
     segments, _ = split(jpeg)
     chunks = {}
     count = None
@@ -280,21 +281,28 @@ def icc_of(jpeg, components):
     if not chunks or sorted(chunks) != list(range(1, count + 1)):
         return None
     profile = b"".join(chunks[i] for i in range(1, count + 1))
-    if len(profile) < 128 or struct.unpack(">I", profile[:4])[0] != len(profile) or profile[36:40] != b"acsp":
+    if len(profile) < 132 or profile[36:40] != b"acsp":
         return None
+    declared, count = struct.unpack(">I", profile[:4])[0], struct.unpack(">I", profile[128:132])[0]
+    if declared > len(profile) or 132 + 12 * count > declared:
+        return None
+    if any(sum(struct.unpack(">II", profile[at + 4 : at + 12])) > declared for at in range(132, 132 + 12 * count, 12)):
+        return None
+    profile = profile[:declared]
     spaces = {b"GRAY": 1, b"RGB ": 3, b"CMYK": 4}
     if spaces.get(profile[16:20]) != components:
         return None
     return profile
 
 
-def ok(name, fixture, orientation=1, adobe=False, eoi_added=False, note=""):
+def ok(name, fixture, orientation=1, adobe=False, eoi_added=False, picture=None, note=""):
     data = fixture.file()
     expected = fixture.expected() + (b"\xff\xd9" if eoi_added else b"")
     write(name, data)
-    # Cutting is lossless: the cut file decodes to the very pixels the whole file does.
+    # Cutting is lossless: the cut file decodes to the very pixels the whole file does (or `picture`, for a
+    # file libjpeg doesn't open).
     if not eoi_added:
-        assert Image.open(io.BytesIO(data)).tobytes() == Image.open(io.BytesIO(expected)).tobytes(), name
+        assert Image.open(io.BytesIO(picture or data)).tobytes() == Image.open(io.BytesIO(expected)).tobytes(), name
     width, height, components = sof(expected)
     cases.append(
         {
@@ -308,7 +316,8 @@ def ok(name, fixture, orientation=1, adobe=False, eoi_added=False, note=""):
             "orientation": orientation,
             "adobe": adobe,
             "icc": (lambda profile: profile and {"n": components, "sha256": hashlib.sha256(profile).hexdigest()})(
-                icc_of(expected, components)
+                # Without the fill bytes one fixture has between its segments.
+                icc_of(b"".join(part for part, _ in fixture.parts if part != b"\xff\xff"), components)
             ),
             "note": note,
         }
@@ -344,24 +353,50 @@ def main():
     ok(
         "icc.jpg",
         from_libjpeg(encode(photo, icc_profile=srgb), [(exif(), False)]),
-        note="ICC profile kept, EXIF dropped",
+        note="ICC profile for the PDF, not in the JPEG, EXIF dropped",
     )
 
-    # An ICC chunk numbered past its own count (2 of 1): kept as a segment, never used, never a crash.
+    # Bytes after the profile, in its last chunk and in one of their own: no part of it.
+    chunk = lambda number, count, body: seg(0xE2, b"ICC_PROFILE\x00" + bytes([number, count]) + body)
+    half = len(srgb) // 2
+    for name, chunks in (
+        ("icc-trailing.jpg", [srgb[:half], srgb[half:] + CANARY_ICC]),
+        ("icc-trailing-chunk.jpg", [srgb, CANARY_ICC]),
+    ):
+        parts = [(chunk(i, len(chunks), body), False) for i, body in enumerate(chunks, 1)]
+        ok(name, from_libjpeg(encode(photo), parts), note="a profile with bytes after its declared end: the profile, without them")
+
+    # A declared length that cuts its last tag: no profile, and nothing of it.
+    short = struct.pack(">I", len(srgb) - 8) + srgb[4:] + CANARY_ICC
+    ok("icc-cut-tag.jpg", from_libjpeg(encode(photo), [(chunk(1, 1, short), False)]), note="a profile that ends inside a tag: the device space instead")
+
+    # An ICC chunk numbered past its own count (2 of 1): never used, never a crash.
     segments, scan = split(encode(photo))
     bad_seq = Fixture().add(b"\xff\xd8", True)
     for segment in segments:
         bad_seq.add(segment, kept_header(segment))
-    bad_seq.add(seg(0xE2, b"ICC_PROFILE\x00\x02\x01" + srgb), True)
+    bad_seq.add(chunk(2, 1, srgb + CANARY_ICC), False)
     bad_seq.add(scan, True)
     ok("icc-bad-sequence.jpg", bad_seq, note="ICC chunk 2 of 1: the device space instead")
 
-    # An RGB profile on a greyscale JPEG: kept as a segment, but no use as the image's colour space.
+    # An RGB profile on a greyscale JPEG: no use as the image's colour space.
     ok(
         "icc-mismatch.jpg",
         from_libjpeg(encode(upright(120, 90, "L"), icc_profile=srgb)),
         note="an RGB profile on one component: the device space instead",
     )
+
+    # Bytes after what each of the picture's own segments holds, its length counting them in: cut, and the
+    # segment rewritten to its own. libjpeg refuses such a file.
+    segments, scan = split(encode(photo))
+    padded = Fixture().add(b"\xff\xd8", True)
+    for segment in [*segments, seg(0xDD, b"\x00\x00"), scan[: 2 + struct.unpack(">H", scan[2:4])[0]]]:
+        if segment[1] == 0xE0:
+            padded.add(segment, True)
+        else:
+            padded.add(seg(segment[1], segment[4:] + CANARY_TABLE), segment)
+    padded.add(scan[2 + struct.unpack(">H", scan[2:4])[0] :], True)
+    ok("padded-segments.jpg", padded, picture=encode(photo), note="bytes after a frame's, a table's and a scan's own: cut")
 
     cmyk = encode(upright(200, 120, "CMYK"))
     ok(
@@ -457,6 +492,12 @@ def main():
     thumbnailed.add(scan, True)
     ok("jfif-thumbnail.jpg", thumbnailed, note="a JFIF thumbnail: the header kept, its thumbnail cut")
 
+    # A profile between the scans: too late to be the picture's, and cut like any other segment.
+    late = Fixture()
+    for part, kept in between.parts:
+        late.add(chunk(1, 1, srgb + CANARY_ICC) if part == comment else part, kept)
+    ok("icc-between-scans.jpg", late, note="a profile after the first scan: the device space instead")
+
     # Two EXIF blocks that disagree: the first decides, as browsers decide.
     ok(
         "two-exif.jpg",
@@ -511,6 +552,8 @@ def main():
     truncated.add(base[header_length:cut], True)
     ok("truncated-scan.jpg", truncated, eoi_added=True, note="ends inside the image data: kept, end marker added")
 
+    empty_table = base.replace(split(base)[0][1], seg(split(base)[0][1][1], b""), 1)
+    refused("empty-table.jpg", empty_table, "damaged", "a table segment with nothing in it")
     refused("arithmetic.jpg", cjpeg(photo, "-arithmetic"), "unsupported", "arithmetic coding (SOF9)")
     refused("empty.jpg", b"", "damaged", "no bytes")
     refused("soi-eoi.jpg", b"\xff\xd8\xff\xd9", "damaged", "no picture")
@@ -551,7 +594,7 @@ def main():
         json.dump(
             {
                 "canaries": {
-                    "text": [s.decode() for s in (CANARY_MAKE, CANARY_XMP, CANARY_IPTC, CANARY_COMMENT, CANARY_TRAILER, CANARY_JFIF, CANARY_ADOBE)],
+                    "text": [s.decode() for s in (CANARY_MAKE, CANARY_XMP, CANARY_IPTC, CANARY_COMMENT, CANARY_TRAILER, CANARY_JFIF, CANARY_ADOBE, CANARY_ICC, CANARY_TABLE)],
                     "gpsLatitudeHex": [GPS_LATITUDE_LE.hex(), GPS_LATITUDE_BE.hex()],
                 },
                 "cut": cases,
