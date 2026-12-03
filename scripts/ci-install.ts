@@ -8,27 +8,37 @@
  *   bun scripts/ci-install.ts
  */
 import { rm } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { Glob } from 'bun';
 
 const ATTEMPTS = 3;
 /* Three attempts fit in the steps' own limit of five minutes. */
 const LIMIT_SECONDS = 90;
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
+
+/* Stops the attempt under way, with the packages' install scripts (its process group). */
+let stop = () => {};
+for (const signal of ['SIGINT', 'SIGTERM'] as const)
+    process.on(signal, () => {
+        stop();
+        process.exit(1);
+    });
 
 for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
-    // Its own process group, so stopping it stops the packages' install scripts too.
     const install = Bun.spawn([process.execPath, 'install', '--frozen-lockfile'], {
         cwd: root,
         stdio: ['ignore', 'inherit', 'inherit'],
         detached: true,
     });
+    stop = () => process.kill(-install.pid, 'SIGKILL');
     let stalled = false;
     const limit = setTimeout(() => {
         stalled = true;
-        process.kill(-install.pid, 'SIGKILL');
+        stop();
     }, LIMIT_SECONDS * 1000);
     const code = await install.exited;
     clearTimeout(limit);
+    stop = () => {};
     if (!stalled) process.exit(code);
 
     const what = `bun install was still running after ${LIMIT_SECONDS} seconds (attempt ${attempt} of ${ATTEMPTS})`;
