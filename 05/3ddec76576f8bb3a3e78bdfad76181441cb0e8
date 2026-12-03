@@ -1,0 +1,23 @@
+packages/db/src/billing.ts
+  s_566b8e0c4467a4::t_6e1d0c0e9700b3 2335-2336
+packages/db/src/groups.test.ts
+  s_566b8e0c4467a4::t_cc9ac41d223a26 4,12,4370-4456
+packages/db/src/groups.ts
+  s_566b8e0c4467a4::t_7bb8eac4e8aa7d 3-16,2060,2389-2390,2513-2514
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "053ddec76576f8bb3a3e78bdfad76181441cb0e8",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
