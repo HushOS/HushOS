@@ -112,6 +112,11 @@ extension DriveStore {
         return summary.state == "active" && summary.roles.contains("members")
     }
 
+    /* How many people wait for this person to let them in: a manager's only, and never someone already in another family. */
+    func waitingInFamily(_ groupId: String) -> Int {
+        manages(groupId) ? (waitingToJoin[groupId] ?? []).filter { !$0.inFamily }.count : 0
+    }
+
     static func waitingKey(_ groupId: String, _ userId: String) -> String { "\(groupId)|\(userId.lowercased())" }
 
     /*
@@ -310,6 +315,22 @@ extension DriveStore {
         if let invitations { familyInvitations[groupId] = invitations }
         // A list that didn't load keeps its rows and says why; the next one that loads clears it.
         managedErrors[groupId] = failures.first.map { FamilyWords.error($0) }
+    }
+
+    /*
+     * Who waits, read for the count in Files: a load of the lists, or a change to them, begun since is newer and wins, and
+     * a failure says nothing (the page that shows who they are reads them itself, and says why when it can't).
+     */
+    func countWaiting(_ groupId: String) async {
+        guard let session = beginSession() else { return }
+        let since = managedLoads.current(groupId)
+        do {
+            guard let people = try await inFamily(session, { try await $0.waitingToJoin(groupId) }),
+                  current(session), managedLoads.current(groupId) == since else { return }
+            waitingToJoin[groupId] = people
+        } catch {
+            if current(session), endsSession(error) { report(error) }
+        }
     }
 
     /* Pull to refresh: the families checked again, and the manager lists read again. */
@@ -635,11 +656,11 @@ extension DriveStore {
             switch FamilySync.waitingLanding(groupId, families: familyList ?? []) {
             case .letIn(let id):
                 letInOpening = LetInOpening(groupId: id, waiting: waiting)
-                familyToOpen = id
+                familyToOpen = .settings(id)
                 // The page may be on screen already, its list read: read again, so the ask is answered either way.
                 if manages(id) { await reloadManaged(id) }
             case .family(let id):
-                familyToOpen = id
+                familyToOpen = .settings(id)
             case .account:
                 break
             }
@@ -972,6 +993,7 @@ struct NewFamilyFolderSheet: View {
 struct LetInDialog: ViewModifier {
     @Environment(DriveStore.self) private var store
     let groupId: String
+    let shown: Bool
 
     static func message(_ ask: LetInAsk) -> String {
         let words = "\(ask.person.name) (\(ask.person.email)) joins \(ask.summary.name) and gets the family folders."
@@ -985,7 +1007,7 @@ struct LetInDialog: ViewModifier {
     func body(content: Self.Content) -> some View {
         content
             .alert(store.lettingIn.map { "Let \(firstName($0.person.name)) in?" } ?? "",
-                   isPresented: Binding(get: { store.lettingIn?.groupId == groupId && store.lettingIn?.preview != .checking },
+                   isPresented: Binding(get: { shown && store.lettingIn?.groupId == groupId && store.lettingIn?.preview != .checking },
                                         set: { if !$0 { store.lettingIn = nil } }),
                    presenting: store.lettingIn) { ask in
                 Button("Cancel", role: .cancel) {}
@@ -1004,17 +1026,24 @@ struct LetInDialog: ViewModifier {
 struct FamilyManageDialogs: ViewModifier {
     @Environment(DriveStore.self) private var store
     let groupId: String
+    let part: FamilyPage.Part
+    /* Whether the page is the one on screen: only it presents (FamilyPage.shown). */
+    let shown: Bool
+
+    private var folders: Bool { shown && part == .folders }
+    private var settings: Bool { shown && part == .settings }
+
     func body(content: Self.Content) -> some View {
         content
-            .modifier(LetInDialog(groupId: groupId))
-            .sheet(isPresented: Binding(get: { store.inviting?.groupId == groupId }, set: { if !$0 { store.dismissInvite() } })) {
+            .modifier(LetInDialog(groupId: groupId, shown: settings))
+            .sheet(isPresented: Binding(get: { settings && store.inviting?.groupId == groupId }, set: { if !$0 { store.dismissInvite() } })) {
                 InviteSheet().environment(store)
             }
-            .sheet(isPresented: Binding(get: { store.creatingFolder?.groupId == groupId }, set: { if !$0 { store.dismissNewFolder() } })) {
+            .sheet(isPresented: Binding(get: { folders && store.creatingFolder?.groupId == groupId }, set: { if !$0 { store.dismissNewFolder() } })) {
                 NewFamilyFolderSheet(family: store.familyList?.first(where: { $0.id == groupId })?.name ?? "the family").environment(store)
             }
             .alert(store.turningDown.map { "Turn \(firstName($0.person.name)) down?" } ?? "",
-                   isPresented: Binding(get: { store.turningDown?.groupId == groupId }, set: { if !$0 { store.turningDown = nil } }),
+                   isPresented: Binding(get: { settings && store.turningDown?.groupId == groupId }, set: { if !$0 { store.turningDown = nil } }),
                    presenting: store.turningDown) { ask in
                 Button("Turn down", role: .destructive) { store.turnDown(ask) }
                 Button("Cancel", role: .cancel) {}
@@ -1022,7 +1051,7 @@ struct FamilyManageDialogs: ViewModifier {
                 Text("They’ll need a new invitation to join \(ask.family).")
             }
             .alert(store.deletingFolder.map { "Delete “\($0.name)”?" } ?? "",
-                   isPresented: Binding(get: { store.deletingFolder?.groupId == groupId }, set: { if !$0 { store.deletingFolder = nil } }),
+                   isPresented: Binding(get: { folders && store.deletingFolder?.groupId == groupId }, set: { if !$0 { store.deletingFolder = nil } }),
                    presenting: store.deletingFolder) { ask in
                 Button("Delete", role: .destructive) { store.deleteFamilyFolder(ask) }
                 Button("Cancel", role: .cancel) {}
@@ -1030,14 +1059,14 @@ struct FamilyManageDialogs: ViewModifier {
                 Text("It disappears for everyone in \(ask.family) now. Its files are deleted from the server, normally after 30 days, and their space is freed when they are. Anyone who kept copies or keys keeps them, as after someone is removed. The folder can’t be restored.")
             }
             .alert(store.cancellingInvitation.map { $0.invitation.email.isEmpty ? "Cancel this invitation?" : "Cancel the invitation to \($0.invitation.email)?" } ?? "",
-                   isPresented: Binding(get: { store.cancellingInvitation?.groupId == groupId }, set: { if !$0 { store.cancellingInvitation = nil } }),
+                   isPresented: Binding(get: { settings && store.cancellingInvitation?.groupId == groupId }, set: { if !$0 { store.cancellingInvitation = nil } }),
                    presenting: store.cancellingInvitation) { ask in
                 Button("Cancel invitation", role: .destructive) { store.cancelInvitation(ask) }
                 Button("Keep invitation", role: .cancel) {}
             } message: { _ in
                 Text("The link in their email stops working.")
             }
-            .sheet(item: Binding(get: { store.manageChange }, set: { store.manageChange = $0 })) { ask in
+            .sheet(item: Binding(get: { settings ? store.manageChange : nil }, set: { store.manageChange = $0 })) { ask in
                 NavigationStack {
                     // Resolved (Continue, or checked): Let them in goes on for them. Closing only closes.
                     ContactStepView(step: .changed(ask.change), resolved: { store.letIn(ask.summary, ask.person, expected: ask.expected) }, presented: true) { store.manageChange = nil }
@@ -1045,7 +1074,7 @@ struct FamilyManageDialogs: ViewModifier {
                 .environment(store)
             }
             .alert(store.manageNotices.shown?.text ?? "",
-                   isPresented: Binding(get: { store.manageNotices.shown?.untilRead == true }, set: { if !$0 { store.manageNotices.dismiss() } })) {
+                   isPresented: Binding(get: { shown && store.manageNotices.shown?.untilRead == true }, set: { if !$0 { store.manageNotices.dismiss() } })) {
                 Button("OK", role: .cancel) {}
             }
     }
@@ -1055,6 +1084,7 @@ struct FamilyManageDialogs: ViewModifier {
 struct FamilyRoleDialogs: ViewModifier {
     @Environment(DriveStore.self) private var store
     let groupId: String
+    let shown: Bool
 
     private var familyName: String {
         if let name = store.familyNames[groupId] { return name }
@@ -1091,7 +1121,7 @@ struct FamilyRoleDialogs: ViewModifier {
     func body(content: Self.Content) -> some View {
         content
             .alert(store.roleAsk.map { Self.roleTitle($0) } ?? "",
-                   isPresented: Binding(get: { store.roleAsk?.groupId == groupId }, set: { if !$0 { store.roleAsk = nil } }),
+                   isPresented: Binding(get: { shown && store.roleAsk?.groupId == groupId }, set: { if !$0 { store.roleAsk = nil } }),
                    presenting: store.roleAsk) { ask in
                 Button(Self.roleAction(ask)) { store.confirmRole(ask) }
                 Button("Cancel", role: .cancel) {}

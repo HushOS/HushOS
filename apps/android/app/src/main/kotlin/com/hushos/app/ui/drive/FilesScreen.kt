@@ -104,7 +104,12 @@ import com.hushos.app.ui.OpeningScreen
 import com.hushos.app.ui.PasteBar
 import com.hushos.app.ui.SkeletonRows
 import com.hushos.app.ui.TagDot
+import com.hushos.app.ui.families.FamilyFolderScreen
+import com.hushos.app.ui.families.FamilyPage
+import com.hushos.app.ui.families.FamilyPart
+import com.hushos.app.ui.families.FamilyPlaceRow
 import com.hushos.app.ui.families.FamilyProblem
+import com.hushos.app.ui.families.FamilyRoute
 import com.hushos.app.ui.openWith
 import com.hushos.app.ui.rememberSavedItem
 import com.hushos.app.ui.sharing.ShareSheet
@@ -117,6 +122,7 @@ import com.hushos.app.ui.viewers.ConvertImagesSheet
 import com.hushos.app.ui.viewers.ImagesPdfSheet
 import com.hushos.app.ui.viewers.PdfPagesSheet
 import com.hushos.tokens.AlpineSpace
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 
 /* What "Name", "Changed", "Size" and "Kind" mean in each direction, said in words. */
@@ -127,13 +133,37 @@ private fun direction(key: String, ascending: Boolean) = when (key) {
 }
 
 /*
+ * Files: this person's own folders, with their family above them at the top (FamilyPlaceRow), and the family's folders and
+ * settings in the same tab. Back from each goes to the one that opened it.
+ */
+@Composable
+fun FilesScreen(model: DriveViewModel, state: DriveState) {
+    var familyRoute by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.request) {
+        val request = state.request ?: return@LaunchedEffect
+        // A family to open (an invitation joined, or "Open Lindqvist family"): its folders, as its row opens them.
+        if (request.startsWith("family:")) { familyRoute = FamilyRoute.Folders(request.removePrefix("family:")).save(); model.clearRequest() }
+        // A folder of this person's own: BrowseScreen takes the request once it is back on screen.
+        else if (request.startsWith("files:")) familyRoute = null
+    }
+    when (val route = FamilyRoute.of(familyRoute)) {
+        is FamilyRoute.Folders -> FamilyPage(model, route.groupId, FamilyPart.FOLDERS, onLeft = { familyRoute = null },
+            openFolder = { familyRoute = FamilyRoute.Folder(route.groupId, it.id, it.workspaceId).save() },
+            openSettings = { familyRoute = FamilyRoute.Settings(route.groupId).save() }) { familyRoute = null }
+        is FamilyRoute.Settings -> FamilyPage(model, route.groupId, FamilyPart.SETTINGS, onLeft = { familyRoute = null }) { familyRoute = FamilyRoute.Folders(route.groupId).save() }
+        is FamilyRoute.Folder -> FamilyFolderScreen(model, state, route.groupId, route.rootId, route.workspaceId) { familyRoute = FamilyRoute.Folders(route.groupId).save() }
+        null -> BrowseScreen(model, state, takesLinks = true, openFamily = { familyRoute = FamilyRoute.Folders(it).save() })
+    }
+}
+
+/*
  * Files: the top folder under one header row, each folder
  * pushed on a simple stack, a sort button over the list, Trash at the bottom of
  * long-press to select, ⋮ for the item sheet, and the + menu.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null, onLeave: (() -> Unit)? = null, takesLinks: Boolean = false) {
+fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null, onLeave: (() -> Unit)? = null, takesLinks: Boolean = false, openFamily: ((String) -> Unit)? = null) {
     val alpine = Alpine.colors
     // With `start` the screen opens on that folder (a shared one, or one from Home's Recent) and Back leaves through `onLeave`.
     // The folders opened, saved as ids only (never names or keys), so a rotation, a theme or font change,
@@ -240,6 +270,16 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     // by the family's member list.
     LaunchedEffect(folderId, family) { if (family && folderId != null) model.families.refreshIfStale(folderId, 180_000) }
     LaunchedEffect(isTop) { if (isTop) model.refreshStorage() }
+    // The family, above this person's own files at the top of Files: never while the list shows only one tag's.
+    val places = if (isTop && openFamily != null) model.families.list.orEmpty() else emptyList()
+    // Who waits to be let in, for the count on the family's row: while Files' top is on screen, as often as the web asks.
+    val managed = places.map { it.id }.filter(model.families::manages)
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(managed, lifecycle) {
+        if (managed.isNotEmpty()) lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            while (true) { managed.forEach { model.families.countWaiting(it) }; kotlinx.coroutines.delay(60_000) }
+        }
+    }
     var query by rememberSaveable { mutableStateOf("") }
     var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
     // Kept across a rotation, as the pending Move to Trash it may belong to is.
@@ -415,7 +455,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
             // The spinner follows the refresh, not every write: an upload waiting out a dead network must not look like a stuck pull.
             PullToRefreshBox(
                 isRefreshing = loaded && folderId in state.loading,
-                onRefresh = { folderId?.let { model.refresh(it, pulled = true) }; model.refreshAccess(); if (isTop) model.refreshStorage() },
+                onRefresh = { folderId?.let { model.refresh(it, pulled = true) }; model.refreshAccess(); if (isTop) { model.refreshStorage(); if (openFamily != null) scope.launch { model.families.refreshFamilies(force = true) } } },
                 modifier = Modifier.fillMaxSize(),
             ) {
                 BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -426,6 +466,8 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                 // Who can open everything here, once, right under the title, for a folder this account shared (or one
                                 // inside it). It stays while searching: the field under it must not move as you type.
                                 if (state.unreachable) OfflineCapsule()
+                                // Over the sort button, which orders only what is below it.
+                                if (tagFilter == null) for (place in places) FamilyPlaceRow(model, place, enabled = !selecting) { openFamily?.invoke(place.id) }
                                 if (!isTop && !removed) TextField(
                                     value = query, onValueChange = { query = it }, singleLine = true,
                                     placeholder = { Text("Search in $folderName", maxLines = 1) },

@@ -310,8 +310,9 @@ final class DriveStore {
         intentDropped = nil
         undo?()
     }
-    /* A family to push onto Account's stack (a join that finished in the invitation sheet, "Open <family>"): Account clears it. */
-    var familyToOpen: String?
+    /* A family's page to open, cleared by the tab that pushes it: its folders in Files (a join that finished in the
+       invitation sheet, "Open <family>"), its settings in Account (a notice about someone waiting). */
+    var familyToOpen: FamilyRoute?
     /* A file a link asked to open in the viewer, and the files beside it. */
     var deepFile: Opened?
     /*
@@ -423,8 +424,8 @@ final class DriveStore {
     @ObservationIgnored var managedLoads = ManagedLoads()
     /* The leave dialog, kept here rather than by the page, so a scene change or a redraw keeps it as it was (LeaveDialog). */
     var leaving: LeaveDialog?
-    /* A family this person just left: its page goes back to Account once. */
-    var leftFamily: String?
+    /* A family this person just left: every page of it, in Files and in Account, goes back to its tab's own. */
+    var leftFamily: LeftFamily?
     /* Moved after a leave: Account reads its plan and storage again, so the family's pool and plan stop showing. */
     var accountGeneration = 0
     /* Each family's key-change walks on this phone: how many items were done, and why the last one stopped. */

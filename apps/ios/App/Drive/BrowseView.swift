@@ -8,7 +8,8 @@ import UniformTypeIdentifiers
 struct BrowseView: View {
     @Environment(DriveStore.self) private var store
     @State private var rootId: String?
-    @State private var path: [Opened] = []
+    /* Folders of this person's own (`Opened`), or the family's pages and its folders (FamilyRoute), which Files' top pushes too. */
+    @State private var path = NavigationPath()
     /*
      * The top folder has finished appearing (Appeared.swift). A link waits for that and then pushes its
      * folders the way a tap does, so a folder opened from a link looks exactly like one opened by hand.
@@ -25,6 +26,7 @@ struct BrowseView: View {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Alpine.ground)
                 }
             }
+            .familyDestinations(store: store) { path = NavigationPath() }
         }
         // Keyed on the session: a first load a new session's adoption dropped is asked again under it.
         .task(id: store.sessionKey) { rootId = await store.loadRoot() }
@@ -37,6 +39,15 @@ struct BrowseView: View {
             guard now, let link = store.route else { return }
             Task { await route(link) }
         }
+        .onChange(of: store.familyToOpen, initial: true) { _, route in openFamily(route) }
+        .onChange(of: shown) { _, _ in openFamily(store.familyToOpen) }
+    }
+
+    /* A family opened from its invitation: its folders, alone over Files' top, as its row opens them. */
+    private func openFamily(_ route: FamilyRoute?) {
+        guard shown, case .folders? = route, let route else { return }
+        store.familyToOpen = nil
+        path = NavigationPath([route])
     }
 
     /* A link's folder or file: the folders down to it, and a file opened in the viewer over them. */
@@ -62,8 +73,8 @@ struct BrowseView: View {
             guard let found = await store.lookUp(folder), found.isFolder else { return gone() }
             target = found
         }
-        path = target.map { _ in [] } ?? []
-        if let target { path = await store.trail(to: target) + [target] }
+        path = NavigationPath()
+        if let target { path = NavigationPath(await store.trail(to: target) + [target]) }
         guard let preview else { return }
         guard let file = await store.lookUp(preview), !file.isFolder else { return gone() }
         let parent = file.node.parentId ?? store.rootId ?? ""
@@ -183,18 +194,26 @@ struct FolderView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         // A list's section header sets the headline font on what has none (the search field); so does this.
                         header.font(Theme.Text.headline).padding(.top, Alpine.Space.s2).padding(.bottom, Alpine.Space.s3)
+                        if !places.isEmpty { placesCard.padding(.bottom, Alpine.Space.s4) }
                         grid
                     }
                     .padding(.horizontal, Alpine.Space.s4)
                 }
             } else {
                 List {
+                    if !places.isEmpty {
+                        Section {
+                            ForEach(places) { family in
+                                NavigationLink(value: FamilyRoute.folders(family.id)) { FamilyPlaceRow(family: family) }
+                                    .itemRow()
+                                    .disabled(selecting)
+                            }
+                        } header: { listHeader }
+                    }
                     Section {
                         content
                     } header: {
-                        // Only with something in it, so the first row starts at the list's own first-section margin,
-                        // as on Home, Shared and Account.
-                        if headerShown { header.listRowInsets(EdgeInsets(top: Alpine.Space.s2, leading: 0, bottom: Alpine.Space.s3, trailing: 0)) }
+                        if places.isEmpty { listHeader }
                     }
                 }
                 .listStyle(.insetGrouped)
@@ -216,6 +235,7 @@ struct FolderView: View {
         }
         .refreshable {
             await store.refresh(folder: folderId)
+            if isRoot { await store.refreshFamilies(force: true) }
             // A family folder's tag list is the family's: what others tagged in it comes with the rows.
             if let workspace = store.tagWorkspace(ofFolder: folderId) { await store.refreshTags(in: workspace) }
             await store.refreshSharing()
@@ -284,6 +304,14 @@ struct FolderView: View {
             if let item = DebugStart.item(in: store.folders[folderId] ?? []) { action = item }
             #endif
         }
+        // Who waits to be let in, for the count on the family's row: while Files' top is on screen, as often as the web asks.
+        .task(id: scenePhase == .active ? places.map(\.id).filter { store.manages($0) } : []) {
+            let managed = places.map(\.id).filter { store.manages($0) }
+            while scenePhase == .active, !managed.isEmpty, !Task.isCancelled {
+                for id in managed { await store.countWaiting(id) }
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
         // Back in the foreground, a family folder checks its family again (at most once a minute).
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active, family else { return }
@@ -294,6 +322,34 @@ struct FolderView: View {
             guard gone, loaded, store.folderProblems[folderId] == nil, !store.loading.contains(folderId) else { return }
             Task { await store.refresh(folder: folderId) }
         }
+    }
+
+    /* The family, above this person's own files at the top of Files: never while the list shows only one tag's. */
+    private var places: [GroupSummary] { isRoot && tagFilter == nil ? store.familyList ?? [] : [] }
+
+    /* The same over tiles, which have no list to draw its card. */
+    private var placesCard: some View {
+        VStack(spacing: 0) {
+            ForEach(places) { family in
+                NavigationLink(value: FamilyRoute.folders(family.id)) {
+                    HStack(spacing: Alpine.Space.s2) {
+                        FamilyPlaceRow(family: family)
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, Alpine.Space.s4)
+                }
+                .buttonStyle(.plain)
+                .disabled(selecting)
+            }
+        }
+        .background(Alpine.surface, in: RoundedRectangle(cornerRadius: Alpine.Radius.card, style: .continuous))
+        .alpineCardEdge(RoundedRectangle(cornerRadius: Alpine.Radius.card, style: .continuous))
+    }
+
+    /* The header over a list's first card, only with something in it, so the first row starts at the list's own
+       first-section margin, as on Home, Shared and Account. */
+    @ViewBuilder private var listHeader: some View {
+        if headerShown { header.listRowInsets(EdgeInsets(top: Alpine.Space.s2, leading: 0, bottom: Alpine.Space.s3, trailing: 0)) }
     }
 
     /* Whether `header` has anything to show (it is the offline line, who can open the folder and the tag filter). */

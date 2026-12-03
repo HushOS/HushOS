@@ -46,10 +46,10 @@ struct AccountView: View {
      */
     @State private var path = NavigationPath()
 
-    private func openFamily(_ groupId: String?) {
-        guard onScreen, let groupId else { return }
+    private func openFamily(_ route: FamilyRoute?) {
+        guard onScreen, case .settings? = route, let route else { return }
         store.familyToOpen = nil
-        path.append(FamilyRoute.family(groupId))
+        path.append(route)
     }
 
     /* A tapped security notice: Devices, pushed once Account is on screen. */
@@ -140,14 +140,8 @@ struct AccountView: View {
             .screenChrome(title: "Account", root: true)
             .navigationDestination(isPresented: $showingTrash) { TrashView().environment(store) }
             .navigationDestination(isPresented: $showingDevices) { DevicesView().environment(store) }
-            // Families, a family folder and its subfolders, all pushed by value and declared at the stack's root (FamilyRoute).
-            .navigationDestination(for: FamilyRoute.self) { route in
-                switch route {
-                case .family(let groupId): FamilyPage(groupId: groupId).environment(store)
-                case .folder(let id, let title): FolderView(folderId: id, title: title).environment(store)
-                }
-            }
-            .navigationDestination(for: Opened.self) { folder in FolderView(folderId: folder.id, title: folder.name).environment(store) }
+            // A family's settings, pushed by value and declared at the stack's root (FamilyRoute).
+            .familyDestinations(store: store) { path = NavigationPath() }
             .sheet(isPresented: $changingPassword) { ChangePasswordSheet().environment(store) }
             .sheet(isPresented: $showingPhrase) { RecoveryPhraseSheet().environment(store) }
             .sheet(isPresented: $showingPeople) { PeopleView().environment(store) }
@@ -183,7 +177,7 @@ struct AccountView: View {
             }
             // The app's own ask turned notifications on: the switch reads again.
             .onChange(of: PhonePush.shared.changed) { _, _ in Task { await notifications.load() } }
-            .onChange(of: store.familyToOpen, initial: true) { _, groupId in openFamily(groupId) }
+            .onChange(of: store.familyToOpen, initial: true) { _, route in openFamily(route) }
             .refreshable {
                 await load()
                 await store.refreshFamilies()

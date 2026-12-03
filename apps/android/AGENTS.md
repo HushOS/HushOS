@@ -225,7 +225,7 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 - Taps reach `MainActivity` as `com.hushos.app.push.OPEN:<devices|shared:false|families|app>`, written and read by `PushOpening` (`data/platform/PushNotifications.kt`, iOS's `PushOpening`).
     - A `family-waiting` event carries its family and who waits (`PushEvent.waitingUserId`, null on older events) as the intent's `GROUP`/`WAITING` extras (`PushOpening.LetIn`), lowercase UUIDs only; anything else opens less (the families, or the app as it was).
     - Like the web's deep link, only the family the account is in opens Let them in (`noticeLanding`, route 2 read first if it hasn't been): a notice for another family lands on the account's own family page (or Account when it is in none), the person named ignored.
-    - The tap's request is `letin:<group>:<waiting or nothing>`: Account opens the family's page (`AccountScreen`, `PushOpening.fromRequest`) and `FamiliesModel.openLetIn` keeps the ask (`letInOpening`) until the family's waiting list is read, then opens Let them in for whoever `letInTarget` picks (the one named, or with none named the oldest who can be let in, never someone `inFamily`). Nobody waiting any more: the page as it is. A family this account doesn't manage drops the ask (`dropOpening`).
+    - The tap's request is `letin:<group>:<waiting or nothing>`: Account opens the family's settings (`AccountScreen`, `PushOpening.fromRequest`) and `FamiliesModel.openLetIn` keeps the ask (`letInOpening`) until the family's waiting list is read, then opens Let them in for whoever `letInTarget` picks (the one named, or with none named the oldest who can be let in, never someone `inFamily`). Nobody waiting any more: the page as it is. A family this account doesn't manage drops the ask (`dropOpening`).
     - Tests: `PushOpeningTest`, `FamilyManageTest.aTappedNoticeOpensLetInForTheRightPerson`, `FamilyManageModelTest.aTappedWaitingNoticeOpensLetInForWhoItNames`.
 
 ### Two-step sign-in
@@ -1198,9 +1198,10 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
     - the removal bookkeeping in `FamilyFolders`;
     - the invitation and member-check sheets `Main` draws, so they outlive their screen.
 - `ui/families/Families.kt`:
-    - Account's section;
-    - the family page, with members and Verified/Not verified, and the hard warning;
-    - `FamilyRoute` in Account's one saved value;
+    - the family's row at the top of Files (`FamilyPlaceRow`, over the sort button), and Account's section;
+    - `FamilyPage`, one family as two pages (`FamilyPart`) that share its check and its join: its folders, which Files' row opens, and its settings, with members and Verified/Not verified, which the folders' gear and Account's row open. Both show the hard warning;
+    - `FamilyRoute`, one saved value in Files (`FilesScreen` in `ui/drive/FilesScreen.kt`: folders, settings, a folder opened) and one in Account (the settings only). A `family:` request (a join) opens the folders in Files, a `letin:` one the settings in Account; a leave goes back to the tab's own page (`onLeft`);
+    - the count on Files' row: who waits to be let in (`waitingIn`), read once a minute while Files' top is on screen (`countWaiting`), a manager's only;
     - the folder through `BrowseScreen`, its offers from `FolderCapabilities` as any folder's. A removed folder says so, with no search.
 - `ui/families/FamilyJoin.kt` (`InvitationSheet`, `JoinContent`) and `ui/families/FamilyCheck.kt` (`MemberCheckSheet`).
 - What the folder screen offers is `ui/drive/FolderCapabilities.kt` (docs/folder-capabilities.md), for My files, a family folder and a share alike: the item sheet (one menu), the selection bar, the + menu, the paste bar, Info, Versions and the move picker read it and nothing else turns an action on or off.

@@ -486,6 +486,25 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         if (failed == null) managedErrors.remove(groupId) else managedErrors[groupId] = FamilyWords.error(failed)
     }
 
+    /*
+     * Who waits, read for the count in Files: a load of the lists, or a change to them, begun since is newer and wins, and
+     * a failure says nothing (the page that shows who they are reads them itself, and says why when it can't).
+     */
+    suspend fun countWaiting(groupId: String) {
+        val s = begin() ?: return
+        val since = managedLoads[groupId.lowercase()]
+        val people = gate.run(s) { s.owner.families.pending(groupId) } ?: return
+        if (!gate.current(s)) return
+        people.exceptionOrNull()?.let { error ->
+            error.rethrowIfCancelled()
+            if (error is NotAuthenticated) model.lostSession()
+        }
+        if (managedLoads[groupId.lowercase()] == since) people.onSuccess { waiting[groupId] = it }
+    }
+
+    /* How many people wait for this person to let them in: a manager's only, and never someone already in another family. */
+    fun waitingIn(groupId: String): Int = if (manages(groupId)) waiting[groupId].orEmpty().count { !it.inFamily } else 0
+
     /* Each family's latest manager-list load or change, by number: an answer from an earlier one is dropped. */
     private val managedLoads = java.util.concurrent.ConcurrentHashMap<String, Long>()
 

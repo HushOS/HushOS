@@ -1085,5 +1085,8 @@ public struct ManagedLoads: Sendable, Equatable {
 
     public func admits(_ groupId: String, _ load: UInt64) -> Bool { latest[groupId.lowercased()] == load }
 
+    /* The load or change begun last, for a read that begins none of its own: it is admitted only while nothing began since. */
+    public func current(_ groupId: String) -> UInt64? { latest[groupId.lowercased()] }
+
     public mutating func reset() { latest = [:] }
 }
