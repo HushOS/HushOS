@@ -115,7 +115,7 @@ function statusLine(item: UploadItem, offline: boolean) {
         case 'done':
             return `Uploaded · ${formatBytes(item.size)}`;
         case 'failed':
-            return item.errorCode === OVER_QUOTA
+            return item.errorCode === OVER_QUOTA && !item.shared
                 ? `Not enough room · needs ${formatBytes(item.total)}`
                 : failure(item);
         case 'cancelled':
@@ -317,15 +317,20 @@ function AttachFile({ item }: { item: UploadItem }) {
 function UploadRow({ item, offline }: { item: UploadItem; offline: boolean }) {
     // A tool's result refused for room stops its whole run, which says so itself: no "Make room"
     // that would promise to send again what the run cancelled.
+    // Nor in someone else's drive, whose owner's room is not this person's to make.
     const overQuota =
-        item.status === 'failed' && item.errorCode === OVER_QUOTA && item.origin !== 'result';
+        item.status === 'failed' &&
+        item.errorCode === OVER_QUOTA &&
+        item.origin !== 'result' &&
+        !item.shared;
     // Waiting out a key change: nothing moves, so no bar, and the reason is read whole.
     const waiting = waitsForKeyChange(item);
     return (
         <Row
             name={item.name}
             line={statusLine(item, offline)}
-            wrap={waiting}
+            // As is why someone else's folder didn't take it.
+            wrap={waiting || (item.status === 'failed' && item.shared === true)}
             tone={
                 item.status === 'failed'
                     ? 'failed'
@@ -625,7 +630,10 @@ export function TransfersPanel() {
         ...state.uploads.filter((item) => item.status !== 'failed'),
     ];
     const retryable = state.uploads.filter(
-        (item) => item.status === 'failed' && !item.needsFile && item.errorCode !== OVER_QUOTA,
+        (item) =>
+            item.status === 'failed' &&
+            !item.needsFile &&
+            (item.errorCode !== OVER_QUOTA || item.shared === true),
     );
     // Still on their way, paused included: what the header's cross would cancel.
     const unsettled = [

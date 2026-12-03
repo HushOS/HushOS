@@ -8,6 +8,7 @@ import { decode } from '../primitives/keys';
 import { generateKey, openNodeKey, openPreviousRootKey, wrapNodeKey } from '../drive/drive';
 import {
     GUARD_NOT_KEPT,
+    ITEM_CHANGED,
     KEY_CHANGE_PENDING,
     NOT_CARRIED,
     OLDER_CHAIN,
@@ -53,7 +54,6 @@ export { OLDER_CHAIN, SPLIT_CHAIN };
 const NO_CHAIN = 'Check the family’s member list first.';
 const NOT_THE_FAMILYS = 'This folder does not belong to the family.';
 const NOT_LISTED = 'This folder is not on the family’s member list.';
-const ITEM_CHANGED = 'This item changed since it was opened. Refresh and retry.';
 export const FAMILY_FOLDER = 'This was refused: it is a family folder.';
 
 /* A node key envelope as a listing serves it, with its previous one while a rotation runs. */

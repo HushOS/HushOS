@@ -6,6 +6,7 @@ import {
     placeOf,
     selectionCapabilities,
     type FolderCapabilities,
+    type FolderPlace,
 } from './folder-capabilities';
 import { createSpaceRegistry, type WriteTarget } from './space-registry';
 
@@ -33,7 +34,9 @@ describe('a family folder', () => {
                 ).toBe(true);
         expect(folderCapabilities({ kind: 'mine' }).whoCanOpen).toBe(true);
         // Someone else's share: who else they shared it with is theirs to know.
-        expect(folderCapabilities({ kind: 'shared', editor: true }).whoCanOpen).toBe(false);
+        expect(
+            folderCapabilities({ kind: 'shared', editor: true, besideIt: true }).whoCanOpen,
+        ).toBe(false);
     });
 
     test('that this device may not write offers nothing that adds to it or changes it', () => {
@@ -123,7 +126,10 @@ describe('a family folder', () => {
 
 describe('a selection', () => {
     test('mixing my own items and a shared one offers neither Share nor Tags', () => {
-        const caps = selectionCapabilities([{ kind: 'mine' }, { kind: 'shared', editor: true }]);
+        const caps = selectionCapabilities([
+            { kind: 'mine' },
+            { kind: 'shared', editor: true, besideIt: true },
+        ]);
         expect(caps.share).toBe(false);
         expect(caps.tags).toBe(false);
         // Nor Save a copy, which only someone else's items have.
@@ -138,10 +144,10 @@ describe('a selection', () => {
 
 describe('something shared with this person', () => {
     test('by a viewer offers no change and no earlier versions; by an editor, both', () => {
-        const viewer = folderCapabilities({ kind: 'shared', editor: false });
+        const viewer = folderCapabilities({ kind: 'shared', editor: false, besideIt: false });
         expect(viewer.change).toBe(false);
         expect(viewer.versions).toBe(false);
-        const editor = folderCapabilities({ kind: 'shared', editor: true });
+        const editor = folderCapabilities({ kind: 'shared', editor: true, besideIt: true });
         expect(editor.change).toBe(true);
         expect(editor.versions).toBe(true);
         // Either way it can be saved to My files or reported, and never shared on or tagged.
@@ -152,13 +158,53 @@ describe('something shared with this person', () => {
             expect(caps.tags).toBe(false);
         }
     });
+
+    test('takes uploads, new folders and tools’ results from an editor, and nothing from a viewer', () => {
+        const adds = (place: FolderPlace) => {
+            const { add, makeFolder, tools } = folderCapabilities(place);
+            return { add, makeFolder, tools };
+        };
+        expect(adds({ kind: 'shared', editor: true, besideIt: true })).toEqual({
+            add: true,
+            makeFolder: true,
+            tools: true,
+        });
+        // Whatever is said of the folder above, a viewer's item is not read into a tool here.
+        for (const besideIt of [true, false])
+            expect(adds({ kind: 'shared', editor: false, besideIt })).toEqual({
+                add: false,
+                makeFolder: false,
+                tools: false,
+            });
+        // A file shared on its own: its folder isn't this person's to put a result in.
+        expect(adds({ kind: 'shared', editor: true, besideIt: false }).tools).toBe(false);
+    });
+
+    test('selected beside something a tool can’t save beside offers no tool for either', () => {
+        const editors = { kind: 'shared' as const, editor: true };
+        expect(
+            selectionCapabilities([
+                { ...editors, besideIt: true },
+                { ...editors, besideIt: false },
+            ]).tools,
+        ).toBe(false);
+    });
 });
 
 describe('where an item is', () => {
     test('in My files, an item from another account’s workspace is shared, not mine', () => {
-        const view = { family: null, workspaceId: MINE, editor: () => false };
+        const view = {
+            family: null,
+            workspaceId: MINE,
+            editor: () => false,
+            besideIt: () => false,
+        };
         expect(placeOf(view, { workspaceId: MINE })).toEqual({ kind: 'mine' });
-        expect(placeOf(view, { workspaceId: OTHER })).toEqual({ kind: 'shared', editor: false });
+        expect(placeOf(view, { workspaceId: OTHER })).toEqual({
+            kind: 'shared',
+            editor: false,
+            besideIt: false,
+        });
     });
 
     test('in a family folder’s screen, every item is the family’s and carries its write state', () => {
@@ -166,6 +212,7 @@ describe('where an item is', () => {
             family: { writable: false, waiting: true, mayShare: true },
             workspaceId: MINE,
             editor: () => true,
+            besideIt: () => true,
         };
         expect(placeOf(view, { workspaceId: OTHER })).toEqual({
             kind: 'family',
@@ -189,7 +236,9 @@ describe('the Trash', () => {
                     .restore,
             ).toBe(false);
         // What an editor trashed in someone else's folder is in its owner's Trash, not this one.
-        expect(folderCapabilities({ kind: 'shared', editor: true }).restore).toBe(false);
+        expect(folderCapabilities({ kind: 'shared', editor: true, besideIt: true }).restore).toBe(
+            false,
+        );
     });
 });
 
@@ -292,18 +341,32 @@ describe('a list outside a folder screen', () => {
     });
 
     test('the top of a share received: a viewer’s changes nothing, an editor’s is renamed but never moved, copied or trashed', () => {
-        const viewer = listCapabilities([
-            { workspaceId: OTHER, place: { kind: 'shared', editor: false }, top: true },
-        ]);
+        // As Shared with me places its rows (components/drive/list-actions.tsx).
+        const received = (role: 'viewer' | 'editor') =>
+            listCapabilities([
+                {
+                    workspaceId: OTHER,
+                    place: listedPlaceOf(
+                        {
+                            workspaceId: MINE,
+                            family: () => null,
+                            editor: () => role === 'editor',
+                        },
+                        { workspaceId: OTHER },
+                    ),
+                    top: true,
+                },
+            ]);
+        const viewer = received('viewer');
         for (const key of ['change', 'versions', 'move', 'copy', 'trash', 'tags'] as const)
             expect(viewer[key], key).toBe(false);
         expect(viewer.saveCopy).toBe(true);
         expect(viewer.report).toBe(true);
-        const editor = listCapabilities([
-            { workspaceId: OTHER, place: { kind: 'shared', editor: true }, top: true },
-        ]);
+        const editor = received('editor');
         expect(editor.change).toBe(true);
         expect(editor.versions).toBe(true);
-        for (const key of ['move', 'copy', 'trash'] as const) expect(editor[key], key).toBe(false);
+        // Nor does a tool take it: its result would go into a folder this person can't see.
+        for (const key of ['move', 'copy', 'trash', 'tools'] as const)
+            expect(editor[key], key).toBe(false);
     });
 });

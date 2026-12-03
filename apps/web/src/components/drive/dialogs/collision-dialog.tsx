@@ -49,7 +49,8 @@ const CHOICES: { value: Choice; label: string; detail: string }[] = [
 
 function CollisionForm({ prompt }: { prompt: CollisionPrompt }) {
     const id = useId();
-    const [choice, setChoice] = useState<Choice>('replace');
+    const choices = CHOICES.filter((entry) => entry.value !== 'replace' || prompt.replaceable);
+    const [choice, setChoice] = useState<Choice>(prompt.replaceable ? 'replace' : 'keep');
     const [name, setName] = useState(prompt.suggested);
     const [all, setAll] = useState(false);
     const trimmed = name.trim();
@@ -91,7 +92,7 @@ function CollisionForm({ prompt }: { prompt: CollisionPrompt }) {
                 aria-label="What to do"
                 className="flex-col items-stretch gap-1"
             >
-                {CHOICES.map((entry) => (
+                {choices.map((entry) => (
                     <label
                         key={entry.value}
                         htmlFor={`${id}-${entry.value}`}

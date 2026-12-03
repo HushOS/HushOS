@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 import type { CryptoRequests, CryptoResults, UploadPartResult } from '@hushos/crypto';
-import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
+import { ITEM_CHANGED, KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { DriveApiError, type DriveApi, type NodeView } from './api';
 import type { DriveNode, Rpc } from './client';
 import { scopedId } from '../../db/src/ids';
@@ -133,6 +133,12 @@ export function harness(
         refuseWrite?: (target: DriveNode) => string | null;
         waitsForKeyChange?: (target: DriveNode) => boolean;
         openNodes?: TransferManagerOptions['openNodes'];
+        inShare?: TransferManagerOptions['inShare'];
+        failureWords?: TransferManagerOptions['failureWords'];
+        askReplace?: TransferManagerOptions['askReplace'];
+        childrenNow?: TransferManagerOptions['childrenNow'];
+        /* The key epoch the worker holds a node at, when a test says one: any other asked for is refused. */
+        heldEpoch?: (nodeId: string) => number | undefined;
         keyChangePause?: TransferManagerOptions['keyChangePause'];
         keyChangeGiveUpMs?: number;
         onEvent?: TransferManagerOptions['onEvent'];
@@ -225,6 +231,11 @@ export function harness(
         const at = (i: number) => chunk[Math.min(i, chunk.length - 1)] ?? 0;
         return `d-mem-${index}-${chunk.length}-${at(0)}-${at(4096)}-${at(chunk.length - 1)}`;
     };
+    /* As the worker does: a version is sealed only under the epoch asked for. */
+    const refuseOtherEpoch = ({ nodeId, keyEpoch }: { nodeId: string; keyEpoch: number }) => {
+        const held = options.heldEpoch?.(nodeId);
+        if (held !== undefined && held !== keyEpoch) throw new Error(ITEM_CHANGED);
+    };
     const rpc: Rpc = async <K extends keyof CryptoRequests>(
         operation: K,
         input: CryptoRequests[K],
@@ -294,6 +305,8 @@ export function harness(
             case 'driveUploadPrepare':
             case 'driveUploadReopen': {
                 const { plaintextSize } = input as CryptoRequests['driveUploadPrepare'];
+                if (operation === 'driveUploadPrepare')
+                    refuseOtherEpoch(input as CryptoRequests['driveUploadPrepare']);
                 if (operation === 'driveUploadPrepare')
                     preparedThumbnails.push(
                         (input as CryptoRequests['driveUploadPrepare']).thumbnail ?? null,
@@ -368,6 +381,7 @@ export function harness(
                 return { forgotten: true } as CryptoResults[K];
             case 'driveUploadRewrap': {
                 const { nodeId, signAs } = input as CryptoRequests['driveUploadRewrap'];
+                refuseOtherEpoch(input as CryptoRequests['driveUploadRewrap']);
                 signed.push({ operation, signAs });
                 await options.rewrapHold?.();
                 return { contentKeyEnvelope: `rewrapped-under-${nodeId}` } as CryptoResults[K];
@@ -549,6 +563,10 @@ export function harness(
         random: options.random,
         offline: options.offline,
         openNodes: options.openNodes ?? (async () => ({ parent: node('root', null) })),
+        inShare: options.inShare,
+        failureWords: options.failureWords,
+        askReplace: options.askReplace,
+        childrenNow: options.childrenNow,
         refuseWrite: options.refuseWrite,
         waitsForKeyChange: options.waitsForKeyChange,
         keyChangeRecheckMs: 1_000,
@@ -581,7 +599,7 @@ export function harness(
     };
     return {
         manager,
-        api: api as { beginUpload: DriveApi['beginUpload'] },
+        api: api as Pick<DriveApi, 'beginUpload' | 'uploadState'>,
         calls,
         signed,
         givenEpochs,

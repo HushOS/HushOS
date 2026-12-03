@@ -14,13 +14,18 @@ import { deviceSession } from '@/lib/account/device-session';
 import { renderThumbnail } from '@/lib/viewers/thumbnails';
 import {
     clientFor,
+    driveClient,
     driveKeys,
+    inShare,
     invalidateFolders,
+    nextName,
     refreshKeyChange,
     refuseWrite,
     waitsForKeyChange,
 } from '@/lib/drive/drive';
 import { driveApi } from '@/lib/drive/drive-api';
+import { lostAccess, openForWriting, sharedRefusal } from '@/lib/drive/shared-folder';
+import { askCollision } from '@/lib/drive/transfers/collisions';
 import { stashAvailable, uploadStash } from '@/lib/drive/transfers/stash';
 import { backoffDelay } from '@/lib/groups/walks';
 import { holdPageWhile } from '@/lib/platform/leave-guard';
@@ -50,10 +55,14 @@ export function bindTransfersToQueries(client: QueryClient) {
  */
 const LOOK_SHARED_MS = 2_000;
 const looks = new Map<string, { at: number; listing: ReturnType<DriveClient['listFolder']> }>();
-function lookUp(workspaceId: string, folderId: string, fresh = false) {
+/* `fresh`: never one held; `since`: only one held that was asked for at or after then. */
+type Look = { fresh?: boolean; since?: number };
+const holds = (held: { at: number } | undefined, { fresh, since = 0 }: Look) =>
+    !fresh && held !== undefined && Date.now() - held.at < LOOK_SHARED_MS && held.at >= since;
+function lookUp(workspaceId: string, folderId: string, look: Look = {}) {
     const key = `${workspaceId}:${folderId}`;
     const held = looks.get(key);
-    if (!fresh && held && Date.now() - held.at < LOOK_SHARED_MS) return held.listing;
+    if (held && holds(held, look)) return held.listing;
     // A family folder's upload is opened by that folder's client, which checks by its member list.
     const listing = clientFor(workspaceId).listFolder(folderId);
     looks.set(key, { at: Date.now(), listing });
@@ -65,31 +74,119 @@ function lookUp(workspaceId: string, folderId: string, fresh = false) {
     return listing;
 }
 
-async function openNodes(entry: JournalEntry | QueuedEntry, options: { fresh?: boolean } = {}) {
+/*
+ * What is shared with this person, asked of the server now and each share's key opened, held as a
+ * folder's listing is: a hundred files going into a shared folder ask once every couple of seconds.
+ */
+let sharesLook: { at: number; shares: ReturnType<DriveClient['mountShares']> } | undefined;
+function sharesNow(look: Look) {
+    if (sharesLook && holds(sharesLook, look)) return sharesLook.shares;
+    const shares = driveClient.mountShares(true);
+    const asked = { at: Date.now(), shares };
+    sharesLook = asked;
+    shares.catch(() => {
+        if (sharesLook === asked) sharesLook = undefined;
+    });
+    return shares;
+}
+/*
+ * A folder in someone else's drive as it may be written now (lib/drive/shared-folder.ts), with its
+ * keys open. One this person may no longer add to throws in words, and what is on screen of it and
+ * of the shares is read again, so nothing more is offered there.
+ */
+export async function sharedFolderNow(
+    at: { workspaceId: string; folderId: string; replacesId?: string | null },
+    look: Look = {},
+) {
+    try {
+        return await openForWriting(at, {
+            shares: () => sharesNow(look),
+            list: (workspaceId, folderId) => lookUp(workspaceId, folderId, look),
+        });
+    } catch (error) {
+        if (error instanceof Error && lostAccess(error.message)) shareChanged(at.folderId);
+        throw error;
+    }
+}
+function shareChanged(folderId: string) {
+    void queryClient?.invalidateQueries({ queryKey: driveKeys.shared });
+    void queryClient?.invalidateQueries({ queryKey: driveKeys.folder(folderId) });
+}
+
+async function openNodes(entry: JournalEntry | QueuedEntry, options: Look = {}) {
     const client = clientFor(entry.workspaceId);
+    const replacesId =
+        'uploadId' in entry ? (entry.newNode ? null : entry.nodeId) : entry.replacesId;
     // `fresh`: the server's answer now (telling a version race from a key change), shared from then on.
-    const listing = await lookUp(entry.workspaceId, entry.parentId, options.fresh);
+    const listing =
+        entry.shared || inShare(entry)
+            ? (
+                  await sharedFolderNow(
+                      { workspaceId: entry.workspaceId, folderId: entry.parentId, replacesId },
+                      options,
+                  )
+              ).listing
+            : await lookUp(entry.workspaceId, entry.parentId, options);
     if (!('uploadId' in entry)) {
-        const replaces = entry.replacesId
-            ? listing.children.find((child) => child.id === entry.replacesId)
+        const replaces = replacesId
+            ? listing.children.find((child) => child.id === replacesId)
             : undefined;
         return { parent: listing.folder, replaces };
     }
-    const replaces = entry.newNode
-        ? undefined
-        : listing.children.find((child) => child.id === entry.nodeId);
-    if (entry.newNode && entry.node)
-        await client.openNode({
+    const replaces = replacesId
+        ? listing.children.find((child) => child.id === replacesId)
+        : undefined;
+    const unpublished = entry.newNode ? entry.node : null;
+    const opened = async (node: NonNullable<typeof unpublished>) =>
+        client.openNode({
             id: entry.nodeId,
             workspaceId: entry.workspaceId,
             parentId: entry.parentId,
             parentKeyEpoch: entry.parentKeyEpoch,
             keyEpoch: entry.keyEpoch,
-            keyEnvelope: entry.node.keyEnvelope,
-            metadataVersion: entry.node.metadataVersion,
-            metadataEnvelope: entry.node.metadataEnvelope,
+            keyEnvelope: node.keyEnvelope,
+            metadataVersion: node.metadataVersion,
+            metadataEnvelope: node.metadataEnvelope,
         });
+    try {
+        if (unpublished) await opened(unpublished);
+    } catch (error) {
+        // Wrapped under the key its folder had when it was journaled, and the folder has another
+        // now: it opens for nobody, and the folder itself is still where the file goes.
+        if (listing.folder.keyEpoch === entry.parentKeyEpoch || listing.folder.openError)
+            throw error;
+        return { parent: listing.folder, replaces, unopened: true };
+    }
     return { parent: listing.folder, replaces };
+}
+
+/*
+ * A file that was waiting to replace another when an older version of the app closed, which did not
+ * note the version chosen: asked again, over the file of its name that is there now.
+ */
+async function askReplace({
+    name,
+    parent,
+    over,
+    children,
+}: {
+    name: string;
+    parent: DriveNode;
+    over: DriveNode;
+    children: DriveNode[];
+}): Promise<'replace' | { keep: string } | null> {
+    const taken = new Set(children.map((child) => child.name.toLowerCase()));
+    const at = { workspaceId: parent.workspaceId, folderId: parent.id };
+    const decision = await askCollision({
+        fileName: name,
+        folderName: parent.name,
+        suggested: nextName(name, taken),
+        taken,
+        remaining: 0,
+        replaceable: !inShare(parent) || (await sharedFolderNow(at)).roles.editor(over),
+    });
+    if (decision.action === 'keep') return { keep: decision.name };
+    return decision.action === 'replace' ? 'replace' : null;
 }
 
 /*
@@ -126,6 +223,13 @@ export const transfers = createTransferManager({
     // not reached yet makes it wait, and it goes once the walk has re-keyed the folder.
     refuseWrite,
     waitsForKeyChange,
+    // Into someone else's drive: the share is asked about again before anything is sealed there, and
+    // a refusal says what became of it, or that its owner's storage has no room for this.
+    inShare,
+    failureWords: (error, item) => (item.shared ? sharedRefusal(error) : null),
+    askReplace,
+    childrenNow: async (folder) =>
+        (await lookUp(folder.workspaceId, folder.id, { fresh: true })).children,
     // A refusal this device had not foreseen (409 rotating) waits too: the upload is looked up and
     // sealed again under the folder's new keys once the walk is done, and goes by itself.
     keyChangePause,
@@ -139,6 +243,9 @@ export const transfers = createTransferManager({
     },
     onEvent: (event) => {
         if (event.type === 'done' && event.item.move) void settleMove();
+        // The share ended, or became a viewer's, while the bytes were on their way.
+        if (event.type === 'failed' && event.item.shared && lostAccess(event.item.error))
+            shareChanged(event.item.parentId);
         for (const listener of listeners) listener(event);
     },
 });
@@ -197,6 +304,19 @@ export async function restoreTransfers(workspaceId: string) {
     if (restored.has(workspaceId)) return;
     restored.add(workspaceId);
     await transfers.restore(workspaceId).catch(() => restored.delete(workspaceId));
+}
+
+/*
+ * Once Drive is open, the same for uploads into folders in other people's drives. One whose share
+ * ended meanwhile comes back too, and says so when its file is chosen.
+ */
+let sharedRestored = false;
+export async function restoreSharedTransfers() {
+    if (sharedRestored) return;
+    sharedRestored = true;
+    await transfers.restore({ shared: true }).catch(() => {
+        sharedRestored = false;
+    });
 }
 
 const EMPTY: TransfersState = { uploads: [], active: 0, bytesPerSecond: 0 };

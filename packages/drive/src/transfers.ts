@@ -15,7 +15,7 @@ import {
     contentLength,
     wellFormed,
 } from '@hushos/crypto/drive';
-import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
+import { ITEM_CHANGED, KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { newId as mintScopedId, type IdKind } from '@hushos/crypto/ids';
 import type { DriveApi, NodeView, PartUrl } from './api';
 import type { DriveErrorCode } from './protocol';
@@ -103,6 +103,8 @@ export type UploadItem = {
     /* Bytes this device can reopen itself: a kept file handle or a stash; `resume` uses them. */
     hasHandle: boolean;
     origin: UploadOrigin;
+    /* Into a folder in someone else's drive (TransferManagerOptions.inShare): its owner's room, not this account's. */
+    shared?: boolean;
     /* A move between the person's workspaces: the file this is a copy of (UploadMove). */
     move?: UploadMove | null;
     /*
@@ -280,12 +282,37 @@ export type TransferManagerOptions = {
      */
     /*
      * `fresh`: asked of the server now, never a listing another upload fetched moments ago
-     * (a version race is told from a key change by what the server holds now).
+     * (a version race is told from a key change by what the server holds now). `since`: a listing
+     * fetched at or after that time will do. `unopened`: a begun new file's own key no longer
+     * opens, since its folder's key changed after it was journaled; the folder itself is answered.
      */
     openNodes?: (
         entry: JournalEntry | QueuedEntry,
-        options?: { fresh?: boolean },
-    ) => Promise<{ parent: DriveNode; replaces?: DriveNode }>;
+        options?: { fresh?: boolean; since?: number },
+    ) => Promise<{ parent: DriveNode; replaces?: DriveNode; unopened?: boolean }>;
+    /*
+     * A file queued to replace another, brought back by a row that does not say which version was
+     * chosen (QueuedEntry.expectedVersionId): the person is asked again, over the file of its name
+     * that is in the folder now (`over`, of `childrenNow`), and the answer is for that file and
+     * version alone. `keep` goes beside it under that name; null drops the upload.
+     */
+    askReplace?: (over: {
+        name: string;
+        parent: DriveNode;
+        over: DriveNode;
+        children: DriveNode[];
+    }) => Promise<'replace' | { keep: string } | null>;
+    childrenNow?: (folder: DriveNode) => Promise<DriveNode[]>;
+    /*
+     * Whether a folder is in someone else's drive, reached through a share. Its owner may have
+     * ended the share, turned it into a viewer's or changed the folder's key since it was listed,
+     * so each upload there looks the folder up (openNodes, which throws when it may not be written
+     * now) right before anything is sealed for it, and one the server refuses for a key that moved
+     * waits the key change out.
+     */
+    inShare?: (target: { workspaceId: string }) => boolean;
+    /* What a failed upload says instead of the error's own message; null for that. */
+    failureWords?: (error: unknown, item: UploadItem) => string | null;
     /*
      * Why nothing may be written into `target` now, or null: asked again at
      * prepare, right before a node or a content key is made, since a family
@@ -346,7 +373,14 @@ export type TransferManagerOptions = {
 
 type Internal = {
     item: UploadItem;
+    /* What it sends. After a reload only once proven the file it was (attachFile): until then `unverified`. */
     file: UploadFile | null;
+    /* The file chosen again for it, not yet proven; kept by a check that failed, for Retry to check again. */
+    unverified: UploadFile | null;
+    /* The one being checked now. */
+    checking: UploadFile | null;
+    /* For a replacement: the version it was chosen to replace; undefined when the journal doesn't say. */
+    expected: string | null | undefined;
     /* An in-memory file's bytes, once moved to the worker: the id they are read by there. */
     sourceId: string | null;
     attaching: Promise<string> | null;
@@ -503,6 +537,13 @@ function isKeyChangePending(error: unknown) {
     return error instanceof Error && error.message === KEY_CHANGE_PENDING;
 }
 const pendingKeyChange = () => new DriveApiError(KEY_CHANGE_PENDING, 'rotating', 409);
+/*
+ * The crypto worker holds another key for the folder or the file than the one asked for: a listing
+ * opened it since the look. Nothing was sealed; it is looked up afresh, within the same wait.
+ */
+function isItemChanged(error: unknown) {
+    return error instanceof Error && error.message === ITEM_CHANGED;
+}
 /* An abort refused with an answer that settles it: gone, no longer this person's, or finished. */
 function abortSettled(failure: unknown) {
     if (!(failure instanceof DriveApiError)) return false;
@@ -524,7 +565,7 @@ export const DESTINATION_CHANGED =
     'HushOS answered with a different folder than the one this was going to. Nothing was uploaded there.';
 function sameDestination(
     row: JournalEntry | QueuedEntry,
-    looked: { parent: DriveNode; replaces?: DriveNode },
+    looked: { parent: DriveNode; replaces?: DriveNode; unopened?: boolean },
 ) {
     const replacesId = 'replacesId' in row ? row.replacesId : row.newNode ? null : row.nodeId;
     if (looked.parent.id !== row.parentId || looked.parent.workspaceId !== row.workspaceId)
@@ -541,6 +582,10 @@ function isStale(error: unknown) {
     return error instanceof DriveApiError && error.code === 'stale';
 }
 /* A new version that waited out a key change, while someone else's version became current. */
+/* A replacement brought back after a reload whose file left its folder, or whose chosen version isn't known. */
+export const REPLACED_GONE = 'The file this was going to replace is gone.';
+export const CHOOSE_AGAIN =
+    'A file with this name is already there. Upload it again to choose what to do.';
 export const VERSION_MOVED =
     'This file changed while the upload waited for a key change. Upload it again to replace the newer version.';
 
@@ -790,6 +835,13 @@ export function createTransferManager(options: TransferManagerOptions) {
         for (const timer of u.backoff) clearTimeout(timer);
         u.backoff.clear();
     }
+    /* What went wrong with an upload, as its row says it. */
+    function wordsOf(u: Internal, error: unknown, otherwise: string) {
+        return (
+            options.failureWords?.(error, u.item) ??
+            (error instanceof Error ? error.message : otherwise)
+        );
+    }
     function fail(u: Internal, message: string, code: UploadItem['errorCode'] = null) {
         clearBackoff(u);
         // A fed file's producer stops at once: nothing more of it is taken.
@@ -1020,7 +1072,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         } catch (error) {
             if (!current() || u.item.status === 'cancelled') return;
             if (isLockError(error)) return locked();
-            fail(u, error instanceof Error ? error.message : 'The upload failed.');
+            fail(u, wordsOf(u, error, 'The upload failed.'));
         }
     }
     /*
@@ -1052,7 +1104,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             (error: unknown) => {
                 if (!current() || u.item.status === 'cancelled') return;
                 if (isLockError(error)) return locked();
-                fail(u, error instanceof Error ? error.message : 'The upload failed.');
+                fail(u, wordsOf(u, error, 'The upload failed.'));
             },
         );
     }
@@ -1095,6 +1147,7 @@ export function createTransferManager(options: TransferManagerOptions) {
     async function journalForget(u: Internal) {
         // The thumbnail prepared for it (plaintext, a produced result's included) goes with the rest.
         u.thumbnail = null;
+        u.unverified = null;
         await releaseSource(u);
         await forgetRows(u);
     }
@@ -1295,6 +1348,7 @@ export function createTransferManager(options: TransferManagerOptions) {
     /* The version a new version must find current: the one its work started from, for a produced one. */
     function expectedOf(u: Internal) {
         if (u.produced && u.produced.startedFrom !== undefined) return u.produced.startedFrom;
+        if (u.expected !== undefined) return u.expected;
         return u.replaces?.currentVersion?.id ?? null;
     }
     /*
@@ -1361,6 +1415,41 @@ export function createTransferManager(options: TransferManagerOptions) {
             (replaces ? (options.refuseWrite?.(replaces) ?? null) : null)
         );
     }
+    /* What to do about a file of the same name, asked again (TransferManagerOptions.askReplace). */
+    async function askAgain(u: Internal, parent: DriveNode) {
+        if (!options.askReplace || !options.childrenNow) throw new Error(CHOOSE_AGAIN);
+        const generation = u.generation;
+        const name = u.item.name;
+        const children = await options.childrenNow(parent);
+        // The file of its name as it is now: the one it was queued over may be called something else.
+        const over = children.find(
+            (child) => child.kind === 'file' && child.name.toLowerCase() === name.toLowerCase(),
+        );
+        const answer = over
+            ? await options.askReplace({ name, parent, over, children })
+            : { keep: name };
+        if (u.generation !== generation) return;
+        if (answer === null) {
+            await cancel(u.item.id);
+            return;
+        }
+        u.replaces = answer === 'replace' ? over : undefined;
+        u.nodeId = u.replaces?.id ?? '';
+        u.expected = u.replaces ? (u.replaces.currentVersion?.id ?? null) : undefined;
+        u.attributes = attributesOf(u.replaces?.metadata?.attributes);
+        if (answer !== 'replace') set(u, { name: answer.keep });
+        if (!u.queued) return;
+        u.queued = {
+            ...u.queued,
+            name: u.item.name,
+            replacesId: u.replaces?.id ?? null,
+            expectedVersionId: u.expected,
+            attributes: u.attributes,
+        };
+        await journalOf(u)
+            ?.putQueued(u.queued)
+            .catch(() => {});
+    }
     async function prepareInner(
         u: Internal,
         generation: number,
@@ -1376,6 +1465,11 @@ export function createTransferManager(options: TransferManagerOptions) {
                     blob?.size ? new Uint8Array(await blob.arrayBuffer()) : null,
                 )
                 .catch(() => null);
+        }
+        if (u.queued?.replacesId && !u.replaces) throw new Error(REPLACED_GONE);
+        if (u.replaces && !u.produced && u.expected === undefined) {
+            await askAgain(u, parent);
+            if (u.generation !== generation || u.item.status === 'cancelled') return;
         }
         const workspaceId = workspaceOf(u);
         await mintIds(u, workspaceId);
@@ -1401,35 +1495,49 @@ export function createTransferManager(options: TransferManagerOptions) {
             | undefined;
         /* A produced version's begin refused only for its key (its version the same): looked up again once. */
         let keyOnlyLooked = false;
+        // Into someone else's drive: looked up once before anything is sealed, whatever was listed
+        // (inShare). An editor's save is not, since the server alone says which version is current
+        // (see below); it is checked there, and looked up again when refused for a key.
+        let lookFirst = u.item.shared === true && !(u.produced && u.replaces);
+        /* The worker held other keys than the last look's: opened again by a listing of this upload's own. */
+        let keysElsewhere = false;
         while (!sealed) {
             // Asked again here, right before a node or a content key is made: into the folder, or
             // as a new version under the file's own key, either may be waiting for a key change.
             let refused = refusalOf(parent, u.replaces);
-            if ((refused || u.lookAgain) && openNodes && u.queued) {
+            if ((refused || u.lookAgain || lookFirst) && openNodes && u.queued) {
                 // The folder as it was when queued (or when the server last refused it) may be
                 // under an older key than it is now (the walk may have reached it since): looked
                 // up afresh, then asked again.
                 // After a key-only refusal, from the server itself: a listing fetched moments ago
                 // would still carry the key the server just refused.
-                const fresh = await openNodes(u.queued, { fresh: keyOnlyLooked });
+                // Into someone else's drive, one from before this upload was queued won't do: the
+                // version to replace was chosen from a newer one.
+                const fresh = await openNodes(u.queued, {
+                    fresh: keyOnlyLooked || keysElsewhere,
+                    ...(lookFirst && { since: u.queued.createdAt }),
+                });
                 if (u.generation !== generation) return;
                 // A produced version whose file is no longer in its folder (moved, trashed,
                 // deleted) is stale, as an attach finds it: never sealed under the file as it was.
                 if (u.produced && u.replaces && !fresh.replaces) throw new StaleVersionError(null);
                 // Looked at again for its keys, a replaced file must still be at the version this
                 // upload set out to replace: one someone else made meanwhile is never overwritten.
-                if (
-                    u.lookAgain &&
-                    u.replaces &&
-                    fresh.replaces &&
-                    (fresh.replaces.currentVersion?.id ?? null) !== expectedOf(u)
-                )
+                const moved =
+                    u.replaces !== undefined &&
+                    fresh.replaces !== undefined &&
+                    (fresh.replaces.currentVersion?.id ?? null) !== expectedOf(u);
+                if (u.lookAgain && moved)
                     throw u.produced
-                        ? new StaleVersionError(fresh.replaces.currentVersion?.id ?? null)
+                        ? new StaleVersionError(fresh.replaces!.currentVersion?.id ?? null)
                         : new Error(VERSION_MOVED);
                 parent = u.parent = fresh.parent;
+                // Found moved by the first look in someone else's drive: sent for the version chosen
+                // (expectedOf), for the server to refuse as it would in one's own.
                 if (u.replaces && fresh.replaces) u.replaces = fresh.replaces;
                 u.lookAgain = false;
+                lookFirst = false;
+                keysElsewhere = false;
                 refused = refusalOf(parent, u.replaces);
             }
             // A key change still walking the folder: wait for it, then look again, rather than fail.
@@ -1523,6 +1631,8 @@ export function createTransferManager(options: TransferManagerOptions) {
                     nodeId: u.nodeId,
                     versionId: u.versionId,
                     objectId: u.objectId,
+                    // The epoch begin names: never sealed under any other.
+                    keyEpoch: u.keyEpoch,
                     plaintextSize: u.item.size,
                     thumbnail: thumbnail?.byteLength ? thumbnail : null,
                     signAs: u.signAs.version,
@@ -1530,7 +1640,9 @@ export function createTransferManager(options: TransferManagerOptions) {
             } catch (error) {
                 // The worker will not seal under a folder key a key change has not reached:
                 // waited out like the server's 409 rotating, then sealed again from a fresh look.
-                if (!isKeyChangePending(error) || !openNodes || !u.queued) throw error;
+                keysElsewhere = isItemChanged(error);
+                if (!(isKeyChangePending(error) || keysElsewhere) || !openNodes || !u.queued)
+                    throw error;
                 if (u.generation !== generation) return;
                 if (!(await keyChangeRefused(u, generation, pendingKeyChange(), parent))) return;
                 continue;
@@ -1619,7 +1731,18 @@ export function createTransferManager(options: TransferManagerOptions) {
                 // The server asks `rotating` before `stale`: once this upload has waited, a walk
                 // that reached the folder between the look and the begin answers `stale`, and it
                 // is the same wait ending, looked at again within the same deadline.
-                if (!isRotating(error) && !(isStale(error) && u.keyChangePauses > 0)) throw error;
+                // In someone else's drive a `stale` before any wait is its owner's key change too,
+                // begun since the look (the epoch sent was the folder's then), unless it names
+                // another version: the folder is looked up and sealed for again, as elsewhere.
+                const keyMoved =
+                    isStale(error) &&
+                    (u.keyChangePauses > 0 ||
+                        (u.item.shared === true &&
+                            (!u.replaces ||
+                                (named &&
+                                    'currentVersionId' in named &&
+                                    (named.currentVersionId ?? null) === expectedOf(u)))));
+                if (!isRotating(error) && !keyMoved) throw error;
                 if (!(await keyChangeRefused(u, generation, error as DriveApiError, parent)))
                     return;
                 continue;
@@ -1666,6 +1789,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             },
             handle: u.handle,
             origin: u.item.origin,
+            ...(u.item.shared && { shared: true }),
             signAs: u.signAs,
             ...(u.attributes ? { attributes: u.attributes } : {}),
             stash: u.stash,
@@ -1758,7 +1882,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 await sourceGone(u);
                 return;
             }
-            fail(u, error instanceof Error ? error.message : 'The upload failed.');
+            fail(u, wordsOf(u, error, 'The upload failed.'));
             return;
         }
         u.inFlight.delete(part);
@@ -1863,7 +1987,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         } catch (error) {
             if (u.generation !== generation) return;
             if (error instanceof StaleVersionError) return await staleOut(u, error);
-            fail(u, error instanceof Error ? error.message : 'The upload could not be finished.');
+            fail(u, wordsOf(u, error, 'The upload could not be finished.'));
         } finally {
             void schedule();
         }
@@ -1881,7 +2005,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             if (u.generation !== generation) return;
             if (error instanceof StaleVersionError) return await staleOut(u, error);
             if (isLockError(error)) return locked();
-            fail(u, error instanceof Error ? error.message : 'The upload could not be finished.');
+            fail(u, wordsOf(u, error, 'The upload could not be finished.'));
         } finally {
             void schedule();
         }
@@ -1908,9 +2032,12 @@ export function createTransferManager(options: TransferManagerOptions) {
                 // A late `stale` after a pause is the walk reaching the folder or the file between
                 // the look and the attach, as for a begin; the worker refusing a key the change
                 // has not reached yet is the same wait.
-                const pending = isKeyChangePending(error);
-                if (!pending && !isRotating(error) && !(isStale(error) && u.keyChangePauses > 0))
-                    throw error;
+                const pending = isKeyChangePending(error) || isItemChanged(error);
+                // Nor is a first `stale` in someone else's drive: its owner's next key change, reaching
+                // the folder between the look and the attach with no wait before it.
+                const keyMoved =
+                    isStale(error) && (u.keyChangePauses > 0 || u.item.shared === true);
+                if (!pending && !isRotating(error) && !keyMoved) throw error;
                 const target = u.parent ?? u.replaces;
                 if (!target) throw error;
                 const reason = pending ? pendingKeyChange() : (error as DriveApiError);
@@ -1958,6 +2085,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 objectId: u.objectId,
                 nodeId: replaces.id,
                 versionId: u.versionId,
+                keyEpoch: replaces.keyEpoch,
                 signAs: u.signAs.version,
             });
             // As the sibling attach: a cancel or a lock while it was rewrapped sends nothing, and a
@@ -1985,8 +2113,12 @@ export function createTransferManager(options: TransferManagerOptions) {
         }
         const from = await takeEpoch(workspaceId);
         const { id: nodeId, seed: nodeIdSeed } = await newId('node', workspaceId);
-        // A produced new file was never published under its own node: it keeps the name it was given.
-        const name = u.produced ? u.item.name : conflictCopyName(u.item.name);
+        // A produced new file was never published under its own node: it keeps the name it was given,
+        // as does a new file in someone else's drive, whose owner changed the folder's key meanwhile.
+        const name =
+            u.produced || (u.item.shared && entry.newNode)
+                ? u.item.name
+                : conflictCopyName(u.item.name);
         const { nodes } = await holdFolder(rpc, workspaceId, parent, () =>
             rpc('driveCreateNodes', {
                 workspaceId,
@@ -2017,6 +2149,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             objectId: u.objectId,
             nodeId,
             versionId: u.versionId,
+            keyEpoch: from,
             signAs: u.signAs.version,
         });
         if (u.generation !== generation) throw new Error('Cancelled.');
@@ -2066,9 +2199,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                         if (isLockError(error)) return locked();
                         fail(
                             u,
-                            error instanceof DriveApiError || error instanceof Error
-                                ? error.message
-                                : 'The upload could not start.',
+                            wordsOf(u, error, 'The upload could not start.'),
                             error instanceof DriveApiError ? error.code : null,
                         );
                     });
@@ -2086,7 +2217,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                         if (u.item.status === 'cancelled') return;
                         if (isLockError(error)) return locked();
                         if (isSourceGone(error)) return void sourceGone(u);
-                        fail(u, error instanceof Error ? error.message : 'The upload failed.');
+                        fail(u, wordsOf(u, error, 'The upload failed.'));
                     });
                     continue;
                 }
@@ -2104,7 +2235,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                     void putPart(u, part).catch((error: unknown) => {
                         u.inFlight.delete(part);
                         if (isLockError(error)) return locked();
-                        fail(u, error instanceof Error ? error.message : 'The upload failed.');
+                        fail(u, wordsOf(u, error, 'The upload failed.'));
                     });
                 }
             }
@@ -2126,6 +2257,9 @@ export function createTransferManager(options: TransferManagerOptions) {
         return {
             item,
             file,
+            unverified: null,
+            checking: null,
+            expected: undefined,
             sourceId: null,
             attaching: null,
             handle: null,
@@ -2203,6 +2337,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                     needsFile: false,
                     hasHandle: Boolean(input.handle) || Boolean(input.stash),
                     origin: input.origin ?? 'file',
+                    ...(options.inShare?.(input.parent) && { shared: true }),
                     move: input.move ?? null,
                 },
                 input.file,
@@ -2214,7 +2349,10 @@ export function createTransferManager(options: TransferManagerOptions) {
             u.stash = input.stash ?? null;
             u.signAs = signaturesOf(u.item.origin, input.signAs);
             u.attributes = attributesOf(input.attributes ?? input.replaces?.metadata?.attributes);
-            if (input.replaces) u.nodeId = input.replaces.id;
+            if (input.replaces) {
+                u.nodeId = input.replaces.id;
+                u.expected = input.replaces.currentVersion?.id ?? null;
+            }
             // On disk before anything else happens, so a reload forgets no file that was waiting.
             u.queued = {
                 id,
@@ -2223,6 +2361,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 parentName: input.parent.name,
                 name: u.item.name,
                 replacesId: input.replaces?.id ?? null,
+                ...(input.replaces && { expectedVersionId: u.expected }),
                 file: {
                     name: input.file.name,
                     size,
@@ -2231,6 +2370,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 },
                 handle: u.handle,
                 origin: u.item.origin,
+                ...(u.item.shared && { shared: true }),
                 signAs: u.signAs,
                 ...(u.attributes ? { attributes: u.attributes } : {}),
                 stash: u.stash,
@@ -2254,17 +2394,30 @@ export function createTransferManager(options: TransferManagerOptions) {
     /*
      * Reopens the keys for an upload whose worker state is gone (reload or lock):
      * the app opens the node, then the worker unwraps the content key from the
-     * journaled envelope. Nothing new is minted.
+     * journaled envelope. Nothing new is minted. False when that envelope is under a key that is
+     * gone (a key change finished meanwhile): the folder is known, what was sent can't go on.
      */
     async function reopen(u: Internal) {
         const entry = u.entry;
         if (!entry || !openNodes) throw new Error('This upload cannot be resumed on this device.');
-        const { parent, replaces } = await openNodes(entry);
+        const { parent, replaces, unopened } = await openNodes(entry);
         u.parent = parent;
         u.replaces = replaces;
+        if (unopened || (replaces && replaces.keyEpoch !== entry.keyEpoch)) return false;
         const reopened = await rpc('driveUploadReopen', reopenInput(entry));
         set(u, { chunkCount: reopened.chunkCount, total: reopened.ciphertextSize });
         u.prepared = true;
+        return true;
+    }
+    /* Where a reopened upload stands; one whose keys are gone starts over unless it is finished, or finishing. */
+    async function standing(u: Internal, opened: boolean): Promise<Reconciled> {
+        const state = await reconcile(u).catch((error: unknown): Reconciled => {
+            // Expired while it waited for its file, and cleared away: its folder was just looked up,
+            // so there is only its file to send again, as a new upload.
+            if (error instanceof DriveApiError && error.status === 404) return 'restart';
+            throw error;
+        });
+        return opened || state === 'completed' || state === 'completing' ? state : 'restart';
     }
 
     /* What the worker needs to hold an upload's keys again; the trailer must be the journaled one. */
@@ -2397,8 +2550,12 @@ export function createTransferManager(options: TransferManagerOptions) {
      */
     async function resume(id: string): Promise<void> {
         const u = uploads.get(id);
-        if (!u || u.item.status !== 'paused') return;
+        if (!u || u.item.status !== 'paused' || u.checking) return;
         if (!u.file) {
+            if (u.unverified) {
+                await attachFile(id, u.unverified);
+                return;
+            }
             if (u.stash) {
                 const file = await fromStash(u);
                 if (u.item.status !== 'paused') return;
@@ -2445,11 +2602,10 @@ export function createTransferManager(options: TransferManagerOptions) {
         }
         if (!u.prepared) {
             try {
-                await reopen(u);
-                if (await settleReconciled(u, await reconcile(u))) return;
+                if (await settleReconciled(u, await standing(u, await reopen(u)))) return;
             } catch (error) {
                 if (isLockError(error)) return locked();
-                fail(u, error instanceof Error ? error.message : 'The upload could not resume.');
+                fail(u, wordsOf(u, error, 'The upload could not resume.'));
                 return;
             }
         }
@@ -2466,22 +2622,74 @@ export function createTransferManager(options: TransferManagerOptions) {
      * is as much on the server as one it acknowledged. Anything else starts over,
      * because encrypting different bytes under the same key and nonce as a part
      * the server holds is the one thing the cipher forbids.
+     *
+     * Until all of that holds the file is only `unverified`: nothing is ever sent from it. A check
+     * that fails (no connection, a share that ended) leaves it so, and Retry or Resume checks again.
      */
     async function attachFile(id: string, file: UploadFile) {
         const u = uploads.get(id);
         if (!u) return { ok: false as const, reason: 'unknown' as const };
-        if (!u.entry) return attachQueued(u, file);
-        const entry = u.entry;
+        u.unverified = u.checking = file;
+        try {
+            return u.entry ? await attachBegun(u, u.entry, file) : await attachQueued(u, file);
+        } finally {
+            if (u.checking === file) u.checking = null;
+        }
+    }
+    /* The file is proven: what the upload sends from now on. */
+    function verified(u: Internal, file: UploadFile) {
         u.file = file;
+        u.unverified = null;
+    }
+    /* Starting over with it: the upload is of this file, whatever size and date the one before had. */
+    async function describe(u: Internal, file: UploadFile) {
+        set(u, {
+            size: file.size,
+            mime: file.type || null,
+            total: plannedSize(file.size, 0),
+            chunkCount: plannedChunks(file.size, 0),
+        });
+        if (!u.queued) return;
+        const { name, size, lastModified, type } = file;
+        u.queued = { ...u.queued, file: { name, size, lastModified, type } };
+        await journalOf(u)
+            ?.putQueued(u.queued)
+            .catch(() => {});
+    }
+    /* Its check stopped short; a copy's bytes go, since they come back from the stash. */
+    async function unchecked(u: Internal, file: UploadFile, error: unknown, otherwise: string) {
+        if (inMemory(file)) {
+            u.unverified = null;
+            await releaseSource(u);
+        }
+        if (isLockError(error)) {
+            locked();
+            return { ok: false as const, reason: 'locked' as const };
+        }
+        if (isSourceGone(error)) {
+            // This check is over: the stash's bytes are checked in their turn.
+            u.checking = null;
+            await sourceGone(u);
+            return { ok: false as const, reason: 'failed' as const };
+        }
+        fail(u, wordsOf(u, error, otherwise));
+        return { ok: false as const, reason: 'failed' as const };
+    }
+    async function attachBegun(u: Internal, entry: JournalEntry, file: UploadFile) {
+        const generation = u.generation;
+        /* Cancelled, or another file chosen, while this one was checked: it answers for nothing. */
+        const over = () => u.generation !== generation || u.checking !== file;
+        const unknown = { ok: false as const, reason: 'unknown' as const };
         set(u, { needsFile: false, error: null });
-        const identity =
+        let same =
             file.size === entry.file.size &&
             file.name === entry.file.name &&
             file.lastModified === entry.file.lastModified;
+        let state: Reconciled;
         try {
-            await reopen(u);
-            let verified = identity;
-            if (verified)
+            const opened = await reopen(u);
+            // With its keys gone there is nothing to hash against, and nothing to carry on either.
+            if (same && opened)
                 for (const [part, journaled] of Object.entries(entry.parts)) {
                     if (!journaled.digest) continue;
                     const { digest } = await rpc('driveUploadDigest', {
@@ -2490,30 +2698,29 @@ export function createTransferManager(options: TransferManagerOptions) {
                         index: Number(part) - 1,
                     });
                     if (digest !== journaled.digest) {
-                        verified = false;
+                        same = false;
                         break;
                     }
                 }
-            const state = verified ? await reconcile(u) : 'restart';
-            if (state === 'restart') {
-                await startOver(u);
-                return { ok: true as const, resumed: false as const };
-            }
-            if (state !== 'ok') {
-                void settleReconciled(u, state);
-                return { ok: true as const, resumed: true as const };
-            }
-        } catch (error) {
-            if (isLockError(error)) {
-                locked();
-                return { ok: false as const, reason: 'locked' as const };
-            }
-            if (isSourceGone(error)) {
-                await sourceGone(u);
+            state = same ? await standing(u, opened) : 'restart';
+            if (over()) return unknown;
+            // Still finishing under keys that are gone: nothing was proven, so Retry checks again.
+            if (!opened && state === 'completing') {
+                await settleReconciled(u, state);
                 return { ok: false as const, reason: 'failed' as const };
             }
-            fail(u, error instanceof Error ? error.message : 'The upload could not resume.');
-            return { ok: false as const, reason: 'failed' as const };
+        } catch (error) {
+            return over() ? unknown : unchecked(u, file, error, 'The upload could not resume.');
+        }
+        verified(u, file);
+        if (state === 'restart') {
+            await describe(u, file);
+            await startOver(u);
+            return { ok: true as const, resumed: false as const };
+        }
+        if (state !== 'ok') {
+            void settleReconciled(u, state);
+            return { ok: true as const, resumed: true as const };
         }
         set(u, { status: 'uploading', partsDone: u.parts.size, loaded: loadedOf(u) });
         void schedule();
@@ -2535,29 +2742,26 @@ export function createTransferManager(options: TransferManagerOptions) {
                 file.name === queued.file.name &&
                 file.lastModified === queued.file.lastModified);
         if (!same) {
+            u.unverified = null;
             set(u, { error: 'That is not the file that was waiting to upload.' });
             return { ok: false as const, reason: 'different' as const };
         }
+        set(u, { needsFile: false, error: null });
         try {
             const { parent, replaces } = await openNodes(queued);
-            if (u.item.status !== 'paused')
+            if (u.item.status !== 'paused' || u.checking !== file)
                 return { ok: false as const, reason: 'unknown' as const };
             if (queued.replacesId && !replaces) {
-                fail(u, 'The file this was going to replace is gone.');
+                fail(u, REPLACED_GONE);
                 return { ok: false as const, reason: 'failed' as const };
             }
             u.parent = parent;
             u.replaces = replaces;
         } catch (error) {
-            if (isLockError(error)) {
-                locked();
-                return { ok: false as const, reason: 'locked' as const };
-            }
-            fail(u, error instanceof Error ? error.message : 'The upload could not start.');
-            return { ok: false as const, reason: 'failed' as const };
+            return unchecked(u, file, error, 'The upload could not start.');
         }
-        u.file = file;
-        set(u, { status: 'queued', needsFile: false, error: null });
+        verified(u, file);
+        set(u, { status: 'queued', error: null });
         void schedule();
         return { ok: true as const, resumed: false as const };
     }
@@ -2566,6 +2770,13 @@ export function createTransferManager(options: TransferManagerOptions) {
     async function retry(id: string) {
         const u = uploads.get(id);
         if (!u || u.item.status !== 'failed') return;
+        if (!u.file && u.unverified) {
+            // Chosen again, and not checked yet when it failed: checked first, as when it was chosen.
+            u.attempts.clear();
+            set(u, { status: 'paused', error: null });
+            await attachFile(id, u.unverified);
+            return;
+        }
         if (!u.file) {
             // A lost copy has nothing to retry with; the list keeps its row until removed.
             if (u.item.needsFile || !onlyHere(u.item.origin)) return;
@@ -2585,8 +2796,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.keyChangeSince = null;
         if (u.uploadId && u.file) {
             try {
-                if (!u.prepared) await reopen(u);
-                const state = await reconcile(u);
+                const state = await standing(u, u.prepared || (await reopen(u)));
                 if (state !== 'ok') {
                     await settleReconciled(u, state);
                     return;
@@ -2630,6 +2840,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         // the stash go.
         const forgotten = rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
         u.thumbnail = null;
+        u.unverified = null;
         const sourceGone = releaseSource(u);
         const aborted = u.uploadId && (releasing || sessionStill(u)) ? release(u) : undefined;
         u.inFlight.clear();
@@ -2683,12 +2894,18 @@ export function createTransferManager(options: TransferManagerOptions) {
     /*
      * Brings back the uploads this device journaled for a workspace, paused and
      * waiting for their files. Entries past their server expiry are discarded, and
-     * the server is told so its reservation goes.
+     * the server is told so its reservation goes. `shared`: those into folders in
+     * other people's drives, whichever they are and whether or not the share still
+     * stands: one that ended says so once its file is chosen.
      */
-    async function restore(workspaceId?: string) {
+    async function restore(from?: string | { shared: true }) {
         if (!journal) return [];
-        const entries = workspaceId ? await journal.list(workspaceId) : await journal.listAll();
-        const waiting = await journal.listQueued(workspaceId);
+        const workspaceId = typeof from === 'string' ? from : undefined;
+        const wanted = (row: { shared?: boolean }) => typeof from !== 'object' || row.shared;
+        const entries = (
+            workspaceId ? await journal.list(workspaceId) : await journal.listAll()
+        ).filter(wanted);
+        const waiting = (await journal.listQueued(workspaceId)).filter(wanted);
         const queuedById = new Map(waiting.map((entry) => [entry.id, entry]));
         const ids: string[] = [];
         const stashed: string[] = [];
@@ -2740,6 +2957,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                     needsFile: true,
                     hasHandle: entry.handle !== null || stash !== null,
                     origin: entry.origin ?? 'file',
+                    ...(entry.shared && { shared: true }),
                     move: entry.move ?? null,
                 },
                 null,
@@ -2758,6 +2976,11 @@ export function createTransferManager(options: TransferManagerOptions) {
             u.keyEpoch = entry.keyEpoch;
             u.entry = entry;
             u.queued = queued;
+            if (!entry.newNode)
+                u.expected =
+                    entry.expectedVersionId !== undefined
+                        ? entry.expectedVersionId
+                        : queued?.expectedVersionId;
             for (const [part, journaled] of Object.entries(entry.parts)) {
                 u.digests.set(Number(part), journaled.digest);
                 if (journaled.etag)
@@ -2794,6 +3017,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                     needsFile: true,
                     hasHandle: queued.handle !== null || queued.stash !== null,
                     origin: queued.origin,
+                    ...(queued.shared && { shared: true }),
                     move: queued.move ?? null,
                 },
                 null,
@@ -2804,7 +3028,10 @@ export function createTransferManager(options: TransferManagerOptions) {
             u.signAs = signaturesOf(u.item.origin, queued.signAs);
             u.attributes = attributesOf(queued.attributes);
             u.queued = queued;
-            if (queued.replacesId) u.nodeId = queued.replacesId;
+            if (queued.replacesId) {
+                u.nodeId = queued.replacesId;
+                u.expected = queued.expectedVersionId;
+            }
             restoredItem(u);
         }
         emit();
