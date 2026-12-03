@@ -69,7 +69,7 @@ public enum ImageConvert {
     /* JPEG and lossy WebP at 92, as editing saves (editing-design.md, "The engine"). */
     static let quality = 0.92
     /* The largest result: what one in-memory upload holds (the web's RESULT_MAX_BYTES). */
-    static let resultMaxBytes = 256 << 20
+    public static let resultMaxBytes = 256 << 20
 
     /*
      * One image converted, synchronously (a tool run's work): refused past `maxPixels` by its header,
@@ -100,6 +100,7 @@ public enum ImageConvert {
         if image.width != Int(size.width) || image.height != Int(size.height) {
             image = try redraw(image, width: Int(size.width), height: Int(size.height), opaque: false)
         }
+        image = try withProfileAlone(image)
         try check()
         let lossless = isLossless(bytes)
         let metadata = strip ? nil : kept(properties)
@@ -191,6 +192,24 @@ public enum ImageConvert {
         return nil
     }
 
+    /*
+     * The image, where its colour profile is one and nothing else; else drawn in Display P3. A profile says how long it is
+     * (ICC.1, 7.2), and Core Graphics writes into a file whatever the source had after it. It can't be told to drop that: a
+     * space made from the profile alone is the one it already has, what follows it included.
+     */
+    static func withProfileAlone(_ image: CGImage) throws -> CGImage {
+        guard let profile = image.colorSpace?.copyICCData() as Data?, !isWhole([UInt8](profile)) else { return image }
+        return try redraw(image, width: image.width, height: image.height, opaque: !hasAlpha(image), in: CGColorSpace(name: CGColorSpace.displayP3)!)
+    }
+
+    /* A profile exactly as long as it says, its table and every tag inside that (the web's declaredProfile). */
+    static func isWhole(_ profile: [UInt8]) -> Bool {
+        func u32(_ at: Int) -> Int { profile[at..<(at + 4)].reduce(0) { $0 << 8 | Int($1) } }
+        guard profile.count >= 132, u32(0) == profile.count, profile[36..<40].elementsEqual("acsp".utf8) else { return false }
+        let table = 132 + 12 * u32(128)
+        return table <= profile.count && stride(from: 132, to: table, by: 12).allSatisfy { u32($0 + 4) + u32($0 + 8) <= profile.count }
+    }
+
     static func hasAlpha(_ image: CGImage) -> Bool {
         switch image.alphaInfo {
         case .none, .noneSkipLast, .noneSkipFirst: false
@@ -199,8 +218,8 @@ public enum ImageConvert {
     }
 
     /* Drawn again at exactly this size in the image's own colour space (RGB), on white when `opaque`. */
-    static func redraw(_ image: CGImage, width: Int, height: Int, opaque: Bool) throws -> CGImage {
-        let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
+    static func redraw(_ image: CGImage, width: Int, height: Int, opaque: Bool, in other: CGColorSpace? = nil) throws -> CGImage {
+        let space = other ?? image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
         guard let context = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
             bitmapInfo: (opaque ? CGImageAlphaInfo.noneSkipLast : CGImageAlphaInfo.premultipliedLast).rawValue

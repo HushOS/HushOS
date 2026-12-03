@@ -77,7 +77,6 @@ import { editableFile, TEXT_EDIT_LIMIT, viewText } from '@/lib/editor/text-edit'
 import { swipeAllowed } from '@/lib/viewers/swipe';
 import { useSwipe } from '@/components/drive/viewers/use-swipe';
 import { editableImage, IMAGE_EDIT_MAX_BYTES } from '@/lib/images/editable';
-import type { WhoCanOpen } from '@/lib/images/who-can-open';
 
 /*
  * The viewer: one file at a time over the folder, with the neighbours a key
@@ -176,7 +175,6 @@ export function Preview({
     access,
     version,
     editable,
-    whoCanOpen,
 }: {
     files: DriveNode[];
     current: DriveNode | null;
@@ -193,11 +191,6 @@ export function Preview({
      * folder this device may write): its text files then offer Edit. Absent: nothing is edited.
      */
     editable?: (node: DriveNode) => boolean;
-    /*
-     * Who could already have opened a file (the people and links on it and the folders above it,
-     * or others the list can't name): the image editor's question and confirmation say so.
-     */
-    whoCanOpen?: (node: DriveNode) => WhoCanOpen | null;
 }) {
     /*
      * The text editor, over the file it opened on. It stays while it has changes even if the
@@ -603,7 +596,6 @@ export function Preview({
                                         onRead={sessionCalls.onRead}
                                         onFinishing={sessionCalls.onFinishing}
                                         onEscape={sessionCalls.onEscape}
-                                        whoCanOpen={whoCanOpen?.(editing.start)}
                                     />
                                 ) : (
                                     <TextEditor

@@ -4,10 +4,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
+import android.media.ExifInterface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hushos.app.data.editor.ImageEditing
 import com.hushos.app.data.editor.ImageRender
+import com.hushos.app.data.editor.PictureEdit
 import com.hushos.core.EditColour
 import com.hushos.core.EditPoint
 import com.hushos.core.ImageEditOp
@@ -29,9 +31,10 @@ import org.junit.runner.RunWith
  * The image editor's renderer on a device (ImageDecoder, Canvas and Bitmap.compress, which the JVM doesn't have), held to
  * the shared table (e2e/fixtures/images/edit/edit.json, worked out by make.py with Pillow, never by a client): every
  * `pixels` case's size, its points within 16 (PNG sources) or 28 (JPEG) per channel, alpha exact where given, `solid`
- * rectangles one colour throughout (exact for PNG) in the result and its thumbnail. Then the photos: an edited JPEG, HEIC
- * and WebP keep the Display P3 profile and nothing else (no EXIF, GPS, XMP or IPTC, no camera canary), and a sideways
- * phone photo comes out upright with no orientation left to apply.
+ * rectangles one colour throughout (exact for PNG) in the result and its thumbnail. Then the photos: with Remove location
+ * and camera details an edited JPEG, HEIC and WebP keep the Display P3 profile and nothing else (no EXIF, GPS, XMP or IPTC,
+ * no camera canary); without it they keep exactly the EXIF of details.json, worked out by make_details.py, and no picture
+ * of the photo before the edit. A sideways phone photo comes out upright, its orientation never applied twice.
  */
 @RunWith(AndroidJUnit4::class)
 class ImageEditDeviceTest {
@@ -94,7 +97,8 @@ class ImageEditDeviceTest {
         return false
     }
 
-    private fun render(bytes: ByteArray, operations: List<ImageEditOp>) = ImageRender.render(bytes, operations, 100_000_000L, 256L shl 20)
+    private fun render(bytes: ByteArray, operations: List<ImageEditOp>, removeDetails: Boolean = false) =
+        ImageRender.render(bytes, PictureEdit(operations, removeDetails), 100_000_000L, 256L shl 20)
 
     @Test
     fun everyPixelCaseIsTheTables() {
@@ -148,7 +152,7 @@ class ImageEditDeviceTest {
         assertTrue(checked > 1000)
     }
 
-    /* What a camera leaves in a file, none of which an edit may keep. */
+    /* What a camera leaves in a file, none of which an edit keeps once asked to remove it. */
     private fun assertNothingButTheProfile(name: String, bytes: ByteArray) {
         assertNull("$name EXIF", imageExif(bytes))
         assertFalse("$name location", imageHasLocation(bytes))
@@ -163,11 +167,12 @@ class ImageEditDeviceTest {
      * the EXIF, or dropped the profile.
      */
     @Test
-    fun anEditedJpegKeepsOnlyItsProfile() {
+    fun anEditedJpegKeepsOnlyItsProfileWhenAsked() {
         val source = source("photo.jpg")
         assertTrue(imageHasLocation(source))
         assertTrue(source.has("HushCanaryCam"))
-        val made = render(source, listOf(ImageEditOp.Crop(16u, 16u, 200u, 160u), ImageEditOp.Redact(10u, 10u, 60u, 40u, EditColour.BLACK), ImageEditOp.Rotate(1u)))
+        val made = render(source, listOf(ImageEditOp.Crop(16u, 16u, 200u, 160u), ImageEditOp.Redact(10u, 10u, 60u, 40u, EditColour.BLACK), ImageEditOp.Rotate(1u)),
+            removeDetails = true)
         assertEquals(ImageEditing.Kind.JPEG, ImageEditing.kind(made.bytes))
         assertNothingButTheProfile("photo.jpg", made.bytes)
         val out = read(made.bytes)
@@ -177,12 +182,12 @@ class ImageEditDeviceTest {
         for (y in 18 until 62) for (x in 118 until 142) assertTrue("($x, $y) ${out.at(x, y).toList()}", out.at(x, y).take(3).all { it <= 28 })
     }
 
-    /* An iPhone's HEIC edited: a new JPEG, upright, Display P3 kept, nothing else. */
+    /* An iPhone's HEIC edited, its details removed: a new JPEG, upright, Display P3 kept, nothing else. */
     @Test
     fun anEditedHeicIsAJpegWithOnlyItsProfile() {
         val source = source("photo.heic")
         assertEquals(ImageEditing.Kind.HEIC, ImageEditing.kind(source))
-        val made = render(source, listOf(ImageEditOp.Redact(0u, 0u, 20u, 20u, EditColour.WHITE)))
+        val made = render(source, listOf(ImageEditOp.Redact(0u, 0u, 20u, 20u, EditColour.WHITE)), removeDetails = true)
         assertEquals(ImageEditing.Kind.JPEG, ImageEditing.kind(made.bytes))
         assertNothingButTheProfile("photo.heic", made.bytes)
         val out = read(made.bytes)
@@ -200,28 +205,129 @@ class ImageEditDeviceTest {
         assertEquals(96 to 64, read(made.bytes).let { it.width to it.height })
     }
 
+    /* Everything a file holds, a PNG's deflated profile as it was. */
+    private fun open(bytes: ByteArray): ByteArray {
+        val png = if (ImageEditing.kind(bytes) == ImageEditing.Kind.PNG) bytes.indexOf("iCCP") else -1
+        if (png < 0) return bytes
+        val length = java.nio.ByteBuffer.wrap(bytes, png - 4, 4).int
+        // A name, its end and the compression's kind before the zlib stream.
+        val from = (png + 4 until png + 4 + length).first { bytes[it] == 0.toByte() } + 2
+        return bytes + java.util.zip.InflaterInputStream(bytes.copyOfRange(from, png + 4 + length).inputStream()).readBytes()
+    }
+
+    private fun ByteArray.indexOf(text: String) = String(this, Charsets.ISO_8859_1).indexOf(text)
+
     /*
-     * The sideways phone photo (orientation 6): upright in the result's pixels, and no orientation left in it (no EXIF at
-     * all, so a viewer turns nothing). Fails if the orientation were dropped before being applied, or kept and applied twice.
+     * A profile says how long it is, and what a file holds after it is no part of it (make_details.py: a marker after the
+     * profile's end, or after one that says it is longer, or cuts its last tag). Fails if an encoder carried the source's profile over whole.
+     */
+    @Test
+    fun nothingAfterAProfileIsWritten() {
+        for (kind in listOf("jpg", "png", "webp")) for (end in listOf("after", "longer", "cut")) {
+            val source = source("details/profile-$end.$kind")
+            assertTrue("$kind $end", open(source).has("HushMarker:51.507361"))
+            for (removeDetails in listOf(true, false)) for (operations in listOf(emptyList(), listOf(ImageEditOp.Rotate(2u))))
+                assertFalse("$kind $end", open(render(source, operations, removeDetails).bytes).has("HushMarker:51.507361"))
+        }
+    }
+
+    private val details = JSONObject(String(asset("edit/details/details.json")))
+
+    /*
+     * The photo's details kept: each result's EXIF is the table's, byte for byte, read back by Android's own ExifInterface
+     * as the date and place it was taken, upright and at the result's size; and not one of the pictures of the photo as it
+     * was taken that the source hides (IFD1, the maker note, XMP, Photoshop, MPF, JFXX, after the end). Fails if a source's
+     * block were copied, a tag lost, the size left the source's, or the details put into the thumbnail.
+     */
+    @Test
+    fun anEditKeepsTheDetailsAndNoEarlierPicture() {
+        val crop = ImageEditOp.Crop(32u, 16u, 64u, 48u)
+        val cases = mapOf(
+            "camera.jpg" to listOf(crop, ImageEditOp.Redact(8u, 8u, 40u, 30u, EditColour.BLACK)),
+            "camera-turned.jpg" to emptyList(),
+            "camera.png" to listOf(ImageEditOp.Flip(true)),
+            "camera.webp" to listOf(ImageEditOp.Rotate(1u)),
+        )
+        val markers = details.getJSONObject("markers").let { all -> all.keys().asSequence().map(all::getString).toList() }
+        val rows = details.getJSONArray("files").let { all -> (0 until all.length()).map(all::getJSONObject) }
+        for ((name, operations) in cases) {
+            val source = source("details/$name")
+            assertTrue(name, markers.count { source.has(it) } > 7)
+            val row = rows.single { it.getString("file") == "details/$name" }
+            val made = render(source, operations)
+            val (width, height) = row.getInt("width") to row.getInt("height")
+            assertEquals(name, width to height, read(made.bytes).let { it.width to it.height })
+            assertEquals(name, row.getString("exif"), imageExif(made.bytes)!!.joinToString("") { "%02x".format(it) })
+            val read = ExifInterface(made.bytes.inputStream())
+            assertEquals(name, "2026:11:30 16:20:05", read.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL))
+            assertEquals(name, ExifInterface.ORIENTATION_NORMAL, read.getAttributeInt(ExifInterface.TAG_ORIENTATION, 0))
+            val place = FloatArray(2)
+            assertTrue(name, read.getLatLong(place))
+            assertEquals(name, 51.507f, place[0], 0.001f)
+            assertFalse(name, read.hasThumbnail())
+            val removed = render(source, operations, removeDetails = true)
+            assertNull(name, imageExif(removed.bytes))
+            for (bytes in listOf(made.bytes, made.thumbnail!!, removed.bytes, removed.thumbnail!!))
+                for (marker in markers) assertFalse("$name holds $marker", bytes.has(marker))
+            assertNull(name, imageExif(made.thumbnail!!))
+        }
+    }
+
+    /*
+     * The bound is the finished file's, its details included: at exactly its size it is made, a byte under it is refused
+     * though the picture alone fits. Fails if only the encoder's bytes are counted.
+     */
+    @Test
+    fun theLimitCountsTheDetails() {
+        for (name in listOf("camera.jpg", "camera.png", "camera.webp")) {
+            val source = source("details/$name")
+            fun made(limit: Long, removeDetails: Boolean = false) =
+                ImageRender.render(source, PictureEdit(listOf(ImageEditOp.Flip(true)), removeDetails), 100_000_000L, limit).bytes.size.toLong()
+            val size = made(256L shl 20)
+            assertEquals(name, size, made(size))
+            assertTrue(name, made(256L shl 20, removeDetails = true) < size - 1)
+            try {
+                made(size - 1)
+                fail("$name past the limit")
+            } catch (refused: ImageRender.Refused) {
+                assertEquals(name, "too-large-here", refused.code)
+            }
+        }
+    }
+
+    /* A HEIC's new JPEG keeps the HEIC's date, camera and place. Fails if only a JPEG's own EXIF were read. */
+    @Test
+    fun aHeicsJpegKeepsItsDetails() {
+        val row = details.getJSONArray("files").let { all -> (0 until all.length()).map(all::getJSONObject) }.single { it.getString("file") == "photo.heic" }
+        val made = render(source("photo.heic"), listOf(ImageEditOp.Crop(0u, 0u, 30u, 40u)))
+        assertEquals(ImageEditing.Kind.JPEG, ImageEditing.kind(made.bytes))
+        assertEquals(row.getString("exif"), imageExif(made.bytes)!!.joinToString("") { "%02x".format(it) })
+    }
+
+    /*
+     * The sideways phone photo (orientation 6): upright in the result's pixels, and no orientation left to apply, its
+     * details removed or kept. Fails if the orientation were dropped before being applied, or kept and applied twice.
      */
     @Test
     fun aSidewaysPhotoIsBakedUpright() {
         val source = asset("convert/quadrants.jpg")
         assertNotNull(imageExif(source))
-        val made = render(source, emptyList())
-        assertNull(imageExif(made.bytes))
-        val out = read(made.bytes)
-        assertEquals(48 to 64, out.width to out.height)
-        // Blue top-left, green bottom-right, as ImageConvertDeviceTest reads the same photo upright.
-        assertTrue(out.at(4, 4).let { it[0] < 80 && it[1] < 80 && it[2] > 170 })
-        assertTrue(out.at(43, 59).let { it[0] < 80 && it[1] > 150 && it[2] < 80 })
+        for (removeDetails in listOf(true, false)) {
+            val made = render(source, emptyList(), removeDetails)
+            assertEquals(removeDetails, imageExif(made.bytes) == null)
+            val out = read(made.bytes)
+            assertEquals(48 to 64, out.width to out.height)
+            // Blue top-left, green bottom-right, as ImageConvertDeviceTest reads the same photo upright.
+            assertTrue(out.at(4, 4).let { it[0] < 80 && it[1] < 80 && it[2] > 170 })
+            assertTrue(out.at(43, 59).let { it[0] < 80 && it[1] > 150 && it[2] < 80 })
+        }
     }
 
     /* Past this phone's cap by its header: refused before a pixel is decoded; a list the core refuses saves nothing. */
     @Test
     fun tooManyPixelsOrARefusedListIsNeverRendered() {
         try {
-            ImageRender.render(source("grid.png"), emptyList(), 96L * 64 - 1, 1L shl 20)
+            ImageRender.render(source("grid.png"), PictureEdit(), 96L * 64 - 1, 1L shl 20)
             fail("past the cap")
         } catch (refused: ImageRender.Refused) {
             assertEquals("too-many-pixels", refused.code)
@@ -233,7 +339,7 @@ class ImageEditDeviceTest {
             assertEquals("refused", refused.code)
         }
         try {
-            ImageRender.render(source("photo.jpg"), emptyList(), 100_000_000L, 1_000L)
+            ImageRender.render(source("photo.jpg"), PictureEdit(), 100_000_000L, 1_000L)
             fail("past the output's bound")
         } catch (refused: ImageRender.Refused) {
             assertEquals("too-large-here", refused.code)

@@ -7,6 +7,7 @@ import { PersonAvatar } from '@/components/shared/person-avatar';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import type { DriveNode } from '@hushos/drive/client';
 import { clientFor, driveKeys, familySpaceOf, mySharingQueryOptions } from '@/lib/drive/drive';
+import { accessIndex } from '@/lib/images/who-can-open';
 
 /*
  * Who can open one's own items, from everything this person shares: the people
@@ -14,26 +15,13 @@ import { clientFor, driveKeys, familySpaceOf, mySharingQueryOptions } from '@/li
  * same people everything inside it, which rows say as "Same as folder".
  */
 
-/* Whether the sharing index has answered: until it has (or when it failed), it says nothing of who can open what. */
-export function useAccessReady(enabled: boolean) {
-    return useQuery({ ...mySharingQueryOptions, enabled }).isSuccess;
-}
-
 /* Each shared item of one's own: who has it and how many links open it. */
 export function useAccessIndex(enabled: boolean) {
     const mine = useQuery({ ...mySharingQueryOptions, enabled });
-    return useMemo(() => {
-        const index = new Map<string, Access>();
-        const entry = (id: string) => {
-            let found = index.get(id);
-            if (!found) index.set(id, (found = { people: [], links: 0 }));
-            return found;
-        };
-        for (const share of mine.data?.shares ?? [])
-            entry(share.node.id).people.push({ id: share.grantee.id, name: share.grantee.name });
-        for (const link of mine.data?.links ?? []) entry(link.node.id).links++;
-        return index;
-    }, [mine.data]);
+    return useMemo(
+        (): Map<string, Access> => accessIndex(mine.data ?? { shares: [], links: [] }),
+        [mine.data],
+    );
 }
 
 /*

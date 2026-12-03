@@ -13,10 +13,12 @@ import UniformTypeIdentifiers
  * phone draws them here with Core Graphics and Accelerate and encodes with ImageIO (WebP through the
  * core's libwebp, as conversion does), held to e2e/fixtures/images/edit/edit.json.
  *
- * A save keeps nothing of the source's metadata but its colour profile: no EXIF, GPS, TIFF, IPTC
- * or XMP, the orientation baked into the pixels. A HEIC is saved as a new JPEG beside it; a
- * redaction, and a shared image's location, ask before a new version would keep the original in
- * the file's history (ImageSaveState.plan).
+ * A save keeps the source's colour profile and, unless the person asked for them to go, the photo's
+ * details: an EXIF block the core rebuilds from a list of tags (image_edit_exif: the date, the camera,
+ * the place; never a thumbnail, a maker note, XMP or IPTC, which hold pictures of the original),
+ * never ImageIO's own copy of the metadata. The orientation is baked into the pixels. A HEIC is saved
+ * as a new JPEG beside it; a redaction, and a shared image's location being removed, ask before a new
+ * version would keep the original in the file's history (ImageSaveState.plan).
  */
 public enum ImageEditing {
     /* What the editor opens, by its bytes: never GIF, SVG, RAW or AVIF. */
@@ -50,9 +52,10 @@ public enum ImageEditing {
 
     public static let tooLarge = "This image is too large to edit here."
     public static let notOpened = "This image couldn’t be opened for editing."
-    public static let metadataLine = "Location and camera details are removed when you save."
+    public static let removeDetails = "Remove location and camera details"
     public static let heicLine = "Saved as a new JPEG beside the original."
     public static let resultTooLarge = "This image would be too large to save."
+    public static let motion = "This is a motion photo. Removing its details would lose its video."
     public static let animated = "This image is animated, so HushOS can’t edit it without losing its frames."
 
     /* Why an image doesn't open or doesn't save, in the person's words. */
@@ -181,6 +184,8 @@ public enum ImageEditing {
         public let height: UInt32
         public let preview: CGImage
         public let hasLocation: Bool
+        /* It has a video beside its picture: its details are never removed, which would lose it (ImageClean). */
+        public let motion: Bool
     }
 
     /*
@@ -199,7 +204,8 @@ public enum ImageEditing {
             kCGImageSourceShouldCacheImmediately: true,
         ]
         guard let preview = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { throw Refused(notOpened) }
-        return Source(kind: kind, width: UInt32(width), height: UInt32(height), preview: preview, hasLocation: hasLocation(bytes))
+        return Source(kind: kind, width: UInt32(width), height: UInt32(height), preview: preview, hasLocation: hasLocation(bytes),
+                      motion: ImageClean.isMotionPhoto(bytes))
     }
 
     /* The source and its upright size, by its header: refused past `maxPixels`. */
@@ -290,13 +296,15 @@ public enum ImageEditing {
     static let quality = 0.92
 
     /*
-     * The source `bytes` with `operations`, at full resolution, encoded as `kind.saved` with nothing of
-     * the source's metadata but its colour profile. A list the core refuses (image_edit_size) saves
+     * The source `bytes` with `operations`, at full resolution, encoded as `kind.saved` with its colour
+     * profile and the details the core rebuilds (none of them with `removeDetails`). A list the core refuses (image_edit_size) saves
      * nothing. Synchronous: a tool run's work.
      */
-    public static func edit(_ bytes: Data, operations: [ImageEditOp], maxPixels: UInt64 = maxPixels,
+    public static func edit(_ bytes: Data, operations: [ImageEditOp], removeDetails: Bool = false, motion: Bool = true, maxPixels: UInt64 = maxPixels, maxBytes: Int = ImageConvert.resultMaxBytes,
                             check: () throws -> Void = {}) throws -> Edited {
         guard let kind = kind(bytes) else { throw Refused(notOpened) }
+        // As a cleaned copy is refused: the save would be the picture without its video.
+        if removeDetails, motion, ImageClean.isMotionPhoto(bytes) { throw Refused(Self.motion) }
         let image = try decode(bytes, maxPixels: maxPixels)
         guard let size = imageEditSize(width: UInt32(image.width), height: UInt32(image.height), operations: operations) else {
             throw Refused(notSaved)
@@ -307,10 +315,25 @@ public enum ImageEditing {
         try check()
         let alpha = ImageConvert.hasAlpha(image)
         let lossless = kind == .png || (kind == .webp && isLosslessWebp(bytes))
-        let encoded = try encode(canvas, as: kind.saved, alpha: alpha, lossless: lossless)
-        if encoded.count > ImageConvert.resultMaxBytes { throw Refused(resultTooLarge) }
+        let bare = try encode(canvas, as: kind.saved, alpha: alpha, lossless: lossless)
+        // Before its details are put in, which copies it whole across the core's boundary.
+        if bare.count > maxBytes { throw Refused(resultTooLarge) }
+        let encoded = removeDetails ? bare : try detailed(bare, from: bytes, width: size.width, height: size.height)
+        // And the finished file's, its details included.
+        if encoded.count > maxBytes { throw Refused(resultTooLarge) }
         try check()
-        return Edited(bytes: encoded, thumbnail: ImagesPdfImages.thumbnail(encoded), kind: kind.saved, width: size.width, height: size.height)
+        return Edited(bytes: encoded, thumbnail: ImagesPdfImages.thumbnail(bare), kind: kind.saved, width: size.width, height: size.height)
+    }
+
+    /* `encoded` with the source's details, as the core rebuilds them; as it is when the source has none. */
+    private static func detailed(_ encoded: Data, from source: Data, width: UInt32, height: UInt32) throws -> Data {
+        guard let exif = imageEditExif(source: source, width: width, height: height) else { return encoded }
+        do {
+            return try imageAddExif(encoded: encoded, exif: exif)
+        } catch {
+            // Never saved without what the person was told is kept.
+            throw Refused(notSaved)
+        }
     }
 
     public static let notSaved = "This edit couldn’t be saved."
@@ -483,17 +506,21 @@ extension ImageEditing {
     /* Someone else's share or a family folder, or sharing this phone doesn't know: who can open it isn't listed. */
     public static let peopleWhoCanOpen = "People who can open this folder"
 
+    /* Whether the file a save writes may be shared, for its question, and who to name in the confirmation. */
+    public struct Audience: Equatable, Sendable {
+        public let shared: Bool
+        public let who: String?
+        /* Someone else's place, a family folder, or an answer that can't be had or isn't whole: possibly shared, never private. */
+        public static let unknown = Audience(shared: true, who: peopleWhoCanOpen)
+    }
+
     /*
-     * Whether the file may be shared, for the location question, and who to name in the confirmation. Only a
-     * complete answer says private: the sharing index loaded (`indexLoaded`), and every folder from the file up to
-     * the drive's top known (`parent` answers `.some(nil)` at the top, `nil` for a folder this phone hasn't loaded),
-     * none of them shared. Someone else's place, a family folder, an index not loaded or a folder not known is
-     * possibly shared: "People who can open this folder".
+     * The audience of a file of the own drive, from the server's answers (Vault.sharingNow): what is shared, and each
+     * folder above the file with its own parent. Only folders that lead to the drive's top one, none of them shared, say
+     * private; a folder the answer doesn't have is possibly shared.
      */
-    public static func whoCanOpen(file: String, parentOf fileParent: String?, ownPlace: Bool, indexLoaded: Bool,
-                                  entry: (String) -> SharingIndex.Entry?, parent: (String) -> String??,
-                                  firstName: (ShareView.Grantee) -> String) -> (shared: Bool, who: String?) {
-        guard ownPlace, indexLoaded else { return (true, peopleWhoCanOpen) }
+    static func audience(of file: String, in fileParent: String?, folders: [String: String?], entry: (String) -> SharingIndex.Entry?,
+                         firstName: (ShareView.Grantee) -> String) -> Audience {
         var people: [String] = []
         var links = false
         func look(_ id: String) {
@@ -507,11 +534,11 @@ extension ImageEditing {
         while let id = cursor {
             look(id)
             steps += 1
-            guard steps < 256, let above = parent(id) else { return (true, peopleWhoCanOpen) }
+            guard steps < 256, let above = folders[id] else { return .unknown }
             cursor = above
         }
         let named = who(people: people, links: links)
-        return (named != nil, named)
+        return Audience(shared: named != nil, who: named)
     }
 
     /*
@@ -534,83 +561,158 @@ extension ImageEditing {
         "Saved. This server can’t yet delete earlier versions only while yours is the newest, so nothing was deleted: delete them from Versions. Whoever runs it needs to update HushOS."
 }
 
+/* What a save renders: the operations, and whether the photo's details go. An opened image as it is: none, kept. */
+public struct ImageEdit: Equatable, Sendable {
+    public var operations: [ImageEditOp]
+    /* Remove location and camera details: off each time the editor opens. */
+    public var removeDetails: Bool
+
+    public init(_ operations: [ImageEditOp] = [], removeDetails: Bool = false) {
+        self.operations = operations
+        self.removeDetails = removeDetails
+    }
+}
+
+/*
+ * What a version of the file shows, or may: the operations it has, so a redaction past these isn't in it, and whether it may
+ * name a place.
+ */
+public struct ImageShown: Equatable, Sendable {
+    public let operations: [ImageEditOp]
+    public let location: Bool
+
+    /* A version this session never read: it may hold anything an edit removes. */
+    public static let unread = ImageShown(operations: [], location: true)
+}
+
 /*
  * One editing session's saves and the question each asks first (docs/editing-design.md, "Redaction"; the web's
- * edit-save.ts `saveQuestion`). History is no hiding place: an earlier version stays for everyone who can open the
- * file. So a redaction recorded since this session's last save asks, whatever that save was (the version it left in
- * the history doesn't have the new box); a shared photo's location asks only at the session's first save (once
- * saved, the current version carries none, and an earlier one that does was that question's to settle). While the
- * editor still writes to a HEIC, a save is a new JPEG beside it; once it writes to that JPEG, the same rules apply.
+ * edit-save.ts `savePlan`). History is no hiding place: an earlier version stays for everyone who can open the file. So a
+ * redaction that a version behind the save doesn't have asks, and a shared photo's location asks of a save that removes it
+ * while a version behind it may still show it (`behind`). While the editor still writes to a HEIC, a save is a new JPEG
+ * beside it; once it writes to that JPEG, the same rules apply.
  */
 public struct ImageSaveState: Equatable, Sendable {
-    /* The operations as last saved in this session (none before the first save). */
-    public private(set) var saved: [ImageEditOp] = []
-    public private(set) var firstSave = true
+    /* The edit as last saved in this session (the image as opened before the first save). */
+    public private(set) var saved = ImageEdit()
+    private let hasLocation: Bool
+    /* What the versions of the file written that this session knows show, by id: the one it opened and every one it saved since. */
+    private var known: [String: ImageShown]
     /* The file written is the HEIC opened: a save makes a new JPEG beside it. */
     public private(set) var writingHeic: Bool
+    /* The file written has a video beside its picture, which a save without its details would lose: a new file never has. */
+    public private(set) var motion: Bool
 
-    public init(heic: Bool) { writingHeic = heic }
+    /* `versionId`: the version opened. */
+    public init(heic: Bool, motion: Bool = false, hasLocation: Bool, versionId: String?) {
+        writingHeic = heic
+        self.motion = motion
+        self.hasLocation = hasLocation
+        known = [:]
+        if let versionId { known[versionId] = ImageShown(operations: [], location: hasLocation) }
+    }
 
-    /* Changes to save or lose: the list isn't the one last saved. */
-    public func changed(_ operations: [ImageEditOp]) -> Bool { operations != saved }
+    /* Changes to save or lose: the edit isn't the one last saved. */
+    public func changed(_ edit: ImageEdit) -> Bool { edit != saved }
 
-    /* How the next save of `operations` goes. `shared`: the file is shared (people, a link, someone else's place, a family). */
-    public func plan(_ operations: [ImageEditOp], hasLocation: Bool, shared: Bool) -> ImageEditing.Plan {
-        let redacts = imageEditRedacts(operations: ImageEditing.sinceSave(operations, saved: saved))
-        let location = firstSave && hasLocation && shared
+    /*
+     * What a save over the version `over` would leave in the history: what every version there shows together, from the file's
+     * list as the server has it now (docs/editing-design.md, "As built: the photo's details", the table; the web's `behind`,
+     * Android's). Any of them this session doesn't know may show anything, whatever version is current and however old it is.
+     * No list, or one without the version the save goes over, says nothing.
+     */
+    func behind(_ listed: [String]?, over: String?) -> ImageShown {
+        guard let listed, let over, listed.contains(over) else { return .unread }
+        let shown = listed.map { known[$0] ?? .unread }
+        let alike = shown.dropFirst().reduce(shown[0].operations) { all, one in
+            Array(zip(all, one.operations).prefix { $0 == $1 }.map(\.0))
+        }
+        return ImageShown(operations: alike, location: shown.contains(where: \.location))
+    }
+
+    /* Whether `edit` takes away anything a version behind it could show: only then is the server asked what is there. */
+    func removes(_ edit: ImageEdit) -> Bool { ![.version, .newFile(.none)].contains(plan(edit, shared: true, behind: .unread)) }
+
+    /*
+     * How the next save of `edit` goes over what is `behind` it. `shared`: the file this save writes is shared now (people, a
+     * link, someone else's place, a family).
+     */
+    func plan(_ edit: ImageEdit, shared: Bool, behind: ImageShown) -> ImageEditing.Plan {
+        let redacts = imageEditRedacts(operations: ImageEditing.sinceSave(edit.operations, saved: behind.operations))
+        let location = edit.removeDetails && behind.location && shared
         if writingHeic { return .newFile(redacts ? .redacted : location ? .noLocation : .none) }
         if redacts { return .ask(.redaction) }
         if location { return .ask(.location) }
         return .version
     }
 
-    /*
-     * A save of `operations` landed and the editor writes its result from here: a new version, or a new file
-     * (`newFile`) it found where it was saved. A new file that can't be found is never counted: the next save asks again.
-     */
-    public mutating func landed(_ operations: [ImageEditOp], newFile: Bool) {
-        saved = operations
-        firstSave = false
-        if newFile { writingHeic = false }
+    /* How a save landed. A new file that can't be found is never counted: the next save asks again. */
+    public enum Landed: Equatable, Sendable {
+        case version
+        case newFile
+        /* Replace and delete: the new version, and what its purge did. */
+        case replaced(ImagePurge?)
+    }
+
+    /* A save of `edit` landed as `versionId` (nil when it can't be told: never known then), and the editor writes its result from here. */
+    public mutating func landed(_ edit: ImageEdit, as versionId: String?, _ how: Landed) {
+        saved = edit
+        switch how {
+        case .version: break
+        case .newFile:
+            known = [:]
+            writingHeic = false
+            motion = false
+        case .replaced(let purge): owesPurgeNotice = purge == .notAll || purge == .unsupported
+        }
+        if let versionId { known[versionId] = ImageShown(operations: edit.operations, location: hasLocation && !edit.removeDetails) }
     }
 
     /*
-     * A Replace and delete whose new version landed (`landed`, counted apart from this) and whose purge left an earlier
-     * version (`notAll`: one refused, or stopped by someone else's newer version): the person is told, and the editor
-     * never closes before they acknowledged it.
+     * A Replace and delete whose new version landed and whose purge left an earlier version (`notAll`: one refused, or
+     * stopped by someone else's newer version): the person is told, and the editor never closes before they acknowledged it.
      */
     public private(set) var owesPurgeNotice = false
 
-    public mutating func purged(_ purge: ImagePurge?) { owesPurgeNotice = purge == .notAll || purge == .unsupported }
     public mutating func acknowledged() { owesPurgeNotice = false }
 
     /* What a close does now: tell about an unfinished purge first, ask about unsaved changes, or close. */
     public enum Close: Sendable, Equatable { case acknowledgePurge, askDiscard, close }
 
-    public func close(_ operations: [ImageEditOp]) -> Close {
+    public func close(_ edit: ImageEdit) -> Close {
         if owesPurgeNotice { return .acknowledgePurge }
-        return changed(operations) ? .askDiscard : .close
+        return changed(edit) ? .askDiscard : .close
     }
 }
 
 /*
- * The editor's operations and what Undo took back, with one rule: while a question about them is open (the save's
- * question, the deletion's confirmation, the stale choices) or their save is on its way, nothing changes them
- * (a gesture, Undo or Redo from the bar, a menu or a hardware keyboard), and the save renders exactly the list the
- * question described (`asking`, taken when it opened).
+ * The editor's operations, what Undo took back and Remove location and camera details (never part of Undo), with one
+ * rule: while a question about them is open (the save's question, the deletion's confirmation, the stale choices) or
+ * their save is on its way, nothing changes them (a gesture, Undo or Redo from the bar, the switch, a menu or a hardware
+ * keyboard), and the save renders exactly the edit the question described (`asking`, taken when it opened).
  */
 public struct ImageEditList: Equatable, Sendable {
     public private(set) var operations: [ImageEditOp]
     public private(set) var undone: [ImageEditOp]
-    /* The list a question or a save is about, frozen until it is answered; nil when nothing is asked. */
-    public private(set) var asking: [ImageEditOp]?
+    public private(set) var removeDetails: Bool
+    /* The edit a question or a save is about, frozen until it is answered; nil when nothing is asked. */
+    public private(set) var asking: ImageEdit?
 
-    public init(operations: [ImageEditOp] = [], undone: [ImageEditOp] = []) {
+    public init(operations: [ImageEditOp] = [], undone: [ImageEditOp] = [], removeDetails: Bool = false) {
         self.operations = operations
         self.undone = undone
+        self.removeDetails = removeDetails
     }
 
+    public var edit: ImageEdit { ImageEdit(operations, removeDetails: removeDetails) }
     public var frozen: Bool { asking != nil }
+
+    /* Remove location and camera details turned on or off; refused while frozen. */
+    @discardableResult public mutating func remove(_ details: Bool) -> Bool {
+        guard asking == nil else { return false }
+        removeDetails = details
+        return true
+    }
 
     /* Records `operation` (Redo's list cleared); refused while frozen. */
     @discardableResult public mutating func add(_ operation: ImageEditOp) -> Bool {
@@ -632,11 +734,11 @@ public struct ImageEditList: Equatable, Sendable {
         return true
     }
 
-    /* A question about the list opens (or its save starts): the list as it is now, frozen until `answered`. */
-    public mutating func ask() -> [ImageEditOp] {
+    /* A question about the edit opens (or its save starts): the edit as it is now, frozen until `answered`. */
+    public mutating func ask() -> ImageEdit {
         if let asking { return asking }
-        asking = operations
-        return operations
+        asking = edit
+        return edit
     }
 
     public mutating func answered() { asking = nil }
@@ -779,14 +881,15 @@ public enum ImageSave {
      * watchdog over it, cancelled with the calling task), its bytes charged to the tools' budget until the
      * save has them (`release` once uploaded or dropped). The source stays in memory; nothing is written.
      */
-    public static func rendered(_ source: Data, operations: [ImageEditOp], name: String,
+    public static func rendered(_ source: Data, _ edit: ImageEdit, name: String, motion: Bool = true,
                                 maxPixels: UInt64 = ImageEditing.maxPixels) async throws -> RenderedEdit {
         let lease = ImagesPdf.Lease()
         let refusal = RefusalBox()
         do {
             let edited = try await ToolRuns.shared.run("Editing \(name)") { control in
                 do {
-                    let edited = try ImageEditing.edit(source, operations: operations, maxPixels: maxPixels) { try control.progress() }
+                    let edited = try ImageEditing.edit(source, operations: edit.operations, removeDetails: edit.removeDetails, motion: motion,
+                                                          maxPixels: maxPixels) { try control.progress() }
                     lease.take(UInt64(edited.bytes.count), try ToolRuns.budget.produce(bytes: UInt64(edited.bytes.count), control: control))
                     return edited
                 } catch let refused as ImageEditing.Refused {
@@ -845,6 +948,7 @@ final class EditCanvas {
 
     /* The image drawn as it is, in its own colour space when that is RGB (else sRGB): its values never converted. */
     convenience init(_ image: CGImage) throws {
+        let image = try ImageConvert.withProfileAlone(image)
         let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
         try self.init(width: image.width, height: image.height, space: space)
         let context = try self.context()

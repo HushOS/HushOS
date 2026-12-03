@@ -19,9 +19,19 @@ import {
 } from './edit-ops';
 import { renderEdit } from './edit-render';
 import { snapCrop } from './edit-screen';
-import { exifHasGps, ImageRefused, openBytes, startVips, type Vips as VipsModule } from './engine';
+import {
+    exifHasGps,
+    ImageRefused,
+    openBytes,
+    openPixels,
+    startVips,
+    type Opened,
+    type Vips as VipsModule,
+} from './engine';
 import { cropJpeg, jpegGrid, onGrid } from './jpeg-crop';
 import type { ConvertFormat } from './limits';
+import { exifBlock } from './location';
+import { isMotionPhoto } from './motion';
 
 /*
  * The image editor's rules and its save, over the real WebAssembly (the vips.wasm the worker runs):
@@ -49,6 +59,11 @@ const table = JSON.parse(readFileSync(join(ROOT, 'edit/edit.json'), 'utf8')) as 
         points: { x: number; y: number; rgb: number[]; alpha?: number }[];
         solid: { left: number; top: number; width: number; height: number; rgb: number[] }[];
     }[];
+};
+/* The photos with a picture of themselves in every place one hides, and what an edit keeps of them. */
+const details = JSON.parse(readFileSync(join(ROOT, 'edit/details/details.json'), 'utf8')) as {
+    markers: Record<string, string>;
+    files: { file: string; width: number; height: number; exif: string | null }[];
 };
 const MAX = 100_000_000;
 const THUMB = { edge: 512, maxBytes: 64 * 1024 };
@@ -87,16 +102,26 @@ function decode(bytes: Uint8Array) {
 const formatOf = (name: string): ConvertFormat =>
     name.endsWith('.png') ? 'png' : name.endsWith('.webp') ? 'webp' : 'jpeg';
 
-function edit(source: Uint8Array, ops: EditOp[], format: ConvertFormat) {
-    const image = openBytes(vips, source, MAX);
+function edit(
+    source: Uint8Array,
+    ops: EditOp[],
+    format: ConvertFormat,
+    removeDetails = false,
+    image: Opened = openBytes(vips, source, MAX),
+    maxBytes?: number,
+) {
     try {
         return renderEdit(vips, {
             image,
-            bytes: source,
+            bytes: image.kind === 'heif' ? null : source,
+            exif: exifBlock(source),
             ops,
+            removeDetails,
+            motion: isMotionPhoto(source),
             format,
             maxPixels: MAX,
             thumbnail: THUMB,
+            maxBytes,
         });
     } finally {
         image.close();
@@ -208,7 +233,7 @@ describe('every pixel case, rendered at full resolution', () => {
 });
 
 describe('what a saved edit keeps', () => {
-    it('drops the location and camera details and keeps the colour profile byte for byte', () => {
+    it('drops the location and camera details when asked, and keeps the colour profile byte for byte', () => {
         const source = fixture('photo.jpg');
         expect(contains(source, 'HushCanaryCam')).toBe(true);
         const before = decode(source);
@@ -217,17 +242,149 @@ describe('what a saved edit keeps', () => {
             [[{ op: 'rotate', turns: 1 }], 'jpeg', source],
             [[{ op: 'flip', direction: 'vertical' }], 'webp', fixture('photo.webp')],
         ] as const) {
-            const { made } = edit(input, [...ops], format);
+            const { made } = edit(input, [...ops], format, true);
             const out = decode(made);
             for (const field of ['exif-data', 'xmp-data', 'iptc-data'])
                 expect(out.has(field), field).toBe(false);
             for (const canary of CANARIES) expect(contains(made, canary)).toBe(false);
             expect(exifHasGps(made)).toBe(false);
         }
-        const { made } = edit(source, [{ op: 'rotate', turns: 1 }], 'jpeg');
-        expect(Buffer.from(decode(made).profile()!).equals(Buffer.from(before.profile()!))).toBe(
-            true,
-        );
+        for (const removeDetails of [true, false]) {
+            const { made } = edit(source, [{ op: 'rotate', turns: 1 }], 'jpeg', removeDetails);
+            const profile = decode(made).profile()!;
+            expect(Buffer.from(profile).equals(Buffer.from(before.profile()!))).toBe(true);
+        }
+    });
+
+    const crop = { op: 'crop', left: 32, top: 16, width: 64, height: 48 } as const;
+    for (const { name, file, ops, lossless } of [
+        { name: 'a lossless crop', file: 'camera.jpg', ops: [crop], lossless: true },
+        {
+            name: 'a crop off the grid',
+            file: 'camera.jpg',
+            ops: [{ ...crop, left: 33 }],
+            lossless: false,
+        },
+        {
+            name: 'a redaction',
+            file: 'camera.jpg',
+            ops: [crop, { op: 'redact', left: 8, top: 8, width: 40, height: 30, colour: 'black' }],
+            lossless: false,
+        },
+        // Stored sideways (orientation 6): upright in its pixels, and its EXIF says so.
+        { name: 'a turned photo as it is', file: 'camera-turned.jpg', ops: [], lossless: false },
+        {
+            name: 'a PNG',
+            file: 'camera.png',
+            ops: [{ op: 'flip', direction: 'horizontal' }],
+            lossless: false,
+        },
+        { name: 'a WebP', file: 'camera.webp', ops: [{ op: 'rotate', turns: 1 }], lossless: false },
+    ] as { name: string; file: string; ops: EditOp[]; lossless: boolean }[])
+        it(`keeps the date, camera and place, and no earlier picture: ${name}`, () => {
+            const source = fixture(`details/${file}`);
+            const row = details.files.find((each) => each.file === `details/${file}`)!;
+            const held = Object.values(details.markers).filter((marker) =>
+                contains(source, marker),
+            );
+            expect(held.length).toBeGreaterThan(7);
+
+            const kept = edit(source, ops, formatOf(file));
+            expect(kept.lossless).toBe(lossless);
+            const out = decode(kept.made);
+            expect([out.image.width, out.image.height]).toEqual([row.width, row.height]);
+            expect(Buffer.from(exifBlock(kept.made)!).toString('hex')).toBe(row.exif);
+            // As libvips's own EXIF reader finds it, not this module's.
+            expect(out.image.getString('exif-ifd2-DateTimeOriginal')).toContain(
+                '2026:11:30 16:20:05',
+            );
+            expect(out.image.getString('exif-ifd3-GPSLatitude')).toContain('51');
+            expect(out.image.getInt('orientation')).toBe(1);
+
+            const removed = edit(source, ops, formatOf(file), true);
+            const bare = decode(removed.made);
+            expect(removed.lossless).toBe(lossless);
+            expect(exifBlock(removed.made)).toBeNull();
+            for (const result of [out, bare])
+                for (const field of ['xmp-data', 'iptc-data', 'jpeg-thumbnail-data'])
+                    expect(result.has(field), field).toBe(false);
+            // The same picture either way: only the block differs.
+            expect(Buffer.from(out.image.writeToMemory() as Uint8Array)).toEqual(
+                Buffer.from(bare.image.writeToMemory() as Uint8Array),
+            );
+            for (const { made, thumbnail } of [kept, removed])
+                for (const marker of held) {
+                    expect(contains(made, marker), marker).toBe(false);
+                    expect(contains(thumbnail!, marker), marker).toBe(false);
+                }
+            // Drive's own thumbnail is the result's, and says nothing of the photo.
+            const small = decode(kept.thumbnail!);
+            expect([small.image.width, small.image.height]).toEqual([row.width, row.height]);
+            expect(small.has('exif-data')).toBe(false);
+        });
+
+    it.each([
+        ['camera.jpg', [crop]],
+        ['camera.jpg', [{ op: 'rotate', turns: 1 }]],
+        ['camera.png', [{ op: 'flip', direction: 'horizontal' }]],
+        ['camera.webp', [{ op: 'rotate', turns: 1 }]],
+    ] as [string, EditOp[]][])(
+        'holds the finished file to the limit, details included: %s',
+        (file, ops) => {
+            const source = fixture(`details/${file}`);
+            const within = (maxBytes?: number) =>
+                edit(source, ops, formatOf(file), false, openBytes(vips, source, MAX), maxBytes)
+                    .made.length;
+            const size = within();
+            expect(within(size)).toBe(size);
+            // A byte less holds the picture alone, not the file it is saved as.
+            expect(edit(source, ops, formatOf(file), true).made.length).toBeLessThan(size - 1);
+            expect(() => within(size - 1)).toThrow(new ImageRefused('too-large'));
+        },
+    );
+
+    it('never copies a block past the limit: it is looked at where it lies', () => {
+        const png = fixture('location/big-exif.png');
+        const block = exifBlock(png)!;
+        expect(block.length).toBeGreaterThan(65_535);
+        expect(block.buffer).toBe(png.buffer);
+    });
+
+    it('keeps a HEIC’s details in the JPEG it saves', () => {
+        const row = details.files.find((each) => each.file === 'photo.heic')!;
+        const pixels = {
+            data: new Uint8Array(row.width * row.height * 3).fill(90),
+            width: row.width,
+            height: row.height,
+            bands: 3 as const,
+            icc: null,
+            exif: null,
+        };
+        const save = (removeDetails: boolean) =>
+            edit(
+                fixture('photo.heic'),
+                [],
+                'jpeg',
+                removeDetails,
+                openPixels(vips, pixels, 'heif', MAX),
+            ).made;
+        expect(Buffer.from(exifBlock(save(false))!).toString('hex')).toBe(row.exif);
+        expect(exifBlock(save(true))).toBeNull();
+    });
+
+    it('changes nothing but the details of a JPEG saved with the checkbox alone', () => {
+        const source = fixture('details/camera.jpg');
+        const before = decode(source);
+        for (const removeDetails of [true, false]) {
+            const { made, lossless } = edit(source, [], 'jpeg', removeDetails);
+            expect(lossless).toBe(true);
+            expect(Buffer.from(decode(made).image.writeToMemory() as Uint8Array)).toEqual(
+                Buffer.from(before.image.writeToMemory() as Uint8Array),
+            );
+            expect(exifBlock(made) === null).toBe(removeDetails);
+            for (const marker of Object.values(details.markers))
+                expect(contains(made, marker), marker).toBe(false);
+        }
     });
 
     it('bakes the orientation into the pixels: upright, and no orientation left to apply again', () => {
@@ -443,6 +600,98 @@ describe('the lossless crop of a JPEG', () => {
         );
         expect(lossless).toBe(false);
         expect([decode(made).image.width, decode(made).image.height]).toEqual([64, 64]);
+    });
+
+    /*
+     * The checkbox alone: every place a JPEG can carry something of the photo besides its picture and
+     * its profile, each holding a marker that must be in no saved file.
+     */
+    it('writes no segment of the source’s: a marker in any of them is gone', () => {
+        const source = fixture('photo.jpg');
+        const marker = Buffer.from('HushMarker:51.507361');
+        const segment = (kind: number, ...body: (string | number[])[]) => {
+            const whole = Buffer.concat(
+                body.map((part) =>
+                    typeof part === 'string' ? Buffer.from(part, 'latin1') : Buffer.from(part),
+                ),
+            );
+            const head = Buffer.from([0xff, kind, 0, 0]);
+            head.writeUInt16BE(whole.length + 2, 2);
+            return Buffer.concat([head, whole]);
+        };
+        const text = marker.toString('latin1');
+        const adobe = [0, 100, 0, 0, 0, 0, 1];
+        const unused = [0x03, ...marker, ...Array.from({ length: 64 - marker.length }, () => 1)];
+        const planted = {
+            'Adobe’s, longer than it is': segment(0xee, 'Adobe', adobe, text),
+            'an unused table': segment(0xdb, unused),
+            'a JFIF thumbnail': segment(0xe0, 'JFIF\0', [1, 1, 0, 0, 1, 0, 1, 1, 7], text),
+            'a JFXX thumbnail': segment(0xe0, 'JFXX\0', [0x10], text),
+            'a multi-picture index': segment(0xe2, 'MPF\0', text),
+            'an APP2 of its own': segment(0xe2, text),
+            'an APP of its own': segment(0xef, text),
+            'a comment': segment(0xfe, text),
+        };
+        const places = Object.entries(planted).map(
+            ([name, bytes]) =>
+                [name, Buffer.concat([source.subarray(0, 2), bytes, source.subarray(2)])] as const,
+        );
+        for (const [name, bytes] of [
+            ...places,
+            ['after the picture', Buffer.concat([source, marker])] as const,
+        ]) {
+            expect(contains(new Uint8Array(bytes), text), name).toBe(true);
+            const { made, lossless } = edit(new Uint8Array(bytes), [], 'jpeg', true);
+            expect(lossless, name).toBe(true);
+            expect(contains(made, text), name).toBe(false);
+            expect(
+                sameAsSource(source, made, { left: 0, top: 0, width: 256, height: 192 }, 0),
+                name,
+            ).toBe(0);
+        }
+    });
+
+    /*
+     * A profile says how long it is, and what a file holds after it is no part of it: every reader
+     * passes it by, so a writer that copies the bytes whole carries it into the saved file.
+     */
+    it('writes the profile alone, never what follows it or what only claims to be one', () => {
+        // make_details.py: a marker after the profile's end, or after one that says it is longer, or cuts its last tag.
+        const profile = Buffer.from(fixture('details/profile.icc')).toString('latin1');
+        const turn = { op: 'rotate', turns: 1 } as const;
+        for (const [file, ops] of [
+            ['jpg', []],
+            ['jpg', [turn]],
+            ['png', [turn]],
+            ['webp', [turn]],
+        ] as [string, EditOp[]][])
+            for (const end of ['after', 'longer', 'cut']) {
+                const name = `${end}.${file}, ${ops.length ? 'encoded' : 'as it is'}`;
+                const source = fixture(`details/profile-${end}.${file}`);
+                for (const removeDetails of ops.length ? [true, false] : [true]) {
+                    const { made, lossless } = edit(
+                        source,
+                        ops,
+                        formatOf(`.${file}`),
+                        removeDetails,
+                    );
+                    // One that isn't a profile leaves the copying path, like any file it doesn't take.
+                    expect(lossless, name).toBe(!ops.length && end === 'after');
+                    const saved = decode(made).profile();
+                    expect(saved && Buffer.from(saved).toString('latin1'), name).toBe(
+                        end === 'after' ? profile : null,
+                    );
+                }
+            }
+    });
+
+    it('never removes the details of a motion photo, whose video the save would lose', () => {
+        const motion = new Uint8Array(readFileSync(join(ROOT, 'convert/motion-google.jpg')));
+        for (const ops of [[], [{ op: 'flip', direction: 'horizontal' }]] as EditOp[][])
+            expect(() => edit(motion, ops, 'jpeg', true)).toThrow(new EditRefused('motion'));
+        // The same file with no video in it is cleaned like any other.
+        const still = new Uint8Array(readFileSync(join(ROOT, 'convert/motion-off.jpg')));
+        expect(edit(still, [], 'jpeg', true).made.length).toBeGreaterThan(0);
     });
 
     it('leaves progressive JPEGs and turned ones to the re-encode', () => {

@@ -2911,6 +2911,24 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         return request;
     }
 
+    /*
+     * The folders above a file of this person's own drive, from the one it is in up, and everything they
+     * share, as the server says now: for a decision that can't rest on what was heard before. So its
+     * requests are its own, never one already on its way, and no name is opened: ids are all it needs.
+     */
+    async function sharingNow(file: Pick<DriveNode, 'workspaceId' | 'parentId'>) {
+        const [page, mine] = await Promise.all([
+            file.parentId === null ? null : api.children(file.workspaceId, file.parentId),
+            api.sharedByMe(),
+        ]);
+        return { above: page ? [...page.ancestors, page.folder].reverse() : [], mine };
+    }
+
+    /* A file's versions as the server lists them now, newest first, none opened: whether it is the same list as before. */
+    async function versionsNow(node: Pick<DriveNode, 'id' | 'workspaceId'>) {
+        return (await api.versions(node.workspaceId, node.id)).versions;
+    }
+
     /* An item this person shares out, opened through its folder chain: its name and what it is. */
     async function openShared(node: NodeView) {
         if (node.parentId && !openedNodes.has(node.parentId)) await listFolder(node.parentId);
@@ -3284,6 +3302,8 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         mountShares,
         openShare,
         mySharing,
+        sharingNow,
+        versionsNow,
         openShared,
         createLink,
         linkUrl,

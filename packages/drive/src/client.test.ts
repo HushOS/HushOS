@@ -1385,6 +1385,44 @@ describe('opening', () => {
         await Promise.all([listed, upgraded, again]);
         expect(asked).toBe(2);
     });
+
+    /*
+     * The image editor's question at a save: a link made while another answer is on its way is in the
+     * one asked for after the press, never in that one. The folders are the server's of that moment too,
+     * and nothing is opened for them.
+     */
+    test('who can open a file now is never an answer already on its way', async () => {
+        const h = harness();
+        const links: { id: string; node: unknown }[] = [];
+        const held = deferred();
+        let asked = 0;
+        const api = {
+            ...h.api,
+            sharedByMe: async () => {
+                const answer = { ...(await h.api.sharedByMe()), links: [...links] };
+                if (++asked === 1) await held.promise;
+                return answer;
+            },
+        };
+        const client = createDriveClient(h.rpc, api as unknown as DriveApi, {
+            trustGrantee: h.trustGrantee,
+            ledger: ledgerOf({ shares: {}, links: {} }),
+        });
+        await client.open('owner');
+        const listing = client.mySharing();
+        await vi.waitFor(() => expect(asked).toBe(1));
+        links.push({ id: 'l1', node: node(A, ROOT) });
+        const opened = h.verified.length;
+        const now = await client.sharingNow({ workspaceId: WS, parentId: A });
+        expect(now.mine.links.map((link) => link.node.id)).toEqual([A]);
+        expect(now.above.map((folder) => [folder.id, folder.parentId])).toEqual([
+            [A, ROOT],
+            [ROOT, null],
+        ]);
+        expect(h.verified.length).toBe(opened);
+        held.resolve();
+        expect((await listing).links).toEqual([]);
+    });
 });
 
 describe('a folder read a page at a time', () => {

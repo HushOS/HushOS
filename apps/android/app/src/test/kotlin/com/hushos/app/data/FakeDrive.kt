@@ -190,8 +190,20 @@ class FakeDrive : AutoCloseable {
     class Node(
         val id: String, val workspaceId: String, var parentId: String?, val kind: String, var keyEpoch: Long, var parentKeyEpoch: Long,
         var keyEnvelope: String, var metadataVersion: Long, var metadataEnvelope: String, var signer: String, var signature: String,
-        var version: Version? = null, var changeSeq: Int = 1, var trashedAt: String? = null,
+        version: Version? = null, var changeSeq: Int = 1, var trashedAt: String? = null,
     ) {
+        /* Every version, newest first, as the server lists them: a restore makes an earlier one current and leaves the order. */
+        val versions = ArrayList<Version>()
+        var version: Version? = null
+            set(value) {
+                field = value
+                if (value != null && versions.none { it.id == value.id }) versions.add(0, value)
+            }
+
+        init {
+            this.version = version
+        }
+
         /* When the server says the node last changed (Recent's order). */
         var updatedAt: String = "2026-10-01T00:00:00Z"
         /* The envelope, key epoch and parent epoch before the node's first re-key in a run (the server's prevKeyEnvelope). */
@@ -288,6 +300,9 @@ class FakeDrive : AutoCloseable {
             .apply { thrown.drop(1).forEach(::addSuppressed) }
     }
 
+    /* The account's own items a link opens, as another of its devices made one: `shares/mine` lists them. */
+    val linked: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     // Seeding: records another client wrote, signed by the workspace's owner.
 
     fun folder(parentId: String, name: String, attributes: Map<String, String> = emptyMap()): String = synchronized(lock) {
@@ -383,6 +398,9 @@ class FakeDrive : AutoCloseable {
             owners.getValue(ws).id, base64urlEncode(signature))
         if (bumped) bump(node)
     }
+
+    /* The version `back` from the newest made current again by another device, as Versions restores one: the newer stay in the history. */
+    fun restore(id: String, back: Int) = synchronized(lock) { node(id).let { it.version = it.versions[back]; bump(it) } }
 
     /* Another workspace this server holds (a family folder): its key and whose records it holds. */
     fun seedWorkspace(ws: String, key: ByteArray, owner: Person) = synchronized(lock) { workspaceKeys[ws] = key; owners[ws] = owner }
@@ -668,7 +686,9 @@ class FakeDrive : AutoCloseable {
 
     private fun ok(json: JSONObject) = 200 to json
     private fun conflict(message: String) = 409 to JSONObject().put("message", message).put("code", "conflict")
-    private fun listing(folder: Node) = JSONObject().put("folder", folder.json()).put("ancestors", JSONArray())
+    /* The folders above are the server's to say to the account that owns them; a share's reader sees none above its root. */
+    private fun listing(folder: Node) = JSONObject().put("folder", folder.json())
+        .put("ancestors", JSONArray(if (folder.workspaceId == workspace) above(folder).reversed().map { it.json() } else emptyList<JSONObject>()))
         .put("children", JSONArray(children(folder.id).filter { it.trashedAt == null }.map { it.json() })).put("nextCursor", JSONObject.NULL)
     private fun objectUrl(objectId: String) = "$origin/store/objects/$objectId"
     private fun versionById(id: String): Pair<Node, Version>? = nodes.values.firstNotNullOfOrNull { n -> n.version?.takeIf { it.id == id }?.let { n to it } }
@@ -840,9 +860,12 @@ class FakeDrive : AutoCloseable {
                     return 409 to JSONObject().put("code", "trashed").put("message", "This item is in the trash. Restore it first.")
                 ok(listing(folder))
             }
-            // As packages/db listVersions: 404 for a file that isn't there (its versions themselves are nothing a test reads yet).
-            get && at("drive", "nodes", "*", "versions") -> if (nodes[segments[2]]?.kind != "file") 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
-                else ok(JSONObject().put("versions", JSONArray()))
+            // As packages/db listVersions: 404 for a file that isn't there.
+            get && at("drive", "nodes", "*", "versions") -> nodes[segments[2]]?.takeIf { it.kind == "file" && it.workspaceId == query["workspaceId"] }?.let { node ->
+                ok(JSONObject().put("versions", JSONArray(node.versions.map {
+                    it.json().put("status", "ready").put("current", it.id == node.version?.id).put("createdAt", "2026-10-01T00:00:00Z")
+                })))
+            } ?: (404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists."))
             get && at("drive", "versions", "*", "url") -> versionById(segments[2])?.let { ok(JSONObject().put("url", objectUrl(it.second.objectId))) }
             get && at("drive", "thumbnails") -> ok(JSONObject().put("urls", JSONArray()))
             post && at("drive", "workspaces", "*", "epochs") -> ok(JSONObject().put("from", nextEpoch++))
@@ -1062,6 +1085,10 @@ class FakeDrive : AutoCloseable {
                 if (send in loseRotationAnswers) return 500 to JSONObject().put("message", "The connection dropped")
                 ok(JSONObject().put("results", results))
             }
+            get && at("drive", "shares", "mine") -> ok(JSONObject().put("shares", JSONArray()).put("links", JSONArray(linked.map { id ->
+                JSONObject().put("id", "link-$id").put("keyEpoch", 1).put("secretEnvelope", JSONObject.NULL).put("hasPassword", false).put("expiresAt", JSONObject.NULL)
+                    .put("useCount", 0).put("lastUsedAt", JSONObject.NULL).put("createdAt", "2026-10-01T00:00:00Z").put("node", node(id).json())
+            })))
             get && at("drive", "shares") -> ok(JSONObject().put("shares", JSONArray(shares.map { share ->
                 JSONObject().put("id", share.id).put("workspaceId", node(share.node).workspaceId).put("role", "editor").put("createdAt", "2026-10-01T00:00:00Z")
                     .put("keyEpoch", share.keyEpoch).put("shareEnvelope", share.envelope)

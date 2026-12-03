@@ -12,14 +12,21 @@ import { describe, expect, test } from 'vitest';
 import { saveCopy, saveVersion } from '@/lib/editor/text-save';
 import { editedName, type EditOp } from './edit-ops';
 import {
+    behind,
     copyAfterStale,
+    knownOpened,
+    knownSaved,
+    nextStep,
     purgeEarlierVersions,
-    saveOnTop,
-    saveQuestion,
+    shownBy,
+    UNREAD,
+    savePlan,
     whoCouldHaveIt,
+    type Shown,
+    type Edit,
     type VersionsClient,
 } from './edit-save';
-import { mergeAccess } from './who-can-open';
+import { mergeAccess, type WhoCanOpen } from './who-can-open';
 
 /*
  * How an edited image is saved, over stand-ins that keep a folder's files and each file's versions
@@ -33,43 +40,53 @@ const turn: EditOp = { op: 'rotate', turns: 1 };
 const own = mergeAccess([]);
 const sam = mergeAccess([{ people: [{ id: 'u1', name: 'Sam Lee' }], links: 0 }]);
 
+const shown = (location: boolean): Shown => ({ ops: [], location });
+const opened = shown(true);
+const ask = (
+    edit: Partial<Edit>,
+    whoCanOpen: WhoCanOpen | null = own,
+    left: Shown = opened,
+    heic = false,
+) =>
+    savePlan({
+        heic,
+        edit: { ops: [turn], removeDetails: false, ...edit },
+        behind: left,
+        whoCanOpen,
+    });
+
 describe('the question a save asks first', () => {
-    test('a redaction asks, at the first save and at any later one that adds one', () => {
-        const ask = (sinceSave: EditOp[], firstSave: boolean) =>
-            saveQuestion({ heic: false, sinceSave, firstSave, location: false, whoCanOpen: own });
-        expect(ask([turn, redact], true)).toBe('redacted');
-        // The version the last save left in the history doesn't have this redaction.
-        expect(ask([redact], false)).toBe('redacted');
-        expect(ask([turn], false)).toBeNull();
-        expect(ask([turn], true)).toBeNull();
+    test('a redaction asks, whoever can open the file', () => {
+        expect(ask({ ops: [turn, redact] }).ask).toBe('redacted');
+        expect(ask({ ops: [turn, redact], removeDetails: true }, sam).ask).toBe('redacted');
+        expect(ask({}).ask).toBeNull();
+        expect(ask({ removeDetails: true }).ask).toBeNull();
     });
 
-    test('a shared photo with a location asks at its first save; an unshared one, or a later save, does not', () => {
-        const ask = (
-            location: boolean,
-            whoCanOpen: Parameters<typeof saveQuestion>[0]['whoCanOpen'],
-            firstSave = true,
-        ) => saveQuestion({ heic: false, sinceSave: [turn], firstSave, location, whoCanOpen });
-        expect(ask(true, sam)).toBe('location');
-        expect(ask(true, mergeAccess([{ people: [], links: 1 }]))).toBe('location');
-        expect(ask(true, { kind: 'others' })).toBe('location');
-        // Not known (a list that can't say): taken as shared.
-        expect(ask(true, undefined)).toBe('location');
-        expect(ask(true, own)).toBeNull();
-        expect(ask(false, sam)).toBeNull();
-        expect(ask(true, sam, false)).toBeNull();
+    test('a shared photo’s location asks only of a save that removes it', () => {
+        const removing = (who: WhoCanOpen | null) => ask({ removeDetails: true }, who).ask;
+        expect(removing(sam)).toBe('location');
+        expect(removing(mergeAccess([{ people: [], links: 1 }]))).toBe('location');
+        expect(removing({ kind: 'others' })).toBe('location');
+        // Not known (no answer, folders that don't lead to the top): taken as shared.
+        expect(removing(null)).toBe('location');
+        expect(removing(own)).toBeNull();
+        // Kept, or never there: nothing is being removed.
+        expect(ask({}, sam).ask).toBeNull();
+        expect(ask({ removeDetails: true }, sam, shown(false)).ask).toBeNull();
+        // The checkbox alone changed asks as well.
+        expect(ask({ ops: [], removeDetails: true }, sam).ask).toBe('location');
     });
 
-    test('a HEIC never asks: it always saves a new JPEG beside the original', () => {
-        expect(
-            saveQuestion({
-                heic: true,
-                sinceSave: [redact],
-                firstSave: true,
-                location: true,
-                whoCanOpen: sam,
-            }),
-        ).toBeNull();
+    test('a HEIC never asks: it saves a new JPEG beside the original, whose name says why', () => {
+        const heic = (edit: Partial<Edit>, who = own) => ask(edit, who, opened, true);
+        expect(heic({}, sam)).toEqual({ ask: null, mark: 'none' });
+        expect(heic({ removeDetails: true }, sam)).toEqual({ ask: null, mark: 'no-location' });
+        expect(heic({ removeDetails: true })).toEqual({ ask: null, mark: 'none' });
+        expect(heic({ ops: [redact], removeDetails: true }, sam)).toEqual({
+            ask: null,
+            mark: 'redacted',
+        });
     });
 
     test('names who could already have it, people then the link', () => {
@@ -93,6 +110,154 @@ describe('the question a save asks first', () => {
         );
         expect(whoCouldHaveIt({ kind: 'others' })).toBe('People who can open this folder');
         expect(whoCouldHaveIt(own)).toBeNull();
+    });
+});
+
+/*
+ * Every way a save starts or is repeated (the table in docs/editing-design.md, "As built: the photo's
+ * details"), against a file whose history knows what each version really shows: every order of five
+ * steps, a step being a change to the edit, the file shared, another device saving a version with a
+ * location and nothing redacted, the same and then restoring the one before it (so the current version
+ * is the same again), restoring the oldest there is (from before the opening), or Save answered one way or another, on top of
+ * theirs when it comes back stale. The phones run the same walk. What must never happen: a save nobody
+ * was asked about leaves an earlier version with what the edit removes: the location where others can
+ * open the file, the redaction at all.
+ */
+describe('no save leaves behind what its edit removes with nobody asked', () => {
+    const steps = [
+        'details',
+        'redact',
+        'undo',
+        'share',
+        'theirs',
+        'theirs, restored',
+        'an older one restored',
+        'new file',
+        'replace',
+        'replace, not all deleted',
+        'cancel',
+    ] as const;
+    type Step = (typeof steps)[number];
+    const saves = new Set<Step>(steps.slice(7));
+
+    /* What a walk left behind with nobody asked, or null; `asked` counts its questions. */
+    function walk(
+        path: readonly Step[],
+        { location, older }: { location: boolean; older: boolean },
+        seen: { asked: number },
+    ) {
+        let ids = 0;
+        // Newest first, as the server lists them; `older` from before the opening, with a location.
+        let history = [
+            { id: `v${++ids}`, ...shown(location) },
+            ...(older ? [{ id: 'older', ...shown(true) }] : []),
+        ];
+        let current = history[0]!.id;
+        let known = knownOpened(current, shown(location));
+        let startedFrom = current;
+        let edit: Edit = { ops: [], removeDetails: false };
+        let shared = false;
+        for (const step of path) {
+            if (step === 'details') edit = { ...edit, removeDetails: !edit.removeDetails };
+            else if (step === 'redact') edit = { ...edit, ops: [...edit.ops, { ...redact }] };
+            else if (step === 'undo') edit = { ...edit, ops: edit.ops.slice(0, -1) };
+            else if (step === 'share') shared = true;
+            else if (step === 'an older one restored') current = history.at(-1)!.id;
+            else if (step.startsWith('theirs')) {
+                history.unshift({ id: `v${++ids}`, ...shown(true) });
+                if (step === 'theirs') current = history[0]!.id;
+            }
+            if (!saves.has(step)) continue;
+            const plan = (over: string) =>
+                savePlan({
+                    heic: false,
+                    edit,
+                    behind: behind(known, history, over),
+                    whoCanOpen: shared ? sam : own,
+                });
+            let next = nextStep(plan(startedFrom), null);
+            if (next.do !== 'save') seen.asked++;
+            if (next.do !== 'save' && step === 'cancel') continue;
+            // Refused as stale where it would be a version of this file, then Save on top.
+            if (current !== startedFrom && !(next.do !== 'save' && step === 'new file')) {
+                const attempt =
+                    next.do === 'save'
+                        ? ({ mode: 'version' } as const)
+                        : ({
+                              mode: 'replace',
+                              mark: next.reason === 'location' ? 'no-location' : 'redacted',
+                          } as const);
+                next = nextStep(plan(current), attempt);
+                if (next.do !== 'save') seen.asked++;
+                if (next.do !== 'save' && step === 'cancel') continue;
+            }
+            const version = { id: `v${++ids}`, ...shownBy(edit, location) };
+            if (next.do === 'save') {
+                const redactions = edit.ops.filter((op) => op.op === 'redact');
+                if (redactions.some((op) => history.some((old) => !old.ops.includes(op))))
+                    return 'redaction';
+                if (edit.removeDetails && shared && history.some((old) => old.location))
+                    return 'location';
+            }
+            const asNewFile = next.do !== 'save' && step === 'new file';
+            history =
+                asNewFile || (next.do !== 'save' && step === 'replace')
+                    ? [version]
+                    : [version, ...history];
+            known = asNewFile
+                ? knownOpened(version.id, shownBy(edit, location))
+                : knownSaved(known, version.id, edit, location);
+            current = startedFrom = version.id;
+        }
+        return null;
+    }
+
+    test.each([
+        { location: true, older: false },
+        { location: false, older: false },
+        { location: false, older: true },
+    ])('the photo opened has a location: $location, and an older version: $older', (opening) => {
+        const seen = { asked: 0 };
+        const paths = (length: number): Step[][] =>
+            length === 0
+                ? [[]]
+                : paths(length - 1).flatMap((path) => steps.map((step) => [...path, step]));
+        const left = paths(5).flatMap((path) => {
+            const what = walk(path, opening, seen);
+            return what ? [`${what}: ${path.join(', ')}`] : [];
+        });
+        expect(left.slice(0, 5)).toEqual([]);
+        expect(seen.asked).toBeGreaterThan(1_000);
+    });
+
+    const edit: Edit = { ops: [turn, redact], removeDetails: true };
+    const asks = (known: Parameters<typeof behind>[0], listed: string[] | null, over = 'mine') =>
+        savePlan({
+            heic: false,
+            edit,
+            behind: behind(known, listed?.map((id) => ({ id })) ?? null, over),
+            whoCanOpen: sam,
+        }).ask;
+    const copied = knownOpened('mine', shownBy(edit, true));
+
+    test('and it asks no more than that: once settled, the next save of the same edit doesn’t', () => {
+        expect(asks(copied, ['mine'])).toBeNull();
+        // Replaced and deleted: the one opened is gone, and what is left is this session's.
+        const replaced = knownSaved(knownOpened('opened', opened), 'mine', edit, true);
+        expect(asks(replaced, ['mine'])).toBeNull();
+        expect(asks(replaced, ['mine', 'opened'])).toBe('redacted');
+        // Put back into a version, then taken out again: asked again.
+        const kept = knownSaved(copied, 'kept', { ...edit, removeDetails: false }, true);
+        expect(asks(kept, ['kept', 'mine'], 'kept')).toBe('location');
+    });
+
+    test('a version this session doesn’t know may show anything, however old it is', () => {
+        expect(asks(copied, ['theirs', 'mine'])).toBe('redacted');
+        expect(asks(copied, ['mine', 'older'])).toBe('redacted');
+        // No list, or one that can't be of this file as it stands.
+        expect(asks(copied, null)).toBe('redacted');
+        expect(asks(copied, [])).toBe('redacted');
+        expect(asks(copied, ['mine'], 'theirs')).toBe('redacted');
     });
 });
 
@@ -417,14 +582,17 @@ describe('Replace and delete against what the server does', () => {
 
 describe('after someone else saved first', () => {
     test('Save on top of a Replace and delete asks its confirmation again, never saves a plain version', () => {
-        expect(saveOnTop({ mode: 'replace', mark: 'redacted' }, 'theirs')).toEqual({
-            confirm: true,
-            how: { mode: 'replace', mark: 'redacted', onTopOf: 'theirs' },
-        });
-        expect(saveOnTop({ mode: 'version' }, 'theirs')).toEqual({
-            confirm: false,
-            how: { mode: 'version', onTopOf: 'theirs' },
-        });
+        for (const who of [own, sam, null]) {
+            const now = ask({ removeDetails: true }, who, UNREAD);
+            expect(nextStep(now, { mode: 'replace', mark: 'redacted' })).toEqual({
+                do: 'confirm',
+                reason: 'redacted',
+            });
+            expect(nextStep(now, { mode: 'replace', mark: 'no-location' })).toEqual({
+                do: 'confirm',
+                reason: 'location',
+            });
+        }
     });
 
     test('Save as a copy of a redacted edit keeps its mark in the copy’s name', () => {

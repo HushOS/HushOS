@@ -5,7 +5,8 @@ import type { WhoCanOpen } from './who-can-open';
 /*
  * How an edited image is saved (docs/editing-design.md, section 2, "Redaction"; section 3). History
  * is not a hiding place: an earlier version stays 30 days for everyone who can open the file, so an
- * edit whose point is to remove something (a redaction, or a shared photo's location) asks first,
+ * edit whose point is to remove something (a redaction, or a shared photo's location with Remove
+ * location and camera details on) asks first,
  * and its default saves a new file beside the source, the original untouched. Replace and delete
  * the original saves a new version, then deletes every earlier one, as the versions dialog does
  * (`DELETE /api/drive/versions/:id`), and only once the version just saved is the current one.
@@ -16,25 +17,92 @@ export type { WhoCanOpen };
 /* What the next save asks first: nothing, the redaction's choices or the location's. */
 export type SaveQuestion = 'redacted' | 'location' | null;
 
+/* How a save goes: what it asks first, and why a new file is saved apart, for its name. */
+export type SavePlan = { ask: SaveQuestion; mark: 'none' | 'redacted' | 'no-location' };
+
+/* What a save renders: the operations, and whether the photo's details go. */
+export type Edit = { ops: readonly EditOp[]; removeDetails: boolean };
+
+/* What a version shows of what an edit can take away: the operations it has, and whether it may name a place. */
+export type Shown = { ops: readonly EditOp[]; location: boolean };
+
+/* A version this session never read: it may show anything an edit takes away. */
+export const UNREAD: Shown = { ops: [], location: true };
+
 /*
- * The question a save asks. `sinceSave`: the operations recorded since this session's last save
- * (all of them before the first). A redaction added since then asks, whatever was saved before: the
- * version that save left in the history doesn't have it. A shared photo's location asks only at the
- * first save: once saved, the current version carries none, and an earlier one that does was this
- * question's to settle. A HEIC is never asked: it always saves a new JPEG beside the original.
+ * The versions of the file being written that this session knows (docs/editing-design.md, "As built: the
+ * photo's details", the table): the one it was opened at, or a copy's first, and each it saved since.
  */
-export function saveQuestion(edit: {
+export type Known = ReadonlyMap<string, Shown>;
+
+export const knownOpened = (versionId: string | null, shown: Shown): Known =>
+    new Map(versionId ? [[versionId, shown]] : []);
+
+/* `edit` saved as `versionId` of the same file, of a photo that had a location or not. */
+export const knownSaved = (
+    known: Known,
+    versionId: string | null,
+    edit: Edit,
+    location: boolean,
+): Known => new Map([...known, ...knownOpened(versionId, shownBy(edit, location))]);
+
+export const shownBy = (edit: Edit, location: boolean): Shown => ({
+    ops: edit.ops,
+    location: location && !edit.removeDetails,
+});
+
+/*
+ * What a save over the version `over` would leave in the history: what every version there shows
+ * together, from the file's list as the server has it now. Any of them this session doesn't know may
+ * show anything, whatever version is current and however old it is. No list, or one without the
+ * version the save goes over, says nothing.
+ */
+export function behind(
+    known: Known,
+    listed: readonly { id: string }[] | null,
+    over: string | null,
+): Shown {
+    if (!listed?.some((version) => version.id === over)) return UNREAD;
+    return listed
+        .map((version) => known.get(version.id) ?? UNREAD)
+        .reduce((all, one) => ({
+            ops: all.ops.slice(0, shared(all.ops, one.ops)),
+            location: all.location || one.location,
+        }));
+}
+
+/* How many operations two lists start with alike. */
+function shared(a: readonly EditOp[], b: readonly EditOp[]) {
+    let i = 0;
+    while (i < a.length && i < b.length && a[i] === b[i]) i++;
+    return i;
+}
+
+/*
+ * The question a save of `edit` asks. A redaction that a version behind it doesn't have asks, whoever
+ * can open the file. A photo's location asks only when this save removes it, a version behind it may
+ * still show it, and the file the save writes is shared. A HEIC is never asked: it always saves a new
+ * JPEG beside the original, whose name says the same (`mark`).
+ */
+export function savePlan({
+    heic,
+    edit,
+    behind,
+    whoCanOpen,
+}: {
     heic: boolean;
-    sinceSave: readonly EditOp[];
-    firstSave: boolean;
-    location: boolean;
-    /* Null where it isn't known (a list that doesn't say): taken as shared. */
-    whoCanOpen: WhoCanOpen | null | undefined;
-}): SaveQuestion {
-    if (edit.heic) return null;
-    if (editRedacts(edit.sinceSave)) return 'redacted';
-    if (!edit.firstSave || !edit.location) return null;
-    return isShared(edit.whoCanOpen) ? 'location' : null;
+    edit: Edit;
+    behind: Shown;
+    /* Of the file this save writes, now. Null where it can't be told: taken as shared. */
+    whoCanOpen: WhoCanOpen | null;
+}): SavePlan {
+    const mark = editRedacts(edit.ops.slice(shared(edit.ops, behind.ops)))
+        ? 'redacted'
+        : edit.removeDetails && behind.location && isShared(whoCanOpen)
+          ? 'no-location'
+          : 'none';
+    if (heic || mark === 'none') return { ask: null, mark };
+    return { ask: mark === 'redacted' ? 'redacted' : 'location', mark };
 }
 
 export function isShared(who: WhoCanOpen | null | undefined) {
@@ -146,17 +214,17 @@ export type StaleAttempt =
     | { mode: 'replace'; mark: 'redacted' | 'no-location' };
 
 /*
- * Save on top after `attempt` was refused stale: the same save, now from `theirs`. A plain version
- * just goes; Replace and delete the original asks its confirmation again first, since what it
- * deletes is now their version's history too, never a plain version that leaves the original in it.
+ * What a save does with its plan. Save on top of a Replace and delete (`attempt`, refused as stale) asks
+ * its confirmation again whatever the plan says now, since what it deletes is also their version's
+ * history, and never becomes a plain version that leaves the original in it.
  */
-export function saveOnTop(attempt: StaleAttempt, theirs: string | undefined) {
-    if (attempt.mode === 'replace')
-        return {
-            confirm: true,
-            how: { mode: 'replace' as const, mark: attempt.mark, onTopOf: theirs },
-        };
-    return { confirm: false, how: { mode: 'version' as const, onTopOf: theirs } };
+export function nextStep(
+    plan: SavePlan,
+    attempt: StaleAttempt | null,
+): { do: 'save' } | { do: 'ask' | 'confirm'; reason: Exclude<SaveQuestion, null> } {
+    if (attempt?.mode === 'replace')
+        return { do: 'confirm', reason: attempt.mark === 'no-location' ? 'location' : 'redacted' };
+    return plan.ask ? { do: 'ask', reason: plan.ask } : { do: 'save' };
 }
 
 /* Save as a copy after a stale save: a redacted or location-free edit's copy keeps its mark in its name. */

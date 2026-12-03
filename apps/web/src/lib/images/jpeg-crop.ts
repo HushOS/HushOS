@@ -13,15 +13,17 @@
  * the file, invisible but there, so such a crop is re-encoded instead (the editor snaps its box to
  * the grid for these JPEGs, so it rarely is).
  *
- * The output keeps only the colour profile (APP2 ICC_PROFILE, byte for byte) and Adobe's APP14
- * (its colour transform decides how the pixels decode), under a fresh JFIF header: no EXIF, XMP,
- * IPTC, comments, JFIF thumbnail or trailing pictures (MPF), so location and camera details are
- * gone as from any edit. A JPEG with an EXIF orientation other than upright is never cropped here:
+ * The output keeps only the colour profile's bytes; everything else in it is written here from the
+ * values that decide how the pixels decode: the quantization tables the picture uses, Adobe's colour
+ * transform, a fresh JFIF header. No segment of the source is copied, so nothing rides along in one (a
+ * longer APP14, an unused table): no EXIF, XMP, IPTC, comments, JFIF thumbnail or trailing pictures
+ * (MPF); the details an edit keeps are written into it afterwards (details.ts). A JPEG with an EXIF orientation other than upright is never cropped here:
  * its edit turns the pixels, which a whole-block crop can't.
  *
  * Anything it doesn't take (progressive, arithmetic, 12-bit, several scans, a damaged stream) is
  * null, and the edit goes through libvips. Runs in the image worker; pure, so tested in Node.
  */
+import { declaredProfile } from './icc';
 
 export type JpegGrid = {
     /* The block grid a lossless crop keeps to: the MCU's size in pixels. */
@@ -35,8 +37,17 @@ export type JpegGrid = {
 type Component = { id: number; h: number; v: number; tq: number; td: number; ta: number };
 type Huffman = { maxcode: Int32Array; valptr: Int32Array; mincode: Int32Array; values: Uint8Array };
 
+/* What an APP2 carries of a colour profile at most, after its name and number. */
+const ICC_PART = 65_519;
+const ICC_NAME = Array.from('ICC_PROFILE\0', (letter) => letter.charCodeAt(0));
+
 type Parsed = {
-    segments: Uint8Array[];
+    /* The colour profile whole, or null. */
+    profile: Uint8Array | null;
+    /* Adobe's colour transform (APP14), or null without one. */
+    adobe: number | null;
+    /* Each quantization table as DQT writes it, its precision and id first, by id. */
+    quantization: Map<number, Uint8Array>;
     frame: { marker: number; width: number; height: number; components: Component[] };
     hmax: number;
     vmax: number;
@@ -75,7 +86,9 @@ function huffman(counts: Uint8Array, values: Uint8Array): Huffman {
 /* The file's markers up to its one scan, or NotTaken. */
 function parse(bytes: Uint8Array): Parsed {
     if (bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new NotTaken();
-    const segments: Uint8Array[] = [];
+    const icc: Uint8Array[] = [];
+    let adobe: number | null = null;
+    const quantization = new Map<number, Uint8Array>();
     const dc: (Huffman | null)[] = [null, null, null, null];
     const ac: (Huffman | null)[] = [null, null, null, null];
     let frame: Parsed['frame'] | null = null;
@@ -95,7 +108,6 @@ function parse(bytes: Uint8Array): Parsed {
         const length = u16(bytes, at + 2);
         if (length < 2 || at + 2 + length > bytes.length) throw new NotTaken();
         const body = bytes.subarray(at + 4, at + 2 + length);
-        const segment = bytes.subarray(at, at + 2 + length);
         if (marker === 0xc0 || marker === 0xc1) {
             if (frame || body[0] !== 8) throw new NotTaken();
             const count = body[5]!;
@@ -131,9 +143,14 @@ function parse(bytes: Uint8Array): Parsed {
                 (kind === 0 ? dc : ac)[index] = table;
                 p += 17 + total;
             }
-            segments.push(segment);
         } else if (marker === 0xdb) {
-            segments.push(segment);
+            for (let p = 0; p < body.length;) {
+                const size = body[p]! >> 4 === 0 ? 64 : 128;
+                const id = body[p]! & 15;
+                if (body[p]! >> 4 > 1 || id > 3 || p + 1 + size > body.length) throw new NotTaken();
+                quantization.set(id, body.subarray(p, p + 1 + size));
+                p += 1 + size;
+            }
         } else if (marker === 0xdd) {
             if (body.length < 2) throw new NotTaken();
             restart = u16(body, 0);
@@ -159,8 +176,11 @@ function parse(bytes: Uint8Array): Parsed {
                 throw new NotTaken();
             const hmax = Math.max(...frame.components.map((c) => c.h));
             const vmax = Math.max(...frame.components.map((c) => c.v));
+            if (frame.components.some((c) => !quantization.has(c.tq))) throw new NotTaken();
             return {
-                segments,
+                profile: wholeProfile(icc),
+                adobe,
+                quantization,
                 frame,
                 hmax,
                 vmax,
@@ -173,9 +193,9 @@ function parse(bytes: Uint8Array): Parsed {
         } else if (marker === 0xe0 && body.length >= 5 && ascii(body, 0, 5) === 'JFIF\0') {
             jfif = true;
         } else if (marker === 0xe2 && isIcc(body)) {
-            segments.push(segment);
+            icc.push(body);
         } else if (marker === 0xee && body.length >= 12 && ascii(body, 0, 5) === 'Adobe') {
-            segments.push(segment);
+            adobe = body[11]!;
         }
         // Everything else (APPn, COM, JFIF and its thumbnail, MPF) is left out.
         at += 2 + length;
@@ -184,6 +204,23 @@ function parse(bytes: Uint8Array): Parsed {
 
 const ascii = (bytes: Uint8Array, at: number, length: number) =>
     String.fromCharCode(...bytes.subarray(at, at + length));
+/* The profile its APP2 segments hold, as its header declares it; not taken when they don't add up to one. */
+function wholeProfile(parts: Uint8Array[]) {
+    if (!parts.length) return null;
+    const ordered = parts.slice().sort((a, b) => a[12]! - b[12]!);
+    if (ordered.some((part, i) => part[12] !== i + 1 || part[13] !== parts.length))
+        throw new NotTaken();
+    const whole = new Uint8Array(ordered.reduce((sum, part) => sum + part.length - 14, 0));
+    let at = 0;
+    for (const part of ordered) {
+        whole.set(part.subarray(14), at);
+        at += part.length - 14;
+    }
+    const profile = declaredProfile(whole);
+    if (!profile) throw new NotTaken();
+    return profile;
+}
+
 const isIcc = (body: Uint8Array) => body.length > 14 && ascii(body, 0, 12) === 'ICC_PROFILE\0';
 
 /*
@@ -506,7 +543,7 @@ function cropParsed(bytes: Uint8Array, parsed: Parsed, crop: Crop): Uint8Array {
         ac: acCounts.map((counts) => optimalTable(counts)),
     };
 
-    // Write the file: SOI, JFIF, the kept segments in order, the frame, the tables, the scan.
+    // Write the file: SOI, JFIF, the profile, Adobe's transform, the tables, the frame, the scan.
     const out = new Writer(bytes.length);
     out.bytes([0xff, 0xd8]);
     // A fresh JFIF header, never the source's (its thumbnail is of the whole picture).
@@ -515,7 +552,20 @@ function cropParsed(bytes: Uint8Array, parsed: Parsed, crop: Crop): Uint8Array {
             0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
             0x00, 0x01, 0x00, 0x00,
         ]);
-    for (const segment of parsed.segments) if (segment[1] !== 0xc4) out.bytes(segment);
+    const segment = (marker: number, ...body: (Uint8Array | number[])[]) => {
+        const length = 2 + body.reduce((sum, part) => sum + part.length, 0);
+        out.bytes([0xff, marker, length >> 8, length & 255]);
+        for (const part of body) out.bytes(part);
+    };
+    const profile = parsed.profile ?? new Uint8Array(0);
+    const parts = Math.ceil(profile.length / ICC_PART);
+    for (let i = 0; i < parts; i++)
+        segment(0xe2, ICC_NAME, [i + 1, parts], profile.subarray(i * ICC_PART, (i + 1) * ICC_PART));
+    // Version 100, both flags none: what Adobe's own encoders write, and only the transform matters.
+    if (parsed.adobe !== null)
+        segment(0xee, [0x41, 0x64, 0x6f, 0x62, 0x65, 0, 100, 0, 0, 0, 0, parsed.adobe]);
+    for (const id of new Set(components.map((c) => c.tq)))
+        segment(0xdb, parsed.quantization.get(id)!);
     const sof = [frame.marker === 0xc1 ? 0xc1 : 0xc0];
     const sofBody = [
         8,

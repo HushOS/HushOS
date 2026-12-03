@@ -192,6 +192,17 @@ import Testing
         #expect(drive.removalsAsked.isEmpty)
     }
 
+    /* "Colour profile and nothing else": what a file holds after its profile (make_details.py) isn't in the copy that is shared. */
+    @Test(arguments: ["jpg", "png", "webp"], ["after", "longer", "cut"])
+    func nothingAfterAProfileIsShared(_ kind: String, _ end: String) async throws {
+        let name = "profile-\(end).\(kind)"
+        let drive = await FakeDrive.make(file: Self.photo(name), bytes: try ImageConvertTests.fixture("../edit/details/\(name)"))
+        _ = try await Self.clean(drive, .copy)
+        let made = try #require(drive.made)
+        let profile = try ImageConvertTests.profile(of: made)
+        #expect(made.range(of: ImageConvertTests.afterProfile) == nil && ImageConvert.isWhole([UInt8](profile)))
+    }
+
     @Test func aCopyWhoseVersionCanNotBeToldIsDeletedAgain() async throws {
         let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, mints: false)
         await #expect(throws: (any Error).self) { _ = try await Self.clean(drive, .copy) }

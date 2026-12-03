@@ -4,6 +4,8 @@
 //! what must agree with the web is here, held with the web's twin (apps/web/src/lib/images/limits.ts)
 //! to e2e/fixtures/images/convert/convert.json.
 
+use std::borrow::Cow;
+
 use crate::tools::images_pdf::images_pdf_max_pixels;
 
 const MIB: u64 = 1024 * 1024;
@@ -277,7 +279,7 @@ const EXIF_MAX: usize = 65_533 - 6;
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn image_exif(bytes: Vec<u8>) -> Option<Vec<u8>> {
     let bytes = zeroize::Zeroizing::new(bytes);
-    let mut tiff = exif_block(&bytes).filter(|tiff| exif_fits(tiff))?;
+    let mut tiff = exif_block(&bytes).filter(|tiff| exif_fits(tiff))?.into_owned();
     upright(&mut tiff);
     Some(tiff)
 }
@@ -285,19 +287,21 @@ pub fn image_exif(bytes: Vec<u8>) -> Option<Vec<u8>> {
 /// The image's EXIF block as it is stored, whatever its size: JPEG's first APP1 "Exif\0\0" before
 /// the scan, PNG's eXIf, WebP's EXIF (its "Exif\0\0" taken off) or HEIF's primary `Exif` item. A PNG
 /// or WebP block may be larger than one JPEG segment; the image editor's location check reads it
-/// all (`image_edit::location_in`), where carrying it on (`image_exif`) takes only what fits.
-pub(crate) fn exif_block(bytes: &[u8]) -> Option<Vec<u8>> {
+/// all (`image_edit::location_in`), where carrying it on (`image_exif`) takes only what fits. A slice
+/// of the file, so a reader that takes no block that large never copies one; only a HEIF's, gathered
+/// from its extents and at most 1 MiB, is a copy.
+pub(crate) fn exif_block(bytes: &[u8]) -> Option<Cow<'_, [u8]>> {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        jpeg_exif(bytes)
+        jpeg_exif(bytes).map(Cow::Borrowed)
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        png_chunks(bytes).into_iter().find(|(kind, _)| kind == b"eXIf").map(|(_, body)| body.to_vec())
+        png_chunks(bytes).into_iter().find(|(kind, _)| kind == b"eXIf").map(|(_, body)| Cow::Borrowed(body))
     } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         riff_chunks(bytes)
             .into_iter()
             .find(|(kind, _)| kind == b"EXIF")
-            .map(|(_, body)| body.strip_prefix(b"Exif\0\0").unwrap_or(body).to_vec())
+            .map(|(_, body)| Cow::Borrowed(body.strip_prefix(b"Exif\0\0").unwrap_or(body)))
     } else if bytes.len() >= 8 && &bytes[4..8] == b"ftyp" {
-        heif_exif(bytes)
+        heif_exif(bytes).map(Cow::Owned)
     } else {
         None
     }
@@ -384,7 +388,7 @@ fn png_idat(bytes: &[u8]) -> Option<usize> {
 }
 
 /// The TIFF of the first APP1 "Exif\0\0" before the first scan.
-fn jpeg_exif(bytes: &[u8]) -> Option<Vec<u8>> {
+fn jpeg_exif(bytes: &[u8]) -> Option<&[u8]> {
     let mut at = 2;
     while at + 4 <= bytes.len() {
         if bytes[at] != 0xFF {
@@ -404,7 +408,7 @@ fn jpeg_exif(bytes: &[u8]) -> Option<Vec<u8>> {
         }
         let body = &bytes[at + 4..at + 2 + length];
         if marker == 0xE1 && body.starts_with(b"Exif\0\0") {
-            return Some(body[6..].to_vec());
+            return Some(&body[6..]);
         }
         at += 2 + length;
     }
@@ -585,6 +589,10 @@ fn heif_exif(bytes: &[u8]) -> Option<Vec<u8>> {
     payload.get(4usize.checked_add(skip)?..).map(<[u8]>::to_vec)
 }
 
+/// The largest `Exif` item read, as the web reads (heif.ts): carrying one on as it is
+/// (`image_exif`) still takes only what fits a JPEG segment.
+const HEIF_EXIF_MAX: usize = 1024 * 1024;
+
 /// The most extents `iloc` may list across all its items: a table of zero-width fields could
 /// otherwise make millions of steps out of a few bytes.
 const HEIF_EXTENTS_MAX: u64 = 4096;
@@ -692,7 +700,7 @@ fn heif_item(bytes: &[u8], iloc: HeifBox, idat: Option<HeifBox>, id: u64) -> Opt
         for (offset, length) in parts {
             let start = origin.checked_add(usize::try_from(offset).ok()?)?;
             let stop = start.checked_add(usize::try_from(length).ok()?)?;
-            if stop > limit || out.len() + (stop - start) > EXIF_MAX + 4096 {
+            if stop > limit || out.len() + (stop - start) > HEIF_EXIF_MAX {
                 return None;
             }
             out.extend_from_slice(&bytes[start..stop]);

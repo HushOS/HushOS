@@ -226,35 +226,68 @@ object ImageEditing {
     }
 
     /*
-     * What this editing session has saved: the operations as last saved (the list a save rendered) and how many saves
-     * landed. `after`: a save of `operations` that counts (one that landed where the editor writes from then on).
+     * What a version of the file shows, or may: the operations it has, so a redaction past these isn't in it, and whether it
+     * may name a place.
      */
-    data class SaveRecord(val operations: List<ImageEditOp> = emptyList(), val saves: Int = 0) {
-        val first: Boolean get() = saves == 0
+    data class Shown(val operations: List<ImageEditOp>, val location: Boolean) {
+        companion object {
+            /* A version this session never read: it may hold anything an edit removes. */
+            val UNREAD = Shown(emptyList(), location = true)
+        }
+    }
 
-        /* The operations after the longest start `now` shares with the list as last saved: what this session hasn't saved. */
-        fun since(now: List<ImageEditOp>): List<ImageEditOp> {
-            var at = 0
-            while (at < now.size && at < operations.size && now[at] == operations[at]) at++
-            return now.drop(at)
+    /* How many operations two lists start with alike. */
+    private fun alike(a: List<ImageEditOp>, b: List<ImageEditOp>): Int = a.zip(b).takeWhile { (one, other) -> one == other }.size
+
+    /*
+     * What this editing session has saved: the edit as last saved (the image as opened before the first save), and what the
+     * versions of the file written that it knows show, by id: the one it opened and every one it saved since
+     * (docs/editing-design.md, "As built: the photo's details", the table; the web's `Known`).
+     */
+    data class SaveRecord(val hasLocation: Boolean, val known: Map<String, Shown>, val edit: PictureEdit = PictureEdit()) {
+        constructor(versionId: String?, hasLocation: Boolean) :
+            this(hasLocation, listOfNotNull(versionId).associateWith { Shown(emptyList(), hasLocation) })
+
+        /*
+         * What a save over the version `over` would leave in the history: what every version there shows together, from the
+         * file's list as the server has it now. Any of them this session doesn't know may show anything, whatever version is
+         * current and however old it is. No list, or one without the version the save goes over, says nothing.
+         */
+        fun behind(listed: List<String>?, over: String?): Shown {
+            if (listed == null || over !in listed) return Shown.UNREAD
+            return listed.map { known[it] ?: Shown.UNREAD }
+                .reduce { all, one -> Shown(all.operations.take(alike(all.operations, one.operations)), all.location || one.location) }
         }
 
-        /* A save that doesn't count (a new file that couldn't be found again where the editor writes) changes nothing. */
-        fun after(saved: List<ImageEditOp>, counts: Boolean): SaveRecord = if (counts) SaveRecord(saved, saves + 1) else this
+        /*
+         * A save of `saved` landed as `versionId`, of this file or (`newFile`) a new one. One that doesn't count (a new file
+         * that couldn't be found again where the editor writes) changes nothing.
+         */
+        fun after(saved: PictureEdit, versionId: String?, newFile: Boolean, counts: Boolean = true): SaveRecord {
+            if (!counts) return this
+            val mine = listOfNotNull(versionId).associateWith { Shown(saved.operations, hasLocation && !saved.removeDetails) }
+            return copy(known = if (newFile) mine else known + mine, edit = saved)
+        }
     }
 
     /*
-     * The save an edit gets, as the web's saveQuestion decides it. While the editor writes to a HEIC: always a new JPEG
-     * beside it, never asked, marked "(redacted)" when it holds a redaction. Otherwise a redaction recorded since this
-     * session's last save asks (the version that save left in the history doesn't have it; one already saved is in the
-     * file); a shared photo's location asks at the session's first save only (once saved, the current version carries
-     * none); anything else is a new version.
+     * The save an edit gets, as the web's savePlan decides it. `shared`: the file this save writes, as things stand now.
+     * While the editor writes to a HEIC: always a new JPEG beside it, never asked, whose name says what a question would be
+     * about ("(redacted)", "(no location)"). Otherwise a redaction that a version behind this save doesn't have asks, whoever
+     * can open the file; a shared photo's location asks only of a save that removes it while a version behind it may still
+     * show it; anything else is a new version.
      */
-    fun mode(writing: Kind, operations: List<ImageEditOp>, saved: SaveRecord, hasLocation: Boolean, shared: Boolean): SaveMode = when {
-        writing == Kind.HEIC -> SaveMode.NewFile(if (imageEditRedacts(operations)) EditedMark.REDACTED else EditedMark.NONE)
-        imageEditRedacts(saved.since(operations)) -> SaveMode.Ask(EditedMark.REDACTED)
-        saved.first && hasLocation && shared -> SaveMode.Ask(EditedMark.NO_LOCATION)
-        else -> SaveMode.Version
+    fun mode(writing: Kind, edit: PictureEdit, behind: Shown, shared: Boolean): SaveMode {
+        val mark = when {
+            imageEditRedacts(edit.operations.drop(alike(edit.operations, behind.operations))) -> EditedMark.REDACTED
+            edit.removeDetails && behind.location && shared -> EditedMark.NO_LOCATION
+            else -> EditedMark.NONE
+        }
+        return when {
+            writing == Kind.HEIC -> SaveMode.NewFile(mark)
+            mark == EditedMark.NONE -> SaveMode.Version
+            else -> SaveMode.Ask(mark)
+        }
     }
 
     /* A new file's name beside its source (the save path takes the next free one); null: a new version of the same file. */
@@ -268,7 +301,8 @@ object ImageEditing {
         data object Version : Plan
         data class NewFile(val mark: EditedMark) : Plan
         /* A new version, then every earlier version deleted: only once the deletion was confirmed. */
-        data object ReplaceAndPurge : Plan
+        /* `mark`: what the person confirmed removing, for the name of a copy saved instead. */
+        data class ReplaceAndPurge(val mark: EditedMark) : Plan
     }
 
     /*
@@ -281,7 +315,7 @@ object ImageEditing {
         is SaveMode.Ask -> when (answer) {
             null, Answer.CANCEL -> null
             Answer.NEW_FILE -> Plan.NewFile(mode.mark)
-            Answer.REPLACE -> if (confirmed) Plan.ReplaceAndPurge else null
+            Answer.REPLACE -> if (confirmed) Plan.ReplaceAndPurge(mode.mark) else null
         }
     }
 
@@ -297,31 +331,23 @@ object ImageEditing {
 
     /*
      * Who could open a file in this account's own drive: the people and links on it and on every folder above it, walked
-     * up by `parentOf` to the drive's root. A walk that doesn't reach the root (a folder above not held here, or past 256
-     * steps) can't say a share above it isn't there: possibly shared, naming "People who can open this folder", never
-     * private. `shares`: an item's people and whether it has a link, or null when it has neither.
+     * up by `folders` (each one's parent, as the server says now) to the drive's top one. A walk that doesn't reach it (a
+     * folder the answer doesn't have, or past 256 steps) can't say a share above it isn't there: possibly shared, naming
+     * "People who can open this folder", never private. `shares`: an item's people and whether it has a link.
      */
-    fun ownAudience(itemId: String, rootId: String, parentOf: (String) -> String?, held: (String) -> Boolean,
-                    shares: (String) -> Pair<List<String>, Boolean>?): Sharing {
+    fun ownAudience(itemId: String, parentId: String, folders: Map<String, String?>, shares: (String) -> Pair<List<String>, Boolean>?): Sharing {
         val people = mutableListOf<String>()
         var link = false
-        var at = itemId
-        var reached = false
+        var at: String? = itemId
         for (step in 0 until 256) {
-            shares(at)?.let { (names, linked) ->
+            val id = at ?: return who(people, link)?.let { Sharing(true, it) } ?: Sharing.NOT_SHARED
+            shares(id)?.let { (names, linked) ->
                 people += names
                 if (linked) link = true
             }
-            if (at.equals(rootId, ignoreCase = true)) {
-                reached = true
-                break
-            }
-            val parent = parentOf(at) ?: break
-            if (!held(parent)) break
-            at = parent
+            at = if (id == itemId) parentId else if (id in folders) folders[id] else break
         }
-        if (!reached) return Sharing(true, PEOPLE_OF_FOLDER)
-        return who(people, link)?.let { Sharing(true, it) } ?: Sharing.NOT_SHARED
+        return Sharing(true, PEOPLE_OF_FOLDER)
     }
 
     /*
@@ -349,7 +375,8 @@ object ImageEditing {
     const val TOO_LARGE = "This image is too large to edit here."
     const val FAILED = "This image couldn’t be opened for editing."
     const val ANIMATED = "This image is animated, so HushOS can’t edit it without losing its frames."
-    const val METADATA_NOTE = "Location and camera details are removed when you save."
+    const val MOTION_NOTE = "This is a motion photo. Removing its details would lose its video."
+    const val REMOVE_DETAILS = "Remove location and camera details"
     const val HEIC_NOTE = "Saved as a new JPEG beside the original."
     const val REDACTED_TITLE = "Save the redacted image"
     const val REDACTED_TEXT = "A new version would keep the unredacted original in this file’s history, where anyone who can open the file can see it."
@@ -373,24 +400,32 @@ object ImageEditing {
     fun confirmText(mark: EditedMark) = if (mark == EditedMark.NO_LOCATION) CONFIRM_LOCATION else CONFIRM_REDACTED
 }
 
+/* What a save renders: the operations, and whether the photo's details go. An opened image as it is: none, kept. */
+data class PictureEdit(val operations: List<ImageEditOp> = emptyList(), val removeDetails: Boolean = false)
+
 /*
- * The session's operations, Undo and Redo, and the list a save's question holds (`held`): while a question or a
- * confirmation is open nothing changes the list, and the save it confirms renders exactly the list it described.
+ * The session's operations, Undo and Redo, Remove location and camera details (off each time the editor opens, never part
+ * of Undo), and the edit a save's question holds (`held`): while a question or a confirmation is open nothing changes it,
+ * and the save it confirms renders exactly the edit it described.
  */
 data class EditList(val operations: List<ImageEditOp> = emptyList(), val redone: List<ImageEditOp> = emptyList(),
-                    val held: List<ImageEditOp>? = null) {
+                    val removeDetails: Boolean = false, val held: PictureEdit? = null) {
+    val edit: PictureEdit get() = PictureEdit(operations, removeDetails)
     val canUndo: Boolean get() = held == null && operations.isNotEmpty()
     val canRedo: Boolean get() = held == null && redone.isNotEmpty()
 
     /* One more operation; null (refused) while a question holds the list. */
-    fun add(op: ImageEditOp): EditList? = if (held != null) null else EditList(operations + op, emptyList())
+    fun add(op: ImageEditOp): EditList? = if (held != null) null else copy(operations = operations + op, redone = emptyList())
 
-    fun undo(): EditList? = if (!canUndo) null else EditList(operations.dropLast(1), redone + operations.last())
+    fun undo(): EditList? = if (!canUndo) null else copy(operations = operations.dropLast(1), redone = redone + operations.last())
 
-    fun redo(): EditList? = if (!canRedo) null else EditList(operations + redone.last(), redone.dropLast(1))
+    fun redo(): EditList? = if (!canRedo) null else copy(operations = operations + redone.last(), redone = redone.dropLast(1))
 
-    /* A question opens: the list it describes, held until it is answered or put away. */
-    fun hold(): EditList = copy(held = operations)
+    /* Remove location and camera details turned on or off; null (refused) while a question holds the edit. */
+    fun remove(details: Boolean): EditList? = if (held != null) null else copy(removeDetails = details)
+
+    /* A question opens: the edit it describes, held until it is answered or put away. */
+    fun hold(): EditList = copy(held = edit)
 
     fun release(): EditList = copy(held = null)
 }

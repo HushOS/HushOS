@@ -88,6 +88,7 @@ import com.hushos.app.ui.sharing.Access
 import com.hushos.app.ui.sharing.ContactStep
 import com.hushos.app.ui.sharing.LinkSession
 import com.hushos.app.ui.sharing.SharingRefresh
+import com.hushos.app.ui.sharing.accessOf
 import com.hushos.app.ui.sharing.names
 import com.hushos.app.ui.viewers.ArchiveBrowse
 import com.hushos.app.ui.viewers.ArchiveSubject
@@ -1535,25 +1536,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         sharingLoads.now()
     }
 
-    private suspend fun loadAccess() {
-        val asked = vault ?: return
+    private suspend fun readAccess(): Pair<Map<String, Access>, Set<String>>? {
+        val asked = vault ?: return null
         val now = java.time.Instant.now()
-        val mine = quietly { it.api.sharedByMe() } ?: return
+        val mine = quietly { it.api.sharedByMe() } ?: return null
         // Signed out (or into another account) while it was on its way: the answer was for the last session.
-        if (vault !== asked) return
+        if (vault !== asked) return null
         val (shares, links) = mine
-        val people = shares.groupBy { it.second.id }.mapValues { (_, rows) ->
-            rows.map { (share, _) -> firstName(share.granteeName, share.granteeEmail) to (share.role == "editor") }.distinctBy { it.first }
-        }
-        val ids = shares.groupBy { it.second.id }.mapValues { (_, rows) ->
-            rows.associate { (share, _) -> firstName(share.granteeName, share.granteeEmail) to share.granteeId }
-        }
-        val open = links.filter { (link, _) -> link.expiresAt?.let { runCatching { java.time.Instant.parse(it).isAfter(now) }.getOrDefault(true) } ?: true }
-            .groupingBy { it.second.id }.eachCount()
-        val access = (people.keys + open.keys).associateWith { id -> Access(people[id].orEmpty(), open[id] ?: 0, ids[id].orEmpty()) }
+        val access = accessOf(shares, links, now)
+        return access to SharingRefresh.listing(shares.map { (share, _) -> share.id to share.role }, links.map { (link, _) -> link.id })
+    }
+
+    private suspend fun loadAccess() {
+        val (access, listing) = readAccess() ?: return
         // The marks only when they differ (the same ones would redraw every row); By me whenever what is listed
         // differs, which the marks can miss (an expired link turned off, a link replaced, two people named Sam).
-        val listing = SharingRefresh.listing(shares.map { (share, _) -> share.id to share.role }, links.map { (link, _) -> link.id })
         val relist = listing != listed
         listed = listing
         _state.update { s ->
@@ -1561,8 +1558,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (relist) marked.copy(accessLoads = s.accessLoads + 1) else marked
         }
     }
-
-    private fun firstName(name: String, email: String) = name.trim().split(' ').firstOrNull { it.isNotEmpty() } ?: email.substringBefore('@')
 
     /* Everything search can look through: the whole drive once the catalogue is built, else what this session opened. */
     fun searchable(): List<Opened> {
@@ -3095,6 +3090,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         imageEdit?.end()
         val opening = vault ?: return
         imageEdit = com.hushos.app.ui.viewers.ImageEdit(item, context, viewModelScope, opening, current = { vault },
+            sharing = { asking, file -> com.hushos.app.ui.viewers.imageSharing(this, asking, file) },
             saved = { parent -> parent?.let { refresh(it) } }, refused = ::archiveRefused).also { it.load() }
         _state.update { it.copy(editingImage = item.id) }
     }

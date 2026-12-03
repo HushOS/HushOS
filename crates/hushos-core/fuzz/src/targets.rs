@@ -67,6 +67,8 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "heif_exif" => heif_exif(data),
         // Not in TARGETS either: its twin is the web's location.ts (differential.ts --target location).
         "image_location" => image_location(data),
+        // Nor here: its twin is the web's details.ts (differential.ts --target details).
+        "image_details" => image_details(data),
         _ => return None,
     })
 }
@@ -2275,6 +2277,24 @@ pub fn image_location(data: &[u8]) -> Value {
     ok(json!({ "location": fuzzing::image_location(data) }))
 }
 
+/// Any bytes as a photo whose details an edit keeps (`image_edit_exif`), for a result of 40 by 30:
+/// the block rebuilt from the listed tags, or none. The web's verdict (`editExif`,
+/// apps/web/src/lib/images/details.ts) is the same JSON. Invariants: a block that fits a JPEG's
+/// segment, and that holds only what it would keep again (its own rebuilding is itself), so nothing
+/// but listed tags ever comes out, whatever went in.
+pub fn image_details(data: &[u8]) -> Value {
+    let kept = fuzzing::image_details(data, 40, 30);
+    if let Some(tiff) = &kept {
+        assert!(tiff.len() <= 65_527, "a block past one APP1 segment");
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        jpeg.extend_from_slice(&((tiff.len() + 8) as u16).to_be_bytes());
+        jpeg.extend_from_slice(b"Exif\0\0");
+        jpeg.extend_from_slice(tiff);
+        assert_eq!(fuzzing::image_details(&jpeg, 40, 30).as_ref(), Some(tiff), "more than it would keep");
+    }
+    ok(json!({ "exif": kept.map(|tiff| tiff.iter().map(|byte| format!("{byte:02x}")).collect::<String>()) }))
+}
+
 pub fn archive(data: &[u8]) -> Value {
     listed_archive(data, false)
 }
@@ -2433,6 +2453,19 @@ mod tests {
             let name = row["file"].as_str().unwrap();
             let verdict = image_location(&std::fs::read(root.join(name)).unwrap());
             assert_eq!(verdict["out"]["location"], row["location"], "{name}");
+        }
+    }
+
+    /* The photos an edit keeps the details of, through the details verdict and its invariants. */
+    #[test]
+    fn the_details_verdict_holds_to_every_photo() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../e2e/fixtures/images/edit");
+        let table: Value =
+            serde_json::from_slice(&std::fs::read(root.join("details/details.json")).unwrap()).unwrap();
+        for row in table["files"].as_array().unwrap() {
+            let name = row["file"].as_str().unwrap();
+            let verdict = image_details(&std::fs::read(root.join(name)).unwrap());
+            assert_eq!(verdict["out"]["exif"].is_null(), row["exif"].is_null(), "{name}");
         }
     }
 

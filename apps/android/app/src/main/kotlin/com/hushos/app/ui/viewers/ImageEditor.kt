@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Redo
@@ -32,10 +33,13 @@ import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Crop
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CropSquare
 import androidx.compose.material.icons.outlined.Flip
 import androidx.compose.material.icons.outlined.Highlight
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.LocationOff
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NorthEast
 import androidx.compose.material.icons.outlined.PhotoSizeSelectLarge
 import androidx.compose.material.icons.outlined.Rectangle
@@ -44,6 +48,8 @@ import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -75,8 +81,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -91,6 +101,7 @@ import com.hushos.app.data.editor.ImageRender
 import com.hushos.app.data.editor.ImageSave
 import com.hushos.app.data.editor.ImageSaved
 import com.hushos.app.data.editor.ImageVersions
+import com.hushos.app.data.editor.PictureEdit
 import com.hushos.app.data.editor.SaveSession
 import com.hushos.app.data.editor.TextEditing
 import com.hushos.app.data.editor.TextSave
@@ -105,6 +116,7 @@ import com.hushos.app.data.transfers.VaultSaveWriter
 import com.hushos.app.data.transfers.toolReader
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.ui.sharing.sharingNow
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
@@ -127,6 +139,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -150,6 +163,7 @@ object ImageEditorWords {
     const val HIGHLIGHTER = "Highlighter"
     const val TEXT = "Text"
     const val UNDO = "Undo"
+    const val MORE = "More"
     const val REDO = "Redo"
     const val APPLY = "Apply"
     const val ADD = "Add"
@@ -168,12 +182,16 @@ object ImageEditorWords {
 }
 
 /*
- * Who could open an image as this phone knows it, for the save's question and its confirmation (the contract's "Location
- * case" and "Replace and delete"): a family folder's or someone else's share is shared ("People who can open this folder");
- * in the own drive, the people and links on the file and every folder above it. Not known yet: shared, naming no one.
+ * Who can open `item` as things stand now, for the save's question and its confirmation (the contract's "Location case" and
+ * "Replace and delete"): a family folder's or someone else's share is shared ("People who can open this folder"); in the own
+ * drive, the people and links on the file and every folder above it, asked of the server for this save (Vault.sharingNow),
+ * not what the screens last heard, under the vault the editor opened with. Throws when there is no answer.
  */
-fun imageSharing(model: DriveViewModel, state: DriveState, item: Opened): ImageEditing.Sharing =
-    imageSharingIn(placeOf(model, state, item)) { ownSharing(model, state, item) }
+suspend fun imageSharing(model: DriveViewModel, vault: Vault, item: Opened): ImageEditing.Sharing {
+    val place = placeOf(model, model.state.value, item)
+    val own = if (place is FolderPlace.Mine) withContext(Dispatchers.IO) { vault.sharingNow(item) } else null
+    return imageSharingIn(place) { own ?: ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER) }
+}
 
 /*
  * The same, from where the file is: a family folder's or someone else's share is shared with "People who can open this
@@ -189,19 +207,6 @@ fun imageSharingIn(place: FolderPlace, own: () -> ImageEditing.Sharing): ImageEd
     }
 }
 
-private fun ownSharing(model: DriveViewModel, state: DriveState, item: Opened): ImageEditing.Sharing {
-    val own = state.rootId?.let { model.item(it) }?.node?.workspaceId
-    val access = state.access
-    if (own == null || access == null || !own.equals(item.node.workspaceId, ignoreCase = true)) return ImageEditing.Sharing(true, null)
-    val root = state.rootId ?: return ImageEditing.Sharing(true, null)
-    val ws = item.node.workspaceId
-    fun row(id: String) = if (id == item.id) item else model.itemIn(ws, id)
-    // To the drive's root through folders held here; a walk that stops short is possibly shared.
-    return ImageEditing.ownAudience(item.id, root, parentOf = { row(it)?.node?.parentId }, held = { row(it) != null }) { id ->
-        access[id]?.takeIf { it.shared }?.let { shared -> shared.people.map { it.first } to (shared.links > 0) }
-    }
-}
-
 /*
  * One image editing session (editing milestone 3; docs/editing-design.md section 2, the web's image editor, iOS's
  * ImageEditorScreen): the file's current version read again from the server into memory (never a file), shown upright and
@@ -211,7 +216,7 @@ private fun ownSharing(model: DriveViewModel, state: DriveState, item: Opened): 
  * the view model, so a rotation keeps it; every path that ends a session ends this one (`end`). No drafts for images.
  */
 class ImageEdit(val item: Opened, private val context: Context, private val scope: CoroutineScope, opening: Vault,
-                current: () -> Vault?, private val saved: (parentId: String?) -> Unit,
+                current: () -> Vault?, private val sharing: suspend (Vault, Opened) -> ImageEditing.Sharing, private val saved: (parentId: String?) -> Unit,
                 private val refused: (com.hushos.app.data.drive.Shared.Session?) -> Unit = {}) {
     private val signedIn = com.hushos.app.data.drive.Shared.session(context)
     private val session = EditSession(opening, current)
@@ -236,12 +241,12 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
 
     enum class Tool { CROP, REDACT, ARROW, BOX, HIGHLIGHTER, TEXT }
 
-    /* Someone else's version is current (null: the file is gone from its folder); `plan` the save it stopped. */
-    data class Stale(val currentVersionId: String?, val plan: ImageEditing.Plan)
+    /* Someone else's version is current (null: the file is gone from its folder); `plan` the save it stopped, of `edit`. */
+    data class Stale(val currentVersionId: String?, val plan: ImageEditing.Plan, val edit: PictureEdit)
 
     /* The save's question, and who could open the file then. */
-    /* `operations`: the list the question describes, rendered by the save it confirms. */
-    data class Question(val mode: ImageEditing.SaveMode.Ask, val sharing: ImageEditing.Sharing, val operations: List<ImageEditOp>)
+    /* `edit`: what the question describes, rendered by the save it confirms, on top of `onTopOf` after a stale save. */
+    data class Question(val mode: ImageEditing.SaveMode.Ask, val sharing: ImageEditing.Sharing, val edit: PictureEdit, val onTopOf: String? = null)
 
     var phase by mutableStateOf<Phase>(Phase.Loading); private set
     /* The file a save writes: the one opened, or the new file a save made. */
@@ -259,23 +264,25 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     /* The source's kind, and the kind the file being written is in (a HEIC's new JPEG is JPEG from then on). */
     var kind by mutableStateOf<ImageEditing.Kind?>(null); private set
     var writing by mutableStateOf<ImageEditing.Kind?>(null); private set
-    private var hasLocation = false
+    /* The file being written has a video beside its picture, which a save without its details would lose: a new file never has (ImageClean). */
+    var motion by mutableStateOf(false); private set
     /* The source's upright size at full resolution. */
     private var fullWidth = 0
     private var fullHeight = 0
     /* The screen's copy of the source, upright, never drawn on (each rendering draws on a copy). */
     @Volatile private var screenBase: Bitmap? = null
 
-    /* The operations, Undo and Redo, and the list a save's question holds (ImageEditing's EditList). */
+    /* The operations, Undo and Redo, the checkbox, and the edit a save's question holds (ImageEditing's EditList). */
     private var history by mutableStateOf(com.hushos.app.data.editor.EditList())
     val operations: List<ImageEditOp> get() = history.operations
     /*
-     * What this session saved (ImageEditing.SaveRecord): the list as last saved, so Save sends nothing and Close asks
-     * nothing while it is unchanged, and a save asks only about what was recorded since; and how many saves counted, so
-     * a shared photo's location is asked at the first only.
+     * What this session saved (ImageEditing.SaveRecord): the edit as last saved, so Save sends nothing and Close asks
+     * nothing while it is unchanged, and the versions it knows, so a save asks only about what another may still show.
      */
-    private var record by mutableStateOf(ImageEditing.SaveRecord())
-    val edited: Boolean get() = operations != record.operations
+    private var record by mutableStateOf(ImageEditing.SaveRecord(null, hasLocation = false))
+    val edited: Boolean get() = history.edit != record.edit
+    /* Remove location and camera details: off each time the editor opens, a change to save of its own. */
+    val removeDetails: Boolean get() = history.removeDetails
     val canUndo: Boolean get() = history.canUndo
     val canRedo: Boolean get() = history.canRedo
 
@@ -326,6 +333,9 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     }
 
     var saving by mutableStateOf(false); private set
+    /* Who can open the file is being asked for a save (`decide`): the edit can't change, and a close lets go of it. */
+    var deciding by mutableStateOf(false); private set
+    val busy: Boolean get() = saving || deciding
     var status by mutableStateOf<String?>(null); private set
     var failure by mutableStateOf<String?>(null); private set
     var stale by mutableStateOf<Stale?>(null)
@@ -342,6 +352,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     private var reading: RunControl? = null
     private var renderJob: Job? = null
     private var saveJob: Job? = null
+    private var asking: Job? = null
 
     private fun writer(vault: Vault) = VaultSaveWriter(vault, storage = { Auth.storage(context) })
 
@@ -353,7 +364,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         total to ((if (large) manager.largeMemoryClass else manager.memoryClass).toLong() shl 20)
     }
 
-    private class Loaded(val file: Opened, val bytes: ByteArray, val kind: ImageEditing.Kind, val decoded: ImageRender.Decoded, val located: Boolean)
+    private class Loaded(val file: Opened, val bytes: ByteArray, val kind: ImageEditing.Kind, val decoded: ImageRender.Decoded, val located: Boolean, val motion: Boolean)
 
     private class Refusal(val words: String, val retry: Boolean) : Exception(words)
 
@@ -397,7 +408,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                     } catch (refused: ImageRender.Refused) {
                         throw Refusal(if (refused.code == "too-many-pixels") ImageEditing.TOO_LARGE else ImageEditing.FAILED, false)
                     }
-                    Loaded(file, read, kind, decoded, ImageEditing.hasLocation(read))
+                    Loaded(file, read, kind, decoded, ImageEditing.hasLocation(read), com.hushos.app.data.transfers.ImageClean.isMotionPhoto(read))
                 }
             }
             if (sessionRefused(opened.exceptionOrNull())) return@launch
@@ -418,12 +429,12 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
             saveSession = SaveSession()
             kind = loaded.kind
             writing = loaded.kind
-            hasLocation = loaded.located
+            motion = loaded.motion
             fullWidth = loaded.decoded.width
             fullHeight = loaded.decoded.height
             screenBase = loaded.decoded.bitmap
             history = com.hushos.app.data.editor.EditList()
-            record = ImageEditing.SaveRecord()
+            record = ImageEditing.SaveRecord(startedFrom, loaded.located)
             purgeLeft = false
             tool = null
             cropBox = null
@@ -485,6 +496,14 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         status = null
         failure = null
         render()
+    }
+
+    /* The checkbox: nothing on screen changes with it. */
+    fun remove(details: Boolean) {
+        if (phase != Phase.Editing || saving || motion) return
+        history = history.remove(details) ?: return
+        status = null
+        failure = null
     }
 
     fun undo() {
@@ -573,6 +592,22 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         add(ImageEditOp.Resize(width.toUInt(), height.toUInt()))
     }
 
+    /*
+     * Close, Back: what it does now (ImageClose). A save still asking who can open the file is let go of first, whatever is
+     * answered then: nothing lands behind "Discard your changes?".
+     */
+    fun requestClose(): com.hushos.app.data.editor.CloseStep {
+        letGo()
+        return com.hushos.app.data.editor.ImageClose.step(saving, edited, purgeLeft)
+    }
+
+    private fun letGo() {
+        if (!deciding) return
+        asking?.cancel()
+        deciding = false
+        history = history.release()
+    }
+
     /* Close while saving: wait for the save to settle. */
     fun closeWhenSaved() {
         if (saving) closing = true
@@ -590,17 +625,59 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         }
     }
 
-    /* Save: what the edit gets (ImageEditing.mode), asking first when a version would keep something in the history. */
-    fun save(sharing: ImageEditing.Sharing) {
-        if (phase != Phase.Editing || saving || !edited) return
+    fun save() {
+        if (edited && history.held == null) decide(history.edit)
+    }
+
+    /*
+     * How `edit` is saved (ImageEditing.mode): the only way from an edit to a save or its question. Where the edit takes
+     * something away, the server is asked first, every time: who can open the file this save writes (the one opened, or a
+     * copy made since; `sharing`) and which versions it has now. The edit is held meanwhile, and what can't be told is taken
+     * for a shared file, and for a version that shows everything. `onTopOf`: Save on top's version.
+     */
+    private fun decide(edit: PictureEdit, onTopOf: String? = null) {
+        if (phase != Phase.Editing || busy) return
         val kind = writing ?: return
-        when (val mode = ImageEditing.mode(kind, operations, record, hasLocation, sharing.shared)) {
-            is ImageEditing.SaveMode.Ask -> {
-                // Held until answered: nothing changes the list under the question.
-                history = history.hold()
-                question = Question(mode, sharing, history.held!!)
+        val token = session.take() ?: return
+        val most = ImageEditing.mode(kind, edit, ImageEditing.Shown.UNREAD, shared = true)
+        if (most == ImageEditing.SaveMode.Version || most == ImageEditing.SaveMode.NewFile(EditedMark.NONE)) {
+            ImageEditing.plan(most, null, false)?.let { perform(it, onTopOf, edit) }
+            return
+        }
+        history = history.hold()
+        deciding = true
+        failure = null
+        asking = scope.launch {
+            val file = target
+            val over = onTopOf ?: startedFrom
+            suspend fun <T> now(otherwise: T, ask: suspend () -> T): T = try {
+                ask()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // A refusal of the session that asked: that session's alone to end (`refused`), never the one in use by now.
+                if (session.live(token) && sessionRefused(error)) {
+                    letGo()
+                    throw CancellationException("The session ended")
+                }
+                otherwise
             }
-            else -> ImageEditing.plan(mode, null, false)?.let { perform(it) }
+            val who = now(ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER)) { sharing(token.owner, file) }
+            // A HEIC's JPEG leaves nothing behind it but the HEIC, which its name speaks of.
+            val versions = if (kind == ImageEditing.Kind.HEIC) listOfNotNull(over)
+                else now(null) { withContext(Dispatchers.IO) { token.owner.api.versions(file.id, file.node.workspaceId) }.map { it.id } }
+            // Let go of meanwhile, whether or not `sharing` noticed: its answer does nothing.
+            ensureActive()
+            if (!session.live(token)) return@launch
+            deciding = false
+            when (val mode = ImageEditing.mode(kind, edit, record.behind(versions, over), who.shared)) {
+                // Held until answered: nothing changes the edit under the question.
+                is ImageEditing.SaveMode.Ask -> question = Question(mode, who, edit, onTopOf)
+                else -> {
+                    history = history.release()
+                    ImageEditing.plan(mode, null, false)?.let { perform(it, onTopOf, edit) }
+                }
+            }
         }
     }
 
@@ -613,7 +690,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
             ImageEditing.Answer.REPLACE -> if (asked.sharing.purges) confirming = asked else history = history.release()
             else -> {
                 history = history.release()
-                ImageEditing.plan(asked.mode, answer, false)?.let { perform(it, list = asked.operations) }
+                ImageEditing.plan(asked.mode, answer, false)?.let { perform(it, edit = asked.edit) }
             }
         }
     }
@@ -623,26 +700,29 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         val asked = confirming ?: return
         confirming = null
         history = history.release()
-        ImageEditing.plan(asked.mode, ImageEditing.Answer.REPLACE, true)?.let { perform(it, list = asked.operations) }
+        ImageEditing.plan(asked.mode, ImageEditing.Answer.REPLACE, true)?.let { perform(it, asked.onTopOf, asked.edit) }
     }
 
-    /* After a stale save: on top of theirs (a plain version only), or as a new file beside it. */
+    /*
+     * After a stale save: on top of theirs (a plain version only, and only while nobody else can open the file, asked
+     * again: it may have been shared while the choices were up), or as a new file beside it.
+     */
     fun saveOnTop(current: String) {
         val was = stale ?: return
         stale = null
-        if (was.plan == ImageEditing.Plan.Version) perform(ImageEditing.Plan.Version, onTopOf = current)
+        if (was.plan == ImageEditing.Plan.Version) decide(was.edit, onTopOf = current)
     }
 
     fun saveAsCopy() {
         val was = stale ?: return
         stale = null
-        perform(ImageEditing.Plan.NewFile((was.plan as? ImageEditing.Plan.NewFile)?.mark ?: markOf(was.plan)))
-    }
-
-    /* A replacement's copy keeps its mark: a redacted image's copy is "(redacted)". */
-    private fun markOf(plan: ImageEditing.Plan): EditedMark = when (plan) {
-        ImageEditing.Plan.ReplaceAndPurge -> if (com.hushos.core.imageEditRedacts(operations)) EditedMark.REDACTED else EditedMark.NO_LOCATION
-        else -> EditedMark.NONE
+        // Its name says what the person confirmed removing, whatever else the edit holds.
+        val mark = when (val plan = was.plan) {
+            is ImageEditing.Plan.NewFile -> plan.mark
+            is ImageEditing.Plan.ReplaceAndPurge -> plan.mark
+            ImageEditing.Plan.Version -> EditedMark.NONE
+        }
+        perform(ImageEditing.Plan.NewFile(mark), edit = was.edit)
     }
 
     private class Result(val saved: ImageSaved, val name: String?, val made: Opened?)
@@ -653,8 +733,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         history = history.release()
     }
 
-    private fun perform(plan: ImageEditing.Plan, onTopOf: String? = null, list: List<ImageEditOp> = operations) {
-        if (phase != Phase.Editing || saving) return
+    private fun perform(plan: ImageEditing.Plan, onTopOf: String? = null, edit: PictureEdit = history.edit) {
+        if (phase != Phase.Editing || busy) return
         val token = session.take() ?: return
         val vault = token.owner
         val source = bytes ?: return
@@ -664,6 +744,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         val (using, send) = saveSession.save(from, System.currentTimeMillis())
         val (deviceMemory, heap) = memory
         val signedBy = this.source
+        val motion = motion
         saving = true
         failure = null
         status = EditorWords.SAVING
@@ -678,7 +759,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                         val rendered = try {
                             ToolRuns.shared.run("Saving ${file.name}") { control ->
                                 try {
-                                    ImageRender.render(source, list, ImageEditing.maxPixels(deviceMemory), heap / 6, writing) { control.progress() }.also {
+                                    ImageRender.render(source, edit, ImageEditing.maxPixels(deviceMemory), heap / 6, writing, motion) { control.progress() }.also {
                                         lease.take(it.bytes.size.toULong(), ToolRuns.budget.produce(it.bytes.size.toULong(), control))
                                     }
                                 } catch (refused: ImageRender.Refused) {
@@ -705,7 +786,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                                     writer.copySources(signedBy, named = namer), start, stillOn)
                                 Result(ImageSaved(TextSaved.Saved(made.file, made.versionId)), made.file.name, made.file)
                             }
-                            ImageEditing.Plan.ReplaceAndPurge -> {
+                            is ImageEditing.Plan.ReplaceAndPurge -> {
                                 if (listed == null) Result(ImageSaved(TextSaved.Stale(null)), null, null)
                                 else Result(ImageSave.replaceAndPurge(rendered.bytes, rendered.thumbnail, mime, listed, folder, from, start,
                                     versionsOf(vault, listed), stillOn, session = send), null, null)
@@ -726,7 +807,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                 when (val saved = done.saved.saved) {
                     is TextSaved.Stale -> {
                         status = null
-                        stale = Stale(saved.currentVersionId, plan)
+                        stale = Stale(saved.currentVersionId, plan, edit)
                     }
                     is TextSaved.Saved -> {
                         // A new file is the session's only where the editor can write to it from here on (in its folder);
@@ -738,13 +819,14 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                             startedFrom = saved.versionId
                             saveSession = SaveSession()
                             this@ImageEdit.writing = if (writing == ImageEditing.Kind.HEIC) ImageEditing.Kind.JPEG else writing
+                            this@ImageEdit.motion = false
                         } else if (done.made == null && destination?.holds(saved.item) == true) {
                             target = saved.item
                             startedFrom = saved.versionId
                             saveSession = using.saved(saved.versionId, System.currentTimeMillis())
                         }
                         if (TextEditing.speaksFor(saved.item, saved.versionId, destination)) marked = saved.item
-                        record = record.after(list, counts = located != false)
+                        record = record.after(edit, saved.versionId, newFile = done.made != null, counts = located != false)
                         status = ImageSave.status(done.saved, done.name)
                         // Saved, but earlier versions left: said in an alert the person dismisses, and asked before a close.
                         if (done.saved.purged != null && done.saved.purged != com.hushos.app.data.editor.Purged.ALL) {
@@ -779,6 +861,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     }
 
     private fun failureWords(error: Throwable): String = when {
+        error is ImageRender.Refused && error.code == "motion" -> ImageEditing.MOTION_NOTE
         error is ImageRender.Refused && (error.code == "too-many-pixels" || error.code == "too-large-here") -> ImageEditing.TOO_LARGE
         else -> SaveRuns.reason(error) ?: EditorWords.SAVE_FAILED
     }
@@ -798,13 +881,14 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         work?.cancel()
         renderJob?.cancel()
         saveJob?.cancel()
+        letGo()
         reading?.cancel()
         bytes?.fill(0)
         bytes = null
         screenBase = null
         shown = null
         history = com.hushos.app.data.editor.EditList()
-        record = ImageEditing.SaveRecord()
+        record = ImageEditing.SaveRecord(null, hasLocation = false)
         purgeLeft = false
         // What was typed into a dialog goes with the image.
         textAt = null
@@ -815,11 +899,11 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
 }
 
 /*
- * The editor's screen: the image upright, fitted to the screen, the tools under it (Material 3's own controls), the line
- * about metadata always shown; Save, Undo and Redo in the bar. Back and Close with changes ask first.
+ * The editor's screen: the image upright, fitted to the screen, the tools under it (Material 3's own controls), Save, Undo,
+ * Redo and the overflow (More) in the bar. Back and Close with changes ask first.
  */
 @Composable
-fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, sharing: (Opened) -> ImageEditing.Sharing, marks: @Composable (Opened) -> Unit = {}) {
+fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, marks: @Composable (Opened) -> Unit = {}) {
     val alpine = Alpine.colors
     var leaving by remember { mutableStateOf(false) }
     var confirmTheirs by remember { mutableStateOf(false) }
@@ -832,7 +916,7 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, sharing: (Opened) -> I
         com.hushos.app.data.editor.CloseStep.CLOSE -> close()
         com.hushos.app.data.editor.CloseStep.STAY -> {}
     }
-    val tryClose = { closeBy(com.hushos.app.data.editor.ImageClose.step(edit.saving, edit.edited, edit.purgeLeft)) }
+    val tryClose = { closeBy(edit.requestClose()) }
     LaunchedEffect(edit.closeAfter) {
         val landed = edit.closeAfter ?: return@LaunchedEffect
         edit.closeHandled()
@@ -845,11 +929,12 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, sharing: (Opened) -> I
                 Column {
                     DestinationBar(edit.target.name, onBack = tryClose) {
                         if (edit.phase == ImageEdit.Phase.Editing) {
-                            val idle = !edit.saving && edit.tool != ImageEdit.Tool.CROP
+                            val idle = !edit.busy && edit.tool != ImageEdit.Tool.CROP
                             IconButton(enabled = idle && edit.canUndo, onClick = edit::undo) { Icon(Icons.AutoMirrored.Outlined.Undo, ImageEditorWords.UNDO) }
                             IconButton(enabled = idle && edit.canRedo, onClick = edit::redo) { Icon(Icons.AutoMirrored.Outlined.Redo, ImageEditorWords.REDO) }
-                            if (edit.saving) CircularProgressIndicator(Modifier.padding(horizontal = AlpineSpace.S4).size(22.dp), color = alpine.primary, strokeWidth = 2.5.dp)
-                            else TextButton(enabled = edit.edited && edit.tool != ImageEdit.Tool.CROP, onClick = { edit.save(sharing(edit.target)) }) { Text(EditorWords.SAVE) }
+                            More(edit)
+                            if (edit.busy) CircularProgressIndicator(Modifier.padding(horizontal = AlpineSpace.S4).size(22.dp), color = alpine.primary, strokeWidth = 2.5.dp)
+                            else TextButton(enabled = edit.edited && edit.tool != ImageEdit.Tool.CROP, onClick = edit::save) { Text(EditorWords.SAVE) }
                         }
                     }
                     marks(edit.marked)
@@ -941,6 +1026,41 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, sharing: (Opened) -> I
             confirmButton = { TextButton(onClick = { leaving = false; close() }) { Text(EditorWords.DISCARD, color = alpine.danger) } },
             dismissButton = { TextButton(onClick = { leaving = false }) { Text(EditorWords.KEEP_EDITING) } },
         )
+    }
+}
+
+/*
+ * The editor's overflow, beside Save: Remove location and camera details, its check the one place that shows it is on,
+ * and, for a HEIC, what Save makes, which the line after the save says again by name.
+ */
+@Composable
+private fun More(edit: ImageEdit) {
+    val alpine = Alpine.colors
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(enabled = !edit.busy, onClick = { open = true }) { Icon(Icons.Outlined.MoreVert, ImageEditorWords.MORE) }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
+            val notes = listOfNotNull(
+                ImageEditing.HEIC_NOTE.takeIf { edit.writing == ImageEditing.Kind.HEIC },
+                ImageEditing.MOTION_NOTE.takeIf { edit.motion },
+            )
+            for (note in notes)
+                Text(note, Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2),
+                    style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
+            DropdownMenuItem(
+                text = { Text(ImageEditing.REMOVE_DETAILS, style = MaterialTheme.typography.bodyLarge) },
+                leadingIcon = { Icon(Icons.Outlined.LocationOff, null) },
+                trailingIcon = if (edit.removeDetails) {
+                    { Icon(Icons.Outlined.Check, null) }
+                } else null,
+                modifier = Modifier.semantics {
+                    role = Role.Checkbox
+                    toggleableState = ToggleableState(edit.removeDetails)
+                },
+                enabled = !edit.motion && !edit.busy,
+                onClick = { edit.remove(!edit.removeDetails) },
+            )
+        }
     }
 }
 
@@ -1106,7 +1226,7 @@ private fun cropDragged(box: List<Float>, held: Int, by: Offset, at: Offset, siz
     return listOf(left, top, right, bottom)
 }
 
-/* The tools under the image: the line about metadata, what the tool in use asks (ratios, colours), then the tools. */
+/* The tools under the image: what the tool in use asks (ratios, colours), then the tools. */
 @Composable
 private fun Tools(edit: ImageEdit) {
     val alpine = Alpine.colors
@@ -1114,8 +1234,6 @@ private fun Tools(edit: ImageEdit) {
         // The same height whatever is said or picked, so the image never moves under a finger: the status line is always
         // there (empty when there is nothing to say), and so is the row of the tool's options.
         Note(edit.failure ?: edit.status ?: "", failed = edit.failure != null)
-        Note(ImageEditing.METADATA_NOTE)
-        if (edit.kind == ImageEditing.Kind.HEIC && edit.writing == ImageEditing.Kind.HEIC) Note(ImageEditing.HEIC_NOTE)
         Box(Modifier.fillMaxWidth().height(52.dp), contentAlignment = Alignment.CenterStart) {
             when (edit.tool) {
                 ImageEdit.Tool.CROP -> Row(Modifier.fillMaxWidth().padding(start = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
@@ -1140,7 +1258,7 @@ private fun Tools(edit: ImageEdit) {
             }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S2, vertical = AlpineSpace.S1)) {
-            val idle = !edit.saving
+            val idle = !edit.busy
             ToolButton(Icons.Outlined.Crop, ImageEditorWords.CROP, selected = edit.tool == ImageEdit.Tool.CROP, enabled = idle) { edit.pick(ImageEdit.Tool.CROP) }
             ToolButton(Icons.AutoMirrored.Outlined.RotateLeft, ImageEditorWords.ROTATE_LEFT, enabled = idle) { edit.add(ImageEditOp.Rotate(3u)) }
             ToolButton(Icons.AutoMirrored.Outlined.RotateRight, ImageEditorWords.ROTATE_RIGHT, enabled = idle) { edit.add(ImageEditOp.Rotate(1u)) }

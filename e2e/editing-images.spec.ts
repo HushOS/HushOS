@@ -8,8 +8,12 @@ import {
     appModule,
     e2eDatabase,
     grip,
+    newFolder,
+    newLink,
     newPersistentContext,
+    openFolder,
     registerAccount,
+    rightClick,
     sha256,
 } from './helpers';
 import { earlierVersions } from './editing';
@@ -18,8 +22,10 @@ import { earlierVersions } from './editing';
  * The image editor (docs/editing-design.md, section 2; editing milestone 3), against the production
  * build: the editor's chunk and libvips's WebAssembly come with the first image Edit and not
  * before; a sideways phone photo turned and marked saves as a new version, upright, its colour
- * profile kept and its location and camera details gone; a crop alone of a JPEG keeps its pixels
- * exactly; a redaction saves a new file by default and leaves the original as it was; Replace and
+ * profile and its location and camera details kept; a crop alone of a JPEG keeps its pixels exactly;
+ * Remove location and camera details is off until ticked, a change to save of its own, and asks about
+ * a shared photo's location only then; no save, with it or without, holds a picture of the photo
+ * before the edit that a camera hid in it; a redaction saves a new file by default and leaves the original as it was; Replace and
  * delete the original asks first and then leaves no earlier version; HEIC is refused in words where
  * the browser can't decode it. Then the plaintext checks: the photo's canary is in no stored object,
  * IndexedDB, Cache Storage, private file system or the browser's profile on disk. Outputs are read
@@ -37,7 +43,18 @@ const FILES = [
     join(CONVERT, 'quadrants.jpg'),
     join(EDIT, 'animated/two.webp'),
     join(EDIT, 'photo.webp'),
+    join(EDIT, 'details/camera.jpg'),
+    join(EDIT, 'details/camera.webp'),
+    join(CONVERT, 'motion-google.jpg'),
 ];
+/* A text in every picture camera.jpg hides of itself, and in every place a leftover could come from. */
+const MARKERS = Object.values(
+    (
+        JSON.parse(readFileSync(join(EDIT, 'details/details.json'), 'utf8')) as {
+            markers: Record<string, string>;
+        }
+    ).markers,
+);
 const CANARY = Buffer.from('HushCanaryCam');
 const WORKER_POLICY =
     "default-src 'none'; script-src 'wasm-unsafe-eval'; worker-src 'none'; base-uri 'none'; form-action 'none'";
@@ -53,6 +70,23 @@ const dialog = (p: Page) => p.locator('[data-slot=dialog-content]').first();
 const row = (p: Page, name: string) =>
     p.locator('[data-node-id]').filter({ has: p.getByText(name, { exact: true }) });
 const stage = (p: Page) => p.locator('[data-image-stage]');
+const remove = (p: Page) =>
+    p.getByRole('menuitemcheckbox', { name: 'Remove location and camera details' });
+
+/* Remove location and camera details, in the editor's overflow: turned to `on`, or left as it is. */
+async function removeDetails(p: Page, was: boolean, on = was) {
+    await dialog(p).getByRole('button', { name: 'More', exact: true }).click();
+    await expect(remove(p)).toBeChecked({ checked: was });
+    if (on !== was) {
+        await remove(p).click();
+        // The menu stays open on its check, the one place that shows the choice.
+        await expect(remove(p)).toBeChecked({ checked: on });
+    }
+    // Escape closes the menu, never the editor behind it.
+    await p.keyboard.press('Escape');
+    await expect(remove(p)).toHaveCount(0);
+    await expect(stage(p)).toBeVisible();
+}
 const transfers = (p: Page) => p.locator('section[aria-label=Transfers]');
 
 function removeMade(dir: string | undefined) {
@@ -191,13 +225,12 @@ test('the editor and libvips come with the first image Edit, never before', asyn
     expect((await worker).headers()['content-security-policy']).toBe(WORKER_POLICY);
     expect(fetched.filter((path) => appModule('image-editor').test(path)).length).toBe(1);
     expect(fetched.filter((path) => /\/assets\/vips-[\w-]+\.wasm$/.test(path)).length).toBe(1);
-    await expect(dialog(page)).toContainText(
-        'Location and camera details are removed when you save.',
-    );
+    await removeDetails(page, false);
+    await expect(save(page)).toBeDisabled();
     await closeEditor(page);
 });
 
-test('a sideways phone photo turned and marked saves as a new version: upright, its profile kept, its location gone', async () => {
+test('a sideways phone photo turned and marked saves as a new version: upright, its profile and details kept', async () => {
     await openEditor(page, 'quadrants.jpg');
     await expect(stage(page)).toBeVisible({ timeout: 60_000 });
     await dialog(page).getByRole('button', { name: 'Rotate right' }).click();
@@ -221,7 +254,9 @@ test('a sideways phone photo turned and marked saves as a new version: upright, 
     near(out.pixel(Math.round(64 * 0.3), 24), [0, 113, 227], 60);
     const orientation = out.image.getTypeof('orientation') ? out.image.getInt('orientation') : 1;
     expect(orientation).toBe(1);
-    for (const field of ['exif-data', 'xmp-data', 'iptc-data']) expect(out.has(field)).toBe(false);
+    for (const field of ['xmp-data', 'iptc-data']) expect(out.has(field)).toBe(false);
+    expect(out.image.getString('exif-ifd0-Make')).toContain('HushCanaryCam');
+    expect(out.image.getString('exif-ifd2-PixelXDimension')).toContain('64');
     const source = read(new Uint8Array(readFileSync(join(CONVERT, 'quadrants.jpg'))));
     expect(out.profile()?.equals(source.profile()!)).toBe(true);
 });
@@ -238,7 +273,8 @@ test('a crop alone of a JPEG keeps its pixels exactly', async () => {
     await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
     await closeEditor(page);
     const bytes = await download(page, 'photo.jpg');
-    expect(Buffer.from(bytes).includes(CANARY)).toBe(false);
+    expect(Buffer.from(bytes).includes(CANARY)).toBe(true);
+    expect(read(bytes).image.getString('exif-ifd3-GPSLatitude')).toContain('51');
     const out = vips.Image.newFromBuffer(bytes);
     expect([out.width, out.height]).toEqual([192, 192]);
     const mine = out.writeToMemory() as Uint8Array;
@@ -257,6 +293,246 @@ test('a crop alone of a JPEG keeps its pixels exactly', async () => {
             .profile()
             ?.equals(read(new Uint8Array(readFileSync(join(EDIT, 'photo.jpg')))).profile()!),
     ).toBe(true);
+});
+
+test('the checkbox alone is a change: off until ticked, saved without its details, then with them again', async () => {
+    await openEditor(page, 'camera.jpg');
+    await expect(stage(page)).toBeVisible({ timeout: 60_000 });
+    await expect(save(page)).toBeDisabled();
+    // Ticked: unsaved, and leaving asks; unticked again: as it was opened.
+    await removeDetails(page, false, true);
+    await expect(save(page)).toBeEnabled();
+    // A change of its own: there is nothing for Undo to take back.
+    await expect(dialog(page).getByRole('button', { name: 'Undo' })).toBeDisabled();
+    await dialog(page).getByRole('button', { name: 'Close preview' }).click();
+    const leaving = page.getByRole('alertdialog');
+    await expect(leaving).toContainText('Discard your changes?');
+    await leaving.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    await removeDetails(page, true, false);
+    await expect(save(page)).toBeDisabled();
+
+    // On, saved, off again and saved: the details are back, from the photo as it was opened.
+    for (let saved = 0; saved < 2; saved++) {
+        await removeDetails(page, saved === 1, saved === 0);
+        await expect(save(page)).toBeEnabled();
+        await save(page).click();
+        await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
+        await expect(save(page)).toBeDisabled();
+    }
+    await closeEditor(page);
+    const pixels = (bytes: Uint8Array) =>
+        sha256(new Uint8Array(vips.Image.newFromBuffer(bytes).writeToMemory() as Uint8Array));
+    const source = new Uint8Array(readFileSync(join(EDIT, 'details/camera.jpg')));
+    const kept = await download(page, 'camera.jpg');
+    const out = read(kept);
+    expect(out.image.getString('exif-ifd2-DateTimeOriginal')).toContain('2026:11:30 16:20:05');
+    expect(out.image.getString('exif-ifd3-GPSLatitude')).toContain('51');
+
+    // Off each time the editor opens. Nobody else can open the photo, so removing them asks nothing.
+    await openEditor(page, 'camera.jpg');
+    await expect(stage(page)).toBeVisible({ timeout: 60_000 });
+    await removeDetails(page, false, true);
+    await save(page).click();
+    await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
+    await closeEditor(page);
+    const removed = await download(page, 'camera.jpg');
+    for (const field of ['exif-data', 'xmp-data', 'iptc-data'])
+        expect(read(removed).has(field)).toBe(false);
+    expect(Buffer.from(removed).includes(CANARY)).toBe(false);
+
+    const held = MARKERS.filter((marker) => Buffer.from(source).includes(marker));
+    expect(held.length).toBeGreaterThan(12);
+    for (const bytes of [kept, removed]) {
+        for (const marker of held) expect(Buffer.from(bytes).includes(marker), marker).toBe(false);
+        // Only the details changed: not one pixel encoded again.
+        expect(pixels(bytes)).toBe(pixels(source));
+    }
+});
+
+/* A link to `name`, made from its row in `p`. */
+async function link(p: Page, name: string) {
+    await p.keyboard.press('Escape');
+    await rightClick(row(p, name), grip);
+    await p.getByRole('menuitem', { name: 'Share', exact: true }).click();
+    await expect(dialog(p)).toContainText('Who can open this?');
+    await newLink(p);
+    await dialog(p).getByRole('button', { name: 'Done' }).click();
+    await expect(p.locator('[data-slot=dialog-content]')).toHaveCount(0);
+}
+
+test('only the original shared: the save that removes its location asks, and its copy’s never do', async () => {
+    await link(page, 'photo.jpg');
+    const asked = page.getByRole('alertdialog');
+    await openEditor(page, 'photo.jpg');
+    await expect(stage(page)).toBeVisible({ timeout: 60_000 });
+    // Its details kept: nothing is being removed, so a plain version.
+    await dialog(page).getByRole('button', { name: 'Flip vertically' }).click();
+    await save(page).click();
+    await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
+    await expect(asked).toHaveCount(0);
+    // Not the session's first save, but the first that removes them.
+    await removeDetails(page, false, true);
+    await save(page).click();
+    await expect(asked).toContainText('Save without the location');
+    await asked.getByRole('button', { name: 'Save as a new file' }).click();
+    await expect(status(page)).toContainText('Saved as “photo (no location).jpg”', {
+        timeout: 60_000,
+    });
+    // The editor writes the copy now, which nobody else can open: put back and removed again, no question.
+    for (const [was, on] of [
+        [true, false],
+        [false, true],
+    ] as const) {
+        await removeDetails(page, was, on);
+        await save(page).click();
+        await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
+        await expect(save(page)).toBeDisabled();
+        await expect(asked).toHaveCount(0);
+    }
+    await closeEditor(page);
+    const cleaned = await download(page, 'photo (no location).jpg');
+    expect(read(cleaned).has('exif-data')).toBe(false);
+    expect(Buffer.from(cleaned).includes(CANARY)).toBe(false);
+    // The photo itself: the flipped version, its place still in it.
+    expect(
+        read(await download(page, 'photo.jpg')).image.getString('exif-ifd3-GPSLatitude'),
+    ).toContain('51');
+});
+
+test('only the copy shared: removing its location asks about the copy, and so does a redaction', async () => {
+    const asked = page.getByRole('alertdialog');
+    const save1 = 'camera (redacted).webp';
+    await openEditor(page, 'camera.webp');
+    await expect(stage(page)).toBeVisible({ timeout: 60_000 });
+    await dialog(page).getByRole('button', { name: 'Redact' }).click();
+    await drag(page, [0.1, 0.1], [0.4, 0.4]);
+    await save(page).click();
+    await asked.getByRole('button', { name: 'Replace and delete the original' }).click();
+    // Nobody else can open the original: nobody is named.
+    await expect(asked).toContainText('Delete the original for good?');
+    await expect(asked).not.toContainText('could already have opened');
+    await asked.getByRole('button', { name: 'Cancel' }).click();
+    await expect(asked).toHaveCount(0);
+    await save(page).click();
+    await asked.getByRole('button', { name: 'Save as a new file' }).click();
+    await expect(status(page)).toContainText(`Saved as “${save1}”`, { timeout: 60_000 });
+
+    // Shared meanwhile, from another tab: the editor hears of it only by asking at the save.
+    const other = await page.context().newPage();
+    await other.goto('/app/drive');
+    await expect(row(other, save1)).toBeVisible({ timeout: 60_000 });
+    await link(other, save1);
+    await other.close();
+
+    await removeDetails(page, false, true);
+    await save(page).click();
+    await expect(asked).toContainText('Save without the location', { timeout: 60_000 });
+    await asked.getByRole('button', { name: 'Cancel' }).click();
+    await expect(asked).toHaveCount(0);
+    // A new redaction asks as itself, and its confirmation names who has the copy.
+    await drag(page, [0.6, 0.6], [0.9, 0.9]);
+    await save(page).click();
+    await expect(asked).toContainText('Save the redacted image', { timeout: 60_000 });
+    await asked.getByRole('button', { name: 'Replace and delete the original' }).click();
+    await expect(asked).toContainText('Anyone with the link could already have opened or kept it.');
+    await asked.getByRole('button', { name: 'Replace and delete' }).click();
+    await expect(status(page)).toContainText('Saved. Earlier versions deleted.', {
+        timeout: 60_000,
+    });
+    await closeEditor(page);
+    expect(await earlierVersions(page, save1)).toBe(0);
+    expect(read(await download(page, save1)).has('exif-data')).toBe(false);
+    expect(await earlierVersions(page, 'camera.webp')).toBe(0);
+});
+
+/*
+ * Who can open the photo is asked when it is saved, every time, and only its answer lets a save go: a
+ * close while it is asked lets go of it, and Save on top asks again, about where the photo is by then.
+ */
+test('the question before a save holds through a close, and is asked again by Save on top', async () => {
+    const asked = page.getByRole('alertdialog');
+    await page.keyboard.press('Escape');
+    for (const name of ['Trip', 'Everyone']) {
+        await newFolder(page);
+        await page.getByPlaceholder('Reports/2026').fill(name);
+        await page.keyboard.press('Enter');
+        await expect(row(page, name)).toBeVisible();
+        await expect(page.locator('[data-slot=dialog-content]')).toHaveCount(0);
+    }
+    await link(page, 'Everyone');
+    const other = await page.context().newPage();
+    await other.goto('/app/drive');
+    await expect(row(other, 'Trip')).toBeVisible({ timeout: 60_000 });
+    await openFolder(page, 'Trip');
+    await page
+        .locator('input[type=file]')
+        .first()
+        .setInputFiles({
+            name: 'boats.jpg',
+            mimeType: 'image/jpeg',
+            buffer: readFileSync(join(EDIT, 'details/camera.jpg')),
+        });
+    await expect(row(page, 'boats.jpg')).toBeVisible({ timeout: 60_000 });
+    // This tab hears of nothing from here on but what it asks for itself.
+    await page.route('**/api/drive/**/changes*', (route) => route.abort());
+
+    await openEditor(page, 'boats.jpg');
+    await expect(stage(page)).toBeVisible({ timeout: 60_000 });
+    await removeDetails(page, false, true);
+    const held = Promise.withResolvers<void>();
+    const waiting = page.waitForRequest('**/api/drive/shares/mine');
+    await page.route('**/api/drive/shares/mine', async (route) => {
+        await held.promise;
+        await route.continue();
+    });
+    // By its key, with the menu open: the menu goes, so what it shows is never other than what is saved.
+    await dialog(page).getByRole('button', { name: 'More', exact: true }).click();
+    await expect(remove(page)).toBeVisible();
+    await page.keyboard.press('ControlOrMeta+s');
+    await waiting;
+    await expect(remove(page)).toHaveCount(0);
+    await expect(dialog(page).getByRole('button', { name: 'More', exact: true })).toBeDisabled();
+    await dialog(page).getByRole('button', { name: 'Close preview' }).click();
+    await expect(asked).toContainText('Discard your changes?');
+    const answered = page.waitForResponse('**/api/drive/shares/mine');
+    held.resolve();
+    await answered;
+    await page.unroute('**/api/drive/shares/mine');
+    // Only this person can open the photo, so that answer would have saved it, behind the question.
+    await asked.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(save(page)).toBeEnabled();
+    await expect(status(page)).not.toContainText('Saved');
+
+    // Someone saves it first; and while the choices are up, its folder goes into one a link opens.
+    await openFolder(other, 'Trip');
+    await openEditor(other, 'boats.jpg');
+    await expect(stage(other)).toBeVisible({ timeout: 60_000 });
+    await dialog(other).getByRole('button', { name: 'Flip vertically' }).click();
+    await save(other).click();
+    await expect(status(other)).toContainText('Saved', { timeout: 60_000 });
+    await closeEditor(other);
+    await save(page).click();
+    await expect(asked).toContainText('This file changed', { timeout: 60_000 });
+    await other.goto('/app/drive');
+    await rightClick(row(other, 'Trip'), grip);
+    await other.getByRole('menuitem', { name: /^Move M/ }).click();
+    const moving = other.getByRole('dialog');
+    await moving.getByRole('button', { name: 'Everyone', exact: true }).click();
+    await moving.getByRole('button', { name: 'Move here' }).click();
+    await expect(row(other, 'Trip')).toHaveCount(0);
+    await asked.getByRole('button', { name: 'Save on top' }).click();
+    await expect(asked).toContainText('Save without the location', { timeout: 60_000 });
+    // Nothing of it landed: one version before theirs, whose place is still the file's.
+    await asked.getByRole('button', { name: 'Cancel' }).click();
+    await expect(save(page)).toBeEnabled();
+    await other.close();
+    await page.unroute('**/api/drive/**/changes*');
+    await dialog(page).getByRole('button', { name: 'Close preview' }).click();
+    await asked.getByRole('button', { name: 'Discard changes' }).click();
+    await expect(page.locator('[data-slot=dialog-content]')).toHaveCount(0);
+    expect(await earlierVersions(page, 'boats.jpg')).toBe(1);
+    await page.goto('/app/drive');
 });
 
 test('a redaction saves a new file by default, and the original stays as it was', async () => {
@@ -401,6 +677,66 @@ test('an animated image is refused before anything could flatten it', async () =
     await closeEditor(page);
 });
 
+test('a motion photo keeps its details, its redacted copy can lose them, and a version restored away still counts', async () => {
+    await page.goto('/app/drive');
+    await openEditor(page, 'motion-google.jpg');
+    await expect(stage(page)).toBeVisible({ timeout: 60_000 });
+    await dialog(page).getByRole('button', { name: 'More', exact: true }).click();
+    await expect(remove(page)).toBeDisabled();
+    await expect(page.getByRole('menu')).toContainText(
+        'This is a motion photo. Removing its details would lose its video.',
+    );
+    await page.keyboard.press('Escape');
+    await expect(save(page)).toBeDisabled();
+
+    // Redacted into a new file, which has no video: from here its details come off like any other's.
+    const asked = page.getByRole('alertdialog');
+    const copy = 'motion-google (redacted).jpg';
+    await dialog(page).getByRole('button', { name: 'Redact' }).click();
+    await drag(page, [0.1, 0.1], [0.4, 0.4]);
+    await save(page).click();
+    await asked.getByRole('button', { name: 'Save as a new file' }).click();
+    await expect(status(page)).toContainText(`Saved as “${copy}”`, { timeout: 60_000 });
+    await removeDetails(page, false, true);
+    await save(page).click();
+    await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
+    await expect(status(page)).not.toContainText('Saved as');
+
+    /*
+     * Someone saves the copy and then restores the version before: the current version is the one this
+     * editor wrote, and what they saved is still in the history, so the next save asks about it.
+     */
+    const other = await page.context().newPage();
+    await other.goto('/app/drive');
+    await openEditor(other, copy);
+    await expect(stage(other)).toBeVisible({ timeout: 60_000 });
+    await dialog(other).getByRole('button', { name: 'Flip vertically' }).click();
+    await save(other).click();
+    await expect(status(other)).toContainText('Saved', { timeout: 60_000 });
+    await closeEditor(other);
+    await rightClick(row(other, copy), grip);
+    await other.getByRole('menuitem', { name: 'Versions' }).click();
+    await dialog(other).getByRole('button', { name: 'Restore earlier version' }).first().click();
+    await expect(other.getByText(/Earlier version of .+ restored/)).toBeVisible();
+    await other.close();
+
+    await dialog(page).getByRole('button', { name: 'Flip horizontally' }).click();
+    await save(page).click();
+    await expect(asked).toContainText('Save the redacted image', { timeout: 60_000 });
+    await asked.getByRole('button', { name: 'Replace and delete the original' }).click();
+    await asked.getByRole('button', { name: 'Replace and delete' }).click();
+    await expect(status(page)).toContainText('Saved. Earlier versions deleted.', {
+        timeout: 60_000,
+    });
+    await closeEditor(page);
+    expect(await earlierVersions(page, copy)).toBe(0);
+    expect(read(await download(page, copy)).has('exif-data')).toBe(false);
+    // The photo itself is as it was, its video with it.
+    expect(sha256(await download(page, 'motion-google.jpg'))).toBe(
+        sha256(readFileSync(join(CONVERT, 'motion-google.jpg'))),
+    );
+});
+
 test('HEIC opens for editing where the browser decodes it, and is refused in words elsewhere', async ({
     browserName,
 }) => {
@@ -414,11 +750,17 @@ test('HEIC opens for editing where the browser decodes it, and is refused in wor
         return;
     }
     await expect(stage(page)).toBeVisible({ timeout: 60_000 });
-    await expect(dialog(page)).toContainText('Saved as a new JPEG beside the original.');
+    await dialog(page).getByRole('button', { name: 'More', exact: true }).click();
+    await expect(page.getByRole('menu')).toContainText('Saved as a new JPEG beside the original.');
+    await page.keyboard.press('Escape');
     await dialog(page).getByRole('button', { name: 'Rotate right' }).click();
     await save(page).click();
     await expect(status(page)).toContainText('Saved as “photo (2).jpg”', { timeout: 60_000 });
     await closeEditor(page);
+    // The HEIC's own details, in the JPEG made from it.
+    const made = read(await download(page, 'photo (2).jpg')).image;
+    expect(made.getString('exif-ifd0-Make')).toContain('HushCanaryCam');
+    expect(made.getString('exif-ifd3-GPSLatitude')).toContain('51');
 });
 
 function storage() {
