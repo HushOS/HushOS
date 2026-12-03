@@ -1,0 +1,19 @@
+scripts/stalling-registry.ts
+  s_3d8c35d1ef759a::t_7f5b4b7fffc633 5-6,14-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c94781566d114ce9cd97259cf8a37e3e260b81ce",
+  "prompts": {},
+  "sessions": {
+    "s_3d8c35d1ef759a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b45-0707-7292-b063-46051d3c6808",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
