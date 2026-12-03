@@ -83,11 +83,8 @@ data class FolderCapabilities(
                 open = true, info = true, versions = true,
                 // Within the same family folder only (Vault.copyInside), while this device may write there.
                 copy = place.writable,
-                // Off on Android for now (the table says yes): a removal's or a leave's wipe (FamilySync.wipe) never deletes
-                // kept copies, so a removed member would keep the files; the keep job's vault (KeepWorker) doesn't open the
-                // family's ledger; and a family's first proof in a session purges kept copies of its folders as a share's
-                // (purgeShareCopies). The vault refuses it too (keepDownloaded, keepFolder).
-                keepOffline = false,
+                // Writable here or not: kept as the family's, under its keys, and deleted with it (FamilyKeeps, Offline.Family).
+                keepOffline = true,
                 change = place.writable,
                 add = place.writable,
                 newFolder = place.writable && !place.waiting,

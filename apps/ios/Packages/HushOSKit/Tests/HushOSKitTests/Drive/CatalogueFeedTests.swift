@@ -518,7 +518,7 @@ extension OnFakeDrive {
 
         feed.trash(server.a, at: 7)
         _ = try await vault.sync()
-        try await vault.purge(server.a)
+        try await vault.purge(try #require(await vault.item(server.a)), from: .mine)
         #expect(await !listed(vault).contains(server.f))
     }
 }

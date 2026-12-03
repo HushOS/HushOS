@@ -1,0 +1,12 @@
+[package]
+name = "hushos-client"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "What a HushOS client does, decided once for every native app: which changes to ask for, what to keep, and in what order to open it."
+
+[dependencies]
+serde = { version = "1.0.169", features = ["derive"] }
+# raw_value: a row is kept exactly as the server sent it, fields this version doesn't know included.
+serde_json = { version = "1.0", features = ["raw_value"] }
+thiserror = "2"

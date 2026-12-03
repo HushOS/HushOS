@@ -8,7 +8,7 @@ import { createTransferManager, SignedOutError, type MemoryFile } from '@hushos/
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('@/lib/auth/auth-client', () => ({ authClient: { store: { subscribe: () => () => {} } } }));
-const { createDeviceSession } = await import('./device-session');
+const { createDeviceSession, holdSession } = await import('./device-session');
 
 /*
  * A copy or a move reads and seals its bytes before it queues them. If the person signs out
@@ -112,4 +112,51 @@ describe('queueing uploads around a sign-out', () => {
         expect(id).toBeTruthy();
         await vi.waitFor(() => expect(journal.queued.size).toBe(1));
     });
+});
+
+describe('a run held to the session it began in', () => {
+    test('a sign-out starting ends it while the cookie still works, and signing in again doesn’t revive it', async () => {
+        const auth = signedInClient();
+        await auth.login('maya@example.com', 'correct horse');
+        const session = createDeviceSession(auth.store);
+        const account = () => auth.store.getState().unlockedUserId;
+        const stands = holdSession(session, account);
+        expect(stands()).toBe(true);
+        // signOut() shuts the session first; the logout is still to come.
+        session.signedOut();
+        expect(account()).toBe(USER);
+        expect(stands()).toBe(false);
+        await auth.logout();
+        await auth.login('maya@example.com', 'correct horse');
+        expect(account()).toBe(USER);
+        expect(stands()).toBe(false);
+        expect(holdSession(session, account)()).toBe(true);
+    });
+
+    test('a lock ends it', async () => {
+        const auth = signedInClient();
+        await auth.login('maya@example.com', 'correct horse');
+        const session = createDeviceSession(auth.store);
+        const account = () => auth.store.getState().unlockedUserId;
+        const stands = holdSession(session, account);
+        await auth.lock();
+        expect(stands()).toBe(false);
+        // Begun with nobody unlocked: there is no session to run in.
+        expect(holdSession(session, account)()).toBe(false);
+    });
+
+    test('a lock and an unlock by the same person while a request is out doesn’t revive it', async () => {
+        const auth = signedInClient();
+        await auth.login('maya@example.com', 'correct horse');
+        const session = createDeviceSession(auth.store);
+        const account = () => auth.store.getState().unlockedUserId;
+        const stands = holdSession(session, account);
+        await auth.lock();
+        await auth.login('maya@example.com', 'correct horse');
+        // The same account, unlocked, and no sign-out in between: only the lock tells them apart.
+        expect(account()).toBe(USER);
+        expect(session.generation()).toBe(0);
+        expect(stands()).toBe(false);
+        expect(holdSession(session, account)()).toBe(true);
+    }, 10_000);
 });

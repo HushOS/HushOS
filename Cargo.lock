@@ -1390,6 +1390,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hushos-client"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "hushos-core"
 version = "1.12.0"
 dependencies = [

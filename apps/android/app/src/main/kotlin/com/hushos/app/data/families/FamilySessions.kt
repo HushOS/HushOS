@@ -33,6 +33,20 @@ class FamilySessionState internal constructor(val userId: String) {
      * it, or its own vault's core lets the family go. Shared by every vault of the session, whose acceptances run apart.
      */
     val guardDebts = ConcurrentHashMap<String, MutableSet<GuardDebt>>()
+    /*
+     * Each family's latest check that ended, whichever vault ran it: its number while it ended accepted. One that got no
+     * answer, was refused, or let the family go takes it away. What the kept copies' rule asks (FamilyKeeps, mayJudge).
+     */
+    private val accepted = ConcurrentHashMap<String, Long>()
+    private val checks = java.util.concurrent.atomic.AtomicLong()
+    internal fun checkEnded(groupId: String, ok: Boolean) {
+        if (ok) accepted[groupId.lowercase()] = checks.incrementAndGet() else accepted.remove(groupId.lowercase())
+    }
+    /* Route 2 itself got no answer: no family was checked. */
+    internal fun noneChecked() = accepted.clear()
+    internal fun acceptedCheck(groupId: String): Long? = accepted[groupId.lowercase()]
+    /* Families this account is leaving now: a check that still finds it a member says nothing about a leave on its way. */
+    internal val leaving: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /* Ids whose copies a family's proof deleted, until the screens drop them. */
     val purged: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /* Nodes a proof purged, for the session: a kept zip known only by its node never serves after (ArchiveScope). */

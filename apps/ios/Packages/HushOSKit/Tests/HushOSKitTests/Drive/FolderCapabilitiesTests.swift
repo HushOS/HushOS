@@ -32,7 +32,7 @@ import Testing
         ("info", { $0.info },                                    [true, true, true, true, true, true, true, true, true, true, true]),
         ("versions", { $0.versions },                            [true, true, true, true, true, true, true, true, true, false, false]),
         ("copy", { $0.copy },                                    [true, true, false, true, true, false, true, true, true, true, false]),
-        ("keepOffline", { $0.keepOffline },                      [true, false, false, false, false, false, false, true, true, true, false]),
+        ("keepOffline", { $0.keepOffline },                      [true, true, true, true, true, true, true, true, true, true, false]),
         ("change", { $0.change },                                [true, true, false, true, true, false, true, true, true, false, false]),
         ("upload", { $0.upload },                                [true, true, false, true, true, false, true, true, true, false, false]),
         ("newFolder", { $0.newFolder },                          [true, true, false, false, true, false, false, true, true, false, false]),
@@ -109,7 +109,7 @@ import Testing
         #expect(!FolderCapabilities(.family(.waiting, mayShare: true)).share)
         // Sharing changes nothing else a family item offers.
         let allowed = FolderCapabilities(.family(.writable, mayShare: true))
-        #expect(!allowed.saveCopy && !allowed.report && !allowed.keepOffline)
+        #expect(!allowed.saveCopy && !allowed.report && allowed.keepOffline)
         #expect(allowed.tags == FolderCapabilities(.family(.writable)).tags)
     }
 

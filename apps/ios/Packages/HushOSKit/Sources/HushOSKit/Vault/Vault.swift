@@ -103,6 +103,8 @@ public actor Vault {
      * closes on these (RowStanding); a row opened again (a restore, a sync) is no longer gone.
      */
     var removedRows = Set<NodeRef>()
+    /* Of those, the ones only a refill of a family folder's feed left out: off the screens, but no answer about what is kept of them. */
+    var omittedRows = Set<NodeRef>()
     /* The identity in use, and the earlier ones (newest first) that shares sealed before a succession still need; see Vault+Identity. */
     var identity: IdentityKeys?
     var earlierIdentities: [IdentityKeys]?
@@ -236,6 +238,8 @@ public actor Vault {
     var familyWorkspaces: Set<String> = []
     /* Each family folder's index for search and Recent (Vault+FamilyIndex), by lowercased workspace: in memory, for the session. */
     var areaIndexes: [String: AreaIndex] = [:]
+    /* Things kept from a family folder that its feed didn't name, asked about by themselves and still there (FamilyKeeps.swift). */
+    var keptAsked: Set<NodeRef> = []
     /* Tests: runs after a listing page arrives, before it is opened (a forget landing there). */
     var afterListingPage: (@Sendable () async -> Void)?
     /* The family's sync, for the forms family records are signed again with (weak: it holds this vault). */
@@ -1099,7 +1103,9 @@ public actor Vault {
         var result: [(Opened, Bool)] = []
         repeat {
             let page = try await api.trashListing(workspaceId: workspace.workspaceId, after: after)
-            for entry in page.items {
+            // Another workspace's row is none of this Trash's, whatever the server lists: deleting it from here would delete
+            // it there (a family's file, for everyone in it).
+            for entry in page.items where ([entry.node] + entry.ancestors).allSatisfy({ $0.workspaceId.lowercased() == workspace.workspaceId.lowercased() }) {
                 for ancestor in entry.ancestors { try? open(ancestor) }
                 forget(entry.node.id)
                 if let opened = try? open(entry.node) { result.append((opened, entry.parentTrashed)) }
@@ -1107,6 +1113,52 @@ public actor Vault {
             after = page.nextCursor
         } while after != nil
         return result.map { (item: $0.0, parentTrashed: $0.1) }
+    }
+
+    /* This account's own Trash as its screen reads it: each row with the folders above it. */
+    public func trashList() async throws -> TrashList {
+        TrashList(rows: try await trash().map { entry in
+            var above: [Opened] = []
+            var cursor = entry.item.node.parentId
+            while let id = cursor, above.count < 256, let folder = item(id) {
+                above.append(folder)
+                cursor = folder.node.parentId
+            }
+            return TrashRow(item: entry.item, parentTrashed: entry.parentTrashed, above: above)
+        })
+    }
+
+    /*
+     * A family folder's Trash, every page of it asked afresh and opened by its ledger, each row with the folders above it
+     * as the server lists them. A row that doesn't open here is said to be missing (`unread`), never left out in
+     * silence. The ledger opens nothing of a family let go of meanwhile, so a late page files nothing.
+     */
+    public func trashList(inFamily workspaceId: String) async throws -> TrashList {
+        guard isFamilyWorkspace(workspaceId) else { throw FamilyWriteError.notOpen }
+        var list = TrashList()
+        var after: String? = nil
+        repeat {
+            let page = try await api.trashListing(workspaceId: workspaceId, after: after)
+            guard areaLedger.isArea(workspaceId: workspaceId) else { throw FamilyWriteError.notOpen }
+            for entry in page.items {
+                let mine = { (node: NodeView) in node.workspaceId.lowercased() == workspaceId.lowercased() }
+                do {
+                    // The whole path is this folder's, or none of it is opened: another workspace's folder is no parent here,
+                    // and deleting it would take nothing of this one's with it.
+                    guard mine(entry.node), entry.ancestors.allSatisfy(mine) else { throw FamilyWriteError.notOpen }
+                    // Top first, as they are listed: each opens under the one before.
+                    let above = try entry.ancestors.map { try open($0) }
+                    let item = try open(entry.node)
+                    // A newer row held here says it came back or went elsewhere: not in the Trash any more.
+                    if item.node.trashedAt == nil { continue }
+                    list.rows.append(TrashRow(item: item, parentTrashed: entry.parentTrashed, above: above.reversed()))
+                } catch {
+                    list.unread.append(UnreadTrash(id: entry.node.id, above: Set(entry.ancestors.filter(mine).map(\.id))))
+                }
+            }
+            after = page.nextCursor
+        } while after != nil
+        return list
     }
 
     /* What changed lately (`Recents`); from the tail of the change feed until the catalogue can answer. */

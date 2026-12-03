@@ -375,5 +375,5 @@ fun Vault.catalogueTrash(): List<TrashItem>? {
     val ws = workspaceId
     return nodes.rowsIn(ws).filter { it.node.trashedAt != null && !isPurged(it.node.parentId, ws) }
         .sortedWith(compareByDescending<Opened> { it.node.trashedAt }.thenBy { it.id })
-        .map { item -> TrashItem(item, item.node.parentId?.let { nodes.row(ws, it)?.node?.trashedAt } != null, folderName(item.node.parentId)) }
+        .map { item -> TrashItem(item, item.node.parentId?.let { nodes.row(ws, it)?.node?.trashedAt } != null, folderName(item.node.parentId), foldersAbove(item)) }
 }

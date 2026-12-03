@@ -3,6 +3,7 @@ package com.hushos.app.data.vault
 import com.hushos.app.data.account.Auth
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.FamilyCopies
+import com.hushos.app.data.drive.KeptRemovals
 import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotAuthenticated
@@ -161,7 +162,7 @@ internal fun Vault.noteFamilyWorkspaces(ids: List<String>, groupId: String) {
             if (familyAreas.put(id, groupId.lowercase()) == null) {
                 val held = nodes.forgetWorkspace(id)
                 gone.addAll(held)
-                val ids = purgeShareCopies(id, held)
+                val ids = purgeShareCopies(id, held, groupId)
                 familyPurged.addAll(ids)
                 purged.addAll(ids)
                 proven.add(id)
@@ -178,16 +179,17 @@ internal fun Vault.noteFamilyWorkspaces(ids: List<String>, groupId: String) {
 
 /*
  * What this phone kept of a folder before it was proven a family's (a share's): its files kept on this phone, its kept
- * folders, and the plaintext copies opened from it (opened/, the Files app's files/ and edits/, old thumbnails/), none of
+ * folders (never what was kept as this very family's: those go with the family, letGoOfKept), and the plaintext copies opened from it (opened/, the Files app's files/ and edits/, old thumbnails/), none of
  * them under opened/family/<workspace> where a family's clear looks. Under the copies lock, with the proof. The ids.
  */
-private fun Vault.purgeShareCopies(workspaceId: String, held: Set<String>): Set<String> {
+private fun Vault.purgeShareCopies(workspaceId: String, held: Set<String>, groupId: String): Set<String> {
     val ws = workspaceId.lowercase()
-    val folders = Offline.folders(context).filter { it.workspaceId.equals(ws, ignoreCase = true) }
-    for (folder in folders) Offline.forgetFolder(context, folder.id)
+    fun theirs(family: Offline.Family?) = family != null && family.groupId.equals(groupId, ignoreCase = true)
+    val folders = Offline.folders(context).filter { it.workspaceId.equals(ws, ignoreCase = true) && !theirs(it.family) }
+    for (folder in folders) Offline.forgetFolder(context, folder.key)
     // An entry kept before its workspace was recorded counts when this phone held its row there.
-    val kept = Offline.entries(context).filter { it.workspaceId?.equals(ws, ignoreCase = true) ?: (it.id in held) }
-    for (entry in kept) Offline.forget(context, entry.id)
+    val kept = Offline.entries(context).filter { !theirs(it.family) && (it.workspaceId?.equals(ws, ignoreCase = true) ?: (it.id in held)) }
+    for (entry in kept) Offline.forget(context, entry.key)
     val ids = held + folders.map { it.id } + kept.map { it.id }
     // Every copy opened from it as a share, whichever process or session opened it: its workspace's folder, whole.
     ShareCopies.folder(context.cacheDir, ws)?.deleteRecursively()
@@ -354,6 +356,9 @@ internal fun Vault.seedFamilyAreas() {
     if (familyState.seeded) return
     synchronized(familyCopiesLock) {
         if (familyState.seeded) return
+        // A removal whose kept copies were still being deleted when the process died: nothing lists what it covers, and it is
+        // finished in the background (a sign-in opens the vault on the main thread).
+        KeptRemovals.finishAtStart(context, api.session.userId, ledgerGeneration)
         val records = FamilyRecords.of(context)
         val user = api.session.userId.lowercase()
         val own = ownWorkspaceId?.lowercase()
@@ -498,7 +503,8 @@ internal fun Vault.sweepFamilyCopies(keep: Set<String>) = synchronized(familyCop
  * Whether a zip kept on this phone (`workspace`, or only its `node` for a record kept before its workspace was) still
  * stands against every revocation this session holds, not only those since a tap: not while the session ended, nor once
  * its folder was let go of (a forget moved its count, whether or not route 25 had proven it), nor, a folder proven a
- * family's, unless it opened through that family's ledger (`viaFamily` and the ledger's own row). By workspace when the
+ * family's, unless it was kept as that family's (Offline.Family) or opened through its ledger (`viaFamily` and the
+ * ledger's own row). By workspace when the
  * record has one; the node-only purge set only for a record without one. This account's own drive always stands. Under
  * the lock forgets and proofs take, so never half-way through one.
  */
@@ -508,6 +514,9 @@ private fun Vault.keptStands(workspace: String?, node: String?, viaFamily: Boole
     val ws = workspace?.lowercase()
         ?: return id == null || (id !in familyState.archivePurged && familyPurged.none { it.equals(id, ignoreCase = true) })
     if (ws == ownWorkspaceId?.lowercase()) return true
+    // Kept as the family's own, under its keys after an accepted check: it opens until a removal deletes it and its record
+    // (this lock), whatever the family's check says now.
+    if (id != null && Offline.isFamilys(context, ws, id)) return true
     if (isFamilyWorkspace(ws)) return viaFamily && id != null && nodes.viaLedger(ws, id)
     !familyEpochs.containsKey(ws)
 }
@@ -515,7 +524,7 @@ private fun Vault.keptStands(workspace: String?, node: String?, viaFamily: Boole
 /* Whether a kept zip may be opened (`Vault.openArchive`'s kept copy, a record's `openKeptArchive`). */
 fun Vault.keptAdmits(workspace: String?, node: String?, viaFamily: Boolean = false): Boolean = keptStands(workspace, node, viaFamily)
 
-/* Whether a zip kept by its record may be handed on (Send a copy), as iOS's ArchiveSessions.keptMayLeave: never a family folder's. */
+/* Whether a file kept by its record may be handed on (Send a copy), as iOS's ArchiveSessions.keptMayLeave: a family folder's only when kept as the family's. */
 fun Vault.keptMayLeave(workspace: String?, node: String?): Boolean = keptStands(workspace, node, viaFamily = false)
 
 /*
@@ -567,7 +576,59 @@ internal fun Vault.requireFamilyEpoch(workspaceId: String, epoch: Long) {
     familyWordsSince(workspaceId, epoch)?.let { throw FamilyFailure(it) }
 }
 
-/* What family folders don't offer (sharing, links, reports, keeping, copies in or out): refused before anything is sent. */
+/*
+ * Keeping's own check, of a file or folder in any place: whose the copy is recorded as. A family folder's is the family's,
+ * and only under the keys its area ledger opened the row with after an accepted check, as its preview and download ask
+ * (never a row a share mount or this account's own keys opened); any other is nobody's family, once the barrier is down.
+ */
+internal fun Vault.keptFor(item: Opened): Offline.Family? {
+    val ws = item.node.workspaceId
+    if (!isFamilyWorkspace(ws)) {
+        refuseFamilyWrite(ws)
+        return null
+    }
+    val groupId = familyOf(ws)
+    if (groupId == null || !areaLedger.isArea(ws) || !nodes.viaLedger(ws, item.id)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
+    return Offline.Family(groupId, familyJudge?.nameOf(groupId))
+}
+
+/*
+ * Right before something kept is recorded, under the copies lock: still what it was when it began (`family`, the folder's
+ * invalidation count `epoch`), the session open. A share's folder proven a family's since, or a family let go of, records nothing.
+ */
+internal fun Vault.requireKeepStands(item: Opened, family: Offline.Family?, epoch: Long) {
+    if (closed) throw SessionEnded()
+    if (family != null) {
+        requireFamilyEpoch(item.node.workspaceId, epoch)
+        // A removal noted and not finished (a process that died in it) takes everything there: nothing new joins it.
+        if (KeptRemovals.covers(context, family.groupId, item.node.workspaceId)) throw FamilyFailure(FamilyWords.OPEN_AGAIN)
+    }
+    if (keptFor(item)?.groupId != family?.groupId) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
+}
+
+/*
+ * A write of what is kept (`record`), under the copies lock and then the wipe's, as a download's: only while it stands
+ * (requireKeepStands) and the account this vault opened for is still here, so nothing of it is written after a sign-out.
+ */
+internal fun Vault.recordingKept(item: Opened, family: Offline.Family?, epoch: Long, record: () -> Unit) = synchronized(familyCopiesLock) {
+    requireKeepStands(item, family, epoch)
+    com.hushos.app.data.transfers.Reservations.whileAccount(ledgerGeneration) { record() } ?: throw SessionEnded()
+}
+
+/*
+ * What was kept from `groupId` leaves the phone, by the notes made of it (KeptRemovals): the family the server said this
+ * account isn't in, or folders the family no longer has. After their invalidation counts moved (forgetWorkspaces), so a keep
+ * still coming down records nothing after this. Its queued and running jobs end (`workspaceIds`: only those folders').
+ * Never from a closed vault.
+ */
+internal fun Vault.letGoOfKept(groupId: String, workspaceIds: Collection<String>? = null) {
+    if (closed) return
+    if (workspaceIds == null) KeptRemovals.release(context, groupId)
+    KeptRemovals.finish(context, api.session.userId, ledgerGeneration)
+    com.hushos.app.data.TransferQueue.endKeeps(context, groupId, workspaceIds, api.session, ledgerGeneration)
+}
+
+/* What family folders don't offer (sharing, links, reports, copies in or out): refused before anything is sent. */
 internal fun Vault.refuseFamilyWrite(workspaceId: String) {
     heldBarrier(workspaceId)
     if (!isFamilyWorkspace(workspaceId)) {

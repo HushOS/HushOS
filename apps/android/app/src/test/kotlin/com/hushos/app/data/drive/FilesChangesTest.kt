@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.vault.TrashItem
+import com.hushos.app.data.vault.TrashGate
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.deviceRemember
 import org.junit.After
@@ -443,7 +444,7 @@ class FilesChangesTest {
         assertFalse(app.catalogueAll().any { it.id == f })
 
         app.sync()
-        app.purge(a)
+        app.purge(app.trash().single { it.item.id == a }.item, TrashGate(null))
         assertFalse(app.catalogueAll().any { it.id == f })
     }
 

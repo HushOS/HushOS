@@ -751,7 +751,7 @@ A crash lands in `crates/hushos-core/fuzz/artifacts/<target>/` or `packages/cryp
 - `.github/workflows/fuzz.yml` runs on pull requests that touch either twin: every target built and its seeds run once per engine (`--replay`), plus the differential. Pull requests do not fuzz: 30 s a target never found anything there.
 - Every night it fuzzes each target for 10 minutes per engine, on a corpus cached from the night before (minimised before it is saved).
 - Crash and diverging inputs are uploaded as artifacts. A failing night opens a draft security advisory, "Nightly fuzzing failed on main", seen only by maintainers (or adds the night to the open draft). Triage it there; a public issue only once the cause is known not to be a vulnerability.
-- The `Rust core tests` job in `ci.yml` runs `cargo test -p hushos-core` when `crates/`, the Cargo files or `packages/crypto` change.
+- The `Rust core tests` job in `ci.yml` runs `cargo test -p hushos-core` when `crates/`, the Cargo files or `packages/crypto` change. It also lints and tests `hushos-client`, and checks that it compiles for a browser.
 
 ## Component playground
 

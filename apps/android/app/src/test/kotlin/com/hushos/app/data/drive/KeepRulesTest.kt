@@ -53,6 +53,9 @@ class KeepRulesTest {
     fun onlyTheNetworkOrTheSessionFailsTheWholeFolder() {
         assertTrue(KeepRules.failsTheJob(Unreachable()))
         assertTrue(KeepRules.failsTheJob(NotAuthenticated()))
+        // A family folder let go of meanwhile, or the session's end: no other file of it would do better, and nothing is noted.
+        assertTrue(KeepRules.failsTheJob(com.hushos.app.data.families.FamilyFailure.notInFamily))
+        assertTrue(KeepRules.failsTheJob(com.hushos.app.data.vault.SessionEnded()))
         // A file the server refuses, or one that won't decrypt, is that file's problem alone.
         assertFalse(KeepRules.failsTheJob(ApiError(500, "The store returned no ETag")))
         assertFalse(KeepRules.failsTheJob(NotFound("This item no longer exists.")))
@@ -79,5 +82,7 @@ class KeepRulesTest {
         assertTrue(KeepRules.unshared(listOf(own, shared), receivedRoots = setOf("share-root")).isEmpty())
         // This drive's own kept folders never depend on shares, even when none are received.
         assertTrue(KeepRules.unshared(listOf(own), receivedRoots = emptySet()).isEmpty())
+        // Nor does a family's, whatever root a record names.
+        assertTrue(KeepRules.unshared(listOf(shared.copy(family = Offline.Family("g", "Home"))), receivedRoots = emptySet()).isEmpty())
     }
 }

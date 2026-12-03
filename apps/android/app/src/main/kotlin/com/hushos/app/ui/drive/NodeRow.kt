@@ -159,7 +159,7 @@ fun NodeRow(
     // Who can open it only when that differs from its folder: an item shared on its own. Otherwise the date, and a file's size.
     val who = shownWho(model, state, item, note)
     val time = if (away) "Not on this phone" else note ?: listOfNotNull(whenText(if (recent) item.recentMillis ?: item.changedMillis else item.modifiedMillis), item.size?.let { formatBytes(it) }).joinToString(" · ").ifEmpty { null }
-    val keepProblem = keepProblemOf(state, item, note)
+    val keepProblem = keepProblemOf(model, state, item, note)
     val showingInfo = LocalInfoShown.current == (item.node.workspaceId to item.id)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp)
@@ -199,10 +199,10 @@ fun shownWho(model: DriveViewModel, state: DriveState, item: Opened, note: Strin
     if (note == null || note.startsWith("In ")) whoCanOpen(model, state, item)?.takeIf { it is WhoCanOpen.People || it == WhoCanOpen.AnyoneWithLink } else null
 
 /* A file of a kept folder that couldn't be kept, or a kept folder with such files: said in red (tried again later; the menu has Retry). */
-fun keepProblemOf(state: DriveState, item: Opened, note: String? = null): String? = when {
-    item.isFolder -> com.hushos.app.data.drive.KeepRules.folderLine(state.keepFailures.count { it.folderId == item.id })
+fun keepProblemOf(model: DriveViewModel, state: DriveState, item: Opened, note: String? = null): String? = if (state.keepFailures.isEmpty()) null else when {
+    item.isFolder -> com.hushos.app.data.drive.KeepRules.folderLine(state.keepFailures.count(model.keepKey(item)::brought))
     note != null -> null
-    state.keepFailures.any { it.fileId == item.id } -> "Couldn’t be kept"
+    state.keepFailures.any(model.keepKey(item)::failed) -> "Couldn’t be kept"
     else -> null
 }
 
