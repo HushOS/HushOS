@@ -4,6 +4,7 @@ import { and, count, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { registered, signedIn } from '../test/accounts';
 import {
+    behindRow,
     closeDatabase,
     createTestAccount,
     createTestIdentity,
@@ -4364,5 +4365,70 @@ describe('a self-grant written while its writer rotates their account key', () =
         // Read again, with the new row, the rotation goes through.
         expect(await rotate(m, [m.workspaceId, m.group.areaId])).toBe(true);
         expect(await consistent(m.user.id)).toBe(true);
+    });
+});
+
+/*
+ * Each of these begins its transaction, waits for the family's row, and asks what time it is
+ * after. The database's now() would still say the time it began.
+ */
+describe('time that passed while the family’s row was waited for', () => {
+    const behind = <T>(groupId: string, work: () => Promise<T>, ends: () => Promise<unknown>) =>
+        behindRow(
+            { text: 'select id from groups where id = $1 for update', values: [groupId] },
+            work,
+            ends,
+        );
+    // The database's own clock, so which came first never hangs on the test's.
+    const expiresAt = sql`clock_timestamp()`;
+
+    test('a manager whose own pause ended meanwhile may pause someone', async () => {
+        const creator = await createTestAccount();
+        const group = await family(creator);
+        const member = await accepted(group.groupId, creator.userId);
+        await okHead(
+            await groups.appendChain(admission(group, group.head, creator.userId, member.userId)),
+        );
+        await db.insert(groupHolds).values({
+            groupId: group.groupId,
+            userId: creator.userId,
+            expiresAt: new Date(Date.now() + 86_400_000),
+        });
+        const place = () =>
+            groups.placeHold({
+                groupId: group.groupId,
+                holderUserId: creator.userId,
+                userId: member.userId,
+                minutes: 15,
+            });
+        expect(await place()).toEqual({ status: 'held' });
+        const placed = await behind(group.groupId, place, () =>
+            db.update(groupHolds).set({ expiresAt }).where(eq(groupHolds.userId, creator.userId)),
+        );
+        expect(placed.status).toBe('placed');
+    });
+
+    test('someone whose invitation ran out meanwhile can be invited again', async () => {
+        const creator = await createTestAccount();
+        const { groupId } = await family(creator);
+        const invite = () =>
+            groups.createInvitation({
+                groupId,
+                email: 'again@hushos.test',
+                normalizedEmail: 'again@hushos.test',
+                tokenHash: randomBytes(32),
+                roles: [],
+                invitedBy: creator.userId,
+                expiresAt: new Date(Date.now() + 86_400_000),
+            });
+        expect((await invite()).status).toBe('created');
+        expect((await invite()).status).toBe('exists');
+        const again = await behind(groupId, invite, () =>
+            db
+                .update(groupInvitations)
+                .set({ expiresAt })
+                .where(eq(groupInvitations.groupId, groupId)),
+        );
+        expect(again.status).toBe('created');
     });
 });

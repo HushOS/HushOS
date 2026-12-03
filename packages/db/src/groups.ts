@@ -1,6 +1,19 @@
 import { createHash } from 'node:crypto';
 import { billingEnv } from '@hushos/env/billing';
-import { and, count, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
+import {
+    and,
+    count,
+    eq,
+    gt,
+    inArray,
+    isNotNull,
+    isNull,
+    lte,
+    ne,
+    or,
+    sql,
+    type SQL,
+} from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { db } from './client';
 import {
@@ -2044,7 +2057,7 @@ async function payerHold(tx: Tx, groupId: string, userId: string) {
     if (customer?.payerUserId !== userId) return null;
     const plans = await tx
         .select({
-            claimed: sql<boolean>`coalesce(${groupBillingSubscriptions.changeClaimUntil} > now(), false)`,
+            id: groupBillingSubscriptions.id,
             renews: sql<boolean>`(${groupBillingSubscriptions.status} in ('active', 'trialing', 'past_due') and not ${groupBillingSubscriptions.cancelAtPeriodEnd} and not ${groupBillingSubscriptions.productUnread})`,
         })
         .from(groupBillingSubscriptions)
@@ -2055,7 +2068,22 @@ async function payerHold(tx: Tx, groupId: string, userId: string) {
             ),
         )
         .for('update');
-    if (plans.some((plan) => plan.claimed)) return 'busy' as const;
+    if (!plans.length) return null;
+    // Asked once the rows are held, not as they are locked: a claim may run out while that waits.
+    const [claimed] = await tx
+        .select({ id: groupBillingSubscriptions.id })
+        .from(groupBillingSubscriptions)
+        .where(
+            and(
+                inArray(
+                    groupBillingSubscriptions.id,
+                    plans.map((plan) => plan.id),
+                ),
+                gt(groupBillingSubscriptions.changeClaimUntil, sql`statement_timestamp()`),
+            ),
+        )
+        .limit(1);
+    if (claimed) return 'busy' as const;
     if (plans.some((plan) => plan.renews)) return 'pays' as const;
     return null;
 }
@@ -2373,7 +2401,8 @@ async function liveHold(tx: Tx, groupId: string, userId: string) {
             and(
                 eq(groupHolds.groupId, groupId),
                 eq(groupHolds.userId, userId),
-                sql`${groupHolds.expiresAt} > now()`,
+                // Not now(), the transaction's start: the group's lock may have been waited for since.
+                gt(groupHolds.expiresAt, sql`statement_timestamp()`),
             ),
         );
     return row !== undefined;
@@ -2496,7 +2525,8 @@ export async function createInvitation(input: {
                         eq(groupInvitations.groupId, input.groupId),
                         eq(groupInvitations.normalizedEmail, input.normalizedEmail),
                         eq(groupInvitations.state, 'open'),
-                        sql`${groupInvitations.expiresAt} <= now()`,
+                        // Not now(), the transaction's start: the group's row may have been waited for.
+                        lte(groupInvitations.expiresAt, sql`statement_timestamp()`),
                     ),
                 );
             const [row] = await tx

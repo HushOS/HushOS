@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
-import { eq } from 'drizzle-orm';
-import { closeDatabase, createTestAccount, resetDatabase } from '../test/helpers';
+import { eq, sql } from 'drizzle-orm';
+import { behindRow, closeDatabase, createTestAccount, resetDatabase } from '../test/helpers';
 import { getStorageAllowance } from './auth';
 import { pendingReferralCode } from './growth';
 import * as billing from './billing';
@@ -356,6 +356,33 @@ describe('a personal plan Polar holds but that gives nothing', () => {
             leased: true,
             ending: { pooledAt: later, leaseOwner: 'this-run' },
         });
+    });
+
+    test('the lease taken to revoke runs from when the ending’s row was had, not from before it was waited for', async () => {
+        const { userId } = await createTestAccount();
+        const at = new Date('2026-10-21T10:00:00Z');
+        await begin({ subscriptionId: 'sub_1', userId, at });
+        await billing.releasePlanEndingLease('sub_1', 'this-run');
+        let whole = '';
+        const taken = await behindRow(
+            {
+                text: 'select 1 from personal_plan_endings where subscription_id = $1 for update',
+                values: ['sub_1'],
+            },
+            () => begin({ subscriptionId: 'sub_1', userId, at }),
+            async (held) => {
+                const [row] = await held.query(
+                    "select (clock_timestamp() + interval '60 seconds')::text as whole",
+                );
+                whole = row.whole;
+            },
+        );
+        expect(taken.leased).toBe(true);
+        const { rows } = await db.execute<{ ok: boolean }>(
+            sql`select lease_until >= ${whole}::timestamptz as ok
+                from personal_plan_endings where subscription_id = 'sub_1'`,
+        );
+        expect(rows[0]!.ok).toBe(true);
     });
 
     test('nothing noted under an earlier ending survives a takeover or the paid-orders snapshot', async () => {

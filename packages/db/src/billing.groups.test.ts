@@ -6,12 +6,12 @@ import type { GroupSubscriptionSnapshot, ReadingStamp } from './billing';
 // Pools are billing's: with BILLING_PROVIDER=none Drive ignores them (drive.pool-none.test.ts).
 process.env.BILLING_PROVIDER = 'polar';
 
-const { closeDatabase, createTestAccount, createTestFamily, resetDatabase } =
+const { behindRow, closeDatabase, createTestAccount, createTestFamily, resetDatabase } =
     await import('../test/helpers');
 const billing = await import('./billing');
 const { db } = await import('./client');
 const { getStorage } = await import('./drive');
-const { deletionBlockers, purgeDeletedAreas } = await import('./groups');
+const { deletionBlockers, leaveGroup, purgeDeletedAreas } = await import('./groups');
 const { groupBillingCustomers, groupBillingSubscriptions, groups, workspaceStorage, workspaces } =
     await import('./schema');
 
@@ -532,6 +532,36 @@ describe('the payer', () => {
         expect(await billing.setGroupPayer(groupId, first.userId, second.userId)).toBe(false);
         expect(await billing.setGroupPayer(groupId, null, second.userId)).toBe(true);
         expect((await billing.getGroupCustomer(groupId))?.payerUserId).toBe(second.userId);
+    });
+});
+
+describe('a payer leaving', () => {
+    test('a claim on the plan that ran out while its row was waited for no longer says busy', async () => {
+        const { userId } = await createTestAccount();
+        const { groupId } = await createTestFamily({ organizerId: userId, pooled: true });
+        await billing.recordGroupCustomer({
+            groupId,
+            provider: 'polar',
+            providerCustomerId: 'cus_team',
+            payerUserId: userId,
+        });
+        await apply(groupId, [plan()]);
+        expect(await billing.claimPlanChange('sub_family', DAY)).not.toBeNull();
+        expect(await leaveGroup(groupId, userId)).toEqual({ status: 'busy' });
+        // Half a second left, run out while this connection holds the row without changing it.
+        await db
+            .update(groupBillingSubscriptions)
+            .set({ changeClaimUntil: sql`clock_timestamp() + interval '500 milliseconds'` });
+        const left = await behindRow(
+            {
+                text: 'select id from group_billing_subscriptions where id = $1 for update',
+                values: ['sub_family'],
+            },
+            () => leaveGroup(groupId, userId),
+            (held) => held.query('select pg_sleep(0.6)'),
+        );
+        // What is left to say is that they pay for a plan that renews.
+        expect(left).toEqual({ status: 'pays' });
     });
 });
 
