@@ -1,5 +1,66 @@
 # Changelog
 
+## [1.13.0](https://github.com/HushOS/HushOS/compare/v1.12.0...v1.13.0) (2026-12-03)
+
+
+### Features
+
+* **apps:** browse and extract tar and tar.gz on the web, iPhone and Android ([#525](https://github.com/HushOS/HushOS/issues/525)) ([8eb5dc6](https://github.com/HushOS/HushOS/commit/8eb5dc62418ba911053178aeb49e4b6e774c574f))
+* **apps:** compress a selection into a zip on the web, iPhone and Android ([#529](https://github.com/HushOS/HushOS/issues/529)) ([3df9eb4](https://github.com/HushOS/HushOS/commit/3df9eb401d6d91a2628d93188c1f721c744e00e2))
+* **apps:** convert images on the web, iPhone and Android ([#524](https://github.com/HushOS/HushOS/issues/524)) ([4ad93c8](https://github.com/HushOS/HushOS/commit/4ad93c8c04982b9e0e8e9d08f5c956b6c4e45639))
+* **apps:** edit CSV and TSV files as a table on the web, iPhone and Android ([#526](https://github.com/HushOS/HushOS/issues/526)) ([32a30e6](https://github.com/HushOS/HushOS/commit/32a30e6871983f08e384714d5297a4e4d110f3f9))
+* **apps:** edit images on the web, iPhone and Android ([#542](https://github.com/HushOS/HushOS/issues/542)) ([9ce4381](https://github.com/HushOS/HushOS/commit/9ce4381d4070e6eac8ad0ae15524c8f79a709572))
+* **apps:** keep family files on the phone ([#563](https://github.com/HushOS/HushOS/issues/563)) ([30ded9a](https://github.com/HushOS/HushOS/commit/30ded9a137ab7545e9396e1e2235b6f1238130f3))
+* **apps:** keep one version per editing session ([#518](https://github.com/HushOS/HushOS/issues/518)) ([7eac6df](https://github.com/HushOS/HushOS/commit/7eac6df1d776ce64d407d4f44b57fd14c5fb4273))
+* **apps:** share a copy without location and camera details on the web, iPhone and Android ([#541](https://github.com/HushOS/HushOS/issues/541)) ([5db3650](https://github.com/HushOS/HushOS/commit/5db36504192b2a07c9d61fd9570636db5ddc8af3))
+* **apps:** swipe between files in the viewer on every client ([#538](https://github.com/HushOS/HushOS/issues/538)) ([377feb4](https://github.com/HushOS/HushOS/commit/377feb40065778d457de2632fde37dcc1433b6a8))
+* **drive:** add to a folder shared with you, on the web ([#562](https://github.com/HushOS/HushOS/issues/562)) ([11a4e28](https://github.com/HushOS/HushOS/commit/11a4e2859698ff4db6e1593b6c1ddbe2ed84743c))
+* **drive:** decide what a folder offers in one place on every client ([#531](https://github.com/HushOS/HushOS/issues/531)) ([7b8c95c](https://github.com/HushOS/HushOS/commit/7b8c95cb025006de31cb128689bae5f4fb833e30))
+* **drive:** decide what every file list offers from the capability table ([#543](https://github.com/HushOS/HushOS/issues/543)) ([c6a998e](https://github.com/HushOS/HushOS/commit/c6a998ec7a6783345da01296f04c0118b38e5f9e))
+* **drive:** find family folders' files in search and Recent on every client ([#536](https://github.com/HushOS/HushOS/issues/536)) ([6d40732](https://github.com/HushOS/HushOS/commit/6d40732b2041eb7bafb013cedd957ae714a949bd))
+* **drive:** save an edited motion photo as a new picture beside it ([#574](https://github.com/HushOS/HushOS/issues/574)) ([5db7ca4](https://github.com/HushOS/HushOS/commit/5db7ca4235b5243d596e65e1cd2dbecc3edbb31a))
+* **drive:** show a photo's details and location in Info ([#565](https://github.com/HushOS/HushOS/issues/565)) ([7668429](https://github.com/HushOS/HushOS/commit/766842957ab7b20b1cd5bbadcca3c5ca22007327))
+* **drive:** sort folders by kind on every client ([#535](https://github.com/HushOS/HushOS/issues/535)) ([948fb32](https://github.com/HushOS/HushOS/commit/948fb32a47b63eee82411be206c43419832bda79))
+* **drive:** tag files in family folders on every client ([#539](https://github.com/HushOS/HushOS/issues/539)) ([31316b8](https://github.com/HushOS/HushOS/commit/31316b86d702667d4663a323dde4f77ad3d5b5d1))
+* **drive:** use one Trash for My files and family folders ([#560](https://github.com/HushOS/HushOS/issues/560)) ([694d790](https://github.com/HushOS/HushOS/commit/694d79042fad7a3c512a0c22b59c0c6532fabb5a))
+* **editor:** add, move and delete table rows and columns in place ([#551](https://github.com/HushOS/HushOS/issues/551)) ([bffe67c](https://github.com/HushOS/HushOS/commit/bffe67cf39239ea734101f1f4e5871d0b0b15628))
+* **editor:** keep a crop's shape with Shift, or type any ratio ([#568](https://github.com/HushOS/HushOS/issues/568)) ([b049531](https://github.com/HushOS/HushOS/commit/b04953181d3c8612bf53437f20081b5c960e5d03))
+* **editor:** make removing a photo's location and camera details an option ([#558](https://github.com/HushOS/HushOS/issues/558)) ([c179b48](https://github.com/HushOS/HushOS/commit/c179b48819152abf8ce999b974e845c49f45ba75))
+* **editor:** move, change, turn and reorder marks on an image ([#564](https://github.com/HushOS/HushOS/issues/564)) ([1a0be11](https://github.com/HushOS/HushOS/commit/1a0be114a7081ba8f2c3c6361c9730cdc031266d))
+* **groups:** let a family invitation's manager role apply when they're let in ([#540](https://github.com/HushOS/HushOS/issues/540)) ([2576469](https://github.com/HushOS/HushOS/commit/2576469c8c9d6d6eeb9fe067497f2b6e7e80493e))
+* **groups:** let family managers allow sharing from family folders ([#544](https://github.com/HushOS/HushOS/issues/544)) ([8083342](https://github.com/HushOS/HushOS/commit/8083342093840f962a533e6afb926cf65b1267f1))
+* **web:** answer the price, family and competitor questions AI search asks ([#527](https://github.com/HushOS/HushOS/issues/527)) ([595f92a](https://github.com/HushOS/HushOS/commit/595f92a9bbb32fd21e55ffbe4aa5cb246d9bbfef))
+* **web:** paste files and pictures into a folder ([#576](https://github.com/HushOS/HushOS/issues/576)) ([e9c2334](https://github.com/HushOS/HushOS/commit/e9c2334c9e597f845739edd9920609fa4412919a))
+
+
+### Bug fixes
+
+* **apps:** clear the follow-ups left by the family folder reviews ([#572](https://github.com/HushOS/HushOS/issues/572)) ([5ceeb19](https://github.com/HushOS/HushOS/commit/5ceeb19ca1f15c4ec97f2c5d96b59590874d59e9))
+* **apps:** close the last findings of the phone follow-ups' review ([#578](https://github.com/HushOS/HushOS/issues/578)) ([cbf6d30](https://github.com/HushOS/HushOS/commit/cbf6d30267d17dc67f9df64f0ac4352858d8fa79))
+* **apps:** close the PDF tools follow-ups from [#472](https://github.com/HushOS/HushOS/issues/472) ([#522](https://github.com/HushOS/HushOS/issues/522)) ([db936df](https://github.com/HushOS/HushOS/commit/db936df0cc035fe294002299065c4bc5f8f6ff05))
+* **apps:** keep "Not verified" in view, whatever the writer is called ([#570](https://github.com/HushOS/HushOS/issues/570)) ([41f0720](https://github.com/HushOS/HushOS/commit/41f0720665599a163fa4f8f29d28261351e3aa60))
+* **apps:** keep a deleted folder's files out of Recent and search ([#550](https://github.com/HushOS/HushOS/issues/550)) ([6cc78d8](https://github.com/HushOS/HushOS/commit/6cc78d816ecaf76a8cd76a0efa00e735317f12a2))
+* **apps:** keep one damaged item from blocking its folder ([#566](https://github.com/HushOS/HushOS/issues/566)) ([c7a7cd3](https://github.com/HushOS/HushOS/commit/c7a7cd3b841cfc9ed2f1b9749aced486e6c6d4d0))
+* **apps:** never use what the app is sent as a file path ([#561](https://github.com/HushOS/HushOS/issues/561)) ([84b5587](https://github.com/HushOS/HushOS/commit/84b5587415c8f1094b27e1b21de40ac146413b5b))
+* **crypto:** refuse a family folder's documents alike in both twins ([#546](https://github.com/HushOS/HushOS/issues/546)) ([98aa0b8](https://github.com/HushOS/HushOS/commit/98aa0b804a641a73098b129353176e78b9eff3ab))
+* **crypto:** send upload parts without holding the worker's queue ([#528](https://github.com/HushOS/HushOS/issues/528)) ([bfbe860](https://github.com/HushOS/HushOS/commit/bfbe86025d1daf048ff9db84bfd40fc2bac3851e))
+* **db:** ask the time after waiting for a lock, not before ([#577](https://github.com/HushOS/HushOS/issues/577)) ([78777bc](https://github.com/HushOS/HushOS/commit/78777bc64fdcf1c0f11d39b3edbcdb82c86f7ca7))
+* **db:** end a change feed at the workspace's newest change ([#552](https://github.com/HushOS/HushOS/issues/552)) ([defc719](https://github.com/HushOS/HushOS/commit/defc719acf4d25537bdb21886c8fcb951a8c9b25))
+* **drive:** ask again before an upload publishes or a move deletes ([#569](https://github.com/HushOS/HushOS/issues/569)) ([2fd719b](https://github.com/HushOS/HushOS/commit/2fd719ba6f5f7afaa6679dc21ded6e8376d75f16))
+* **drive:** copy only a JPEG's own colour profile into One PDF ([#571](https://github.com/HushOS/HushOS/issues/571)) ([b101705](https://github.com/HushOS/HushOS/commit/b101705db0ccd9e78004f822c0660619d7b59b7a))
+* **drive:** keep what was moved out of a folder deleted forever ([#553](https://github.com/HushOS/HushOS/issues/553)) ([ca1ffc4](https://github.com/HushOS/HushOS/commit/ca1ffc48ec3ed8aec915fbfe83f54e57529ae584))
+* **ios:** keep a test's sign-out from ending other suites' work ([#557](https://github.com/HushOS/HushOS/issues/557)) ([2d4f263](https://github.com/HushOS/HushOS/commit/2d4f2636136ab508e07cb6e4b8daf9dee7170d5d))
+* **ios:** make the family invite a short sheet and keep refusals on screen ([#556](https://github.com/HushOS/HushOS/issues/556)) ([fd8eb98](https://github.com/HushOS/HushOS/commit/fd8eb989d945212f8613d3d0db88bfbedf7bf114))
+* **ios:** require whats-new under supersede and say how to correct it ([#523](https://github.com/HushOS/HushOS/issues/523)) ([ffe323b](https://github.com/HushOS/HushOS/commit/ffe323b09f73b2625280daa4899bf9a2f0a3ab5a))
+* **web:** clear the follow-ups left by the family folder reviews ([#567](https://github.com/HushOS/HushOS/issues/567)) ([d6b5761](https://github.com/HushOS/HushOS/commit/d6b57615493c03ef9bf9b9c3ec6bfad203a8d747))
+* **web:** refuse a tar.gz whose deflate data zlib refuses ([#547](https://github.com/HushOS/HushOS/issues/547)) ([dfd258e](https://github.com/HushOS/HushOS/commit/dfd258e4ba563126d65505455c79dde8cb09a93a))
+* **web:** seed /pricing's catalogue from home even without a personal price ([#537](https://github.com/HushOS/HushOS/issues/537)) ([7cbb662](https://github.com/HushOS/HushOS/commit/7cbb66227869922b0bdd82c4f377634d024b6c9c))
+
+
+### Performance
+
+* **web:** stream the home page's price line instead of awaiting it ([#534](https://github.com/HushOS/HushOS/issues/534)) ([9acceb4](https://github.com/HushOS/HushOS/commit/9acceb474dad085eb7171bc20aef7457dc820a19))
+
 ## [1.12.0](https://github.com/HushOS/HushOS/compare/v1.11.0...v1.12.0) (2026-12-01)
 
 
