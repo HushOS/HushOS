@@ -1,0 +1,99 @@
+packages/drive/src/client.ts
+  s_891ae9b2cf32bb::t_076be4b5f6c9ba 3316
+packages/drive/src/downloads.ts
+  s_891ae9b2cf32bb::t_076be4b5f6c9ba 105-110,865-866,868-872,908,910-913,917,927
+  s_891ae9b2cf32bb::t_850c5dc050a0fe 924-926
+apps/web/src/lib/auth/sign-out.ts
+  s_891ae9b2cf32bb::t_00e766676d5d92 82
+apps/web/src/routes/_authenticated/app/_drive/admin.reports.$reportId.tsx
+  s_891ae9b2cf32bb::t_83d058c654459a 15,324,353,409
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_891ae9b2cf32bb::t_bd7381eadca4a0 3064-3065,3294
+  s_891ae9b2cf32bb::t_83d058c654459a 3516,4387-4388,4390-4391
+  s_891ae9b2cf32bb::t_f2d5815825f979 4369,4386
+  s_891ae9b2cf32bb::t_e304938bd245e5 4385
+  s_891ae9b2cf32bb::t_815e57a59a566f 4389
+apps/web/src/lib/tools/sources.ts
+  s_891ae9b2cf32bb::t_076be4b5f6c9ba 3,20
+  s_891ae9b2cf32bb::t_83d058c654459a 2,16-19,21
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Shared.kt
+  s_891ae9b2cf32bb::t_815e57a59a566f 86
+apps/web/src/lib/drive/sealed-copy.ts
+  s_891ae9b2cf32bb::t_076be4b5f6c9ba 109
+  s_891ae9b2cf32bb::t_ce4d7df022e200 4
+apps/web/src/lib/drive/saved-here.test.ts
+  s_891ae9b2cf32bb::t_83d058c654459a 36-47
+  s_891ae9b2cf32bb::t_00e766676d5d92 1-35,48-62
+apps/web/src/lib/drive/transfers/downloads.ts
+  s_891ae9b2cf32bb::t_83d058c654459a 65-70
+  s_891ae9b2cf32bb::t_076be4b5f6c9ba 11-12,56
+  s_891ae9b2cf32bb::t_18ef5e92ce9a9c 71-72
+packages/drive/src/transfers.ts
+  s_891ae9b2cf32bb::t_83d058c654459a 98-99,2007
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_891ae9b2cf32bb::t_f2d5815825f979 3302,3304-3308,3311-3312
+  s_891ae9b2cf32bb::t_83d058c654459a 2237-2238,3285,3303,3309,3313-3314,3323-3336,3340-3347
+  s_891ae9b2cf32bb::t_bd7381eadca4a0 3279-3280
+  s_a5be534d05cc50::t_a0518c330688ee 3310,3315-3322
+  s_891ae9b2cf32bb::t_a91c54a88defed 3337-3338
+apps/android/app/src/main/kotlin/com/hushos/app/files/HushOSDocumentsProvider.kt
+  s_891ae9b2cf32bb::t_bd7381eadca4a0 482
+apps/web/src/lib/drive/save-copy.ts
+  s_891ae9b2cf32bb::t_00e766676d5d92 6-12
+  s_891ae9b2cf32bb::t_076be4b5f6c9ba 93-94
+packages/drive/src/downloads.test.ts
+  s_891ae9b2cf32bb::t_00e766676d5d92 113-114,265,476-499,504-523
+  s_891ae9b2cf32bb::t_f2d5815825f979 500-503
+  s_891ae9b2cf32bb::t_6b8f43c5fae64f 524
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_891ae9b2cf32bb::t_815e57a59a566f 225-235
+  s_891ae9b2cf32bb::t_e304938bd245e5 19,43,185-224,236
+e2e/editing-images.spec.ts
+  s_891ae9b2cf32bb::t_e304938bd245e5 5,221-223,228
+apps/web/src/lib/drive/saved-here.ts
+  s_891ae9b2cf32bb::t_00e766676d5d92 16-20
+  s_891ae9b2cf32bb::t_83d058c654459a 35-44
+  s_891ae9b2cf32bb::t_076be4b5f6c9ba 1-15,21-34,45
+e2e/editing-files.spec.ts
+  s_891ae9b2cf32bb::t_e304938bd245e5 256-267
+apps/web/src/routes/s/$token.tsx
+  s_891ae9b2cf32bb::t_83d058c654459a 18,521,660
+apps/web/src/lib/drive/drive.ts
+  s_891ae9b2cf32bb::t_076be4b5f6c9ba 326-329,353-361
+  s_891ae9b2cf32bb::t_00e766676d5d92 29
+apps/web/src/components/drive/dialogs/versions-dialog.tsx
+  s_891ae9b2cf32bb::t_83d058c654459a 36,226,284,320
+apps/web/src/lib/drive/transfers/transfers.ts
+  s_891ae9b2cf32bb::t_83d058c654459a 246,248,292-293
+  s_891ae9b2cf32bb::t_bd7381eadca4a0 247,249
+  s_891ae9b2cf32bb::t_ce4d7df022e200 26
+e2e/editing-access.spec.ts
+  s_891ae9b2cf32bb::t_e304938bd245e5 1,8,124-147
+  s_891ae9b2cf32bb::t_1d16a21641c16c 148-149
+apps/web/src/lib/drive/save-copy.test.ts
+  s_891ae9b2cf32bb::t_3f6ed820d44c20 48
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c6cd9541e8a06669d4c4c094a7fe39eee6d2f2a6",
+  "prompts": {},
+  "sessions": {
+    "s_891ae9b2cf32bb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cc379b71-f6c3-4814-9bdc-1d85bc1168b5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_a5be534d05cc50": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d19-0bda-7580-ae46-a0a9d9237ec2",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
