@@ -1,0 +1,21 @@
+.github/workflows/stalled-install-test.yml
+  s_57a2867ba7dda1::t_71d1df94a4f59b 1-37
+scripts/stalling-registry.ts
+  s_57a2867ba7dda1::t_466af1fa046a10 1-21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2afbdeab714c352fe48564f69556cf4c4c7009b7",
+  "prompts": {},
+  "sessions": {
+    "s_57a2867ba7dda1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d1a09013-9190-48d1-8c38-48753d3263fb",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
