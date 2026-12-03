@@ -35,7 +35,12 @@ import { Preview } from '@/components/drive/viewers/preview';
 import { isTyping } from '@/components/drive/shortcuts';
 import { Swatch } from '@/components/drive/tags/tag-colour';
 import { TagStamps } from '@/components/drive/tags/tag-stamp';
-import { UploadInputs, useDropZone, type UploadPicker } from '@/components/drive/upload-controls';
+import {
+    UploadInputs,
+    useDropZone,
+    usePasteUpload,
+    type UploadPicker,
+} from '@/components/drive/upload-controls';
 import { PageHeader } from '@/components/shared/page-header';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { Button } from '@/components/ui/button';
@@ -267,6 +272,7 @@ export function HomeView() {
     // The whole page takes dropped files, into the top folder, as a folder page does.
     const folder = top.data?.folder;
     const over = useDropZone(dropRef, folder, top.data?.children ?? []);
+    usePasteUpload(dropRef, folder, top.data?.children ?? [], enabled);
     // A brand-new account: nothing in the top folder means nothing anywhere.
     const firstRun =
         top.data !== undefined &&

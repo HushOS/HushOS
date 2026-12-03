@@ -111,3 +111,35 @@ export function filesFromInput(list: FileList | File[]): Dropped {
         .filter(({ file, path }) => !hidden(file.name) && !path.some(hidden));
     return { files, folders: [] };
 }
+
+/* The second the last pasted picture was named by, and how many were: two in one second get their own names. */
+const named = { stamp: '', count: 0 };
+
+/*
+ * A picture pasted from the clipboard (a screenshot, an image copied in a page) is a file only
+ * for that moment, which browsers all call `image.png`: it gets the time it was pasted as its
+ * name, so the next one isn't a new version of it. A real file of that name copied in Finder or
+ * Explorer keeps its name: Chromium gives a handle for it, and anywhere else its date is older.
+ */
+export function namePastedImages(dropped: Dropped, at: Date): Dropped {
+    const two = (value: number) => String(value).padStart(2, '0');
+    const day = `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
+    const time = `${two(at.getHours())}.${two(at.getMinutes())}.${two(at.getSeconds())}`;
+    const stamp = `${day} ${time}`;
+    return {
+        ...dropped,
+        files: dropped.files.map((entry) => {
+            const { file, path, handle } = entry;
+            const extension = /^image\.([a-z]+)$/i.exec(file.name)?.[1];
+            if (!extension || !file.type.startsWith('image/') || path.length || handle)
+                return entry;
+            if (at.getTime() - file.lastModified > 2_000) return entry;
+            named.count = named.stamp === stamp ? named.count + 1 : 1;
+            named.stamp = stamp;
+            const again = named.count > 1 ? ` (${named.count})` : '';
+            const name = `Pasted image ${stamp}${again}.${extension}`;
+            const { type, lastModified } = file;
+            return { file: new File([file], name, { type, lastModified }), path };
+        }),
+    };
+}

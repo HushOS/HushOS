@@ -4,8 +4,13 @@ import { containsFiles } from '@atlaskit/pragmatic-drag-and-drop/external/file';
 import { preventUnhandled } from '@atlaskit/pragmatic-drag-and-drop/prevent-unhandled';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref, type RefObject } from 'react';
+import { isTyping } from '@/components/drive/shortcuts';
 import { toast } from '@/components/ui/toast';
-import { collectDroppedFiles, filesFromInput } from '@/lib/drive/transfers/dropped-files';
+import {
+    collectDroppedFiles,
+    filesFromInput,
+    namePastedImages,
+} from '@/lib/drive/transfers/dropped-files';
 import { driveError } from '@/lib/drive/drive';
 import { enqueueDropped } from '@/lib/drive/transfers/uploads';
 
@@ -120,4 +125,62 @@ export function useDropZone(
         });
     }, [ref, queryClient]);
     return over;
+}
+
+/*
+ * Files and pictures pasted on the page go into its folder, as a drop does: what was copied in
+ * Finder or Explorer, or a screenshot. A paste into a text field or a dialog stays theirs, and
+ * so does text alone. The clipboard is readable only during the event, so its items are read
+ * before anything awaits.
+ */
+export function usePasteUpload(
+    ref: RefObject<HTMLElement | null>,
+    folder: DriveNode | undefined,
+    known: DriveNode[],
+    enabled: boolean,
+) {
+    const queryClient = useQueryClient();
+    const latest = useRef({ folder, known, enabled });
+    useEffect(() => {
+        latest.current = { folder, known, enabled };
+    }, [folder, known, enabled]);
+    useEffect(() => {
+        const onPaste = (event: ClipboardEvent) => {
+            const { folder: target, known: children, enabled: on } = latest.current;
+            if (!target || !on || event.defaultPrevented) return;
+            if (isTyping(event.target)) return;
+            if (
+                event.target instanceof Element &&
+                event.target.closest('[role=dialog], [role=alertdialog]')
+            )
+                return;
+            // A page still hidden behind its loading line takes nothing (DriveShell).
+            if (!ref.current?.getClientRects().length) return;
+            const items = [...(event.clipboardData?.items ?? [])].filter(
+                (item) => item.kind === 'file',
+            );
+            if (!items.length) return;
+            event.preventDefault();
+            const at = new Date();
+            void collectDroppedFiles(items)
+                .then((pasted) => {
+                    if (!pasted.files.length && !pasted.folders.length) return;
+                    return enqueueDropped(
+                        queryClient,
+                        target,
+                        namePastedImages(pasted, at),
+                        children,
+                    );
+                })
+                .catch((error: unknown) =>
+                    toast.add({
+                        type: 'error',
+                        title: 'Couldn’t start the upload',
+                        description: driveError(error),
+                    }),
+                );
+        };
+        document.addEventListener('paste', onPaste);
+        return () => document.removeEventListener('paste', onPaste);
+    }, [ref, queryClient]);
 }
