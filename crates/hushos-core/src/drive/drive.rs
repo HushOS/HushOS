@@ -553,7 +553,8 @@ pub fn check_name(name: String) -> CoreResult<String> {
     if name == "." || name == ".." || name.contains('/') {
         return Err(input("A name cannot be . or .. or contain a slash."));
     }
-    if name.chars().any(char::is_control) {
+    // The web's own set, not `char::is_control`: U+0080 to U+009F are in names it took from older file systems.
+    if name.chars().any(|c| c < ' ' || c == '\u{7f}') {
         return Err(input("A name cannot contain control characters."));
     }
     Ok(name)
@@ -627,6 +628,11 @@ pub fn metadata_open(ctx: MetadataContext, node_key: Vec<u8>, envelope: Vec<u8>)
     }
     // Refused whole, never trimmed: a re-save would otherwise drop what it could not read.
     if attributes_refusal(&metadata.attributes).is_some() {
+        return Err(CoreError::Sealed("This item could not be opened. It may be damaged.".into()));
+    }
+    // A name no client seals, as the web refuses it. The phones name files on disk after it, so one sealed by a
+    // changed client as a path ("../../x") would be written outside its folder.
+    if check_name(metadata.name.clone()).is_err() {
         return Err(CoreError::Sealed("This item could not be opened. It may be damaged.".into()));
     }
     Ok(metadata)
@@ -2006,6 +2012,26 @@ mod tests {
         );
         assert!(ambiguous_json(r#"{"a":{"b":1,"\u0062":2}}"#));
         assert!(!ambiguous_json(r#"{"a":"{\"b\":1,\"b\":2}"}"#));
+    }
+
+    /* Sealed past `metadata_seal`'s own check, as a changed client could: a name that is a path out of a file's folder. */
+    #[test]
+    fn a_name_no_client_seals_is_refused_when_opened() {
+        let key = random(32);
+        let long = "x".repeat(NAME_MAX_CODE_POINTS + 1);
+        for name in
+            ["../../../escaped.txt", "/etc/hosts", "a/b.txt", "..", ".", "", "a\u{0}b", "a\nb", long.as_str()]
+        {
+            let text = serde_json::to_string(&json!({ "name": name })).unwrap();
+            let opened = metadata_open(metadata_ctx(), key.clone(), sealed_as(&text, &key));
+            assert!(matches!(opened, Err(CoreError::Sealed(_))), "{name:?}");
+        }
+        let longest = "x".repeat(NAME_MAX_CODE_POINTS);
+        for name in ["..hidden", "a..b", "C:\\x", ".env", "a\u{85}b", longest.as_str()] {
+            let text = serde_json::to_string(&json!({ "name": name })).unwrap();
+            let opened = metadata_open(metadata_ctx(), key.clone(), sealed_as(&text, &key));
+            assert_eq!(opened.map(|m| m.name), Ok(name.to_string()));
+        }
     }
 
     #[test]

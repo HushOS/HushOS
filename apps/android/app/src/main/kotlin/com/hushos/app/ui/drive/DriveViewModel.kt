@@ -4134,7 +4134,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (cursor.moveToFirst()) cursor.getString(0)?.let { name = it }
         }
         name = com.hushos.app.data.drive.wellFormed(name)
-        val target = File(context.cacheDir, "staged/${System.nanoTime()}/$name").also { it.parentFile?.mkdirs() }
+        // Never the other app's name as a path: it could be one out of this folder.
+        val target = File(context.cacheDir, "staged/${System.nanoTime()}/content").also { it.parentFile?.mkdirs() }
         resolver.openInputStream(uri)?.use { input -> target.outputStream().use { input.copyTo(it) } } ?: return null
         return Triple(target, name, resolver.getType(uri))
     }

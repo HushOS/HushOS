@@ -86,6 +86,14 @@ data class Signer(val id: String) {
 
 private fun JSONObject.nullableString(key: String): String? = if (isNull(key)) null else optString(key).ifEmpty { null }
 
+private val ROW_ID = Regex("[A-Za-z0-9_-]{1,64}")
+
+/*
+ * An id of a row the server sent. The app names folders on disk by these (kept files, opened copies, the Files app's
+ * reads), the version's before its envelope was opened: one that could be a path is refused here, where every row comes in.
+ */
+internal fun JSONObject.rowId(key: String): String = getString(key).also { if (!ROW_ID.matches(it)) throw ApiError(502, "HushOS sent an answer this app couldn’t read.") }
+
 /* The Drive API's views, as the server returns them (packages/drive/src/api.ts). */
 data class VersionView(
     val id: String, val objectId: String, val contentKeyEnvelope: String, val status: String,
@@ -97,7 +105,7 @@ data class VersionView(
 ) {
     companion object {
         fun from(json: JSONObject) = VersionView(
-            json.getString("id"), json.getString("objectId"), json.getString("contentKeyEnvelope"), json.getString("status"),
+            json.rowId("id"), json.getString("objectId"), json.getString("contentKeyEnvelope"), json.getString("status"),
             json.getInt("contentSuite").toUInt(), json.getInt("chunkCount"), json.getString("contentNonce"),
             json.optString("plaintextSize").takeIf { !json.isNull("plaintextSize") },
             Signer.from(json.optJSONObject("signer")), json.nullableString("signature"), json.nullableString("objectStatus"),
@@ -148,7 +156,7 @@ data class NodeView(
 
     companion object {
         fun from(json: JSONObject) = NodeView(
-            json.getString("id"), json.getString("workspaceId"),
+            json.rowId("id"), json.rowId("workspaceId"),
             if (json.isNull("parentId")) null else json.getString("parentId"), json.getString("kind"),
             json.getLong("keyEpoch").toULong(), json.getLong("parentKeyEpoch").toULong(), json.getString("keyEnvelope"),
             json.getLong("metadataVersion").toULong(), json.getString("metadataEnvelope"),
@@ -380,7 +388,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     fun versions(nodeId: String, workspaceId: String): List<VersionListView> =
         get("/nodes/$nodeId/versions" + q("workspaceId" to workspaceId)).getJSONArray("versions").objects().map {
-            VersionListView(it.getString("id"), it.getString("objectId"), it.getString("contentKeyEnvelope"), it.getString("status"),
+            VersionListView(it.rowId("id"), it.getString("objectId"), it.getString("contentKeyEnvelope"), it.getString("status"),
                 it.getInt("contentSuite").toUInt(), it.getString("contentNonce"),
                 it.optString("plaintextSize").takeIf { _ -> !it.isNull("plaintextSize") }, it.getBoolean("current"), it.getString("createdAt"),
                 if (it.isNull("supersededAt")) null else it.optString("supersededAt").takeIf { s -> s.isNotEmpty() })
