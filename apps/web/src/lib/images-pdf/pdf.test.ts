@@ -69,9 +69,11 @@ test.each([
     'icc-trailing.jpg',
     'icc-trailing-chunk.jpg',
     'icc-cut-tag.jpg',
+    'icc-tag-in-directory.jpg',
     'icc-bad-sequence.jpg',
     'icc-between-scans.jpg',
     'padded-segments.jpg',
+    'huffman-all-ones.jpg',
 ])('%s: nothing of what was put after its parts is in the PDF', async (name) => {
     const bytes = await build([name]);
     expect(leaks(bytes)).toEqual([]);

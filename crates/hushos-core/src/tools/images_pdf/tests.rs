@@ -112,9 +112,15 @@ fn the_fixtures_carry_what_the_cutter_must_cut() {
         ("icc-trailing.jpg", b"HUSHOS-CANARY-ICC"),
         ("icc-trailing-chunk.jpg", b"HUSHOS-CANARY-ICC"),
         ("icc-cut-tag.jpg", b"HUSHOS-CANARY-ICC"),
+        ("icc-tag-in-directory.jpg", b"HUSHOS-CANARY-ICC"),
+        ("icc-tag-on-itself.jpg", b"HUSHOS-CANARY-ICC"),
         ("icc-bad-sequence.jpg", b"HUSHOS-CANARY-ICC"),
         ("icc-between-scans.jpg", b"HUSHOS-CANARY-ICC"),
         ("padded-segments.jpg", b"HUSHOS-CANARY-TABLE"),
+        ("huffman-all-ones.jpg", b"HUSHOS-CANARY-TABLE"),
+        ("scan-none.jpg", b"HUSHOS-CANARY-TABLE"),
+        ("scan-past-frame.jpg", b"HUSHOS-CANARY-TABLE"),
+        ("scan-too-many.jpg", b"HUSHOS-CANARY-TABLE"),
     ] {
         assert!(contains(&fixture(name), needle), "{name}");
     }
@@ -512,10 +518,12 @@ fn a_jpeg_with_its_profile_is_drawn_in_it() {
         ("icc-trailing.jpg", true),
         ("icc-trailing-chunk.jpg", true),
         ("icc-cut-tag.jpg", false),
+        ("icc-tag-in-directory.jpg", false),
         ("icc-bad-sequence.jpg", false),
         ("icc-between-scans.jpg", false),
         ("icc-mismatch.jpg", false),
         ("padded-segments.jpg", false),
+        ("huffman-all-ones.jpg", false),
         ("plain.jpg", false),
     ] {
         let writer = ImagesPdfWriter::new(PageSize::Fit, false);

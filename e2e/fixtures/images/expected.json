@@ -173,6 +173,32 @@
             "note": "a profile that ends inside a tag: the device space instead"
         },
         {
+            "file": "icc-tag-in-directory.jpg",
+            "outcome": "ok",
+            "sha256": "5193d7b4134642cb8b416741335f205ef626283807d74b39abda65da07537562",
+            "length": 2701,
+            "width": 240,
+            "height": 160,
+            "components": 3,
+            "orientation": 1,
+            "adobe": false,
+            "icc": null,
+            "note": "a tag inside the tag directory: the device space instead"
+        },
+        {
+            "file": "icc-tag-on-itself.jpg",
+            "outcome": "ok",
+            "sha256": "5193d7b4134642cb8b416741335f205ef626283807d74b39abda65da07537562",
+            "length": 2701,
+            "width": 240,
+            "height": 160,
+            "components": 3,
+            "orientation": 1,
+            "adobe": false,
+            "icc": null,
+            "note": "a tag inside the tag directory: the device space instead"
+        },
+        {
             "file": "icc-bad-sequence.jpg",
             "outcome": "ok",
             "sha256": "5193d7b4134642cb8b416741335f205ef626283807d74b39abda65da07537562",
@@ -213,6 +239,19 @@
         },
         {
             "file": "huffman-too-full.jpg",
+            "outcome": "ok",
+            "sha256": "5193d7b4134642cb8b416741335f205ef626283807d74b39abda65da07537562",
+            "length": 2701,
+            "width": 240,
+            "height": 160,
+            "components": 3,
+            "orientation": 1,
+            "adobe": false,
+            "icc": null,
+            "note": "a Huffman table there can't be after the real ones: cut"
+        },
+        {
+            "file": "huffman-all-ones.jpg",
             "outcome": "ok",
             "sha256": "5193d7b4134642cb8b416741335f205ef626283807d74b39abda65da07537562",
             "length": 2701,
@@ -537,6 +576,26 @@
             "file": "huffman-impossible.jpg",
             "outcome": "damaged",
             "note": "three one-bit codes"
+        },
+        {
+            "file": "huffman-full.jpg",
+            "outcome": "damaged",
+            "note": "both one-bit codes: the second is ones alone"
+        },
+        {
+            "file": "scan-none.jpg",
+            "outcome": "damaged",
+            "note": "a scan of no component"
+        },
+        {
+            "file": "scan-past-frame.jpg",
+            "outcome": "damaged",
+            "note": "a scan of four components in a frame of three"
+        },
+        {
+            "file": "scan-too-many.jpg",
+            "outcome": "damaged",
+            "note": "a scan of twelve components"
         },
         {
             "file": "arithmetic.jpg",

@@ -63,7 +63,8 @@ function keeps(marker: number, payload: Uint8Array) {
 
 /*
  * How many codes a Huffman table has, by how many it has of each length, 1 to 16 bits; null for a table there
- * can't be: more codes than symbols a byte names, or more of a length than it has left.
+ * can't be: more codes than symbols a byte names, or as many of a length as it has left or more (the code of
+ * ones alone is no symbol's, and libjpeg takes no table with one).
  */
 function codesOf(lengths: Uint8Array): number | null {
     let codes = 0;
@@ -71,21 +72,24 @@ function codesOf(lengths: Uint8Array): number | null {
     for (const count of lengths) {
         left = left * 2 - count;
         codes += count;
-        if (left < 0) return null;
+        if (left < 1) return null;
     }
     return codes <= 256 ? codes : null;
 }
 
 /*
- * How much of a picture's own segment is what it holds, by its marker: a frame's and a scan's components, the
- * restart interval, whole tables one after another. Less than it says where something was put after them; null
- * when it doesn't hold even one.
+ * How much of a picture's own segment is what it holds, by its marker: a frame's and a scan's components (as many
+ * as the frame's `components` at most), the restart interval, whole tables one after another. Less than it says
+ * where something was put after them; null when it doesn't hold even one.
  */
-function held(marker: number, payload: Uint8Array): number | null {
+function held(marker: number, payload: Uint8Array, components: number): number | null {
     const whole = (size: number) => (size <= payload.length ? size : null);
     if (marker >= 0xc0 && marker <= 0xc2) return whole(6 + 3 * (payload[5] ?? 0));
     if (marker === 0xdd) return whole(2);
-    if (marker === 0xda) return whole(4 + 2 * (payload[0] ?? 0));
+    if (marker === 0xda) {
+        const count = payload[0] ?? 0;
+        return count >= 1 && count <= components ? whole(4 + 2 * count) : null;
+    }
     let at = 0;
     while (at < payload.length) {
         const [kind, id] = [payload[at]! >> 4, payload[at]! & 15];
@@ -268,7 +272,7 @@ export function cutJpeg(input: Uint8Array): CutJpeg {
             throw damaged();
         }
         if (keep) {
-            const size = held(marker, payload);
+            const size = held(marker, payload, frame?.components ?? 0);
             if (size === null) throw damaged();
             out.pushBytes(0xff, marker, (size + 2) >> 8, (size + 2) & 0xff);
             out.push(payload.subarray(0, size));
@@ -307,6 +311,18 @@ function adds(chunks: (Uint8Array | null)[], payload: Uint8Array) {
     return true;
 }
 
+/* The first `length` bytes of the chunks one after another, zeros where they end before. */
+function first(chunks: Uint8Array[], length: number) {
+    const bytes = new Uint8Array(length);
+    let at = 0;
+    for (const chunk of chunks) {
+        const part = chunk.subarray(0, length - at);
+        bytes.set(part, at);
+        at += part.length;
+    }
+    return bytes;
+}
+
 /*
  * The colour profile a JPEG's APP2 `ICC_PROFILE` segments hold before its first scan, when the PDF may use it as
  * the image's colour space: every chunk there, the profile whole as its header declares it (icc.ts: without
@@ -314,14 +330,11 @@ function adds(chunks: (Uint8Array | null)[], payload: Uint8Array) {
  * otherwise, and the writer uses the device space.
  */
 function iccProfile(chunks: (Uint8Array | null)[], components: number): Uint8Array | null {
-    const whole = new Uint8Array(chunks.reduce((sum, chunk) => sum + (chunk?.length ?? 0), 0));
-    let at = 0;
-    for (const chunk of chunks) {
-        if (!chunk) return null;
-        whole.set(chunk, at);
-        at += chunk.length;
-    }
-    const profile = declaredProfile(whole);
+    if (!chunks.every((chunk) => chunk !== null)) return null;
+    // Only what it declares is copied: a file can hold megabytes after it, and the PDF keeps the buffer to its end.
+    const length = new DataView(first(chunks, 4).buffer).getUint32(0);
+    if (length > chunks.reduce((sum, chunk) => sum + chunk.length, 0)) return null;
+    const profile = declaredProfile(first(chunks, length));
     const space = profile && String.fromCharCode(...profile.subarray(16, 20));
     const n = space === 'GRAY' ? 1 : space === 'RGB ' ? 3 : space === 'CMYK' ? 4 : 0;
     return n === components ? profile : null;

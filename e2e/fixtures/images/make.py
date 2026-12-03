@@ -263,8 +263,8 @@ def write(name, data):
 
 def icc_of(jpeg, components):
     """The ICC profile a PDF may use as the image's colour space: every APP2 ICC_PROFILE chunk present
-    once and in sequence, as long as its header declares with each of its tags inside that and nothing
-    after it, its `acsp` signature there, its colour space matching the image's components. None
+    once and in sequence, as long as its header declares with each of its tags between its directory and
+    that end and nothing after it, its `acsp` signature there, its colour space matching the image's components. None
     otherwise (the writers fall back to the device space)."""
     segments, _ = split(jpeg)
     chunks = {}
@@ -286,7 +286,9 @@ def icc_of(jpeg, components):
     declared, count = struct.unpack(">I", profile[:4])[0], struct.unpack(">I", profile[128:132])[0]
     if declared > len(profile) or 132 + 12 * count > declared:
         return None
-    if any(sum(struct.unpack(">II", profile[at + 4 : at + 12])) > declared for at in range(132, 132 + 12 * count, 12)):
+    directory = range(132, 132 + 12 * count, 12)
+    tags = [struct.unpack(">II", profile[at + 4 : at + 12]) for at in directory]
+    if any(start < directory.stop or start + size > declared for start, size in tags):
         return None
     profile = profile[:declared]
     spaces = {b"GRAY": 1, b"RGB ": 3, b"CMYK": 4}
@@ -381,6 +383,12 @@ def main():
     short = struct.pack(">I", len(srgb) - 8) + srgb[4:] + CANARY_ICC
     ok("icc-cut-tag.jpg", from_libjpeg(encode(photo), [(chunk(1, 1, short), False)]), note="a profile that ends inside a tag: the device space instead")
 
+    # A tag that starts inside the directory, in its last byte and over its own entry: no tag, and no profile.
+    end = 132 + 12 * struct.unpack(">I", srgb[128:132])[0]
+    for name, start in (("icc-tag-in-directory.jpg", end - 1), ("icc-tag-on-itself.jpg", 132)):
+        overlapping = srgb[:136] + struct.pack(">I", start) + srgb[140:] + CANARY_ICC
+        ok(name, from_libjpeg(encode(photo), [(chunk(1, 1, overlapping), False)]), note="a tag inside the tag directory: the device space instead")
+
     # An ICC chunk numbered past its own count (2 of 1): never used, never a crash.
     segments, scan = split(encode(photo))
     bad_seq = Fixture().add(b"\xff\xd8", True)
@@ -407,9 +415,13 @@ def main():
         else:
             padded.add(seg(segment[1], segment[4:] + CANARY_TABLE), segment)
     padded.add(scan[2 + struct.unpack(">H", scan[2:4])[0] :], True)
-    # After the real Huffman tables, what is laid out as one and can't be: more symbols than there are bytes, and more
-    # codes of a length than it has.
-    for name, lengths in (("huffman-too-many.jpg", [0] * 8 + [34] * 8), ("huffman-too-full.jpg", [3] + [0] * 14 + [40])):
+    # After the real Huffman tables, what is laid out as one and can't be: more symbols than there are bytes, more
+    # codes of a length than it has, and all of them, the one of ones alone included (no symbol's, and libjpeg takes no table with one).
+    for name, lengths in (
+        ("huffman-too-many.jpg", [0] * 8 + [34] * 8),
+        ("huffman-too-full.jpg", [3] + [0] * 14 + [40]),
+        ("huffman-all-ones.jpg", [0] * 4 + [32] + [0] * 11),
+    ):
         fake = b"\x00" + bytes(lengths) + (CANARY_TABLE * 20)[: sum(lengths)]
         tables = Fixture().add(b"\xff\xd8", True)
         for segment in split(encode(photo))[0]:
@@ -577,6 +589,18 @@ def main():
     refused("empty-table.jpg", empty_table, "damaged", "a table segment with nothing in it")
     first = next(s for s in split(base)[0] if s[1] == 0xC4)
     refused("huffman-impossible.jpg", base.replace(first, seg(0xC4, b"\x00" + bytes([3] + [0] * 15) + b"abc"), 1), "damaged", "three one-bit codes")
+    refused("huffman-full.jpg", base.replace(first, seg(0xC4, b"\x00" + bytes([2] + [0] * 15) + b"\x00\x01"), 1), "damaged", "both one-bit codes: the second is ones alone")
+    # A scan that says it has no component, more than a scan can, or more than its frame: what it would take for
+    # them is whatever comes after its header's own.
+    at = len(base) - len(scan)
+    size = struct.unpack(">H", scan[2:4])[0]
+    for name, count, note in (
+        ("scan-none.jpg", 0, "a scan of no component"),
+        ("scan-past-frame.jpg", 4, "a scan of four components in a frame of three"),
+        ("scan-too-many.jpg", 12, "a scan of twelve components"),
+    ):
+        header = seg(0xDA, bytes([count]) + scan[5 : 2 + size] + CANARY_TABLE)
+        refused(name, base[:at] + header + scan[2 + size :], "damaged", note)
     refused("arithmetic.jpg", cjpeg(photo, "-arithmetic"), "unsupported", "arithmetic coding (SOF9)")
     refused("empty.jpg", b"", "damaged", "no bytes")
     refused("soi-eoi.jpg", b"\xff\xd8\xff\xd9", "damaged", "no picture")

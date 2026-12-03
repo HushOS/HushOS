@@ -235,21 +235,24 @@ function manySegments() {
         segment(0xda, [1, 1, 0, 0, 63, 0]),
         Buffer.from([0x12, 0xff, 0xd9]),
     ]);
-    // A profile of 144 bytes, one tag in it, and two bytes after it.
-    const profile = Buffer.alloc(146);
-    profile.writeUInt32BE(144, 0);
+    // A profile of 148 bytes, its directory's one tag its last four, and two bytes after it.
+    const profile = Buffer.alloc(150);
+    profile.writeUInt32BE(148, 0);
     profile.write('GRAY', 16);
     profile.write('acsp', 36);
     profile.writeUInt32BE(1, 128);
-    profile.writeUInt32BE(140, 136);
+    profile.writeUInt32BE(144, 136);
     profile.writeUInt32BE(4, 140);
-    const chunk = (seq: number, total: number, from: number, to: number) =>
+    // The same with its tag over the directory's own entry: refused, and an edit away from it.
+    const overlapping = Buffer.from(profile);
+    overlapping.writeUInt32BE(140, 136);
+    const chunk = (seq: number, total: number, from: number, to: number, of = profile) =>
         segment(
             0xe2,
             Buffer.concat([
                 Buffer.from('ICC_PROFILE\0'),
                 Buffer.from([seq, total]),
-                profile.subarray(from, to),
+                of.subarray(from, to),
             ]),
         );
     const jpeg = (...parts: Buffer[]) =>
@@ -266,11 +269,12 @@ function manySegments() {
         );
     return [
         jpeg(),
-        jpeg(chunk(1, 1, 0, 146)),
-        jpeg(chunk(2, 2, 100, 146), chunk(1, 2, 0, 100)),
+        jpeg(chunk(1, 1, 0, 150)),
+        jpeg(chunk(1, 1, 0, 150, overlapping)),
+        jpeg(chunk(2, 2, 100, 150), chunk(1, 2, 0, 100)),
         jpeg(
             segment(0xee, [...Buffer.from('Adobe'), 0, 100, 0, 0, 0, 0, 1, 7]),
-            chunk(1, 1, 0, 144),
+            chunk(1, 1, 0, 148),
         ),
     ];
 }

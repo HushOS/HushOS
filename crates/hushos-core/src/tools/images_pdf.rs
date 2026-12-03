@@ -211,26 +211,30 @@ fn exif_orientation(tiff: &[u8]) -> Option<u8> {
 }
 
 /// How many codes a Huffman table has, by how many it has of each length, 1 to 16 bits; None for a table there
-/// can't be: more codes than symbols a byte names, or more of a length than it has left.
+/// can't be: more codes than symbols a byte names, or as many of a length as it has left or more (the code of ones
+/// alone is no symbol's, and libjpeg takes no table with one).
 fn codes_of(lengths: &[u8]) -> Option<usize> {
     let (mut codes, mut left) = (0, 1usize);
     for &count in lengths {
-        left = (left * 2).checked_sub(usize::from(count))?;
+        left = (left * 2).checked_sub(usize::from(count)).filter(|&left| left > 0)?;
         codes += usize::from(count);
     }
     (codes <= 256).then_some(codes)
 }
 
-/// How much of a picture's own segment is what it holds, by its marker: a frame's and a scan's components, the
-/// restart interval, whole tables one after another. Less than it says where something was put after them;
-/// None when it doesn't hold even one.
-fn held(marker: u8, payload: &[u8]) -> Option<usize> {
+/// How much of a picture's own segment is what it holds, by its marker: a frame's and a scan's components (as many
+/// as the frame's `components` at most), the restart interval, whole tables one after another. Less than it says
+/// where something was put after them; None when it doesn't hold even one.
+fn held(marker: u8, payload: &[u8], components: u8) -> Option<usize> {
     let byte = |at: usize| payload.get(at).map_or(0, |&byte| usize::from(byte));
     let whole = |size: usize| (size <= payload.len()).then_some(size);
     match marker {
         0xC0..=0xC2 => return whole(6 + 3 * byte(5)),
         0xDD => return whole(2),
-        0xDA => return whole(4 + 2 * byte(0)),
+        0xDA => {
+            let count = byte(0);
+            return (1..=usize::from(components)).contains(&count).then(|| whole(4 + 2 * count)).flatten();
+        }
         _ => {}
     }
     let mut at = 0;
@@ -285,7 +289,7 @@ fn icc_profile(chunks: IccChunks, components: u8) -> Option<Vec<u8>> {
 }
 
 /// How long a colour profile is by its own header (ICC.1, 7.2), without whatever a file holds after it; None when
-/// the bytes aren't one, or it doesn't hold its own tags. Twin of the web's `declaredProfile` (images/icc.ts).
+/// the bytes aren't one, or its tags aren't whole between its directory and its end. Twin of the web's `declaredProfile` (images/icc.ts).
 fn declared_length(profile: &[u8]) -> Option<usize> {
     let be32 = |at: usize| Some(u32::from_be_bytes(profile.get(at..at + 4)?.try_into().ok()?) as u64);
     let (length, tags) = (be32(0)?, be32(128)?);
@@ -293,7 +297,10 @@ fn declared_length(profile: &[u8]) -> Option<usize> {
     if length > profile.len() as u64 || profile.get(36..40)? != b"acsp" || table > length {
         return None;
     }
-    let inside = |at: u64| Some(be32(at as usize + 4)? + be32(at as usize + 8)? <= length);
+    let inside = |at: u64| {
+        let start = be32(at as usize + 4)?;
+        Some(start >= table && start + be32(at as usize + 8)? <= length)
+    };
     (132..table).step_by(12).all(|at| inside(at) == Some(true)).then_some(length as usize)
 }
 
@@ -437,7 +444,8 @@ pub fn cut_jpeg(input: &[u8]) -> Result<CutJpeg, ImageRefusal> {
         };
         if keep {
             out.extend_from_slice(&[0xFF, marker]);
-            let size = held(marker, payload).ok_or(Damaged)?;
+            let components = frame.map_or(0, |(_, _, components)| components);
+            let size = held(marker, payload, components).ok_or(Damaged)?;
             out.extend_from_slice(&(size as u16 + 2).to_be_bytes());
             out.extend_from_slice(&payload[..size]);
         }

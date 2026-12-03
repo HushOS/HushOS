@@ -47,6 +47,15 @@ describe('every fixture cuts as expected.json says', () => {
     });
 });
 
+/* The PDF keeps each profile until it is saved, so a profile never keeps the megabytes a file put after it. */
+test.each(['icc.jpg', 'icc-trailing.jpg', 'icc-trailing-chunk.jpg'])(
+    '%s: the profile is a copy of its own bytes alone',
+    (name) => {
+        const { icc } = cutJpeg(fixture(name));
+        expect(icc!.buffer.byteLength).toBe(icc!.length);
+    },
+);
+
 test('the fixtures carry what the cutter must cut', () => {
     // A fixture that stopped holding its metadata would let a cutter that keeps it pass.
     const has = (name: string, needle: string) =>
@@ -64,11 +73,20 @@ test('the fixtures carry what the cutter must cut', () => {
         'icc-trailing.jpg',
         'icc-trailing-chunk.jpg',
         'icc-cut-tag.jpg',
+        'icc-tag-in-directory.jpg',
+        'icc-tag-on-itself.jpg',
         'icc-bad-sequence.jpg',
         'icc-between-scans.jpg',
     ])
         has(name, 'HUSHOS-CANARY-ICC');
-    has('padded-segments.jpg', 'HUSHOS-CANARY-TABLE');
+    for (const name of [
+        'padded-segments.jpg',
+        'huffman-all-ones.jpg',
+        'scan-none.jpg',
+        'scan-past-frame.jpg',
+        'scan-too-many.jpg',
+    ])
+        has(name, 'HUSHOS-CANARY-TABLE');
     expect(
         contains(cutJpeg(fixture('adobe-cmyk.jpg')).bytes, new TextEncoder().encode('Adobe')),
     ).toBe(true);
