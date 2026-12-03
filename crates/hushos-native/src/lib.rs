@@ -1,0 +1,11 @@
+//! The one library a native app loads. It holds `hushos-core`, which seals,
+//! opens and checks, and `hushos-client`, which decides what a client does
+//! next. Two Rust libraries in one app would each bring the standard library,
+//! and an iPhone app would not link.
+//!
+//! Nothing is written here. Each crate keeps its own Swift and Kotlin
+//! (`uniffi.toml`), which the apps' `build-core.sh` generate from this library.
+#![forbid(unsafe_code)]
+
+hushos_core::uniffi_reexport_scaffolding!();
+hushos_client::uniffi_reexport_scaffolding!();

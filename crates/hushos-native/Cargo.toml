@@ -1,0 +1,16 @@
+[package]
+name = "hushos-native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The one library a native app loads: hushos-core and hushos-client, each with its own Swift and Kotlin."
+
+[lib]
+crate-type = ["staticlib", "cdylib"]
+# Nothing here to test: the crates below have their own.
+test = false
+doctest = false
+
+[dependencies]
+hushos-core = { path = "../hushos-core" }
+hushos-client = { path = "../hushos-client", features = ["uniffi"] }

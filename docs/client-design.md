@@ -14,7 +14,7 @@ Settled with the owner (2026-12-02):
 - **The crate comes before the Windows and Linux apps**, and the phones move onto it one piece at a time.
 - **The Mac app starts with it**, so the crate is never shaped by phones alone.
 
-The crate and its first piece are built (step 1 of section 8), and no app uses them yet. `crates/hushos-client/AGENTS.md` holds the rules as they are in the code.
+The crate and its first piece are built (step 1 of section 8), and both phones' builds carry it (step 2). No app uses it yet. `crates/hushos-client/AGENTS.md` holds the rules as they are in the code.
 
 Decided in this document, for the owner to confirm or overturn:
 
@@ -202,13 +202,17 @@ What we do from the start, because it is cheap now and expensive later:
 
 ### What we know
 
-Tried on 2026-12-02, in a copy outside the repository:
+Since step 2 (2026-12-03):
 
-- `hushos-core` builds for Apple silicon Macs.
-- `HushOSKit` compiles for macOS after one change. `TransferActivity.swift` asks whether ActivityKit can be imported, which is true on a Mac where its types don't exist. It should ask for iOS.
-- The feed tests run on the Mac. Five test files don't compile there; they need UIKit.
+- The Rust crates build for Apple silicon Macs, in the one library the apps load (`crates/hushos-native`).
+- `HushOSKit` compiles for macOS, and its whole suite passes there. CI runs it.
+- Running it found what a Mac does differently. Each of these is settled in the kit:
+    - **The shared folder and the keychain answer any program,** where iOS refuses one outside the app group. The kit now refuses for itself (`AppGroup.container`), and asks for the data protection keychain. A test shows that a program outside the group can't write there.
+    - **The temporary folder is shared with everything the person runs,** and a sign-out empties it. The kit keeps to a folder of its own (`AppGroup.temporary`).
+    - **Text drawn on a picture came out with other pixels.** It is drawn as on a phone now.
+    - **A Mac called itself "iPhone"** when it signed in. It says "Mac".
 
-This is compiling, not working. Nothing has been signed, installed or opened in Finder.
+This is the code under the app, not an app. Nothing has been signed, installed or opened in Finder.
 
 ### The first version
 
@@ -220,7 +224,7 @@ It lives in `apps/macos` with its own XcodeGen project, and uses `HushOSKit` and
 
 ### What to settle before it ships
 
-- **The keychain.** `Keychain.swift` doesn't ask for the data protection keychain. On a Mac, that puts items in the older one, where access groups and "this device only" don't apply as they do on a phone. The Mac build must ask for it, and a test must show an item is refused to a process outside the group. Nothing is stored on a Mac before that.
+- **The keychain.** The kit asks for the data protection keychain, and a program outside the app group is refused (`MacKeychainTests`). What is left is the other half: that the signed app and its Finder extension can both read what one of them wrote.
 - **The app group and signing.** The app and the extension share a folder and keys, which needs provisioning profiles for both.
 - **What Finder does that Files doesn't:** `.DS_Store`, documents that are really folders (Pages, app bundles), links, and extended attributes. Each needs a stated answer before the first write from Finder. Until then the location is read only.
 - **Keep on this Mac** and freeing space, which macOS offers and iOS doesn't.
@@ -232,7 +236,8 @@ It lives in `apps/macos` with its own XcodeGen project, and uses `HushOSKit` and
 Each step is one pull request or a few, and leaves every app working.
 
 1. **The crate, used by nobody.** The feed and tree, the shared scenarios in Rust and on the web, the CI job and the browser compile check. Built 2026-12-02. Its version stays fixed until an app ships it, as `hushos-webp`'s does.
-2. **Builds.** One library for each app holding both crates, with Swift and Kotlin for each, since two Rust libraries in one app clash. A macOS slice. `HushOSKit` compiled and tested for macOS in CI.
+2. **Builds.** One library for each app holding both crates (`crates/hushos-native`), with Swift and Kotlin for each, since two Rust libraries in one app clash. A macOS slice. `HushOSKit` compiled and tested for macOS in CI. Built 2026-12-03.
+    - The core is now compiled with link-time optimisation, which the workspace's profile always asked for. Most likely Cargo left it out while the core was also built as a Rust library. The functions and the bindings are the same.
 3. **The Mac app's first run:** sign in, and a read-only Finder location on this Mac only.
 4. **iPhone, Android and Mac move to the crate together**, and the Swift and Kotlin it replaces are deleted in the same pull request. The iPhone and the Mac move as one, because both use `HushOSKit`.
 5. **Stop and judge** (below).
@@ -255,7 +260,7 @@ After step 4 we look at what it cost. We stop, and keep the crate for the deskto
 - The iPhone's Files extension uses more than 10% more memory at its peak.
 - More than one fault that the scenarios missed reaches a release.
 
-The numbers before the change are measured in step 2, on the same devices.
+The numbers before the change are measured at the start of step 4, from the commit before it, on the devices the numbers after it will come from: an iPhone and a mid-range Android phone. They were meant for step 2, but a simulator's speed and memory say little about either.
 
 ### Not part of this
 
@@ -267,5 +272,5 @@ The numbers before the change are measured in step 2, on the same devices.
 ## 9. Open questions
 
 1. **Is the Mac app public before Finder can write?** Recommended: no. A read-only location would disappoint people who expect a drive. It stays ours until piece 3.
-2. **What does CI cost for macOS?** The Mac job needs a Mac runner on every pull request that touches the kit. It should run only then.
+2. **What does CI cost for macOS?** The job (`HushOSKit on macOS`) runs when the kit, the crates or the fixtures its tests read change, on a pull request and when that lands. How long it takes on a runner isn't known until it has run there.
 3. **When does the public roadmap change?** "Desktop apps" is under Later. It moves in the pull request that adds the Mac app (step 3). `CONTRIBUTING.md` already lists it under Now, and one of the two should change.

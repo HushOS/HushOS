@@ -215,7 +215,7 @@ public final class FamilyFilesDomains: @unchecked Sendable {
     /* The session stored for every process now (the shared keychain's), as `FamilyFilesSource` reads it. */
     let sharedSession: @Sendable () -> SharedKeychain.Session?
 
-    public init(records: FamilyDomainRecords, manager: any FamilyDomainManaging, temporary: URL = FileManager.default.temporaryDirectory,
+    public init(records: FamilyDomainRecords, manager: any FamilyDomainManaging, temporary: URL = AppGroup.temporary,
                 sharedSession: @escaping @Sendable () -> SharedKeychain.Session? = { SharedKeychain.session }) {
         self.records = records
         self.manager = manager
@@ -762,7 +762,7 @@ public actor FamilyFilesSource {
     static let fresh: TimeInterval = 60
 
     public init(groupId: String, vault: Vault, sync: FamilySync, records: FamilyDomainRecords = .shared, domains: FamilyFilesDomains? = nil,
-                temporary: URL = FileManager.default.temporaryDirectory, now: @escaping @Sendable () -> Date = { Date() },
+                temporary: URL = AppGroup.temporary, now: @escaping @Sendable () -> Date = { Date() },
                 sharedSession: @escaping @Sendable () -> SharedKeychain.Session? = { SharedKeychain.session }) {
         self.groupId = groupId.lowercased()
         session = vault.session

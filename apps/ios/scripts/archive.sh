@@ -34,7 +34,8 @@ VERSION=$(cd ../.. && bun -p 'require("./package.json").version')
 BUILD=$(../../scripts/build-number.sh --store)
 echo "Archiving HushOS $VERSION ($BUILD)"
 
-[[ -d Packages/HushOSCore/HushOSCoreFFI.xcframework ]] || (cd ../.. && bun run core:apple)
+# The device slice itself: `build-core.sh macos` leaves the package without one.
+[[ -d Packages/HushOSCore/HushOSNative.xcframework/ios-arm64 ]] || (cd ../.. && bun run core:apple)
 xcodegen generate --quiet
 
 ARCHIVE="$DIR/build/HushOS.xcarchive"

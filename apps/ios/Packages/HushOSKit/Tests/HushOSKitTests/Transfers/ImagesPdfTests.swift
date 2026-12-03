@@ -5,7 +5,6 @@ import HushOSCore
 import ImageIO
 import PDFKit
 import Testing
-import UIKit
 import UniformTypeIdentifiers
 @testable import HushOSKit
 
@@ -46,7 +45,7 @@ import UniformTypeIdentifiers
         rgba.withUnsafeMutableBytes { buffer in
             let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-            context.setFillColor(UIColor.white.cgColor)
+            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
             context.fill(CGRect(x: 0, y: 0, width: width, height: height))
             page.draw(with: .mediaBox, to: context)
         }

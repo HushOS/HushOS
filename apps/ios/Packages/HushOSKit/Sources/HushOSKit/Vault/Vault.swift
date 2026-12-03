@@ -269,7 +269,7 @@ public actor Vault {
         // Copies an earlier version left flat, a share's among them, whose workspace nothing records: gone before any opens.
         TemporaryCopies.dropFlatCopies()
         // In the group's `local` folder, which is out of backups however these files are rewritten.
-        let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: SharedKeychain.accessGroup).map { _ in Unbacked.local }
+        let container = AppGroup.container.map { _ in Unbacked.local }
         indexURL = container?.appendingPathComponent("files-parents.json")
         mirror = container.flatMap { Mirror(url: $0.appendingPathComponent("mirror.sqlite")) }
         if let indexURL, let data = try? Data(contentsOf: indexURL),

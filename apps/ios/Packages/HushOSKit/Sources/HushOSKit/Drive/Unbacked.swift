@@ -13,8 +13,7 @@ import Foundation
  */
 public enum Unbacked {
     static var group: URL {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: SharedKeychain.accessGroup)
-            ?? FileManager.default.temporaryDirectory
+        AppGroup.container ?? AppGroup.temporary
     }
 
     /* The app group's folders that hold any of it. */
@@ -207,7 +206,7 @@ public enum TemporaryCopies {
     static let alwaysPrefixes = ["kit-", "picked-", "copy-", "save-"]
     static let cachedFolders = ["opened", "links", "downloads"]
 
-    public static func sweep(in temporary: URL = FileManager.default.temporaryDirectory, now: Date = Date()) {
+    public static func sweep(in temporary: URL = AppGroup.temporary, now: Date = Date()) {
         let files = FileManager.default
         func contents(_ url: URL) -> [URL] {
             (try? files.contentsOfDirectory(at: url, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
@@ -263,7 +262,7 @@ public enum TemporaryCopies {
      * earlier version's copy, and goes when a vault starts (dropFlatCopies).
      */
     public static func openedFolder(itemId: String, version: String, familyWorkspace: String?, shareWorkspace: String? = nil,
-                                    in temporary: URL = FileManager.default.temporaryDirectory) -> URL? {
+                                    in temporary: URL = AppGroup.temporary) -> URL? {
         let opened = temporary.appendingPathComponent("opened", isDirectory: true)
         if let workspaceId = familyWorkspace ?? shareWorkspace {
             guard let workspace = UUID(uuidString: workspaceId) else { return nil }
@@ -284,7 +283,7 @@ public enum TemporaryCopies {
      * family's, or let go of): the whole `opened/share/<workspace>` folder, under the copies' lock.
      * Nothing once `session` ended: the copies there now may be the next session's.
      */
-    public static func forgetShareWorkspaces(_ workspaces: Set<String>, in temporary: URL = FileManager.default.temporaryDirectory, session: CopySession? = nil) {
+    public static func forgetShareWorkspaces(_ workspaces: Set<String>, in temporary: URL = AppGroup.temporary, session: CopySession? = nil) {
         let shares = temporary.appendingPathComponent("opened", isDirectory: true).appendingPathComponent(shareFolder, isDirectory: true)
         forgetLock.withLock {
             if let session, !session.open { return }
@@ -300,7 +299,7 @@ public enum TemporaryCopies {
      * known, so a share's can't be told from this account's own; all go when a vault starts, which
      * only costs a download again.
      */
-    public static func dropFlatCopies(in temporary: URL = FileManager.default.temporaryDirectory) {
+    public static func dropFlatCopies(in temporary: URL = AppGroup.temporary) {
         let opened = temporary.appendingPathComponent("opened", isDirectory: true)
         forgetLock.withLock {
             for entry in (try? FileManager.default.contentsOfDirectory(at: opened, includingPropertiesForKeys: nil)) ?? []
@@ -317,7 +316,7 @@ public enum TemporaryCopies {
      */
     /* True when it ran; false, and nothing deleted, when `session` ended. */
     @discardableResult
-    public static func forgetFamily(_ workspaces: [String], in temporary: URL = FileManager.default.temporaryDirectory, session: CopySession? = nil) -> Bool {
+    public static func forgetFamily(_ workspaces: [String], in temporary: URL = AppGroup.temporary, session: CopySession? = nil) -> Bool {
         let family = temporary.appendingPathComponent("opened", isDirectory: true).appendingPathComponent(familyFolder, isDirectory: true)
         let forgot = forgetLock.withLock { () -> Bool in
             // An ended session's cleanup touches nothing: the copies there now may be the next session's.
@@ -346,7 +345,7 @@ public enum TemporaryCopies {
      * (FamilySync.forgetOpened), a wipe, a folder the family stopped listing, an unreadable record.
      */
     @discardableResult
-    public static func sweepFamily(keeping: Set<String>, in temporary: URL = FileManager.default.temporaryDirectory, session: CopySession? = nil) -> Bool {
+    public static func sweepFamily(keeping: Set<String>, in temporary: URL = AppGroup.temporary, session: CopySession? = nil) -> Bool {
         let family = temporary.appendingPathComponent("opened", isDirectory: true).appendingPathComponent(familyFolder, isDirectory: true)
         let kept = Set(keeping.map { $0.lowercased() })
         return forgetLock.withLock {
@@ -433,7 +432,7 @@ public enum TemporaryCopies {
      * Each process runs it for its own folder: the app at sign-in, the Files extension whenever
      * the account it serves changes. A marker an older version wrote (a bare user id) is no owner.
      */
-    public static func claim(_ owner: AccountOwner?, in temporary: URL = FileManager.default.temporaryDirectory, account: CopyEpoch = .process) {
+    public static func claim(_ owner: AccountOwner?, in temporary: URL = AppGroup.temporary, account: CopyEpoch = .process) {
         let files = FileManager.default
         let marker = temporary.appendingPathComponent(ownerMarker)
         let recorded = (try? Data(contentsOf: marker)).flatMap { try? JSONDecoder().decode(AccountOwner.self, from: $0) }

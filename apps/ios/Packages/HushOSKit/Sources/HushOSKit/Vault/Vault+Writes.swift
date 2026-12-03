@@ -375,7 +375,7 @@ extension Vault {
         } else {
             version = .copy(try await familyPrior(FamilySync.versionRecord(current, of: source.node), in: source.node.workspaceId, copying: true))
         }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("move-" + UUID().uuidString, isDirectory: true)
+        let directory = AppGroup.temporary.appendingPathComponent("move-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent(source.name)
@@ -1778,7 +1778,7 @@ extension Vault {
             } else {
                 version = .copy(.unsigned)
             }
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("copy-" + UUID().uuidString, isDirectory: true)
+            let directory = AppGroup.temporary.appendingPathComponent("copy-" + UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: directory) }
             let file = directory.appendingPathComponent(source.name)

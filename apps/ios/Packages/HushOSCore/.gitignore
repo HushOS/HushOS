@@ -1,2 +1,4 @@
+HushOSNative.xcframework/
+# Until 2026-12, when the library held the core alone.
 HushOSCoreFFI.xcframework/
 Sources/

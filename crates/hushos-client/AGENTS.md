@@ -2,7 +2,7 @@
 
 What a HushOS client does, decided once for every native app: which changes to ask for, what to keep on disk, and what to open in what order. `docs/client-design.md` is the plan.
 
-- No app uses it yet. The first piece is the change feed and the shape of the tree.
+- No app uses it yet, though both phones' builds now carry it (`crates/hushos-native`). The first piece is the change feed and the shape of the tree.
 - `hushos-core`, below it, seals, opens and checks. This crate holds no keys and no names.
 - The web has its own version in `packages/drive`. Both run `fixtures/feed-scenarios.json`.
 - The repository's root `AGENTS.md` applies here too.
@@ -14,6 +14,9 @@ What a HushOS client does, decided once for every native app: which changes to a
 - The app may stop between any two steps. Whatever a step leaves on disk has to be whole.
 - Two processes may share one mirror, and either may be the only one running. Nothing is shared between two `Feed`s but the disk, and every commit says what state it expects.
 - Nothing global. A desktop holds several accounts.
+- Swift and Kotlin come from UniFFI behind the `uniffi` feature, off by default and turned on by `hushos-native`.
+    - The public types are exported where they are. `src/bindings.rs` is `Feed` again behind a lock, for languages whose objects any thread may reach. It decides nothing.
+    - No exported parameter may be named after a C keyword, as in `hushos-core`.
 
 ## The feed (`feed.rs`)
 
@@ -44,4 +47,5 @@ What a HushOS client does, decided once for every native app: which changes to a
     - The web's runner is `packages/drive/src/feed-scenarios.test.ts`. Its `WRONG` list names what the web still gets wrong.
 - `tests/random.rs` makes up a server and up to three processes, and takes every step in any order. It prints the seed of a failure.
     - After a change to a rule, run many: `SEEDS=200000 cargo test --release -p hushos-client --test random`.
+- `ClientLibraryTests` in HushOSKit and on Android take one first sync through the bindings, to show that the library holds this crate and that its types cross. The rules are tested here.
 - `tests/common/mod.rs` is the server, the disk and the app they share. Its `Disk` is the smallest store that keeps the contract.

@@ -382,7 +382,8 @@ import Testing
             #expect(!archive.serves)
             await #expect(throws: ArchiveFailure.self) { try await archive.preview(secret, limit: 1024) }
             await #expect(throws: ArchiveFailure.self) { try await archive.download(secret, into: ArchiveSink { _ in }) }
-            for _ in 0 ..< 50 where heard.value == 0 { try await Task.sleep(for: .milliseconds(20)) }
+            // Told on the main thread, which every suite of screens shares: a full run can hold it for a minute or two.
+            for _ in 0 ..< 15_000 where heard.value == 0 { try await Task.sleep(for: .milliseconds(20)) }
             #expect(heard.value == 1)
             // One opened from it by a share after the proof is refused as it is marked.
             let late = try await Self.open("aes.zip", registered: true)
@@ -589,7 +590,8 @@ import Testing
             TemporaryCopies.forgetFamily([workspace])
             ArchiveSessions.closeQueue.sync(flags: .barrier) {}
             #expect(!archive.unlocked)
-            for _ in 0 ..< 50 where heard.value == 0 { try await Task.sleep(for: .milliseconds(20)) }
+            // Told on the main thread, which every suite of screens shares: a full run can hold it for a minute or two.
+            for _ in 0 ..< 15_000 where heard.value == 0 { try await Task.sleep(for: .milliseconds(20)) }
             #expect(heard.value == 1)
             // Another family's forget leaves an archive of this one alone.
             let other = try await Self.open("aes.zip", registered: true)

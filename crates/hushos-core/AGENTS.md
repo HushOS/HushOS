@@ -12,6 +12,7 @@ The client side of the HushOS protocol in Rust. Every app that is not the web us
 - Swift and Kotlin come from UniFFI (`#[uniffi::export]`, `derive(uniffi::Record)`) behind the `uniffi` feature.
     - The feature is on by default and off for a WebAssembly build.
     - The C ABI that once lived here is gone.
+    - The apps load this crate inside `crates/hushos-native`, with `hushos-client`. Each crate keeps its own `uniffi.toml`.
 - No I/O. The crate seals and opens; the apps fetch and store.
     - Keep it that way, so the same crate serves the iOS app, the File Provider extension, the Android app and the DocumentsProvider without a runtime.
 - The HushOS OPAQUE profile (server identifier, argon2id parameters) is built in. Do not add parameters for another profile.
@@ -36,7 +37,7 @@ Run these from the repository root.
 | `bun run fixtures:groups`                                                      | Rebuilds the group fixtures and the area-ledger fixtures.                                                                                    |
 | `cargo test -p hushos-core`                                                    | The crate's tests, fixtures from the web included.                                                                                           |
 | `bun run --cwd packages/crypto test src/core-fixtures.test.ts`                 | The web opening what the core sealed.                                                                                                        |
-| `bun run core:apple`                                                           | Builds device and simulator slices, generates Swift, and assembles `apps/ios/Packages/HushOSCore`.                                           |
+| `bun run core:apple`                                                           | Builds device, simulator and Mac slices, generates Swift, and assembles `apps/ios/Packages/HushOSCore`.                                      |
 | `bun run core:android`                                                         | Builds arm64-v8a and x86_64 with cargo-ndk and generates Kotlin into `apps/android/core`.                                                    |
 | `bun run fuzz:diff`                                                            | Holds the Rust and TypeScript fuzz verdicts to each other through `fuzz/examples/verdicts.rs`.                                               |
 | `cargo test --manifest-path crates/hushos-core/fuzz/Cargo.toml --lib --locked` | The fuzz crate's lib tests. CI's Rust core job runs this on stable, from the root.                                                           |

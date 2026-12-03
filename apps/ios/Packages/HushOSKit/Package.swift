@@ -18,6 +18,7 @@ let package = Package(
         .target(name: "HushOSKit", dependencies: [.product(name: "HushOSCore", package: "HushOSCore"), .product(name: "Markdown", package: "swift-markdown"),
             .product(name: "cmark-gfm", package: "swift-cmark"), .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
         ], resources: [.copy("Resources/bip39-english.txt")]),
-        .testTarget(name: "HushOSKitTests", dependencies: ["HushOSKit"]),
+        // HushOSClient, which the kit itself doesn't use yet (docs/client-design.md, section 8): ClientLibraryTests.
+        .testTarget(name: "HushOSKitTests", dependencies: ["HushOSKit", .product(name: "HushOSClient", package: "HushOSCore")]),
     ]
 )

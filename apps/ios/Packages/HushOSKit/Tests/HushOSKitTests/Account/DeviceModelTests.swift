@@ -57,9 +57,14 @@ import Testing
         #expect(DeviceModel.names.count == listed.count)
     }
 
-    @Test func theDeviceThisRunsOnIsNamed() {
+    @Test func theDeviceThisRunsOnIsNamed() async {
+        #if os(macOS)
+        // Never "iPhone", what the table calls a machine it knows nothing about.
+        #expect(await Auth.deviceName() == "Mac")
+        #else
         // The tests run on a simulator, which names its model in SIMULATOR_MODEL_IDENTIFIER.
         let identifier = DeviceModel.identifier()
         #expect(identifier?.hasPrefix("iPhone") == true || identifier?.hasPrefix("iPad") == true)
+        #endif
     }
 }

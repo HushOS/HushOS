@@ -2,7 +2,10 @@ plugins {
     alias(libs.plugins.android.library)
 }
 
-/* The Rust core: UniFFI Kotlin bindings over libhushos_core.so, built by scripts/build-core.sh. */
+/*
+ * The Rust crates: UniFFI Kotlin bindings (com.hushos.core and com.hushos.client) over the one library that holds both,
+ * libhushos_native.so, built by scripts/build-core.sh.
+ */
 android {
     namespace = "com.hushos.core"
     compileSdk { version = release(37) { minorApiLevel = 2 } }

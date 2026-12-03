@@ -7,6 +7,11 @@ description: >-
     no Xcode of that major version: the app uses that SDK's APIs, and a build with an older one
     would not compile (or, worse, would leave them out), so the caller skips its build instead.
 
+inputs:
+    xcode-only:
+        description: true to select the Xcode and install nothing (the HushOSKit on macOS job).
+        default: 'false'
+
 outputs:
     ready:
         description: true when the project's Xcode is selected and the rest installed.
@@ -16,6 +21,7 @@ runs:
     using: composite
     steps:
         - uses: oven-sh/setup-bun@v2
+          if: inputs.xcode-only != 'true'
           with:
               bun-version: 1.4.5
         # The newest installed Xcode of the major version the project is made for: the SDK it
@@ -43,7 +49,7 @@ runs:
               xcodebuild -version
               echo "ready=true" >> "$GITHUB_OUTPUT"
         - name: Rust iOS targets and XcodeGen
-          if: steps.xcode.outputs.ready == 'true'
+          if: steps.xcode.outputs.ready == 'true' && inputs.xcode-only != 'true'
           shell: bash
           run: |
               rustup target add aarch64-apple-ios aarch64-apple-ios-sim

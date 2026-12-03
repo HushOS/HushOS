@@ -1396,6 +1396,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "uniffi",
 ]
 
 [[package]]
@@ -1434,6 +1435,14 @@ dependencies = [
  "uniffi",
  "x25519-dalek",
  "zeroize",
+]
+
+[[package]]
+name = "hushos-native"
+version = "0.1.0"
+dependencies = [
+ "hushos-client",
+ "hushos-core",
 ]
 
 [[package]]

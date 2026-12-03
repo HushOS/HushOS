@@ -1938,7 +1938,14 @@ extension OnFakeDrive {
 
         /* Every file under the app's own folders and its temporary one that holds `bytes`. */
         static func holding(_ bytes: Data) -> [String] {
+            #if os(macOS)
+            // Here the home folder is the person's own and the temporary one is shared with whatever else they run, so only
+            // the kit's is looked at. That nothing in the kit asks for another is KitFoldersTests' to see;
+            // what a library of the system's might leave there, the iPhone's run is.
+            let roots = [AppGroup.temporary]
+            #else
             let roots = [FileManager.default.temporaryDirectory, URL(fileURLWithPath: NSHomeDirectory())]
+            #endif
             var found: [String] = []
             for root in roots {
                 guard let walk = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]) else { continue }
@@ -2631,6 +2638,8 @@ extension OnFakeDrive {
                               key: server.workspaceKey)
             await other.adopt(identity: server.identity)
             await other.adopt(signers: try server.ownerTrusts())
+            // It has opened the folder B is in, as a device has before it saves there.
+            _ = try await other.children(of: server.root)
             _ = try await other.uploadResult(Data([1]), name: "report.pdf", mime: nil, in: server.b, replacing: nil, startedFrom: nil, signing: (.own, .own))
             #expect(await vault.catalogueChildren(of: server.b)?.contains { $0.name == "report.pdf" } == false)
             #expect(try await vault.names(in: b).contains("report.pdf"))

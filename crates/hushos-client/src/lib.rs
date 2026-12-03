@@ -10,6 +10,8 @@
 //! `hushos-core`, below this crate, seals, opens and checks.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "uniffi")]
+mod bindings;
 mod feed;
 mod mirror;
 mod page;
@@ -18,3 +20,6 @@ mod tree;
 pub use feed::{Change, Failure, Feed, FeedAnswer, FeedError, FeedStep, OpenRow, SyncReport};
 pub use mirror::{MirrorBatch, MirrorRow, MirrorState, RowKind, RowShape};
 pub use tree::{Place, Standing};
+
+#[cfg(feature = "uniffi")]
+uniffi::setup_scaffolding!();

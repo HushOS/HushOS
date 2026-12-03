@@ -79,13 +79,21 @@ public enum SharedKeychain {
         public init(origin: String) { self.origin = origin }
     }
 
-    private static func query(_ account: String) -> [String: Any] {
-        [
+    /*
+     * On a Mac, the data protection keychain is asked for by name: without it an item goes to the login
+     * keychain, where the access group and "this device only" mean nothing. iOS has no other.
+     */
+    static func query(_ account: String) -> [String: Any] {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecAttrAccessGroup as String: accessGroup,
         ]
+        #if os(macOS)
+        query[kSecUseDataProtectionKeychain as String] = true
+        #endif
+        return query
     }
 
     public static func read<T: Decodable>(_ account: String, as type: T.Type) -> T? {

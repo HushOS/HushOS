@@ -8,6 +8,7 @@ use crate::mirror::{RowKind, RowShape};
 
 /// Where an item stands, by its own row and every folder above it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum Standing {
     /// Listed, found and recent.
     Live,
@@ -31,6 +32,7 @@ impl Standing {
 
 /// An item as the app last heard of it, or hears of it now.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Place {
     pub parent: Option<String>,
     pub change_seq: u64,

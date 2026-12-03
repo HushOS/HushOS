@@ -238,7 +238,7 @@ public enum Offline {
     static let key = "offline.entries"
     static let entriesFile = "offline-entries.json"
 
-    static var defaults: UserDefaults { UserDefaults(suiteName: group) ?? .standard }
+    static var defaults: UserDefaults { AppGroup.defaults }
 
     /* Everything kept, newest first; not what is of a family or a family folder being removed. */
     public static func entries() -> [Entry] { standing(allEntries()) { $0.keptID } }
@@ -297,7 +297,7 @@ public enum Offline {
 
     static func root() -> URL {
         if let home { return home.appendingPathComponent("offline", isDirectory: true) }
-        let base = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) ?? FileManager.default.temporaryDirectory
+        let base = AppGroup.container ?? AppGroup.temporary
         return base.appendingPathComponent("offline", isDirectory: true)
     }
 

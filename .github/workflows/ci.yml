@@ -59,10 +59,12 @@ jobs:
             browser: ${{ steps.paths.outputs.browser }}
             rust: ${{ steps.paths.outputs.rust }}
             relay: ${{ steps.paths.outputs.relay }}
+            kit: ${{ steps.paths.outputs.kit }}
             # On a push to main: the suites a pull request run passed on this tree, which this run skips.
             reused_app: ${{ steps.reuse.outputs.app }}
             reused_browser: ${{ steps.reuse.outputs.browser }}
             reused_rust: ${{ steps.reuse.outputs.rust }}
+            reused_kit: ${{ steps.reuse.outputs.kit }}
         steps:
             # A pull request checks out its merge commit: the first parent is the base.
             - uses: actions/checkout@v7
@@ -73,7 +75,33 @@ jobs:
               env:
                   EVENT: ${{ github.event_name }}
                   FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+                  BEFORE: ${{ github.event.before }}
               run: |
+                  # Whether any file named on the input can change how HushOSKit does on a Mac: the kit, the
+                  # crates it is built on, and the fixtures its tests read from elsewhere (Checkout.file).
+                  touches_kit() {
+                      local file
+                      while IFS= read -r file; do
+                          if scripts/version-only.sh HEAD^1 HEAD "$file"; then
+                              continue
+                          fi
+                          case "$file" in
+                              # First: some of the fixtures are Markdown.
+                              apps/ios/Packages/*/Tests/*) return 0 ;;
+                              crates/hushos-push/* | crates/hushos-core/fuzz/* | *.md) ;;
+                              apps/ios/Packages/* | apps/ios/scripts/build-core.sh | .github/actions/ios-toolchain/*) return 0 ;;
+                              # The Xcode the job runs with; a release changes the version beside it.
+                              apps/ios/project.yml)
+                                  if ! cmp -s <(git show "HEAD^1:$file" | grep xcodeVersion) <(git show "HEAD:$file" | grep xcodeVersion); then
+                                      return 0
+                                  fi
+                                  ;;
+                              crates/* | Cargo.toml | Cargo.lock | rust-toolchain* | .github/workflows/ci.yml) return 0 ;;
+                              e2e/fixtures/archives/* | e2e/fixtures/images/* | e2e/fixtures/pdfs/*) return 0 ;;
+                          esac
+                      done
+                      return 1
+                  }
                   files=''
                   # Both sides of a rename: a file moved out of the app into docs/ is an app change.
                   if [ "$EVENT" = pull_request ] && [ "$FULL" != true ]; then
@@ -85,12 +113,23 @@ jobs:
                       echo "browser=true" >> "$GITHUB_OUTPUT"
                       echo "rust=true" >> "$GITHUB_OUTPUT"
                       echo "relay=true" >> "$GITHUB_OUTPUT"
+                      # A push of one commit is a pull request landing: what it changed is known, no deploy
+                      # waits for the kit, and Mac runners are few. Any other push runs it.
+                      kit=true
+                      if [ "$EVENT" = push ] && [ "$BEFORE" = "$(git rev-parse HEAD^1)" ]; then
+                          landed=$(git diff --name-only --no-renames HEAD^1 HEAD)
+                          if [ -n "$landed" ] && ! touches_kit <<< "$landed"; then
+                              kit=false
+                          fi
+                      fi
+                      echo "kit=$kit" >> "$GITHUB_OUTPUT"
                       exit 0
                   fi
                   app=false
                   browser=false
                   rust=false
                   relay=false
+                  kit=false
                   # roadmap.test.ts checks every docs/ file the roadmap links to exists. An
                   # assignment, so a failed diff fails this step (bash -e) rather than reading as none.
                   deleted=$(git diff --name-only --no-renames --diff-filter=D HEAD^1 HEAD -- docs)
@@ -137,11 +176,15 @@ jobs:
                           crates/*/Cargo.toml) rust=true relay=true ;;
                       esac
                   done <<< "$files"
+                  if touches_kit <<< "$files"; then
+                      kit=true
+                  fi
                   echo "app=$app" >> "$GITHUB_OUTPUT"
                   echo "browser=$browser" >> "$GITHUB_OUTPUT"
                   echo "rust=$rust" >> "$GITHUB_OUTPUT"
                   echo "relay=$relay" >> "$GITHUB_OUTPUT"
-                  echo "unit tests and build: $app, browser suites: $browser, Rust core tests: $rust, relay image: $relay"
+                  echo "kit=$kit" >> "$GITHUB_OUTPUT"
+                  echo "unit tests and build: $app, browser suites: $browser, Rust core tests: $rust, relay image: $relay, HushOSKit on a Mac: $kit"
             # A squash merge of a pull request that was up to date when its run passed lands the
             # tree that run tested (refs/pull/N/merge) on the parent it was merged onto.
             - name: Suites this tree already passed
@@ -180,7 +223,7 @@ jobs:
                       miss "The record of run $run could not be downloaded"
                   unzip -p "$RUNNER_TEMP/passed.zip" passed > "$RUNNER_TEMP/passed" ||
                       miss "The record of run $run could not be read"
-                  for suite in app browser rust; do
+                  for suite in app browser rust kit; do
                       if grep -qx "$suite=true" "$RUNNER_TEMP/passed"; then
                           echo "$suite=true" >> "$GITHUB_OUTPUT"
                       fi
@@ -384,6 +427,10 @@ jobs:
             - run: cargo fmt -p hushos-client --check
             - run: cargo clippy -p hushos-client --all-targets --locked -- -D warnings
             - run: cargo test -p hushos-client --locked
+            # Its Swift and Kotlin side, and the library that joins it to the core for the native apps.
+            - run: cargo clippy -p hushos-client --features uniffi --all-targets --locked -- -D warnings
+            - run: cargo fmt -p hushos-native --check
+            - run: cargo clippy -p hushos-native --locked -- -D warnings
             # Not used by the web. Compiled for a browser all the same, so it never comes to need a
             # library that can't be (docs/client-design.md, section 6).
             - run: rustup target add wasm32-unknown-unknown
@@ -392,6 +439,40 @@ jobs:
             - run: cargo test -p hushos-push --locked
             - run: cargo fmt -p hushos-push --check
             - run: cargo clippy -p hushos-push --all-targets --locked -- -D warnings
+
+    # HushOSKit, the Swift the iPhone app and the coming Mac app share, compiled and tested on a Mac
+    # (docs/client-design.md, step 2). The iPhone's own run of the suite, in a simulator, stays by
+    # hand. Only the Mac's slice of the Rust crates is built. Mac runners are few, so only for what
+    # can change the outcome.
+    kit:
+        name: HushOSKit on macOS
+        needs: changes
+        if: needs.changes.outputs.kit == 'true' && needs.changes.outputs.reused_kit != 'true'
+        runs-on: xcode-27
+        timeout-minutes: 45
+        steps:
+            - uses: actions/checkout@v7
+            - uses: ./.github/actions/ios-toolchain
+              id: toolchain
+              with:
+                  xcode-only: true
+            - name: Fail without the project's Xcode
+              if: steps.toolchain.outputs.ready != 'true'
+              run: |
+                  echo "::error title=HushOSKit not tested::This runner lacks the Xcode apps/ios/project.yml names."
+                  exit 1
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: macos-release
+            - name: Build the Rust crates for macOS
+              run: apps/ios/scripts/build-core.sh macos
+            - name: Test HushOSKit
+              working-directory: apps/ios/Packages/HushOSKit
+              # Three at once (apps/ios/AGENTS.md, Testing): the system's photo decoder holds the thread of
+              # every test that waits on it, and a runner has few.
+              env:
+                  SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 3
+              run: swift test
 
     # The relay's image, on its own: a relay change never waits on the web suites, and a web
     # change never rebuilds the relay. Pull requests that touch it build it without publishing (a
@@ -988,6 +1069,7 @@ jobs:
                 test,
                 build,
                 rust,
+                kit,
                 push-image,
                 e2e,
                 e2e-families,
@@ -1020,12 +1102,13 @@ jobs:
                   APP: ${{ needs.changes.outputs.app }}
                   BROWSER: ${{ needs.changes.outputs.browser }}
                   RUST: ${{ needs.changes.outputs.rust }}
+                  KIT: ${{ needs.changes.outputs.kit }}
               run: |
                   commit=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA")
                   tree=$(jq -r .tree.sha <<< "$commit")
                   parent=$(jq -r '.parents[0].sha' <<< "$commit")
                   [[ "$tree" =~ ^[0-9a-f]{40}$ && "$parent" =~ ^[0-9a-f]{40}$ ]]
-                  printf 'app=%s\nbrowser=%s\nrust=%s\n' "$APP" "$BROWSER" "$RUST" > "$RUNNER_TEMP/passed"
+                  printf 'app=%s\nbrowser=%s\nrust=%s\nkit=%s\n' "$APP" "$BROWSER" "$RUST" "$KIT" > "$RUNNER_TEMP/passed"
                   echo "name=ci-passed-$tree-$parent" >> "$GITHUB_OUTPUT"
             - uses: actions/upload-artifact@v7
               if: steps.record.outcome == 'success'

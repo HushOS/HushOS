@@ -1,5 +1,6 @@
 import Foundation
-#if canImport(ActivityKit)
+// Asked of the system, not of the module: macOS has an ActivityKit without these types.
+#if os(iOS)
 @preconcurrency import ActivityKit
 
 /* A transfer in flight, shown on the Lock Screen and in the Dynamic Island while the app is away. */
