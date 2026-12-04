@@ -64,11 +64,23 @@ The rules are the shared client's (`crates/hushos-client/src/disk.rs`), carried 
 - **What can't be saved is in the window**, from the extension's own list (`DiskRefusals`), and what is on its way from the system's count (`globalProgress`). The system's list (`enumeratorForPendingItems`) leaves out what never got in. Both lists are written and read for the account signed in alone.
 - **Finder stops trying** when there is no connection or no room. The app tells it at every check the server answers, and every five minutes for room (`FilesDomain.resume`).
 
+## Families
+
+- **Each family is a location of its own**, named after it, read only. The code is the iPhone's (`FamilyFileProvider`, `FamilyFilesDomains`); the app runs the check that adds one (`FamilySync.locate`, `MacModel.readFamilies`): every five minutes, and every 30 seconds while the window is open. It asks for no Enable of its own once HushOS has one.
+- **Only a family checked here is put in Finder.** One that was never joined says **Join on the web**: the Mac has no screen that shows whose family it is.
+- **Locked, not refused afterwards.** A family's items are declared without writing, so macOS refuses before anything changes. The phone can't do this: Files fails to put such an item in place.
+- **Each location has a process of its own**, and the app is another: on the iPhone one extension serves them all. What they share on disk is changed under a lock, never written over whole. The index of which folder an item is in was (`ParentIndex`), and a family's file that was in Finder wouldn't open.
+- **The top of a location can't be locked.** What is put there stays on this Mac, and the window says so (`DiskRefusals`, with the family).
+- **A family left takes its location in seconds**, and what was only on this Mac is kept and shown (`LeftBehind`): often the Finder extension finds it first, so each is noted on disk, for the app to take.
+- **Downloads are decrypted in the shared folder** (`Unbacked.familyCopies`), as the drive's are, so a sign-out reaches one that was cut off. Only the extension's: the app would sweep away what the extension is writing.
+- Nothing pushes for a family: changes arrive about every minute while the app runs. The push would have to name the family to Apple and the relay.
+
 ## Not there yet
 
 - Documents that are folders
 - Undo of a delete from Finder: the item is in HushOS's trash, not the Mac's
 - A kind of its own at the server, which knows web, ios and android: a Mac describes itself as `ios`, named "Mac", and without a signing key, so it is never offered to approve a sign-in. Its requests say `macos/<version>`.
 - A passkey or another device as the second step: codes, backup codes and the phrase are
-- Making an account, recovering one, families' folders, kept files, updates
+- Making an account, recovering one, kept files, updates
+- Saving into a family's folder, joining one, and what any member's device does for a family on the phone and the web (a key change carried through its folders)
 - Tests of its own: what it does is the kit's, whose suite runs on a Mac (`DiskSavesTests` for saves)

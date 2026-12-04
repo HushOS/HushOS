@@ -269,6 +269,10 @@ import Testing
         #expect(refusals.read().map(\.id) == ["b", "c"])
         refusals.note("b", name: "Film.mov", folder: "top", why: nil)
         #expect(refusals.read().map(\.id) == ["c"])
+        // The same name at the top of a family's location is another file.
+        refusals.note("d", name: "Film.mov", folder: "top", why: "No room.")
+        refusals.note("e", name: "Film.mov", folder: "top", why: "Read only.", family: "lindqvist")
+        #expect(refusals.read().map(\.id) == ["c", "d", "e"])
     }
 
     @Test func offlineNothingIsDecided() async throws {

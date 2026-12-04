@@ -17,7 +17,7 @@ public struct DiskFolderNotEmpty: Error {}
 extension Vault: DiskDrive {
     /* A row this process has never met, nor the folder it was in, is for `now` to find. */
     func held(_ id: String) async throws -> Opened? {
-        if opened[id] == nil, parents[id] == nil, try await rootId() != id { return nil }
+        if opened[id] == nil, lastSeen(id) == nil, try await rootId() != id { return nil }
         do { return try await resolve(id) } catch where DiskSaver<Vault>.gone(error) { return nil }
     }
 
@@ -29,7 +29,7 @@ extension Vault: DiskDrive {
     func now(_ id: String) async throws -> Opened? {
         let row = opened[id]
         var folderGone = false
-        if let folder = row?.node.parentId ?? parents[id] {
+        if let folder = row?.node.parentId ?? lastSeen(id) {
             switch try await listed(id, in: folder) {
             case .found(let found): return found
             case .folderGone: folderGone = true
@@ -46,7 +46,7 @@ extension Vault: DiskDrive {
     }
 
     func now(_ id: String, after position: Int) async throws -> Opened? {
-        if opened[id] != nil || parents[id] != nil { return try await now(id) }
+        if opened[id] != nil || lastSeen(id) != nil { return try await now(id) }
         return try await follow(try await lastChange(of: id, since: position), of: id)
     }
 
@@ -86,13 +86,24 @@ extension Vault: DiskDrive {
 
     /* The last the own drive's feed says of an item after `since`; nil when it says nothing. */
     private func lastChange(of id: String, since: Int) async throws -> NodeChange? {
-        let workspaceId = try await loadWorkspace().workspaceId
+        try await lastChange(of: id, in: try await loadWorkspace().workspaceId, since: since)
+    }
+
+    /* The folder a family's item is in, as its feed says, for a process that has never met it. Only where to look: the listing is checked as any is. */
+    func placed(_ ref: NodeRef) async throws -> String? {
+        guard let node = try await lastChange(of: ref.nodeId, in: ref.workspaceId, since: 0)?.node,
+              node.ref == ref, node.trashedAt == nil, let parent = node.parentId else { return nil }
+        rememberParent(ref.nodeId, parent: parent)
+        return parent
+    }
+
+    private func lastChange(of id: String, in workspaceId: String, since: Int) async throws -> NodeChange? {
         var cursor = since
         var last: NodeChange?
         while true {
             let page = try await api.changes(workspaceId: workspaceId, since: cursor)
             // Read from the start, every page says so and means nothing (crates/hushos-client/AGENTS.md).
-            if page.resync, since > 0 { return try await lastChange(of: id, since: 0) }
+            if page.resync, since > 0 { return try await lastChange(of: id, in: workspaceId, since: 0) }
             if let found = page.changes.last(where: { ($0.node?.id ?? $0.nodeId)?.lowercased() == id.lowercased() }) { last = found }
             guard page.hasMore, page.nextCursor > cursor else { return last }
             cursor = page.nextCursor

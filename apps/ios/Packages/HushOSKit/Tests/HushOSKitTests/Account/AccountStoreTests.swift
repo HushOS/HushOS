@@ -46,6 +46,9 @@ extension OfflineStore {
             root.appendingPathComponent("local/drafts/AoryqQ4hNnH9KklxFbvPsw.json"),
             root.appendingPathComponent(DiskJournal.path),
             root.appendingPathComponent(DiskRefusals.path),
+            // Finder's downloads that were cut off, the drive's and a family's.
+            root.appendingPathComponent("downloads/node-a/version-1/content.part"),
+            root.appendingPathComponent("family-downloads/opened/family/workspace-a/node-a/version-1/content.part"),
             // A family's join check, named by account and family.
             root.appendingPathComponent("local/groups/alice_family.holds"),
             root.appendingPathComponent("local/settings-marks.json"),

@@ -1694,7 +1694,7 @@ extension Vault {
     }
 
     /* The folder a node was last seen in (the index a cold process lists from); nil when none is known. */
-    func knownParent(_ nodeId: String) -> String? { opened[nodeId]?.node.parentId ?? parents[nodeId] }
+    func knownParent(_ nodeId: String) -> String? { opened[nodeId]?.node.parentId ?? lastSeen(nodeId) }
 }
 
 /* The workspace a write lands in: the parent's, which is the granter's inside a share. */

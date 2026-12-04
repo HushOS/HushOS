@@ -24,6 +24,8 @@ final class MacModel {
     private static let interval: Duration = .seconds(30)
     /* How many of those until Finder tries again what there was no room for: five minutes. */
     private static let roomEvery = 10
+    /* How many until the families are checked again, for one joined or left: sooner while the window is open. A location checks its own when it is told to look. */
+    private static let familiesEvery = 10
 
     private(set) var state: State = .checking
     private(set) var user: SessionUser?
@@ -32,6 +34,9 @@ final class MacModel {
     private(set) var saving = 0
     private(set) var refused: [DiskRefusals.Refusal] = []
     private var uploads: Progress?
+    /* The account's families, each with its own location in Finder once it is checked here. */
+    private(set) var families: [FamilyLocation] = []
+    private var checkingFamilies = false
     private(set) var finder: Finder = .adding
     private(set) var pendingStep: PendingSignIn?
     /* Why the last step, or the last session, ended: sign-in says it once. */
@@ -180,6 +185,7 @@ final class MacModel {
         await FilesDomain.register(for: owner)
         showLeftBehind()
         await readFinder()
+        await readFamilies()
     }
 
     private func readFinder() async {
@@ -203,21 +209,26 @@ final class MacModel {
     func openInFinder() async {
         await readFinder()
         guard finder == .ready || finder == .off else { return }
-        guard let manager = NSFileProviderManager(for: NSFileProviderDomain(identifier: FilesDomain.identifier, displayName: "HushOS")) else { return await readFinder() }
+        if !(await open(NSFileProviderDomain(identifier: FilesDomain.identifier, displayName: "HushOS"), for: { FilesDomainOwner.shared.read() == $0 })) { await readFinder() }
+    }
+
+    /* Whether the location was one to open. `its`: whether it is that account's, asked before and after the wait for its folder. */
+    private func open(_ domain: NSFileProviderDomain, for its: (AccountOwner) -> Bool) async -> Bool {
+        guard let manager = NSFileProviderManager(for: domain), let session = SharedKeychain.sessionInUse, its(AccountOwner(session)) else { return false }
         do {
-            let session = SharedKeychain.sessionInUse
             let url = try await manager.getUserVisibleURL(for: .rootContainer)
-            // Asked again after the wait: still that session, and still its location.
-            guard let session, SharedKeychain.sessionInUse == session, FilesDomainOwner.shared.read() == AccountOwner(session) else { return await readFinder() }
+            // Still that session, and still its location.
+            guard SharedKeychain.sessionInUse == session, its(AccountOwner(session)) else { return false }
             // The folder is the system's, not the app's: the sandbox lets it be opened only while it is held.
             let held = url.startAccessingSecurityScopedResource()
             defer { if held { url.stopAccessingSecurityScopedResource() } }
             let opened = NSWorkspace.shared.open(url)
             log.notice("open in Finder: held \(held), opened \(opened)")
             if !opened { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            return true
         } catch {
             log.error("open in Finder: \(String(describing: type(of: error)), privacy: .public) \((error as NSError).code)")
-            await readFinder()
+            return false
         }
     }
 
@@ -269,12 +280,48 @@ final class MacModel {
         if !user.email.isEmpty { remember(user.email) }
         if let device { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) }
         if finder != .adding { await readFinder() }
+        // A family left meanwhile took its location, whoever of us found it.
+        showLeftBehind()
         // Finder pauses the location when it is refused, and goes on only when told that is over.
-        if doubted { await FilesDomain.signedIn() } else { FilesDomain.signal() }
+        if doubted {
+            await FilesDomain.signedIn()
+            FamilyFilesDomains.shared.reconcile(owner: AccountOwner(session))
+        } else {
+            FilesDomain.signal()
+        }
         // So are saves that met no answer, whether or not this app met none itself, and those that met no room.
         await FilesDomain.resume(after: [.serverUnreachable])
         if looks % Self.roomEvery == 0 { await FilesDomain.resume(after: [.insufficientQuota]) }
+        for family in families where family.state == .ready && looks % 2 == 0 { FamilyFilesDomains.shared.signal(family.id) }
+        if looks % Self.familiesEvery == 0 { await readFamilies() }
         looks += 1
+    }
+
+    /* Every family checked, and its location added, kept or let go of by what the check finds. */
+    func readFamilies() async {
+        guard !checkingFamilies, state == .signedIn, let session = SharedKeychain.sessionInUse, FilesDomainOwner.shared.read() == AccountOwner(session),
+              let sync = FamilySync.shared(for: Vault.shared(for: session)) else { return }
+        checkingFamilies = true
+        defer { checkingFamilies = false }
+        do {
+            let found = try await sync.locate()
+            // A location the system wouldn't take away when its family was left is asked for again.
+            FamilyFilesDomains.shared.reconcile(owner: AccountOwner(session))
+            guard state == .signedIn, SharedKeychain.sessionInUse == session else { return }
+            // No answer says nothing new of a family: what was shown of it stays.
+            let before = Dictionary(families.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let now = found.map { $0.state == .unanswered ? before[$0.id] ?? $0 : $0 }
+            if now != families { families = now }
+        } catch {
+            log.error("families: \(String(describing: type(of: error)), privacy: .public)")
+        }
+    }
+
+    /* One let go of meanwhile isn't opened, though the system may not have taken its location away yet. */
+    func openFamily(_ family: FamilyLocation) async {
+        let domain = NSFileProviderDomain(identifier: .init(FamilyFileIds.domain(family.id)), displayName: family.name)
+        let opened = await open(domain) { FamilyFilesDomains.shared.admits(family.id, owner: $0) }
+        if !opened { await readFamilies() }
     }
 
     /* The window's own question, asked while it shows: nothing else has a use for the answer. */
@@ -331,6 +378,8 @@ final class MacModel {
         }
         guard verdict == .ended || answer == .ended else { return false }
         SharedKeychain.delete(SharedKeychain.sessionAccount)
+        // Its vault and its families' keys leave memory, and a check still on its way writes nothing. What is on disk stays, for signing in again.
+        SessionChange.closeLastSession()
         closed()
         notice = "You’ve been signed out. Sign in again to see your files in Finder."
         FilesDomain.signal()
@@ -360,7 +409,7 @@ final class MacModel {
         AccountStore.shared.wipe()
         FamilySync.forget()
         remember("")
-        if let domains = try? await NSFileProviderManager.domains(), !domains.contains(where: { $0.identifier == FilesDomain.identifier }) {
+        if let domains = try? await NSFileProviderManager.domains(), !domains.contains(where: { $0.identifier == FilesDomain.identifier || FamilyFileIds.group(ofDomain: $0.identifier.rawValue) != nil }) {
             leaving = false
         } else {
             log.error("leaving: Finder still has the location")
@@ -383,7 +432,7 @@ final class MacModel {
 
     /* Files that were in Finder's folder and never in HushOS: the system moved them out, and they are shown rather than lost. */
     private func showLeftBehind() {
-        let kept = FilesDomain.takeLeftBehind()
+        let kept = LeftBehind.shared.take()
         if !kept.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(kept) }
     }
 
@@ -396,6 +445,7 @@ final class MacModel {
         refused = []
         saving = 0
         uploads = nil
+        families = []
         pendingStep = nil
         state = .signedOut
     }

@@ -17,7 +17,7 @@ public enum Unbacked {
     }
 
     /* The app group's folders that hold any of it. */
-    static let names = ["offline", "transfers", "share-staging", "state", "local", finderDownloads]
+    static let names = ["offline", "transfers", "share-staging", "state", "local", finderDownloads, finderFamilies]
 
     /*
      * On a Mac, where the Finder extension decrypts a file before the system takes it: in the shared folder, so the app's
@@ -32,6 +32,22 @@ public enum Unbacked {
         AppGroup.temporary.appendingPathComponent(finderDownloads, isDirectory: true)
         #endif
     }
+
+    /*
+     * The same for families' files, which have a folder for each workspace, so that letting a family go takes its own
+     * (`TemporaryCopies.openedFolder`). Only the Finder extension's: the app's process has its temporary folder for what it
+     * opens, and would sweep away what the extension is downloading.
+     */
+    static let finderFamilies = "family-downloads"
+    public static let familyCopies: URL = {
+        #if os(macOS)
+        if AppGroup.container != nil, Bundle.main.bundleURL.pathExtension == "appex" { return folder(finderFamilyCopies) }
+        #endif
+        return AppGroup.temporary
+    }()
+
+    /* The extension's, for the app too: what it was downloading of a family the app finds left is the app's to take. */
+    static var finderFamilyCopies: URL { group.appendingPathComponent(finderFamilies, isDirectory: true) }
 
     /* Loose files that once sat at the top of the group, unmarked after any atomic write; moved into `local` once. */
     static let looseFiles = ["files-parents.json", "account-owner", "mirror.sqlite", "mirror.sqlite-wal", "mirror.sqlite-shm"]

@@ -64,7 +64,12 @@ final class FamilyItem: NSObject, NSFileProviderItem {
      * EPERM, every item, seen on the simulator), leaving the folders empty.
      */
     var capabilities: NSFileProviderItemCapabilities {
+        #if os(macOS)
+        // Finder takes a read-only item as it is, and shows it locked: nothing is put in, or changed, only to be refused after.
+        folder ? [.allowsReading, .allowsContentEnumerating, .allowsEvicting] : [.allowsReading, .allowsEvicting]
+        #else
         folder ? [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems, .allowsEvicting] : [.allowsReading, .allowsWriting, .allowsEvicting]
+        #endif
     }
 }
 
@@ -75,7 +80,13 @@ final class FamilyContainerItem: NSObject, NSFileProviderItem {
     var itemIdentifier: NSFileProviderItemIdentifier { .rootContainer }
     var parentItemIdentifier: NSFileProviderItemIdentifier { .rootContainer }
     var contentType: UTType { .folder }
-    var capabilities: NSFileProviderItemCapabilities { [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems] }
+    var capabilities: NSFileProviderItemCapabilities {
+        #if os(macOS)
+        [.allowsReading, .allowsContentEnumerating]
+        #else
+        [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems]
+        #endif
+    }
     var itemVersion: NSFileProviderItemVersion { NSFileProviderItemVersion(contentVersion: Data(), metadataVersion: Data(filename.utf8)) }
 }
 

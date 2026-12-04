@@ -242,7 +242,7 @@ Each step is one pull request or a few, and leaves every app working.
 1. **The crate, used by nobody.** The feed and tree, the shared scenarios in Rust and on the web, the CI job and the browser compile check. Built 2026-12-02. Its version stays fixed until an app ships it, as `hushos-webp`'s does.
 2. **Builds.** One library for each app holding both crates (`crates/hushos-native`), with Swift and Kotlin for each, since two Rust libraries in one app clash. A macOS slice. `HushOSKit` compiled and tested for macOS in CI. Built 2026-12-03.
     - The core is now compiled with link-time optimisation, which the workspace's profile always asked for. Most likely Cargo left it out while the core was also built as a Rust library. The functions and the bindings are the same.
-3. **The Mac app's first run:** sign in, and a read-only Finder location on this Mac only. Built 2026-12-03 (`apps/macos`). It runs on today's Swift client. Then saving from Finder (built 2026-12-04), families' folders in Finder, and the Lean trial on the feed's rules (owner, 2026-12-04).
+3. **The Mac app's first run:** sign in, and a read-only Finder location on this Mac only. Built 2026-12-03 (`apps/macos`). It runs on today's Swift client. Then saving from Finder (built 2026-12-04), families' folders in Finder (read only, built 2026-12-04), and the Lean trial on the feed's rules (owner, 2026-12-04).
 4. **iPhone, Android and Mac move to the crate together**, and the Swift and Kotlin it replaces are deleted in the same pull request. The iPhone and the Mac move as one, because both use `HushOSKit`.
 5. **Stop and judge** (below).
 

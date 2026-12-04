@@ -343,6 +343,8 @@ public final class DiskRefusals: Sendable {
         /* The system's identifier of the folder it is in. */
         public let folder: String
         public let why: String
+        /* The family whose location it is in; nil for the drive's. */
+        public var family: String? = nil
     }
 
     static let path = "local/disk-refusals.json"
@@ -352,7 +354,6 @@ public final class DiskRefusals: Sendable {
 
     private let file: URL
     private let writes: DiskWrites
-    private static let lock = NSLock()
 
     init(file: URL = Unbacked.local.appendingPathComponent("disk-refusals.json"), writes: @escaping DiskWrites = { $0(); return true }) {
         self.file = file
@@ -364,13 +365,13 @@ public final class DiskRefusals: Sendable {
         return (try? JSONDecoder().decode([Refusal].self, from: data)) ?? []
     }
 
-    /* Refused, or (`why` nil) no longer. Several files at once may be told of at once. */
-    public func note(_ id: String, name: String, folder: String, why: String?) {
-        Self.lock.withLock {
+    /* Refused, or (`why` nil) no longer. Several files at once may be told of at once, by the drive's location and a family's, which are two processes. */
+    public func note(_ id: String, name: String, folder: String, why: String?, family: String? = nil) {
+        FileLock.withLock(file.path + ".lock") {
             let before = read()
             // One taken away and put back is another to the system, and the same to the person.
-            var now = before.filter { $0.id != id && !($0.name == name && $0.folder == folder) }
-            if let why { now.append(Refusal(id: id, name: name, folder: folder, why: why)) }
+            var now = before.filter { $0.id != id && !($0.name == name && $0.folder == folder && $0.family == family) }
+            if let why { now.append(Refusal(id: id, name: name, folder: folder, why: why, family: family)) }
             guard now != before, let data = try? JSONEncoder().encode(Array(now.suffix(Self.most))) else { return }
             write(data, to: file, writes)
         }

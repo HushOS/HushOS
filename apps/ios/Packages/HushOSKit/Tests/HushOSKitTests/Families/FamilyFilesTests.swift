@@ -1079,6 +1079,56 @@ extension OnFakeDrive {
         }
 
         /*
+         * On a Mac each location in Finder has a process of its own, and the app another, all with one index of which folder
+         * an item is in. Fails if one writes its own list over the others': the file is in Finder, and won't open until its
+         * folder is listed again, which nothing does.
+         */
+        @Test func aFileOpensInAProcessThatJustStartedWhateverOthersWroteSince() async throws {
+            let s = try await Self.source()
+            defer { s.phone.done() }
+            let index = ParentIndex(file: FileManager.default.temporaryDirectory.appendingPathComponent("parents-\(UUID().uuidString).json"))
+            let drive = try await s.family.phone(s.server, filesDomains: s.domains)
+            let app = try await s.family.phone(s.server, filesDomains: s.domains)
+            for phone in [s.phone, drive, app] { await phone.vault.adopt(index: index) }
+            // The family's lists its folder; the drive's, started before that, notes something of its own after.
+            _ = try await s.source.children(of: NodeRef(workspaceId: s.family.workspaceId, nodeId: s.family.rootId))
+            await drive.vault.rememberParent("own-file", parent: "own-folder")
+            #expect(index.read()["own-file"] == "own-folder")
+
+            let cold = try await s.family.phone(s.server, filesDomains: s.domains)
+            await cold.vault.adopt(index: index)
+            s.shared.session = await cold.vault.session
+            let source = FamilyFilesSource(groupId: s.family.groupId, vault: cold.vault, sync: cold.sync, records: s.records, temporary: s.temporary, now: { s.clock.now },
+                                           sharedSession: { s.shared.session })
+            let (file, _) = try await source.download(s.family.photo.ref)
+            #expect(try Data(contentsOf: file) == s.family.photoBytes)
+            // One that started before any of it finds what the others wrote since.
+            #expect(await app.vault.knownParent(s.family.photo.id) == s.family.rootId)
+
+            // Moved, as another process heard: the place it was in is no longer looked in.
+            await drive.vault.rememberParent(s.family.photo.id, parent: "moved-to")
+            #expect(await app.vault.knownParent(s.family.photo.id) == "moved-to")
+            await drive.vault.rememberParent(s.family.photo.id, parent: s.family.rootId)
+
+            // A family left is forgotten by whoever finds it, and an older process doesn't write it back.
+            await app.vault.forgetParents([s.family.rootId.lowercased()])
+            await drive.vault.rememberParent("another", parent: "own-folder")
+            #expect(index.read()[s.family.photo.id] == nil)
+            #expect(index.read().keys.contains("own-file"))
+        }
+
+        /* The index is gone, or never had it: the folder's own feed says where the file is. Nothing else would ever ask. */
+        @Test func aFileNobodyHasSeenIsFoundByItsFoldersFeed() async throws {
+            let s = try await Self.source()
+            defer { s.phone.done() }
+            await s.phone.vault.adopt(index: ParentIndex(file: FileManager.default.temporaryDirectory.appendingPathComponent("parents-\(UUID().uuidString).json")))
+            let (file, _) = try await s.source.download(s.family.photo.ref)
+            #expect(try Data(contentsOf: file) == s.family.photoBytes)
+            let stranger = NodeRef(workspaceId: s.family.workspaceId, nodeId: UUID().uuidString.lowercased())
+            await #expect(throws: (any Error).self) { _ = try await s.source.download(stranger) }
+        }
+
+        /*
          * The app lets the family go (its record goes on disk) while the extension still holds an
          * accepted family from a moment ago: every call refuses at once, nothing is sent, and the
          * server going quiet changes nothing. Fails if a cached acceptance outlives a revocation, or
