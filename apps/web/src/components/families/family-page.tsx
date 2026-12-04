@@ -459,6 +459,7 @@ export function FamilyPage({
                         family={family}
                         manager={manager}
                         sharing={view.policies.sharing}
+                        rosterDigest={view.rosterDigest}
                         unknownPolicies={view.unknownPolicies}
                     />
                 )}

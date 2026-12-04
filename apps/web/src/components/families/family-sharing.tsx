@@ -58,6 +58,7 @@ export function FamilySharing({
     family,
     manager,
     sharing,
+    rosterDigest,
     unknownPolicies,
 }: {
     userId: string;
@@ -65,14 +66,19 @@ export function FamilySharing({
     family: string;
     manager: boolean;
     sharing: SharingPolicy;
+    /* The member list `sharing` is from. */
+    rosterDigest: string;
     unknownPolicies: boolean;
 }) {
     const queryClient = useQueryClient();
     const [asking, setAsking] = useState<SharingPolicy | null>(null);
-    const [busy, setBusy] = useState(false);
-    // The choice made here: shown while it is sent, and until the family is read again.
-    const [chosen, setChosen] = useState<SharingPolicy | null>(null);
-    const shown = chosen ?? sharing;
+    // The choice being sent.
+    const [sending, setSending] = useState<SharingPolicy | null>(null);
+    // The last one that landed, and the member list it was made over: it stands until this page shows another.
+    const [landed, setLanded] = useState<{ policy: SharingPolicy; over: string } | null>(null);
+    const busy = sending !== null;
+    // What the setting is now, as far as this page knows: what it shows, and what a choice narrows from.
+    const shown = sending ?? (landed?.over === rosterDigest ? landed.policy : sharing);
     // What the last key change on this device did with the family's shares, for the manager who ran it.
     const [carried, setCarried] = useState<string | null>(null);
     useEffect(
@@ -84,8 +90,7 @@ export function FamilySharing({
     );
 
     async function change(next: SharingPolicy) {
-        setBusy(true);
-        setChosen(next);
+        setSending(next);
         try {
             const staged = await stageChange(familyContext(userId), groupId, {
                 kind: 'policies',
@@ -94,8 +99,7 @@ export function FamilySharing({
             const failed = stageFailure(staged, { family });
             if (failed) throw new Error(failed);
         } catch (cause) {
-            setChosen(null);
-            setBusy(false);
+            setSending(null);
             setAsking(null);
             cue('error');
             toast.add({
@@ -106,16 +110,12 @@ export function FamilySharing({
             return;
         }
         // It landed: the setting is free again, and the family's folders are checked behind it.
-        setBusy(false);
+        setLanded({ policy: next, over: rosterDigest });
+        setSending(null);
         setAsking(null);
         cue('success');
-        try {
-            await afterFamilyChange(queryClient, userId);
-            await queryClient.invalidateQueries({ queryKey: familySharesKey(userId, groupId) });
-        } finally {
-            // Another choice made meanwhile is the one to show.
-            setChosen((current) => (current === next ? null : current));
-        }
+        await afterFamilyChange(queryClient, userId);
+        await queryClient.invalidateQueries({ queryKey: familySharesKey(userId, groupId) });
     }
     const choose = (next: SharingPolicy) => {
         if (next === shown) return;

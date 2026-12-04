@@ -1088,12 +1088,14 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     var sharingAsk by mutableStateOf<SharingAsk?>(null)
         private set
 
-    /* A choice that landed, by family, shown until the family is read again (its folders are listed with it, which takes a while). */
-    private val sharingLanded = mutableStateMapOf<String, com.hushos.core.SharingPolicy>()
+    /* The last choice that landed, by family, and the member list it was made over: it stands until this phone shows another. */
+    private val sharingLanded = mutableStateMapOf<String, Pair<com.hushos.core.SharingPolicy, String>>()
 
-    /* What the setting shows: the choice being sent, one that just landed, or the member list's. */
+    /* What the setting is now, as far as this phone knows: what it shows, and what a choice narrows from. */
     fun sharing(groupId: String, view: FamilyView): com.hushos.core.SharingPolicy =
-        sharingAsk?.takeIf { it.groupId == groupId && it.busy }?.to ?: sharingLanded[groupId] ?: view.sharing
+        sharingAsk?.takeIf { it.groupId == groupId && it.busy }?.to
+            ?: sharingLanded[groupId]?.takeIf { (_, over) -> over == view.rosterDigest }?.first
+            ?: view.sharing
 
     private fun viewOf(groupId: String): FamilyView? = (states[groupId] as? FamilyState.Accepted)?.view ?: shown[groupId]
 
@@ -1111,11 +1113,12 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val ask = sharingAsk?.takeIf { !it.busy } ?: return
         val summary = list?.firstOrNull { it.id == ask.groupId } ?: run { sharingAsk = null; return }
         val s = begin() ?: return
+        val over = viewOf(ask.groupId)?.rosterDigest
         sharingAsk = ask.copy(busy = true)
         model.familyScope.launch {
             val result = gate.run(s) { s.owner.families.setSharing(summary, ask.to) }
             if (result == null || !gate.current(s)) return@launch
-            if (result.getOrNull() == com.hushos.app.data.families.PolicyEnd.Landed) sharingLanded[ask.groupId] = ask.to
+            if (result.getOrNull() == com.hushos.app.data.families.PolicyEnd.Landed && over != null) sharingLanded[ask.groupId] = ask.to to over
             sharingAsk = null
             sayCleared(s)
             val end = result.getOrElse { error ->
@@ -1125,12 +1128,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 return@launch
             }
             when (end) {
-                com.hushos.app.data.families.PolicyEnd.Landed -> {
-                    refreshFamily(summary, session = s)
-                    // Another choice made meanwhile is the one to show.
-                    if (gate.current(s) && sharingLanded[ask.groupId] == ask.to) sharingLanded.remove(ask.groupId)
-                    loadOutside(ask.groupId, s); refreshGrants(s)
-                }
+                com.hushos.app.data.families.PolicyEnd.Landed -> { refreshFamily(summary, session = s); loadOutside(ask.groupId, s); refreshGrants(s) }
                 is com.hushos.app.data.families.PolicyEnd.Pending -> model.notice("Saved on this device. ${end.words}", untilRead = false)
                 is com.hushos.app.data.families.PolicyEnd.Refused -> model.notice("Couldn’t change that. ${end.words}", untilRead = false)
                 com.hushos.app.data.families.PolicyEnd.Wiped -> refreshFamilies(force = true, session = s)

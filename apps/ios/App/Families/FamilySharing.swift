@@ -64,10 +64,10 @@ struct FamilySharingSections: View {
 
     /* A narrower choice waiting for "Change who can share?". */
     @State private var narrowing: SharingPolicy?
-    /* The choice made here, shown until this phone has read a member list since it landed, or it didn't land. */
-    @State private var chosen: SharingPolicy?
-    /* It is being sent. */
-    @State private var saving = false
+    /* The choice being sent. */
+    @State private var sending: SharingPolicy?
+    /* The last one that landed, and the member list it was made over: it stands until this phone shows another. */
+    @State private var landed: (policy: SharingPolicy, over: String)?
     @State private var listing: FamilySharesListing?
     @State private var names: [String: String] = [:]
     @State private var listError: String?
@@ -75,7 +75,12 @@ struct FamilySharingSections: View {
     @State private var endingIds: Set<String> = []
 
     private var manages: Bool { store.manages(summary.id) }
-    private var sharing: SharingPolicy { chosen ?? view.sharing }
+    /* What the setting is now, as far as this phone knows: what it shows, and what a choice narrows from. */
+    private var sharing: SharingPolicy {
+        if let sending { return sending }
+        if let landed, landed.over == view.rosterDigest { return landed.policy }
+        return view.sharing
+    }
     private static let choices: [SharingPolicy] = [.off, .managers, .everyone]
 
     var body: some View {
@@ -84,16 +89,14 @@ struct FamilySharingSections: View {
                 HStack(spacing: Alpine.Space.s2) {
                     Text("Sharing").foregroundStyle(Alpine.ink).accessibilityHidden(true)
                     Spacer(minLength: Alpine.Space.s2)
-                    if saving { ProgressView().controlSize(.small).accessibilityLabel("Saving") }
+                    if sending != nil { ProgressView().controlSize(.small).accessibilityLabel("Saving") }
                     Picker("Sharing", selection: Binding(get: { sharing }, set: { choose($0) })) {
                         ForEach(Self.choices, id: \.self) { policy in Text(FamilySharingWords.label(policy)).tag(policy) }
                     }
                     .pickerStyle(.menu).tint(Alpine.primary).labelsHidden()
-                    .disabled(view.unknownPolicies || saving)
+                    .disabled(view.unknownPolicies || sending != nil)
                 }
                 .alpineRow()
-                // A member list read since: what it says is what shows, whoever changed it last.
-                .onChange(of: view.rosterDigest) { if !saving { chosen = nil } }
                 .alert(FamilySharingWords.narrowTitle, isPresented: Binding(get: { narrowing != nil }, set: { if !$0 { narrowing = nil } })) {
                     narrowButtons
                 } message: {
@@ -158,16 +161,16 @@ struct FamilySharingSections: View {
 
     /* A narrower choice asks first (what it no longer allows ends at once); a wider one goes. */
     private func choose(_ next: SharingPolicy) {
-        guard next != sharing, !saving else { return }
+        guard next != sharing, sending == nil else { return }
         if sharing.narrows(to: next) { narrowing = next } else { change(to: next) }
     }
 
     private func change(to next: SharingPolicy) {
-        chosen = next
-        saving = true
+        let over = view.rosterDigest
+        sending = next
         Task {
-            if !(await store.changeSharing(summary, to: next)) { chosen = nil }
-            saving = false
+            if await store.changeSharing(summary, to: next) { landed = (next, over) }
+            sending = nil
             if manages { await load() }
         }
     }

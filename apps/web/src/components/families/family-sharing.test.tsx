@@ -65,6 +65,7 @@ function show(props: {
                 family="The Lees"
                 manager={props.manager}
                 sharing={props.sharing ?? 'everyone'}
+                rosterDigest="list-1"
                 unknownPolicies={props.unknown ?? false}
             />
         </QueryClientProvider>,
