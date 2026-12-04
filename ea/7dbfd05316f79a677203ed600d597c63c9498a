@@ -1,0 +1,29 @@
+crates/hushos-push/src/api.rs
+  s_fae533fd7639dd::t_2930bc3bbe473e 7,11,91-93,105-107,114-116,127-136,234-238
+crates/hushos-push/src/api/tests.rs
+  s_fae533fd7639dd::t_77a4acd04cfd28 536-559
+crates/hushos-push/src/apns.rs
+  s_fae533fd7639dd::t_08e64b27ce3605 14,150,152,159-160,164,166,178,200-203,219-220,222
+crates/hushos-push/src/fcm.rs
+  s_fae533fd7639dd::t_88c1443b3c8b14 13,115,117,120,122,124-125,129,131,134,159-160,162,171-175,177-178
+crates/hushos-push/src/push.rs
+  s_fae533fd7639dd::t_cc8a75048937d8 103-131,133,161,164,168-182
+docs/push-relay.md
+  s_fae533fd7639dd::t_df55c7421ef521 39
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ea7dbfd05316f79a677203ed600d597c63c9498a",
+  "prompts": {},
+  "sessions": {
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
