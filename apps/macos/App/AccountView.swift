@@ -44,7 +44,7 @@ struct AccountView: View {
                 }
                 if model.refused.count > 3 { Text("And \(model.refused.count - 3) more").foregroundStyle(.secondary) }
             } footer: {
-                Text(finderNote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                if let finderNote { Text(finderNote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
             }
 
             Section {
@@ -85,10 +85,11 @@ struct AccountView: View {
 
     private func items(_ count: Int) -> String { count == 1 ? "1 item" : "\(count) items" }
 
-    private var finderNote: String {
+    /* Only when something is asked of the person, or went wrong. */
+    private var finderNote: String? {
         switch model.finder {
         case .adding: "Adding HushOS to Finder."
-        case .ready: "What you save in the HushOS folder goes to your account. Changes made elsewhere arrive while HushOS is open, in the menu bar too."
+        case .ready: nil
         case .off: "macOS asks this once, and only you can answer it."
         case .waiting: "HushOS is checking that you’re still signed in. It goes on when it can reach the server."
         case .failed: "HushOS couldn’t be added to Finder."
