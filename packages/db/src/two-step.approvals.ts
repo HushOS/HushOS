@@ -216,7 +216,7 @@ export async function listDeviceStepApprovers(input: { userId: string; sessionTo
             id: accountDevices.id,
             kind: accountDevices.kind,
             name: accountDevices.name,
-            createdAt: sql<Date>`date_trunc('hour', ${accountDevices.createdAt})`.mapWith(
+            createdAt: sql<Date>`date_trunc('hour', ${accountDevices.createdAt}, 'UTC')`.mapWith(
                 accountDevices.createdAt,
             ),
         })

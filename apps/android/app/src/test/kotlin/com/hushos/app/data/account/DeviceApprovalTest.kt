@@ -1239,7 +1239,7 @@ class DeviceApprovalTest {
         // Chosen only by the person's pick.
         assertEquals(first, one.approver(first.id))
         assertEquals("Maya’s Laptop", first.shownName)
-        assertEquals("A web browser · Added 2 Nov", first.detail { if (it == first.createdAt) "2 Nov" else null })
+        assertEquals("A web browser · Added 2 Nov", first.detail { if (it?.startsWith("2026-11-02T") == true) "2 Nov" else null })
         // Several: none is chosen until the person picks, and an id the server did not list chooses nothing.
         val two = status("", on = false, other = "true", approvers = "$laptop,$tablet")
         assertEquals(2, two.approvers.size)

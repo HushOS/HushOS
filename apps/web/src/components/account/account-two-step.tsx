@@ -33,6 +33,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/toast';
 import { authClient } from '@/lib/auth/auth-client';
 import { copySecret } from '@/lib/platform/clipboard';
+import { latestInHour } from '@/lib/account/rounded-hour';
 import { formatDay, formatTime } from '@/lib/drive/drive';
 import { whenPageLeaves } from '@/lib/account/new-phrase';
 import { preloadPasskeys } from '@/lib/auth/passkeys';
@@ -408,15 +409,18 @@ export function AccountTwoStep({ user }: { user: SessionUser }) {
     );
 }
 
+/* The server rounds these down to the hour; when a method was added is exact. */
+const roundedDay = (iso: string) => formatDay(latestInHour(iso));
+
 function used(method: TwoStepMethod) {
     const added = `Added ${formatDay(method.createdAt)}`;
-    return method.lastUsedAt ? `${added} · Last used ${formatDay(method.lastUsedAt)}` : added;
+    return method.lastUsedAt ? `${added} · Last used ${roundedDay(method.lastUsedAt)}` : added;
 }
 
 /* The app's one fact: when it was last used, or when it was added if it never was. */
 const latest = (method: TwoStepMethod) =>
     method.lastUsedAt
-        ? `Last used ${formatDay(method.lastUsedAt)}`
+        ? `Last used ${roundedDay(method.lastUsedAt)}`
         : `Added ${formatDay(method.createdAt)}`;
 
 /*
@@ -1657,7 +1661,7 @@ function DeviceDialog({
                                 className="text-[13px] text-muted-foreground"
                             >
                                 {deviceWords[device.kind ?? 'web']} · Added{' '}
-                                {formatDay(device.createdAt)}
+                                {roundedDay(device.createdAt)}
                             </span>
                         </span>
                     </div>

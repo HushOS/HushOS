@@ -72,18 +72,30 @@ sealed class SessionCheck {
     }
 }
 
+/*
+ * A time the server rounded down to the hour: when a device was last seen or added, when a method of two-step sign-in was
+ * last used. Never an exact one, which this would move.
+ */
+object RoundedHour {
+    /*
+     * The latest moment it can mean, in milliseconds: the hour's end, or now. The hour is UTC's, so where the clocks are half
+     * an hour off it (India) it can begin before midnight and hold a moment after it, and the day it is shown as is then never
+     * one too early. Null for what is no time.
+     */
+    fun latest(iso: String, now: Long = System.currentTimeMillis()): Long? =
+        runCatching { java.time.Instant.parse(iso).toEpochMilli() }.getOrNull()?.let { minOf(it + 3_599_999, now) }
+
+    /* The same as it is written, for what words a day from the text. */
+    fun latestText(iso: String?): String? = iso?.let { latest(it) }?.let { java.time.Instant.ofEpochMilli(it).toString() }
+}
+
 /* One of the account's devices, as the list shows it. Kind and name are null for a device that never described itself. */
 data class AccountDevice(
     val id: String, val kind: String?, val name: String?, val approvedBy: String?,
     val createdAt: String, val lastSeenAt: String, val current: Boolean, val signedIn: Boolean,
 ) {
-    /*
-     * The latest moment `lastSeenAt` can mean, in milliseconds, for the day it is shown as. The server rounds it down to UTC's
-     * hour, which can begin before midnight and hold a moment after it where the clocks are half an hour off (India): the day
-     * is then never one too early.
-     */
-    fun seen(now: Long = System.currentTimeMillis()): Long? =
-        runCatching { java.time.Instant.parse(lastSeenAt).toEpochMilli() }.getOrNull()?.let { minOf(it + 3_599_999, now) }
+    /* When it was last seen, in milliseconds, for the day it is shown as. */
+    fun seen(now: Long = System.currentTimeMillis()): Long? = RoundedHour.latest(lastSeenAt, now)
 
     /* What the list calls it: its name, else what it is, else an unknown device. */
     val label: String get() = name?.ifEmpty { null } ?: kindWords(kind) ?: "Unknown device"
