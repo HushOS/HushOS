@@ -47,14 +47,19 @@ struct BrowseView: View {
         }
         // Keyed on the session: a first load a new session's adoption dropped is asked again under it.
         .task(id: store.sessionKey) {
-            rootId = await store.loadRoot()
+            // Cancelled, another session's load (or this tab's next visit) answers for the top folder: this one sets nothing over it.
+            let first = await store.loadRoot()
+            guard !Task.isCancelled else { return }
+            rootId = first
             // It couldn't be read (the server, or no connection yet): asked again while Files waits for it, saying nothing more.
             while rootId == nil, store.rootMayLoad {
                 try? await Task.sleep(for: .seconds(10))
                 guard !Task.isCancelled else { return }
-                // A session being asked about gets no requests; one the server says stands after all goes on from here.
-                if store.error == DriveStore.sessionEnded { continue }
-                rootId = await store.loadRoot(quietly: true)
+                // Nothing asks in the background, nor for a session being asked about; one that stands after all goes on from here.
+                if store.error == DriveStore.sessionEnded || UIApplication.shared.applicationState != .active { continue }
+                let root = await store.loadRoot(quietly: true)
+                guard !Task.isCancelled else { return }
+                rootId = root
             }
         }
         .onChange(of: store.route, initial: true) { _, link in

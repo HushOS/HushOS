@@ -683,9 +683,10 @@ final class DriveStore {
      */
     @ObservationIgnored private(set) var rootMayLoad = true
 
-    /* `quietly`: one more try after a failure already said; a session that ended is said, and so is what the identity finds. */
+    /* `quietly`: one more try after a failure already said; what ends the tries is said, a session's end and what the identity finds too. */
     func loadRoot(quietly: Bool = false) async -> String? {
         if let rootId { return rootId }
+        let asked = vault
         do {
             // The identity beside the workspace, one round trip instead of two: a version 1 identity is
             // upgraded here (docs/identity-pq-design.md 2), and the one signature the workspace read can
@@ -706,8 +707,10 @@ final class DriveStore {
             Task { await buildCatalogue() }
             return id
         } catch {
+            // A session replaced meanwhile, or a screen that went away: neither says anything of the top folder.
+            guard asked === vault, !ErrorWords.isCancellation(error) else { return nil }
             rootMayLoad = FamilySync.transient(error) || endsThisSession(error)
-            if !quietly || endsThisSession(error) { report(error) }
+            if !quietly || !rootMayLoad || endsThisSession(error) { report(error) }
             return nil
         }
     }
