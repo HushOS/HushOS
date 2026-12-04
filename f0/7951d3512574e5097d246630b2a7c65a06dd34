@@ -1,0 +1,23 @@
+crates/hushos-push/src/api.rs
+  s_fae533fd7639dd::t_00f37ec8278585 31-32,397,399,401
+crates/hushos-push/src/api/tests.rs
+  s_fae533fd7639dd::t_2e7d77d832a134 497-509
+docs/push-relay.md
+  s_fae533fd7639dd::t_20fc19301745b8 104
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f07951d3512574e5097d246630b2a7c65a06dd34",
+  "prompts": {},
+  "sessions": {
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
