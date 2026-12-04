@@ -179,7 +179,7 @@ public protocol FamilyDomainManaging: Sendable {
     /* The family locations there are: each one's display name, by identifier. */
     func domains() async throws -> [String: String]
     func add(_ identifier: String, name: String) async throws
-    /* Removed with everything Files kept in it (`.removeAll`). */
+    /* Removed with everything of the family that Files kept in it. */
     func remove(_ identifier: String) async throws
     /* Files is told something changed in it. */
     func signal(_ identifier: String) async
@@ -201,6 +201,8 @@ public final class FamilyFilesDomains: @unchecked Sendable {
     let records: FamilyDomainRecords
     let manager: any FamilyDomainManaging
     let temporary: URL
+    /* Where the Finder extension downloads on a Mac, whichever process this is. */
+    let finderCopies: URL
     private let lock = NSLock()
     private var tail: Task<Void, Never>?
     /*
@@ -215,11 +217,17 @@ public final class FamilyFilesDomains: @unchecked Sendable {
     /* The session stored for every process now (the shared keychain's), as `FamilyFilesSource` reads it. */
     let sharedSession: @Sendable () -> SharedKeychain.Session?
 
-    public init(records: FamilyDomainRecords, manager: any FamilyDomainManaging, temporary: URL = AppGroup.temporary,
-                sharedSession: @escaping @Sendable () -> SharedKeychain.Session? = { SharedKeychain.session }) {
+    public convenience init(records: FamilyDomainRecords, manager: any FamilyDomainManaging, temporary: URL = Unbacked.familyCopies,
+                            sharedSession: @escaping @Sendable () -> SharedKeychain.Session? = { SharedKeychain.session }) {
+        self.init(records: records, manager: manager, temporary: temporary, finderCopies: Unbacked.finderFamilyCopies, sharedSession: sharedSession)
+    }
+
+    init(records: FamilyDomainRecords, manager: any FamilyDomainManaging, temporary: URL, finderCopies: URL,
+         sharedSession: @escaping @Sendable () -> SharedKeychain.Session? = { SharedKeychain.session }) {
         self.records = records
         self.manager = manager
         self.temporary = temporary
+        self.finderCopies = finderCopies
         self.sharedSession = sharedSession
     }
 
@@ -476,7 +484,13 @@ public final class FamilyFilesDomains: @unchecked Sendable {
                 stored.records[groupId] = nil
             }
         }
-        if !workspaces.isEmpty { TemporaryCopies.forgetFamily(workspaces, in: temporary) }
+        if !workspaces.isEmpty {
+            TemporaryCopies.forgetFamily(workspaces, in: temporary)
+            #if os(macOS)
+            // The extension may have been stopped in the middle of one, and has nobody to sweep for it.
+            if finderCopies != temporary { TemporaryCopies.forgetFamily(workspaces, in: finderCopies) }
+            #endif
+        }
         if stale { return .stale }
         return wrote ? .at(generation) : .refused
     }
@@ -619,6 +633,17 @@ public final class FamilyFilesDomains: @unchecked Sendable {
         }
     }
 
+    /* Whether the family is `owner`'s to open here now. A let-go still to be written is asked about first: writing it takes the record. */
+    public func admits(_ groupId: String, owner: AccountOwner) -> Bool {
+        !revocationPending(groupId) && records.admission(groupId, owner: owner) == .admitted
+    }
+
+    /* Whether the system has the family's location, and it is `owner`'s: a check that accepted it may still have added none. */
+    public func located(_ groupId: String, owner: AccountOwner) async -> Bool {
+        guard admits(groupId, owner: owner) else { return false }
+        return (try? await manager.domains())?[FamilyFileIds.domain(groupId)] != nil
+    }
+
     /* Files is told a family's location changed (the app saw its folders change). */
     public func signal(_ groupId: String) {
         enqueue { [manager] in await manager.signal(FamilyFileIds.domain(groupId)) }
@@ -658,7 +683,13 @@ struct SystemFamilyDomains: FamilyDomainManaging {
     }
 
     func remove(_ identifier: String) async throws {
-        _ = try await NSFileProviderManager.remove(NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier(identifier), displayName: ""), mode: .removeAll)
+        let domain = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier(identifier), displayName: "")
+        #if os(macOS)
+        // Finder lets a file be put at the location's top, where it is only on this Mac: kept, as the drive's are (`FilesDomain.removeAll`).
+        if let kept = try await NSFileProviderManager.remove(domain, mode: .preserveDirtyUserData) { LeftBehind.shared.keep(kept) }
+        #else
+        _ = try await NSFileProviderManager.remove(domain, mode: .removeAll)
+        #endif
     }
 
     func signal(_ identifier: String) async {
@@ -736,7 +767,7 @@ public struct FamilyChanges: Sendable {
  */
 public actor FamilyFilesSource {
     public let groupId: String
-    public let vault: Vault
+    public nonisolated let vault: Vault
     let sync: FamilySync
     let records: FamilyDomainRecords
     /* This process's lifecycle: a let-go it couldn't write yet refuses the family here too. */
@@ -762,7 +793,7 @@ public actor FamilyFilesSource {
     static let fresh: TimeInterval = 60
 
     public init(groupId: String, vault: Vault, sync: FamilySync, records: FamilyDomainRecords = .shared, domains: FamilyFilesDomains? = nil,
-                temporary: URL = AppGroup.temporary, now: @escaping @Sendable () -> Date = { Date() },
+                temporary: URL = Unbacked.familyCopies, now: @escaping @Sendable () -> Date = { Date() },
                 sharedSession: @escaping @Sendable () -> SharedKeychain.Session? = { SharedKeychain.session }) {
         self.groupId = groupId.lowercased()
         session = vault.session
@@ -1047,9 +1078,12 @@ public actor FamilyFilesSource {
         let area = try area(ref, in: try await currentView())
         if let held = await vault.item(ref) { return held }
         let found: Vault.OpenedListing
+        // Where it was last seen, here or by another process; nowhere, the folder's feed says.
+        var seen = await vault.knownParent(ref.nodeId)
+        if seen == nil, area.root?.id.lowercased() != ref.nodeId { seen = try await vault.placed(ref) }
         if let root = area.root, root.id.lowercased() == ref.nodeId {
             found = try await vault.openListing(of: root.id, in: ref.workspaceId)
-        } else if let parent = await vault.knownParent(ref.nodeId) {
+        } else if let parent = seen {
             do {
                 found = try await vault.openListing(of: parent, in: ref.workspaceId)
             } catch DriveAPIError.notFound, DriveAPIError.trashed {
@@ -1086,6 +1120,10 @@ public actor FamilyFilesSource {
                                                                 in: temporary) else { throw FamilyFilesError.notInFamily }
                 let file = folder.appendingPathComponent("content")
                 made = file
+                #if os(macOS)
+                // Marked out of backups each time: a sign-out takes the folder, and this process may go on for the next account.
+                if temporary == Unbacked.finderFamilyCopies { Unbacked.folder(temporary) }
+                #endif
                 try gate.perform { try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true) }
                 try await vault.download(ref.nodeId, ref: ref, expectedVersionId: item.node.currentVersion?.id, to: file, gate: gate, progress: progress)
                 // The row the bytes are of (`expectedVersionId`), never one a listing learned meanwhile: Files gets one version.

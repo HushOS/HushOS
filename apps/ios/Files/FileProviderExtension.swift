@@ -93,6 +93,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         TemporaryCopies.sweep()
         #if os(macOS)
         TemporaryCopies.sweepDownloads()
+        TemporaryCopies.sweep(in: Unbacked.familyCopies)
         #endif
         super.init()
     }
@@ -289,6 +290,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
     private static let folderDocument = NSFileProviderError(.cannotSynchronize, userInfo: [NSLocalizedDescriptionKey:
         "This document is really a folder of files, which HushOS can’t save yet. It stays on this Mac. Compress it, or save it in another format, to add it."])
 
+    private static let familyReadOnly = "HushOS can’t add to a family from Finder yet. It stays on this Mac. Add it on the web."
+
     /*
      * The app is told what can't be saved and why (nil: it is saved). Not what goes by itself once there is a connection or a
      * sign-in, nor what the system settles (a name that is taken, an item that is gone).
@@ -346,9 +349,21 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             return progress
         }
         #endif
-        if family != nil {
+        if let family {
             // Read only: nothing is made in it from Files.
+            #if os(macOS)
+            // Its folders are locked, and its top can't be: what is put there stays, and the app says so.
+            do {
+                try requireFamily().vault.diskRefusals.note(itemTemplate.itemIdentifier.rawValue, name: itemTemplate.filename,
+                                                            folder: itemTemplate.parentItemIdentifier.rawValue, why: Self.familyReadOnly, family: family)
+                completionHandler(nil, [], false, NSFileProviderError(.cannotSynchronize, userInfo: [NSLocalizedDescriptionKey: Self.familyReadOnly]))
+            } catch {
+                // Nobody signed in, or not just now: asked again once that is over, and said then.
+                completionHandler(nil, [], false, FamilyErrors.translate(error, domain: domain.identifier))
+            }
+            #else
             completionHandler(nil, [], false, CocoaError(.fileWriteNoPermission))
+            #endif
             return progress
         }
         let task = Task {

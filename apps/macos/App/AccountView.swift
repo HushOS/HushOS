@@ -47,6 +47,12 @@ struct AccountView: View {
                 if let finderNote { Text(finderNote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
             }
 
+            if !model.families.isEmpty {
+                Section("Families") {
+                    ForEach(model.families) { family in FamilyRow(family: family) }
+                }
+            }
+
             Section {
                 if let storage = model.storage, storage.quota > 0 {
                     // In a family's plan the figures are everyone's, and the label says so.
@@ -62,6 +68,12 @@ struct AccountView: View {
             Section { Button("Sign out…") { confirming = true }.frame(maxWidth: .infinity, alignment: .trailing) }
         }
         .formStyle(.grouped).scrollDisabled(true).fixedSize(horizontal: false, vertical: true)
+        .task {
+            while !Task.isCancelled {
+                await model.readFamilies()
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
         .task {
             while !Task.isCancelled {
                 await model.readStorage()
@@ -102,6 +114,29 @@ struct AccountView: View {
     }
 
     private var initials: String { String(name.split(separator: " ").prefix(2).compactMap(\.first)).uppercased() }
+}
+
+/* A family: its folder in Finder, or the one thing that is in the way. */
+private struct FamilyRow: View {
+    @Environment(MacModel.self) private var model
+    let family: FamilyLocation
+
+    var body: some View {
+        LabeledContent {
+            switch family.state {
+            case .ready: Button("Open in Finder") { Task { await model.openFamily(family) } }.accessibilityLabel("Open \(family.name) in Finder")
+            case .missing: Button("Try again") { Task { await model.readFamilies() } }
+            case .waiting: Text("Waiting to be let in")
+            case .joining: Button("Join on the web") { model.openWeb("/app/family") }
+            case .refused: Button("Open on the web") { model.openWeb("/app/family") }
+            case .unanswered: Text("Can’t connect")
+            }
+        } label: {
+            Text(family.name).lineLimit(1).truncationMode(.middle)
+            if case .refused(let words) = family.state { Text(words).foregroundStyle(Alpine.danger) }
+            if family.state == .missing { Text("It couldn’t be added to Finder.").foregroundStyle(Alpine.danger) }
+        }
+    }
 }
 
 /*

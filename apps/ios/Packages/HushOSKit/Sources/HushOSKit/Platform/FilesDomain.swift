@@ -206,7 +206,7 @@ public enum FilesDomain {
         do {
             #if os(macOS)
             let kept = try await NSFileProviderManager.remove(domain, mode: .preserveDirtyUserData)
-            if let kept { leftBehind.withLock { $0.append(kept) } }
+            if let kept { LeftBehind.shared.keep(kept) }
             #else
             _ = try await NSFileProviderManager.remove(domain, mode: .removeAll)
             #endif
@@ -215,18 +215,6 @@ public enum FilesDomain {
             return false
         }
     }
-
-    #if os(macOS)
-    private static let leftBehind = OSAllocatedUnfairLock<[URL]>(initialState: [])
-
-    /* Where the system put files that were in Finder's folder and never in HushOS, since last asked: the app shows them. */
-    public static func takeLeftBehind() -> [URL] {
-        leftBehind.withLock { urls in
-            defer { urls = [] }
-            return urls
-        }
-    }
-    #endif
 
     #if os(macOS)
     /*
@@ -239,10 +227,10 @@ public enum FilesDomain {
 
     /* What HushOS can't take and is still in the folder. One taken away before it was ever saved is nobody's trouble, and the extension is never told of it. */
     public static func refused(_ refusals: DiskRefusals = .shared) async -> [DiskRefusals.Refusal] {
-        guard let manager = NSFileProviderManager(for: NSFileProviderDomain(identifier: identifier, displayName: "HushOS")) else { return [] }
         var found: [DiskRefusals.Refusal] = []
         for refusal in refusals.read() {
-            guard let folder = try? await manager.getUserVisibleURL(for: NSFileProviderItemIdentifier(refusal.folder)) else { continue }
+            let location = refusal.family.map { NSFileProviderDomainIdentifier(FamilyFileIds.domain($0)) } ?? identifier
+            guard let manager = NSFileProviderManager(for: NSFileProviderDomain(identifier: location, displayName: "")), let folder = try? await manager.getUserVisibleURL(for: NSFileProviderItemIdentifier(refusal.folder)) else { continue }
             let held = folder.startAccessingSecurityScopedResource()
             defer { if held { folder.stopAccessingSecurityScopedResource() } }
             if FileManager.default.fileExists(atPath: folder.appendingPathComponent(refusal.name).path) { found.append(refusal) }
@@ -255,8 +243,12 @@ public enum FilesDomain {
      * sent when nothing waited.
      */
     public static func resume(after codes: [NSFileProviderError.Code]) async {
-        guard let manager = NSFileProviderManager(for: NSFileProviderDomain(identifier: identifier, displayName: "HushOS")) else { return }
-        for code in codes { try? await manager.signalErrorResolved(NSFileProviderError(code)) }
+        // Families' locations too: a file of theirs that met no answer waits as the drive's do.
+        for domain in (try? await NSFileProviderManager.domains()) ?? []
+            where domain.identifier == identifier || FamilyFileIds.group(ofDomain: domain.identifier.rawValue) != nil {
+            guard let manager = NSFileProviderManager(for: domain) else { continue }
+            for code in codes { try? await manager.signalErrorResolved(NSFileProviderError(code)) }
+        }
     }
     #endif
 

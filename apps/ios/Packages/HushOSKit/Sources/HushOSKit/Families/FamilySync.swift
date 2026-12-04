@@ -318,7 +318,7 @@ public actor FamilySync: FamilyJudge {
     var leavingNow: Set<String> = []
 
     public init(vault: Vault, api: GroupsAPI? = nil, records: FamilyRecords = .shared, now: @escaping @Sendable () -> Date = { Date() },
-                temporary: URL = AppGroup.temporary, filesDomains: FamilyFilesDomains? = nil) {
+                temporary: URL = Unbacked.familyCopies, filesDomains: FamilyFilesDomains? = nil) {
         self.vault = vault
         // Whoever finds a family let go of (this process's sync, its reconcile, a leave), its Files location goes with it.
         let owner = AccountOwner(vault.session)
@@ -843,12 +843,21 @@ public actor FamilySync: FamilyJudge {
         TemporaryCopies.sweepFamily(keeping: keep, in: temporary, session: session)
     }
 
+    /* Every copy of these folders: this process's, and on a Mac what the Finder extension was downloading, which may have been stopped in the middle of it. */
+    @discardableResult
+    private func forgetCopies(_ workspaces: some Collection<String>) -> Bool {
+        #if os(macOS)
+        if let finder = filesDomains?.finderCopies, finder != temporary { TemporaryCopies.forgetFamily(Array(workspaces), in: finder, session: session) }
+        #endif
+        return TemporaryCopies.forgetFamily(Array(workspaces), in: temporary, session: session)
+    }
+
     /* A device record nothing opens any more: its folders' rows and keys first (the sweep takes their copies), then the record. */
     func dropUnreadableRecord(_ groupId: String) async {
         let areas = await knownAreas(groupId)
         // Its copies, and any zip of it still open, go now, as every revocation's do: the sweep below
         // only cleans copies.
-        TemporaryCopies.forgetFamily(Array(areas), in: temporary, session: session)
+        forgetCopies(Array(areas))
         await vault.forgetWorkspaces(areas)
         records.delete(userId: userId, groupId: groupId)
         sweepCopies()
@@ -907,7 +916,7 @@ public actor FamilySync: FamilyJudge {
     func forgetOpened(_ groupId: String) async {
         let areas = await knownAreas(groupId)
         await vault.forgetWorkspaces(areas)
-        TemporaryCopies.forgetFamily(areas, in: temporary, session: session)
+        forgetCopies(areas)
     }
 
     /*
@@ -1109,7 +1118,7 @@ public actor FamilySync: FamilyJudge {
         var forgotten: Set<String> = []
         if !dropped.isEmpty {
             await vault.forgetWorkspaces(dropped)
-            if TemporaryCopies.forgetFamily(dropped, in: temporary, session: session) { forgotten = Set(dropped) }
+            if forgetCopies(dropped) { forgotten = Set(dropped) }
         }
         areasOf[groupId] = family.map(\.workspaceId)
         await note(family.map(\.workspaceId), of: groupId)
@@ -1305,7 +1314,7 @@ public actor FamilySync: FamilyJudge {
         // Its folders' rows, keys and copies first, then the record that ties them to the family: a stop in between leaves
         // the record, and the next cleanup finds them again.
         await vault.forgetWorkspaces(areas)
-        TemporaryCopies.forgetFamily(areas, in: temporary, session: session)
+        forgetCopies(areas)
         await vault.finishKeptRemovals()
         // A manager's calls kept for the family go with it, before the record: nothing of it is sent again.
         try records.outboxDeleteAll(userId: userId, groupId: groupId)

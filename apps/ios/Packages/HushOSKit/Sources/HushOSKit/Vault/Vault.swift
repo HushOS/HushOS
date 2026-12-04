@@ -185,7 +185,11 @@ public actor Vault {
     var feedSuspects: [NodeRef: String] = [:]
     /* How far the feed was read for each folder listed for a change made on disk, and what was in it and put in it since (Vault+Disk.swift). */
     var diskListed: [String: (seq: Int, ids: Set<String>)] = [:]
-    private let indexURL: URL?
+    private var index: ParentIndex?
+    /* The file as this process last read it, and what it has still to write there. */
+    private var indexRead: Date?
+    private var unsaved: [String: String] = [:]
+    private var unsavedForgotten: Set<String> = []
     /* The tree mirror on disk and the catalogue built from it (see Vault+Catalogue); a test sets its own. */
     var mirror: Mirror?
     /* Rows asked of the change feed per page; the server serves at most 500. */
@@ -272,15 +276,20 @@ public actor Vault {
         TemporaryCopies.dropFlatCopies()
         // In the group's `local` folder, which is out of backups however these files are rewritten.
         let container = AppGroup.container.map { _ in Unbacked.local }
-        indexURL = container?.appendingPathComponent("files-parents.json")
+        index = container.map { ParentIndex(file: $0.appendingPathComponent("files-parents.json")) }
+        indexRead = index?.version()
+        parents = index?.read() ?? [:]
         mirror = container.flatMap { Mirror(url: $0.appendingPathComponent("mirror.sqlite")) }
-        if let indexURL, let data = try? Data(contentsOf: indexURL),
-           let saved = try? JSONDecoder().decode([String: String].self, from: data) {
-            parents = saved
-        } else {
-            parents = [:]
-        }
     }
+
+    #if DEBUG
+    /* Tests: the index of a test's own, as a process starting reads it. */
+    func adopt(index: ParentIndex) {
+        self.index = index
+        indexRead = index.version()
+        parents = index.read()
+    }
+    #endif
 
     /*
      * The vault of the keychain's session: one per session per process, whoever asks (the app's
@@ -334,9 +343,35 @@ public actor Vault {
         func forget() { lock.withLock { held = nil } }
     }
 
+    private func seen(_ id: String, in parent: String) {
+        parents[id] = parent
+        unsaved[id] = parent
+    }
+
+    /* This process's own changes, over what the others wrote; never once the session ended, whose sign-out took the file. */
     private func saveIndex() {
-        guard let indexURL, let data = try? JSONEncoder().encode(parents) else { return }
-        try? data.write(to: indexURL, options: .atomic)
+        guard let index, !unsaved.isEmpty || !unsavedForgotten.isEmpty else { return }
+        let (seen, forgotten) = (unsaved, unsavedForgotten)
+        let wrote = copySession.whileOpen {
+            index.change { disk in
+                if !forgotten.isEmpty { disk = disk.filter { !forgotten.contains($0.key.lowercased()) && !forgotten.contains($0.value.lowercased()) } }
+                disk.merge(seen) { _, mine in mine }
+            }
+        }
+        guard wrote == true else { return }
+        unsaved = [:]
+        unsavedForgotten = []
+    }
+
+    /* The folder an item was last seen in, by this process or another since. */
+    func lastSeen(_ id: String) -> String? {
+        // What another wrote since is newer than what was read here: an item may have moved. Only what isn't written yet goes over it.
+        if let index, let version = index.version(), version != indexRead {
+            indexRead = version
+            parents = index.read().filter { !unsavedForgotten.contains($0.key.lowercased()) && !unsavedForgotten.contains($0.value.lowercased()) }
+            parents.merge(unsaved) { _, mine in mine }
+        }
+        return parents[id]
     }
 
     func remember(_ listing: Listing) {
@@ -344,12 +379,12 @@ public actor Vault {
         // A newer row kept over an older one in this listing keeps its own parent (a move this listing doesn't know of).
         func kept(_ node: NodeView) -> Bool { opened[node.ref].map { !node.isOlder(than: $0.node) } ?? true }
         for child in listing.children where parents[child.id] != listing.folder.id && kept(child) {
-            parents[child.id] = listing.folder.id
+            seen(child.id, in: listing.folder.id)
             changed = true
         }
         for node in listing.ancestors + [listing.folder] where kept(node) {
             if let parent = node.parentId, parents[node.id] != parent {
-                parents[node.id] = parent
+                seen(node.id, in: parent)
                 changed = true
             }
         }
@@ -359,14 +394,17 @@ public actor Vault {
     /* Family folder ids leave the index on disk when their family is forgotten here. */
     func forgetParents(_ ids: Set<String>) {
         guard !ids.isEmpty else { return }
-        let before = parents.count
-        parents = parents.filter { !ids.contains($0.key.lowercased()) && !ids.contains($0.value.lowercased()) }
-        if parents.count != before { saveIndex() }
+        func gone(_ entry: (key: String, value: String)) -> Bool { ids.contains(entry.key.lowercased()) || ids.contains(entry.value.lowercased()) }
+        parents = parents.filter { !gone($0) }
+        unsaved = unsaved.filter { !gone($0) }
+        // Whether or not this process knew of them: another may have written them.
+        unsavedForgotten.formUnion(ids)
+        saveIndex()
     }
 
     func rememberParent(_ id: String, parent: String) {
         guard parents[id] != parent else { return }
-        parents[id] = parent
+        seen(id, in: parent)
         saveIndex()
     }
 
@@ -994,7 +1032,7 @@ public actor Vault {
         let listing: Listing
         if let root = workspace.root, root.id == nodeId {
             listing = try await listChildren(of: root.id)
-        } else if let parent = parents[nodeId] {
+        } else if let parent = lastSeen(nodeId) {
             listing = try await listChildren(of: parent)
         } else {
             throw DriveAPIError.server(500, "This item has not been seen yet; open its folder first.")
@@ -1009,7 +1047,7 @@ public actor Vault {
         let found: OpenedListing
         if let root = workspace.root, root.id == nodeId {
             found = try await openListing(of: root.id)
-        } else if let parent = parents[nodeId] {
+        } else if let parent = lastSeen(nodeId) {
             found = try await openListing(of: parent)
         } else {
             throw DriveAPIError.server(500, "This item has not been seen yet; open its folder first.")
