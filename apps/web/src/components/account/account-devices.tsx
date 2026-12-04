@@ -67,17 +67,21 @@ const approvals: Record<DeviceApproval, string> = {
     guardian: 'Approved by a guardian',
 };
 
+const HOUR_MS = 60 * 60_000;
+
 /*
- * The day only: the server rounds last-seen to the hour, because every session on the
- * account reads this list, and a time of day would say when the owner is up.
+ * The day only: the server rounds last-seen down to the hour, because every session on the
+ * account reads this list, and a time of day would say when the owner is up. The hour is UTC's, so
+ * where the clocks are half an hour off it (India) it can begin before midnight and hold a moment
+ * after it: the day is that of the latest moment it can mean, never a day too early.
  */
 function seenOn(iso: string) {
-    const date = new Date(iso);
     const now = new Date();
+    const date = new Date(Math.min(Date.parse(iso) + HOUR_MS - 1, now.getTime()));
     const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
     if (date.toDateString() === now.toDateString()) return 'today';
     if (date.toDateString() === yesterday.toDateString()) return 'yesterday';
-    return formatDay(iso);
+    return formatDay(date.toISOString());
 }
 
 function activity(device: AccountDevice) {

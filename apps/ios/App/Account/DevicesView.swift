@@ -135,7 +135,7 @@ struct DevicesView: View {
     }
 
     private func details(_ device: AccountDevice) -> String {
-        let seen = seenOn(parseDate(device.lastSeenAt))
+        let seen = seenOn(device.seen())
         let activity = device.signedIn ? "Active \(seen)" : "Signed out · Last active \(seen)"
         return [device.approval, activity].compactMap { $0 }.joined(separator: " · ")
     }
