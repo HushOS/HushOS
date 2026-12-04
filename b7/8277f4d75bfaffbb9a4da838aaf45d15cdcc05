@@ -1,0 +1,65 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_fae533fd7639dd::t_d2ebac2e329326 321
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/FilesDomain.swift
+  s_fae533fd7639dd::t_426d59bbe2bb21 209,232-233
+  s_fae533fd7639dd::t_b9c746ecfa096a 246-251
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/AccountStoreTests.swift
+  s_fae533fd7639dd::t_4ea323d7375537 49-51
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Unbacked.swift
+  s_75dbe24a0bc379::t_d872ba9fa42c32 51
+  s_fae533fd7639dd::t_ba2a0cdcb297d7 20,36-47
+  s_fae533fd7639dd::t_fbbf6fd3780743 48-50
+docs/client-design.md
+  s_fae533fd7639dd::t_809fc56016acb5 245
+apps/macos/App/MacModel.swift
+  s_fae533fd7639dd::t_a498794a9b9446 27-28,37-39,188,212-217,220-221,228,231,283-284,286-291,295-296,300-318,321
+  s_fae533fd7639dd::t_5b25767f57a76e 319-320,322-324
+  s_fae533fd7639dd::t_a45fff68f21a70 325-326,381-382,412,435,448
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyFiles.swift
+  s_fae533fd7639dd::t_35fde15f325eb6 182,204-205,220-226,230,487-493,636-646,686-692,770,796
+  s_fae533fd7639dd::t_aac016c30ea678 1120-1123
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/DiskSavesTests.swift
+  s_fae533fd7639dd::t_9c60a0a1b5cce5 272-275
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyLocations.swift
+  s_fae533fd7639dd::t_00b15da6878ca7 1-87
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/LeftBehind.swift
+  s_fae533fd7639dd::t_561126cfe4e01a 1-44
+apps/macos/App/AccountView.swift
+  s_fae533fd7639dd::t_181166ee4adf96 50-55,71-76,119-141
+apps/ios/Files/FileProviderExtension.swift
+  s_fae533fd7639dd::t_f6b80c21a2e103 96,293-294,352,354-364,366
+apps/ios/Files/FamilyFileProvider.swift
+  s_fae533fd7639dd::t_524f6a059a007c 67-70,72,83-89
+apps/macos/AGENTS.md
+  s_fae533fd7639dd::t_9abf8c6fcf5236 67-76,83-84
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AccountStore.swift
+  s_fae533fd7639dd::t_456a9d83c1c458 40
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyLocationsTests.swift
+  s_fae533fd7639dd::t_4be09203d176d9 1-160
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DiskSaves.swift
+  s_fae533fd7639dd::t_4788c2b49727de 346-347,370,374-375
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b78277f4d75bfaffbb9a4da838aaf45d15cdcc05",
+  "prompts": {},
+  "sessions": {
+    "s_75dbe24a0bc379": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ff31c0c0-5155-4ba8-bd7c-40246f630b88",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
