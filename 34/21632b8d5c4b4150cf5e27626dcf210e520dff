@@ -1,0 +1,21 @@
+crates/hushos-push/src/apns.rs
+  s_fae533fd7639dd::t_df488d8e3029ff 88-96,182,250
+docs/push-relay.md
+  s_fae533fd7639dd::t_f29da4d040161a 18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3421632b8d5c4b4150cf5e27626dcf210e520dff",
+  "prompts": {},
+  "sessions": {
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
