@@ -71,6 +71,11 @@ struct FamilySharingSections: View {
     @State private var endingIds: Set<String> = []
 
     private var manages: Bool { store.manages(summary.id) }
+    /* The member list is the one last checked, not one kept for reading while a check gets no answer: only that one is changed. */
+    private var checked: Bool {
+        if case .accepted = store.familyStates[summary.id] { return true }
+        return false
+    }
     private static let choices: [SharingPolicy] = [.off, .managers, .everyone]
 
     var body: some View {
@@ -84,7 +89,7 @@ struct FamilySharingSections: View {
                         ForEach(Self.choices, id: \.self) { policy in Text(FamilySharingWords.label(policy)).tag(policy) }
                     }
                     .pickerStyle(.menu).tint(Alpine.primary).labelsHidden()
-                    .disabled(view.unknownPolicies || sending != nil)
+                    .disabled(view.unknownPolicies || sending != nil || !checked)
                 }
                 .alpineRow()
                 .alert(FamilySharingWords.narrowTitle, isPresented: Binding(get: { narrowing != nil }, set: { if !$0 { narrowing = nil } })) {

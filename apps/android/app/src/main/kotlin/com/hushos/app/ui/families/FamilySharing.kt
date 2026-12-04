@@ -50,7 +50,8 @@ internal fun SharingSetting(model: DriveViewModel, groupId: String, view: Family
         }
         return
     }
-    val locked = view.unknownPolicies || asking?.busy == true
+    // Only the member list last checked is changed, never one kept for reading while a check gets no answer.
+    val locked = view.unknownPolicies || asking?.busy == true || families.states[groupId] !is com.hushos.app.data.families.FamilyState.Accepted
     Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2)) {
         Row(Modifier.padding(bottom = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
             Text("Sharing", style = MaterialTheme.typography.bodyLarge)

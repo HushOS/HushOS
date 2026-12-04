@@ -93,6 +93,8 @@ export function FamilySharing({
             if (failed) throw new Error(failed);
             cue('success');
             await afterFamilyChange(queryClient, userId);
+            // Asked again behind it: a first listing already out would show what a narrower choice just ended.
+            void queryClient.invalidateQueries({ queryKey: familySharesKey(userId, groupId) });
         } catch (cause) {
             cue('error');
             toast.add({
