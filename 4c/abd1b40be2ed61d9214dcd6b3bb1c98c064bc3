@@ -1,0 +1,23 @@
+apps/ios/Files/FamilyFileProvider.swift
+  s_fae533fd7639dd::t_524f6a059a007c 67-70,72,83-89
+apps/macos/App/AccountView.swift
+  s_fae533fd7639dd::t_181166ee4adf96 50-55,71,114-134
+apps/macos/App/MacModel.swift
+  s_fae533fd7639dd::t_a498794a9b9446 27-28,37-39,188,212-218,223,230,233,290-291,295-314,398,434
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4cabd1b40be2ed61d9214dcd6b3bb1c98c064bc3",
+  "prompts": {},
+  "sessions": {
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
