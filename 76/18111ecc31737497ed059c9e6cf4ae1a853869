@@ -1,0 +1,38 @@
+apps/web/src/lib/account/rounded-hour.ts
+  s_891ae9b2cf32bb::t_7e081c869d4ff6 11-13
+  s_891ae9b2cf32bb::t_81041d21c2791c 1-10,14
+apps/web/src/components/account/account-devices.tsx
+  s_891ae9b2cf32bb::t_7e081c869d4ff6 77-78,82
+  s_891ae9b2cf32bb::t_baae739b0f292c 27,73
+apps/web/src/components/account/account-two-step.tsx
+  s_891ae9b2cf32bb::t_7e081c869d4ff6 413
+  s_891ae9b2cf32bb::t_33b67263354dff 36,412,414,417,423,1664
+packages/db/src/two-step.approvals.ts
+  s_891ae9b2cf32bb::t_6da2ede69519bf 219
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_891ae9b2cf32bb::t_635341b198d9e1 75-91,97-98
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/TwoStep.kt
+  s_891ae9b2cf32bb::t_33c4ce4f6b668e 783,802,805
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/DeviceApprovalTest.kt
+  s_891ae9b2cf32bb::t_d28c55d662ee2f 1242
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Devices.swift
+  s_891ae9b2cf32bb::t_15580b66eaf363 27-38,51-52
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/TwoStep.swift
+  s_891ae9b2cf32bb::t_4fb6e350ccfafe 786,792,822
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7618111ecc31737497ed059c9e6cf4ae1a853869",
+  "prompts": {},
+  "sessions": {
+    "s_891ae9b2cf32bb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cc379b71-f6c3-4814-9bdc-1d85bc1168b5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
