@@ -58,6 +58,7 @@ export function FamilySharing({
     family,
     manager,
     sharing,
+    checking = false,
     unknownPolicies,
 }: {
     userId: string;
@@ -65,6 +66,8 @@ export function FamilySharing({
     family: string;
     manager: boolean;
     sharing: SharingPolicy;
+    /* `sharing` is from a member list that is being checked again, or couldn’t be: nothing is changed over it. */
+    checking?: boolean;
     unknownPolicies: boolean;
 }) {
     const queryClient = useQueryClient();
@@ -134,7 +137,7 @@ export function FamilySharing({
                                 value={sending ?? sharing}
                                 onValueChange={(next) => next && choose(next as SharingPolicy)}
                                 items={SHARING_CHOICES}
-                                disabled={busy || unknownPolicies}
+                                disabled={busy || checking || unknownPolicies}
                             >
                                 <SelectTrigger
                                     className="h-9 w-[148px] pointer-coarse:h-11"
@@ -180,7 +183,7 @@ export function FamilySharing({
                         <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
                         <Button
                             variant="destructive"
-                            disabled={busy}
+                            disabled={busy || checking}
                             onClick={() => asking && void change(asking)}
                         >
                             <PendingLabel pending={busy} idle="Change" busy="Changing" />

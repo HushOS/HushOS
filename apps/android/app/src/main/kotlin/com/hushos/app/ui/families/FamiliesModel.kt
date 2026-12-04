@@ -1105,6 +1105,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     fun confirmSharing() {
         val ask = sharingAsk?.takeIf { !it.busy } ?: return
+        // Asked again here: a check can have got no answer while the question was up.
+        if ((states[ask.groupId] as? FamilyState.Accepted)?.view?.unknownPolicies != false) { sharingAsk = null; return }
         val summary = list?.firstOrNull { it.id == ask.groupId } ?: run { sharingAsk = null; return }
         val s = begin() ?: return
         sharingAsk = ask.copy(busy = true)

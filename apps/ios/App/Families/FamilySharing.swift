@@ -161,6 +161,8 @@ struct FamilySharingSections: View {
     }
 
     private func change(to next: SharingPolicy) {
+        // Asked again here: a check can have got no answer while the question was up.
+        guard checked, !view.unknownPolicies, sending == nil else { return }
         sending = next
         Task {
             await store.changeSharing(summary, to: next)
