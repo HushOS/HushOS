@@ -121,6 +121,7 @@ impl Config {
             trusted_senders,
             address_security: budget(env, "PUSH_ADDRESS_SECURITY_PER_HOUR", 1000)?,
             address_other: budget(env, "PUSH_ADDRESS_OTHER_PER_HOUR", 3000)?,
+            address_files: budget(env, "PUSH_ADDRESS_FILES_PER_HOUR", 3000)?,
         };
         Ok(Config { listen, database_url, apns, fcm_service_account, settings })
     }

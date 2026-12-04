@@ -11,29 +11,41 @@ pub const FALLBACK_TEXT: &str = "New activity in HushOS";
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Which budget a ping spends: `security` for approval requests and security notices, `other`
-/// for the rest.
+/// Which budget a ping spends: `security` for approval requests and security notices, `files`
+/// for a drive that changed, `other` for the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Class {
     Security,
     Other,
+    Files,
 }
 
-/// Where a token came from. `apns-sandbox` tokens come from development builds (Xcode), which
-/// Apple serves from its sandbox host.
+/// Where a token came from. `-sandbox` tokens come from development builds (Xcode), which Apple
+/// serves from its sandbox host. `apns-files` tokens are PushKit's, for the HushOS folder in a
+/// Mac's Finder: a push to one has macOS ask HushOS what changed, and shows nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Platform {
     Apns,
     ApnsSandbox,
+    ApnsFiles,
+    ApnsFilesSandbox,
     Fcm,
 }
 
 impl Platform {
+    /// Whether a ping of this class may go to this kind of token. A server can't spend the larger
+    /// budget of `files` on notifications, nor reach a folder with another class's.
+    pub fn takes(self, class: Class) -> bool {
+        matches!(self, Platform::ApnsFiles | Platform::ApnsFilesSandbox) == (class == Class::Files)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Platform::Apns => "apns",
             Platform::ApnsSandbox => "apns-sandbox",
+            Platform::ApnsFiles => "apns-files",
+            Platform::ApnsFilesSandbox => "apns-files-sandbox",
             Platform::Fcm => "fcm",
         }
     }
@@ -42,6 +54,8 @@ impl Platform {
         match text {
             "apns" => Some(Platform::Apns),
             "apns-sandbox" => Some(Platform::ApnsSandbox),
+            "apns-files" => Some(Platform::ApnsFiles),
+            "apns-files-sandbox" => Some(Platform::ApnsFilesSandbox),
             "fcm" => Some(Platform::Fcm),
             _ => None,
         }
@@ -51,8 +65,9 @@ impl Platform {
     /// hex (lowercased here); FCM tokens are URL-safe text.
     pub fn normalize_token(self, token: &str) -> Option<String> {
         match self {
-            Platform::Apns | Platform::ApnsSandbox => {
-                let ok = (64..=200).contains(&token.len())
+            Platform::Apns | Platform::ApnsSandbox | Platform::ApnsFiles | Platform::ApnsFilesSandbox => {
+                // Apple says not to count on a length. What the column holds, and whole bytes.
+                let ok = (32..=512).contains(&token.len())
                     && token.len().is_multiple_of(2)
                     && token.bytes().all(|b| b.is_ascii_hexdigit());
                 ok.then(|| token.to_ascii_lowercase())
@@ -68,7 +83,7 @@ impl Platform {
     }
 }
 
-/// Everything a push carries: the event id and the handle's tag.
+/// Everything a push carries: the event id and the handle's tag. One for a folder carries neither.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Push {
     pub id: String,

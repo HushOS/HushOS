@@ -1,7 +1,8 @@
 //! Apple Push Notification service, over HTTP/2 with a token (JWT) signed by HushOS's `.p8` key.
 //!
-//! The push is an alert with `mutable-content`, so the app's Notification Service Extension
-//! runs and replaces the fixed text with what it writes from the fetched event.
+//! A notice is an alert with `mutable-content`, so the app's Notification Service Extension runs
+//! and replaces the fixed text with what it writes from the fetched event. A push for the HushOS
+//! folder in a Mac's Finder goes to macOS itself, which asks HushOS what changed.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -69,21 +70,53 @@ fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_secs()).unwrap_or(0)
 }
 
+/// What a token is for, which is also what Apple is told (`apns-push-type`) and where (`apns-topic`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Notice,
+    Files,
+}
+
+impl Kind {
+    fn push_type(self) -> &'static str {
+        match self {
+            Kind::Notice => "alert",
+            Kind::Files => "fileprovider",
+        }
+    }
+
+    fn topic(self, app: &str) -> String {
+        match self {
+            Kind::Notice => app.to_owned(),
+            Kind::Files => format!("{app}.pushkit.fileprovider"),
+        }
+    }
+
+    fn payload(self, push: &Push) -> Value {
+        match self {
+            Kind::Notice => payload(push),
+            Kind::Files => files_payload(),
+        }
+    }
+}
+
 pub struct ApnsPusher {
     client: reqwest::Client,
     host: &'static str,
+    kind: Kind,
     topic: String,
     auth: Arc<ApnsAuth>,
 }
 
 impl ApnsPusher {
-    pub fn new(host: &'static str, topic: String, auth: Arc<ApnsAuth>) -> Result<ApnsPusher, String> {
+    /// `app` is the app's bundle id (`APNS_TOPIC`).
+    pub fn new(host: &'static str, kind: Kind, app: &str, auth: Arc<ApnsAuth>) -> Result<ApnsPusher, String> {
         let client = reqwest::Client::builder()
             .http2_prior_knowledge()
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|error| error.to_string())?;
-        Ok(ApnsPusher { client, host, topic, auth })
+        Ok(ApnsPusher { client, host, kind, topic: kind.topic(app), auth })
     }
 }
 
@@ -94,6 +127,16 @@ pub fn payload(push: &Push) -> Value {
         "aps": { "alert": { "body": FALLBACK_TEXT }, "mutable-content": 1 },
         "id": push.id,
         "tag": push.tag,
+    })
+}
+
+/// The whole payload of a push for the folder, the same for every one: which of the app's
+/// locations (there is one drive's), and that anything in it may have changed. Apple learns from
+/// it that a HushOS folder on a Mac changed, and from its time when.
+pub fn files_payload() -> Value {
+    json!({
+        "container-identifier": "NSFileProviderWorkingSetContainerItemIdentifier",
+        "domain": "com.hushos.app.drive",
     })
 }
 
@@ -125,10 +168,10 @@ impl Pusher for ApnsPusher {
                 .post(format!("{}/3/device/{token}", self.host))
                 .header("authorization", format!("bearer {bearer}"))
                 .header("apns-topic", &self.topic)
-                .header("apns-push-type", "alert")
+                .header("apns-push-type", self.kind.push_type())
                 .header("apns-priority", "10")
                 .header("apns-expiration", (unix_now() + EXPIRY.as_secs()).to_string())
-                .json(&payload(push))
+                .json(&self.kind.payload(push))
                 .send()
                 .await;
             let Ok(response) = response else { return Outcome::Failed };
@@ -175,6 +218,25 @@ mod tests {
             assert_eq!(classify(status, &refusal(reason)), Outcome::Failed, "{status} {reason}");
         }
         assert_eq!(classify(400, b"not json"), Outcome::Failed);
+    }
+
+    /// Nothing of the ping reaches Apple in a push for the folder: every one is the same.
+    #[test]
+    fn a_push_for_the_folder_says_only_that_something_changed() {
+        let push =
+            |id: &str, tag: &str| Kind::Files.payload(&Push { id: id.to_owned(), tag: tag.to_owned() });
+        let payload = push("0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b", "tag");
+        assert_eq!(payload, push("another", "other"));
+        assert_eq!(
+            payload,
+            json!({
+                "container-identifier": "NSFileProviderWorkingSetContainerItemIdentifier",
+                "domain": "com.hushos.app.drive",
+            })
+        );
+        assert_eq!(Kind::Files.topic("com.hushos.app"), "com.hushos.app.pushkit.fileprovider");
+        assert_eq!((Kind::Files.push_type(), Kind::Notice.push_type()), ("fileprovider", "alert"));
+        assert_eq!(Kind::Notice.topic("com.hushos.app"), "com.hushos.app");
     }
 
     #[test]
