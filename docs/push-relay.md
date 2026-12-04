@@ -101,7 +101,7 @@ For a new host, a rotated key or a rebuilt database. Nothing here is done by an 
 
 - Limits are per process, so a second instance doubles them. Shared limits would mean keeping sending addresses in the database, which the relay avoids.
 - Many blocks at once (a botnet, or dozens of /48s) can still fill the limit table, so new handles are refused until it frees room. One block cannot.
-- A ping the full delivery queue drops still gets 202, like every other ping; the device fetches what it missed when it next wakes.
+- A ping the full delivery queue has no room for gets 503, whether or not its handle is known (none has been looked up yet). A server asks again about a folder; a notice's device fetches what it missed when it next wakes.
 - A failed push is not retried. The device fetches every pending event the next time it wakes, and every security notice also goes by email. An approval request does not: if its push is lost, the person opens HushOS on the approving device, where the request is listed (`docs/two-step-design.md` 12).
 - Registrations never expire on their own. One is removed when the app deletes it, or when Apple or Google report its token dead on a ping.
 - Anyone who learns a handle can spend its budgets, and so hold back that device's security pings for up to an hour. Only the device's own server is given the handle, and the app can register again for a new one.

@@ -494,6 +494,19 @@ async fn registrations_are_limited_per_address() {
     assert_eq!(harness.register_from("apns", &apns_token(31), "192.0.2.51").await.status, StatusCode::OK);
 }
 
+/// A server that hears 202 marks the folder's Mac as told, and tells it nothing until the next change.
+#[tokio::test]
+async fn a_ping_there_is_no_room_for_is_refused_known_or_not() {
+    let mut harness = Harness::new(Settings::default());
+    let (known, _) = harness.register("apns-files", &apns_token(1)).await;
+    let unknown = handle::encode(&handle::random32());
+    harness.jobs.close();
+    let a = harness.ping_from(&known, "files", SERVER, &[]).await;
+    let b = harness.ping_from(&unknown, "files", SERVER, &[]).await;
+    assert_eq!(a.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!((a.status, without_date(&a.headers), &a.body), (b.status, without_date(&b.headers), &b.body));
+}
+
 #[tokio::test]
 async fn a_dead_token_is_dropped_with_every_handle_on_it_and_a_failure_drops_nothing() {
     let mut harness = Harness::new(Settings::default());

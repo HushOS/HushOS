@@ -28,8 +28,8 @@ use crate::store::{Registration, Store};
 /// Bodies are a few dozen bytes; an FCM token is the longest thing in any of them.
 const BODY_LIMIT: usize = 8 * 1024;
 
-/// Pings waiting for delivery. Past this the relay is far behind, and a ping is dropped (the
-/// device still fetches every pending event the next time it wakes).
+/// Pings waiting for delivery. Past this the relay is far behind, and a ping is refused (a
+/// phone still fetches every pending event the next time it wakes; a folder's is sent again).
 const QUEUE: usize = 10_000;
 
 /// Pushes in flight to Apple and Google at once.
@@ -394,10 +394,12 @@ async fn ping(State(relay): State<Arc<Relay>>, address: ClientAddress, body: Byt
     let job = Job { handle_key, class, push: Push { id: body.id, tag: handle::tag(&handle) } };
     if relay.queue.try_send(job).is_ok() {
         count(&relay.deliverer.counters.accepted);
+        StatusCode::ACCEPTED.into_response()
     } else {
+        // Said of any handle, as none is looked up before delivery: it tells nobody which are known.
         count(&relay.deliverer.counters.dropped);
+        error(StatusCode::SERVICE_UNAVAILABLE, "busy")
     }
-    StatusCode::ACCEPTED.into_response()
 }
 
 /// What this service is and keeps, for anyone who opens push.hushos.com, a self-hoster among them.
