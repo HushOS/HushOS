@@ -1,0 +1,219 @@
+.github/workflows/ci.yml
+  s_fae533fd7639dd::t_50b2b039242f44 93-94,159,478-484
+CONTRIBUTING.md
+  s_fae533fd7639dd::t_7e1cac4f7fa65d 107-117,786
+README.md
+  s_fae533fd7639dd::t_55e04b7de10d97 122
+apps/ios/App/Account/SignInView.swift
+  s_fae533fd7639dd::t_979f639c83ffe8 260
+apps/ios/Files/FileProviderExtension.swift
+  s_fae533fd7639dd::t_fc720cbeb55a56 94-96,107-112,237-245,341,345-348
+  s_fae533fd7639dd::t_23c07afe783318 264-335,340,342-344,349-351,355-356,359-364,366-369,371-375,377-389,391-397,399-401,414,424,427,434-435,438-446,448-452,454-459,461-484,487-488,490,492-496,498-500,512,517,520,523
+apps/ios/Files/FileProviderItem.swift
+  s_fae533fd7639dd::t_72e8b01a590392 38
+  s_fae533fd7639dd::t_d62ff5d1cf3c1c 52
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AccountStore.swift
+  s_fae533fd7639dd::t_38f1b05bc037ac 40
+  s_fae533fd7639dd::t_8384df371f1d67 41
+  s_fae533fd7639dd::t_908a5fa28392e4 172-174
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Auth.swift
+  s_fae533fd7639dd::t_7a292cf527e63b 185,187-188,228,248,275-276,278-279,408-414,420
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/ServerAddress.swift
+  s_fae533fd7639dd::t_31570c992ab4c7 1-41
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_a5be534d05cc50::t_c627492d8a7c74 100-106
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Sizes.swift
+  s_fae533fd7639dd::t_18873e55b25259 1-23
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Unbacked.swift
+  s_fae533fd7639dd::t_74d630cd950f44 20-34,223-236
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/FilesDomain.swift
+  s_a5be534d05cc50::t_f51e9ffb959d04 4,179,201-204,207-210,212,219-230
+  s_fae533fd7639dd::t_a9c944b786c5bd 231-262
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/DeviceApprovalTests.swift
+  s_fae533fd7639dd::t_6c1c40bf7bbe5f 606-607
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageTests.swift
+  s_fae533fd7639dd::t_a46dff2ad6a290 14-20,117,409,1085
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Platform/MacFolderTests.swift
+  s_fae533fd7639dd::t_13bb9c0d1c3062 52-67
+apps/macos/.gitignore
+  s_fae533fd7639dd::t_61d71f1137ac64 1-4
+apps/macos/AGENTS.md
+  s_fae533fd7639dd::t_ebcb124d7b07ec 1-8,13-37,38-41,45-46,66-67,70-71
+  s_fae533fd7639dd::t_b277558fccb60d 9-12,47-65,68,69,72-73
+  s_fae533fd7639dd::t_a4a43b576e72b6 42-44
+apps/macos/App/AccountView.swift
+  s_fae533fd7639dd::t_ddb3bfd5ef9f03 1-35,46,48-56,58-70,78-85,90-91,93-141
+  s_fae533fd7639dd::t_612d68957bbe7e 36-45,57,71-77,86-87
+  s_fae533fd7639dd::t_eaa498c2b2553f 47,88-89,92
+apps/macos/App/AppIcon.icon/Assets/mark.svg
+  s_fae533fd7639dd::t_d5258f946621fb 1
+apps/macos/App/AppIcon.icon/icon.json
+  s_fae533fd7639dd::t_2c6598368a1546 1-19
+apps/macos/App/Assets.xcassets/AccentColor.colorset/Contents.json
+  s_fae533fd7639dd::t_fc3b8fcd9146ba 1-39
+apps/macos/App/Assets.xcassets/BrandMark.imageset/Contents.json
+  s_fae533fd7639dd::t_deb9d05f8fb487 1-4
+apps/macos/App/Assets.xcassets/Contents.json
+  s_fae533fd7639dd::t_9f006730b556cf 1
+apps/macos/App/Assets.xcassets/MenuMark.imageset/Contents.json
+  s_fae533fd7639dd::t_bcd4d0ffa50a36 1-8
+apps/macos/App/HushOS.entitlements
+  s_fae533fd7639dd::t_df4e082db633b6 1-4,7-20
+  s_fae533fd7639dd::t_64d84303db7703 5-6
+apps/macos/App/HushOSApp.swift
+  s_fae533fd7639dd::t_b0ea663d0b4179 1-22,23-24,27-34,36-39,54,62-103
+  s_fae533fd7639dd::t_29efc6363497d2 25-26,35,40-53,55-61
+apps/macos/App/Info.plist
+  s_fae533fd7639dd::t_44cbf4bb5777af 1-37
+apps/macos/App/MacModel.swift
+  s_fae533fd7639dd::t_ffb5e7ae2f45eb 1-4,6-24,27-30,35-43,45-68,70-167,169-273,278-285,321-395,399-402
+  s_fae533fd7639dd::t_7679b6beb4f685 5,25-26,31-34,44,274-277,286-303,305-320,396-398
+  s_fae533fd7639dd::t_c4dabc00d3f14c 69,168,304
+apps/macos/App/Pieces.swift
+  s_fae533fd7639dd::t_75004a18da10ec 1-50
+apps/macos/App/SignInView.swift
+  s_fae533fd7639dd::t_42f0eba26b4510 1-126
+apps/macos/App/StepView.swift
+  s_fae533fd7639dd::t_78c3bbf5c1ece5 1-102
+apps/macos/Files/Assets.xcassets/Contents.json
+  s_fe732417ee9cdb::t_f549bc51360f6a 1
+apps/macos/Files/Assets.xcassets/hushos.mark.symbolset/Contents.json
+  s_fe732417ee9cdb::t_b2569cb28b553e 1-4
+apps/macos/Files/Assets.xcassets/hushos.mark.symbolset/hushos.mark.svg
+  s_fae533fd7639dd::t_8ff0e75b8bfea7 1-33
+apps/macos/Files/HushOSFiles.entitlements
+  s_fae533fd7639dd::t_642ae989c99847 1-18
+apps/macos/Files/Info.plist
+  s_fe732417ee9cdb::t_dceeb8d0f5c74e 1-52
+apps/macos/Project.xcconfig
+  s_fae533fd7639dd::t_ea7591ffbb8423 1-2
+apps/macos/project.yml
+  s_fe732417ee9cdb::t_8a9fb79b12d165 1-53,55-58,61-95,101-126
+  s_fae533fd7639dd::t_cf9aadc8090418 54,59-60,96-100
+apps/macos/scripts/run.sh
+  s_fae533fd7639dd::t_763e9e7a586a15 1-15
+apps/web/src/content/roadmap.ts
+  s_fae533fd7639dd::t_5ab9aa3ac2f31e 287-294
+docs/client-design.md
+  s_fae533fd7639dd::t_e60b3db2a80409 215,220,227-229,231,280
+  s_fae533fd7639dd::t_ba2816c9a40426 17,130,230,232,245,254,278
+  s_fae533fd7639dd::t_c87b6f62ec5722 233
+package.json
+  s_fae533fd7639dd::t_362e2c3e3923bb 38-40
+packages/tokens/generated/Alpine.swift
+  s_fae533fd7639dd::t_7a2f870c1f84b9 4,6-8,104,118-136
+packages/tokens/scripts/generate.ts
+  s_fae533fd7639dd::t_e3fb1c1a611393 104,106-108,139,153-171
+scripts/verify.ts
+  s_fae533fd7639dd::t_4f5e38c17403dc 92
+Cargo.lock
+  s_fae533fd7639dd::t_db451a212d9802 400-408,1405,1409
+apps/ios/AGENTS.md
+  s_fae533fd7639dd::t_62680a7ec57383 889
+apps/ios/Packages/HushOSKit/Package.swift
+  s_fae533fd7639dd::t_22390b1628b3bc 18
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/DeviceModel.swift
+  s_fae533fd7639dd::t_3918b10b9f5257 103-111
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DiskSaves.swift
+  s_fae533fd7639dd::t_3eff37c6bad6bd 1-378
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveModels.swift
+  s_fae533fd7639dd::t_012a8f2441b81d 90,108-118
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Disk.swift
+  s_fae533fd7639dd::t_d4a5489b8bd178 1-327
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_fae533fd7639dd::t_28a8b73de7fa3d 194,440,1150-1151,1156,1220,1505
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_fae533fd7639dd::t_b1587c894c000e 186-187
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/AccountStoreTests.swift
+  s_fae533fd7639dd::t_51edec63a5552e 47-48
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/DiskSavesTests.swift
+  s_fae533fd7639dd::t_d280a6cd9339e0 1-383
+crates/hushos-client/AGENTS.md
+  s_fae533fd7639dd::t_eb5543516971ea 44-51
+crates/hushos-client/Cargo.toml
+  s_fae533fd7639dd::t_403eead88a0980 17-20
+crates/hushos-client/src/lib.rs
+  s_fae533fd7639dd::t_2ae0e77bb3d905 3-4,16,22
+crates/hushos-client/src/disk.rs
+  s_fae533fd7639dd::t_5707e6cc03ef40 1-290
+apps/macos/App/Assets.xcassets/MenuMark.imageset/mark.svg
+  s_fae533fd7639dd::t_393cf7e8a1a172 1
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/AppGroup.swift
+  s_fae533fd7639dd::t_d0c8e20edf27db 142-143,146-149,151-156,159-160
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/FolderPush.swift
+  s_fae533fd7639dd::t_8cb4983f91a5ef 1-103
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/PushNotifications.swift
+  s_fae533fd7639dd::t_5efd580a6e556c 113-114,120-140,164-182,193,200,204,245,322-328,337,380,396,398-399
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Platform/AppGroupTests.swift
+  s_fae533fd7639dd::t_4ca41bffea9d5e 60-67
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Platform/PushRegistrarTests.swift
+  s_fae533fd7639dd::t_9eee37c7da6759 102,105,116,168-208,304-308
+apps/web/src/lib/api/folder-push.db.test.ts
+  s_fae533fd7639dd::t_9b6db991baf73a 1-127
+apps/web/src/lib/api/notifications-responses.server.ts
+  s_fae533fd7639dd::t_ee50debec75c64 92
+apps/web/src/lib/api/notifications.server.ts
+  s_fae533fd7639dd::t_e25cff98d31965 75-90
+compose.yaml
+  s_fae533fd7639dd::t_12a7bafc0a8f1c 193-195
+docs/devices-design.md
+  s_fae533fd7639dd::t_72a998cb389aca 245,310,341,464-471
+docs/self-hosting.md
+  s_fae533fd7639dd::t_6bb3b338fe8122 144,876,884
+packages/auth/package.json
+  s_fae533fd7639dd::t_4863d744406513 17-18
+packages/auth/src/folder-pings.ts
+  s_fae533fd7639dd::t_fbaf86b90c894d 1-41
+packages/auth/src/notifications.ts
+  s_fae533fd7639dd::t_33ed773fbd497a 7-8,29-30,210-235,283-284,288-292,303
+packages/auth/src/relay.ts
+  s_fae533fd7639dd::t_690084241ed068 1-48
+packages/db/drizzle/20261204103556_folder_registrations/migration.sql
+  s_fae533fd7639dd::t_5aa2e00b72263c 1-13
+packages/db/drizzle/20261204103556_folder_registrations/snapshot.json
+  s_fae533fd7639dd::t_582f147185f96f 1-263
+packages/db/src/auth.ts
+  s_fae533fd7639dd::t_8ddd0376ac6506 16,25,528,679-689,694,1059,1668-1673
+packages/db/src/notifications.test.ts
+  s_fae533fd7639dd::t_78dbde17b58ab6 1-2,8-15,386-533
+packages/db/src/notifications.ts
+  s_fae533fd7639dd::t_00b39911937f53 1,5,14-15,17,373,376-445,447,449-473,476-524
+packages/db/src/readiness.ts
+  s_fae533fd7639dd::t_1ac762dcdcd270 14
+packages/db/src/schema/notifications.ts
+  s_fae533fd7639dd::t_c6bf6dc753b9cf 183-213
+packages/jobs/src/worker.ts
+  s_fae533fd7639dd::t_56496a19b0a7c2 8,16,253-280,282-283
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1b7a80d5f31c5a258ab258587e93cccc4ff26fbe",
+  "prompts": {},
+  "sessions": {
+    "s_a5be534d05cc50": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23d19-0bda-7580-ae46-a0a9d9237ec2",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fe732417ee9cdb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b6666194-df82-46a7-a1ef-33e06788ffe9",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
