@@ -226,6 +226,8 @@ pub async fn check_contract(store: &dyn Store) {
     store.insert(&row(2, Platform::Apns, &shared)).await.unwrap();
     store.insert(&row(3, Platform::ApnsSandbox, &shared)).await.unwrap();
     store.insert(&row(4, Platform::Fcm, "fcm-token-of-at-least-thirty-two-characters")).await.unwrap();
+    store.insert(&row(5, Platform::ApnsFiles, &shared)).await.unwrap();
+    store.insert(&row(6, Platform::ApnsFilesSandbox, &shared)).await.unwrap();
 
     assert_eq!(store.token(&[1; 32]).await.unwrap(), Some((Platform::Apns, shared.clone())));
     assert_eq!(store.token(&[9; 32]).await.unwrap(), None);
@@ -243,6 +245,8 @@ pub async fn check_contract(store: &dyn Store) {
     assert_eq!(store.token(&[1; 32]).await.unwrap(), None);
     assert_eq!(store.token(&[2; 32]).await.unwrap(), None);
     assert_eq!(store.token(&[3; 32]).await.unwrap(), Some((Platform::ApnsSandbox, shared.clone())));
+    assert_eq!(store.token(&[5; 32]).await.unwrap(), Some((Platform::ApnsFiles, shared.clone())));
+    assert_eq!(store.token(&[6; 32]).await.unwrap(), Some((Platform::ApnsFilesSandbox, shared.clone())));
     assert!(store.ready().await);
 }
 

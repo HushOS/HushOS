@@ -18,6 +18,8 @@ pub struct Budget(pub u32);
 
 pub const SECURITY_PER_HANDLE: Budget = Budget(20);
 pub const OTHER_PER_HANDLE: Budget = Budget(60);
+/// A server sends at most one each half minute for a drive that keeps changing.
+pub const FILES_PER_HANDLE: Budget = Budget(120);
 pub const REGISTRATIONS_PER_ADDRESS: Budget = Budget(30);
 pub const DELETES_PER_ADDRESS: Budget = Budget(60);
 /// A block (an IPv4 /24 or an IPv6 /48) may spend this many times one address's budget: enough
@@ -32,6 +34,7 @@ pub fn per_handle(class: Class) -> Budget {
     match class {
         Class::Security => SECURITY_PER_HANDLE,
         Class::Other => OTHER_PER_HANDLE,
+        Class::Files => FILES_PER_HANDLE,
     }
 }
 

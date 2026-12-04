@@ -47,6 +47,7 @@ struct Harness {
     deliverer: Arc<Deliverer>,
     jobs: mpsc::Receiver<Job>,
     apns: Arc<FakePusher>,
+    files: Arc<FakePusher>,
     fcm: Arc<FakePusher>,
     clock: Arc<ManualClock>,
 }
@@ -57,11 +58,20 @@ impl Harness {
     }
 
     fn with_store(store: Arc<dyn Store>, settings: Settings) -> Harness {
-        let (apns, fcm) = (Arc::new(FakePusher::default()), Arc::new(FakePusher::default()));
-        let pushers = Pushers { apns: Some(apns.clone()), apns_sandbox: None, fcm: Some(fcm.clone()) };
+        let (apns, files, fcm) = (
+            Arc::new(FakePusher::default()),
+            Arc::new(FakePusher::default()),
+            Arc::new(FakePusher::default()),
+        );
+        let pushers = Pushers {
+            apns: Some(apns.clone()),
+            apns_files: Some(files.clone()),
+            fcm: Some(fcm.clone()),
+            ..Pushers::default()
+        };
         let clock = Arc::new(ManualClock::default());
         let (relay, deliverer, jobs) = relay(store, pushers, clock.clone(), settings, MAX_LIMIT_ENTRIES);
-        Harness { router: router(relay), deliverer, jobs, apns, fcm, clock }
+        Harness { router: router(relay), deliverer, jobs, apns, files, fcm, clock }
     }
 
     async fn call(
@@ -219,6 +229,66 @@ async fn per_handle_budgets_hold_and_other_cannot_spend_security() {
     harness.clock.advance(Duration::from_secs(180));
     assert_eq!(harness.ping(&handle, "security").await, StatusCode::ACCEPTED);
     assert_eq!(harness.ping(&handle, "security").await, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// A folder takes `files` pings alone, and a notice never one: the larger budget can't be spent on
+/// making a phone ring, and the answer says nothing of which it was.
+#[tokio::test]
+async fn a_folder_and_a_notice_each_take_only_their_own_class() {
+    let mut harness = Harness::new(Settings::default());
+    // The same bytes as two kinds of token: the platform, not the token, says what it is for.
+    let (folder, _) = harness.register("apns-files", &apns_token(1)).await;
+    let (phone, _) = harness.register("apns", &apns_token(1)).await;
+    let (android, _) = harness.register("fcm", &fcm_token(2)).await;
+
+    for (handle, class) in [(&folder, "other"), (&folder, "security"), (&phone, "files"), (&android, "files")]
+    {
+        assert_eq!(harness.ping(handle, class).await, StatusCode::ACCEPTED, "{class}");
+    }
+    harness.drain().await;
+    assert!(
+        harness.apns.sent().is_empty() && harness.files.sent().is_empty() && harness.fcm.sent().is_empty()
+    );
+
+    harness.ping(&folder, "files").await;
+    harness.ping(&phone, "other").await;
+    harness.drain().await;
+    assert_eq!((harness.files.sent().len(), harness.apns.sent().len()), (1, 1));
+}
+
+#[tokio::test]
+async fn a_folder_has_a_budget_of_its_own() {
+    let mut harness = Harness::new(Settings::default());
+    let (folder, _) = harness.register("apns-files", &apns_token(1)).await;
+    for _ in 0..120 {
+        assert_eq!(harness.ping(&folder, "files").await, StatusCode::ACCEPTED);
+    }
+    assert_eq!(harness.ping(&folder, "files").await, StatusCode::TOO_MANY_REQUESTS);
+    // Refilled as it goes, one each half minute.
+    harness.clock.advance(Duration::from_secs(30));
+    assert_eq!(harness.ping(&folder, "files").await, StatusCode::ACCEPTED);
+    assert_eq!(harness.ping(&folder, "files").await, StatusCode::TOO_MANY_REQUESTS);
+    harness.drain().await;
+    assert_eq!(harness.files.sent().len(), 121);
+}
+
+/// An operator's own limit for folders holds across them, and leaves the notices theirs.
+#[tokio::test]
+async fn a_sending_address_has_a_files_budget_of_its_own() {
+    let harness = Harness::new(Settings { address_files: Budget(3), ..Settings::default() });
+    let mut folders = Vec::new();
+    for n in 1..=4 {
+        folders.push(harness.register("apns-files", &apns_token(n)).await.0);
+    }
+    for folder in &folders[..3] {
+        assert_eq!(harness.ping(folder, "files").await, StatusCode::ACCEPTED);
+    }
+    assert_eq!(harness.ping(&folders[3], "files").await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(harness.ping(&folders[3], "other").await, StatusCode::ACCEPTED);
+    assert_eq!(
+        harness.ping_from(&folders[3], "files", "198.51.100.200", &[]).await.status,
+        StatusCode::ACCEPTED
+    );
 }
 
 #[tokio::test]
@@ -502,6 +572,7 @@ async fn tokens_must_look_like_their_platforms() {
     for (platform, token) in [
         ("apns", "not hex at all, and long enough to pass a length check on its own!!!!!!!!!"),
         ("apns", "abcd"),
+        ("apns-files", "abcd"),
         ("fcm", "short"),
         ("fcm", "has spaces and is long enough to be a token otherwise"),
         ("webpush", "anything"),

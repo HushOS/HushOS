@@ -49,6 +49,7 @@ pub struct Settings {
     pub trusted_senders: Vec<IpAddr>,
     pub address_security: Budget,
     pub address_other: Budget,
+    pub address_files: Budget,
 }
 
 impl Default for Settings {
@@ -59,6 +60,7 @@ impl Default for Settings {
             trusted_senders: Vec::new(),
             address_security: Budget(1000),
             address_other: Budget(3000),
+            address_files: Budget(3000),
         }
     }
 }
@@ -68,6 +70,8 @@ impl Default for Settings {
 pub struct Pushers {
     pub apns: Option<Arc<dyn Pusher>>,
     pub apns_sandbox: Option<Arc<dyn Pusher>>,
+    pub apns_files: Option<Arc<dyn Pusher>>,
+    pub apns_files_sandbox: Option<Arc<dyn Pusher>>,
     pub fcm: Option<Arc<dyn Pusher>>,
 }
 
@@ -76,6 +80,8 @@ impl Pushers {
         match platform {
             Platform::Apns => self.apns.as_ref(),
             Platform::ApnsSandbox => self.apns_sandbox.as_ref(),
+            Platform::ApnsFiles => self.apns_files.as_ref(),
+            Platform::ApnsFilesSandbox => self.apns_files_sandbox.as_ref(),
             Platform::Fcm => self.fcm.as_ref(),
         }
     }
@@ -125,6 +131,7 @@ pub struct Deliverer {
 
 pub struct Job {
     handle_key: [u8; 32],
+    class: Class,
     push: Push,
 }
 
@@ -190,8 +197,8 @@ pub async fn run_deliveries(deliverer: Arc<Deliverer>, mut jobs: mpsc::Receiver<
     let _ = slots.acquire_many(CONCURRENT_DELIVERIES as u32).await;
 }
 
-/// Looks the handle up and sends the push. An unknown handle, or a platform without
-/// credentials, sends nothing; a token Apple or Google report dead is deleted with every handle
+/// Looks the handle up and sends the push. An unknown handle, a class its token doesn't take, or
+/// a platform without credentials, sends nothing; a token Apple or Google report dead is deleted with every handle
 /// that uses it.
 pub async fn deliver(deliverer: &Deliverer, job: Job) {
     let (platform, token) = match deliverer.store.token(&job.handle_key).await {
@@ -200,6 +207,10 @@ pub async fn deliver(deliverer: &Deliverer, job: Job) {
         // The database, not the handle: counted, so an outage shows in the hourly line.
         Err(_) => return count(&deliverer.counters.failed),
     };
+    // Only here: the answer to the ping went out before anything was known of the handle.
+    if !platform.takes(job.class) {
+        return;
+    }
     let Some(pusher) = deliverer.pushers.get(platform) else { return };
     match pusher.send(&token, &job.push).await {
         Outcome::Delivered => count(&deliverer.counters.delivered),
@@ -371,6 +382,7 @@ async fn ping(State(relay): State<Arc<Relay>>, address: ClientAddress, body: Byt
         let budget = match class {
             Class::Security => relay.settings.address_security,
             Class::Other => relay.settings.address_other,
+            Class::Files => relay.settings.address_files,
         };
         wants.push((Key::Address(address.sender(), class), budget));
         wants.push((Key::AddressBlock(address.block(), class), limits::block_budget(budget)));
@@ -379,7 +391,7 @@ async fn ping(State(relay): State<Arc<Relay>>, address: ClientAddress, body: Byt
         count(&relay.deliverer.counters.limited);
         return limited();
     }
-    let job = Job { handle_key, push: Push { id: body.id, tag: handle::tag(&handle) } };
+    let job = Job { handle_key, class, push: Push { id: body.id, tag: handle::tag(&handle) } };
     if relay.queue.try_send(job).is_ok() {
         count(&relay.deliverer.counters.accepted);
     } else {

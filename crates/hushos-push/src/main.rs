@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hushos_push::api::{self, Pushers};
-use hushos_push::apns::{self, ApnsAuth, ApnsPusher};
+use hushos_push::apns::{self, ApnsAuth, ApnsPusher, Kind};
 use hushos_push::config::Config;
 use hushos_push::fcm::FcmPusher;
 use hushos_push::limits::SystemClock;
@@ -34,9 +34,13 @@ async fn run() -> Result<(), String> {
     let mut pushers = Pushers::default();
     if let Some(apns) = config.apns {
         let auth = Arc::new(ApnsAuth::new(&apns.key, apns.key_id, apns.team_id)?);
-        pushers.apns =
-            Some(Arc::new(ApnsPusher::new(apns::PRODUCTION_HOST, apns.topic.clone(), auth.clone())?));
-        pushers.apns_sandbox = Some(Arc::new(ApnsPusher::new(apns::SANDBOX_HOST, apns.topic, auth)?));
+        let sender = |host, kind| -> Result<Option<Arc<dyn Pusher>>, String> {
+            Ok(Some(Arc::new(ApnsPusher::new(host, kind, &apns.topic, auth.clone())?)))
+        };
+        pushers.apns = sender(apns::PRODUCTION_HOST, Kind::Notice)?;
+        pushers.apns_sandbox = sender(apns::SANDBOX_HOST, Kind::Notice)?;
+        pushers.apns_files = sender(apns::PRODUCTION_HOST, Kind::Files)?;
+        pushers.apns_files_sandbox = sender(apns::SANDBOX_HOST, Kind::Files)?;
     }
     if let Some(account) = config.fcm_service_account {
         pushers.fcm = Some(Arc::new(FcmPusher::new(&account)?) as Arc<dyn Pusher>);

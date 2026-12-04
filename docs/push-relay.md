@@ -1,20 +1,21 @@
 # The push relay
 
-`push.hushos.com` carries content-free pushes from HushOS servers to the phone apps, since Apple and Google deliver only for apps signed with HushOS's own credentials. This file covers the relay as built, how it deploys, and how to set it up again (a new host, a rotated key). Why it exists and what it may learn is in `docs/devices-design.md` 5 ("The relay"); how the apps and the web use it is in the same section ("As built").
+`push.hushos.com` carries content-free pushes from HushOS servers to the phone apps and to the HushOS folder on a Mac, since Apple and Google deliver only for apps signed with HushOS's own credentials. This file covers the relay as built, how it deploys, and how to set it up again (a new host, a rotated key). Why it exists and what it may learn is in `docs/devices-design.md` 5 ("The relay"); how the apps and the web use it is in the same section ("As built").
 
 ## As built
 
 - **Layout.** `crates/hushos-push`, a binary with a library beside it, so the tests reach the handlers without a network. The workspace already builds `crates/*`, so the core's `cargo` commands, its CI cache and the lockfile cover it with no new tooling. It shares no code with `hushos-core`. Its release profile overrides `opt-level` to 3. `panic = "abort"` stays, so a panic ends the process and the container restarts.
 - **Routes.**
-    - `POST /v1/register`: `{ platform, token }` → `{ handle, deleteSecret }`. `platform` is `apns`, `apns-sandbox` (Xcode builds) or `fcm`.
+    - `POST /v1/register`: `{ platform, token }` → `{ handle, deleteSecret }`. `platform` is `apns` or `fcm` for a phone's notifications, or `apns-files` for the folder in a Mac's Finder (a PushKit token). `apns-sandbox` and `apns-files-sandbox` are Xcode builds'.
     - `DELETE /v1/register/:handle`: `{ deleteSecret }` → 204. A wrong secret and an unknown handle both get the same 404.
-    - `POST /v1/ping`: `{ handle, id, class }` → 202. `id` must be a lowercase UUID, so a server cannot put words of its own in the payload.
+    - `POST /v1/ping`: `{ handle, id, class }` → 202. `class` is `security`, `other` or `files`. `id` must be a lowercase UUID, so a server cannot put words of its own in the payload.
     - `GET /healthz`.
     - `GET /`: a plain page saying what the relay is, what it keeps and how a self-hosted server turns it off.
 
     Bytes are base64url without padding.
 
 - **What a push carries.** The event id and a tag, which is `base64url(SHA-256("hushos-push tag" ‖ 0x00 ‖ handle)[0..16])`. The tag tells an app signed in to several accounts which server to fetch from, without giving Apple or Google the handle itself. On APNs the push is an alert with `mutable-content` and the text "New activity in HushOS", with no sound. On FCM it is a high-priority data message with no `notification` block.
+- **A push for the folder** is the relay's part of keeping Finder up to date with the Mac app closed. The server's and the Mac app's parts follow it, and no release has them yet. It goes to macOS itself (`apns-push-type: fileprovider`, topic `com.hushos.app.pushkit.fileprovider`), which wakes the Finder extension with the app closed. It shows nothing, and every one is the same two fixed words: no id, no tag. A `files` ping reaches only such a token, and such a token takes nothing else: the larger budget can't be spent on making a phone ring. The relay settles that after it answered, like everything it learns from a handle.
 - **Storage.** One table, `registrations`, with four columns:
     - `SHA-256(handle)`;
     - the platform;
@@ -25,8 +26,8 @@
 
 - **A ping reveals nothing.** The relay answers before it looks the handle up, and the push goes out in the background. A known handle, an unknown one and a dead one get the same answer at the same speed. A spent budget refuses all three alike.
 - **Limits.** These are token buckets, so a burst of the full budget is allowed, then one ping per `3600 / budget` seconds.
-    - Per handle: `security` 20 an hour and `other` 60 an hour, in separate buckets.
-    - Per sending address, for each class: `PUSH_ADDRESS_SECURITY_PER_HOUR` (default 1000) and `PUSH_ADDRESS_OTHER_PER_HOUR` (default 3000). An IPv6 address counts by its /64.
+    - Per handle: `security` 20 an hour, `other` 60 and `files` 120, in separate buckets.
+    - Per sending address, for each class: `PUSH_ADDRESS_SECURITY_PER_HOUR` (default 1000), `PUSH_ADDRESS_OTHER_PER_HOUR` and `PUSH_ADDRESS_FILES_PER_HOUR` (default 3000 each). An IPv6 address counts by its /64.
     - Per block (an IPv4 /24 or an IPv6 /48), for each class: four times the per-address budget, so one customer cannot spread a flood over the 65,536 /64s of a /48.
     - Registrations: 30 an hour per address, 120 per block. An FCM token is at most 512 characters.
     - Deletes: 60 an hour per address, 240 per block.
@@ -50,7 +51,7 @@
     It is its own resource, apart from the web and worker. A relay deploy never waits on the app's suites, and an app deploy never restarts the relay.
 
 - **Database.** `hushos_push` on the existing Postgres host, owned by its own role `hushos_push`, with no grants on `hushos` and no `hushos_*` role on it. It connects directly on 5432, not through pgbouncer, and keeps a small pool. Migrations run at start. It is in the same backups.
-- **Deploying.** By hand for now: the owner deploys a `sha-` tag on the host. Automatic deploys are not built yet. When they are, a push to `main` that changes `crates/hushos-push/**` or `Cargo.lock` runs:
+- **Deploying.** By hand for now: the owner deploys a `sha-` tag on the host. Migrations only go forward: a relay from before a migration refuses to start on a database that has it (`sqlx`), so going back takes the schema back first. Automatic deploys are not built yet. When they are, a push to `main` that changes `crates/hushos-push/**` or `Cargo.lock` runs:
     1. a `push-deploy` job, after the relay's tests and image, that moves `hushos-push:latest` forward only (the same rule as the app's `latest`);
     2. a call to `PUSH_DEPLOY_WEBHOOK_URL` with `PUSH_DEPLOY_WEBHOOK_TOKEN`;
     3. a wait for `https://push.hushos.com/healthz`.

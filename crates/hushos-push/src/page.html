@@ -6,7 +6,7 @@
         <title>HushOS push relay</title>
         <meta
             name="description"
-            content="Wakes HushOS phone apps through Apple and Google, for hushos.com and self-hosted HushOS servers."
+            content="Wakes HushOS apps through Apple and Google, for hushos.com and self-hosted HushOS servers."
         />
         <style>
             :root {
@@ -60,6 +60,10 @@
                 notifications turned on, hushos.com or one you run yourself, send their wake-ups for
                 phones through here by default.
             </p>
+            <p>
+                It can also tell a Mac that its HushOS folder has something new, so Finder can look
+                while the HushOS app is closed. The Mac app that uses this is still being built.
+            </p>
 
             <h2>What a wake-up carries</h2>
             <p>
@@ -72,19 +76,25 @@
                 Apple and Google see that a HushOS app on a device got a wake-up, when, and the
                 label, which stays the same for each account on that device.
             </p>
+            <p>
+                A wake-up for a Mac's folder is the same every time, with no ID and no label. Apple
+                sees that a HushOS folder on that Mac changed, and when.
+            </p>
 
             <h2>What this service keeps</h2>
             <ul>
                 <li>
-                    <strong>On disk:</strong> one entry for each account signed in on each phone. It
-                    holds the delivery code Apple or Google gave the phone, which of the two it is,
-                    and scrambled (hashed) copies of a random ID and a deletion key the phone was
-                    given. No account, email, name, server address or times.
+                    <strong>On disk:</strong> one entry for each account signed in on each phone or
+                    Mac. It holds the delivery code Apple or Google gave the device, which of the
+                    two it is, whether it is for notifications or for a Mac's folder, and scrambled
+                    (hashed) copies of a random ID and a deletion key the device was given. No
+                    account, email, name, server address or times.
                 </li>
                 <li>
-                    <strong>In memory, to limit abuse:</strong> the addresses of servers and phones
-                    that used it and when, kept at most about an hour after their last use. In that
-                    hour, the times could link a phone's last wake-up to the server that sent it.
+                    <strong>In memory, to limit abuse:</strong> the addresses of servers, phones and
+                    Macs that used it and when, kept at most about an hour after their last use. In
+                    that hour, the times could link a device's last wake-up to the server that sent
+                    it.
                 </li>
                 <li>
                     <strong>Logs:</strong> its own logs are hourly counts, and the proxy in front of
@@ -92,9 +102,10 @@
                 </li>
             </ul>
             <p>
-                So it learns that a phone got a wake-up, from which server address, when, and
-                whether it was a security notice. When Apple or Google report a phone gone, its
-                entries are deleted; copies in backups go when those backups expire.
+                So it learns that a device got a wake-up, from which server address, when, and
+                whether it was a security notice, another notice or a changed folder. When Apple or
+                Google report a device gone, its entries are deleted; copies in backups go when
+                those backups expire.
             </p>
 
             <h2>Running your own HushOS server?</h2>
