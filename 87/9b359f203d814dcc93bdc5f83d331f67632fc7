@@ -1,0 +1,25 @@
+crates/hushos-client/AGENTS.md
+  s_fae533fd7639dd::t_9d6de556d83dff 72
+packages/db/src/drive.changes.test.ts
+  s_fae533fd7639dd::t_2af64bbf3e32a7 13,308-464
+packages/db/src/drive.ts
+  s_fae533fd7639dd::t_714aeaf2b23fb2 120,147,151,169,173-174,213-229,1083,1147,1277,1457,1484,3650,4548,5035
+packages/db/src/rotations.ts
+  s_fae533fd7639dd::t_848cbf7aa1525d 7,79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "879b359f203d814dcc93bdc5f83d331f67632fc7",
+  "prompts": {},
+  "sessions": {
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
