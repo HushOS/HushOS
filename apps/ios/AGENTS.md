@@ -167,6 +167,9 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - A link pushes onto a tab's stack only once that tab's screen has finished appearing (`onFinishedAppearing`, UIKit's viewDidAppear, Appeared.swift).
     - Used by Files (BrowseView), the Trash (AccountView) and a share link's page (SharedView).
     - Pushed earlier, the pushed screen's bar could be laid out before the tab had its safe area.
+    - What opened the app (a link, a notification, a quick action) waits for the tabs themselves to finish appearing (`MainView.appeared`). One taken sooner, as `-HushOSOpenLink` hands its link over, left the tab's title over the status bar, and a folder pushed there crashed the app (its header's buttons drawn with no `DriveStore` in their environment).
+    - A notification's tap is answered by the completion handler on the main thread, never by the delegate's `async` form (`TransferNotices`): that calls it on a background thread, and UIKit throws when the tap brought the app to the front.
+    - Files asks for its top folder again every ten seconds while it couldn't be read and asking may help (`rootMayLoad`), saying nothing more (`loadRoot(quietly:)`).
 
 ### Privacy on screen
 

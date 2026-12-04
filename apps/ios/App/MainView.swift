@@ -23,6 +23,12 @@ struct MainView: View {
     @State private var webOnly = false
     /* A mailed family invitation opened from its link: the invitation, then joining, in a sheet. */
     @State private var invitation: InvitationLink?
+    /*
+     * The first tab has finished appearing (Appeared.swift). What opened the app (a link, a notification, a quick
+     * action) waits for it: a tab changed to while the tabs themselves were still appearing was laid out without
+     * its safe area, its title over the status bar, and a folder pushed there crashed the app.
+     */
+    @State private var appeared = false
     /* The window's width, which decides between Info as a sheet or a column beside the list. */
     @State private var width: CGFloat = 0
     private var roomBeside: Bool { RoomBeside.info(width: width, regularHeight: verticalSizeClass == .regular) }
@@ -60,7 +66,7 @@ struct MainView: View {
             if let store {
                 withTransfersAccessory(store, TabView(selection: $tab) {
                     Tab("Home", systemImage: "house", value: MainTab.home) {
-                        HomeView().environment(store)
+                        HomeView(appeared: appeared).environment(store)
                     }
                     Tab("Files", systemImage: "folder", value: MainTab.files) {
                         BrowseView().environment(store)
@@ -77,7 +83,8 @@ struct MainView: View {
                 }
                 .tabViewSearchActivation(.searchTabSelection)
                 .tabViewStyle(.sidebarAdaptable)
-                .sidebarWhereThereIsRoom(sidebar))
+                .sidebarWhereThereIsRoom(sidebar)
+                .onFinishedAppearing { appeared = true })
                 .tabBarMinimizeBehavior(.onScrollDown)
                 .modifier(InfoBeside(store: store))
                 .environment(\.roomBeside, roomBeside)
@@ -144,7 +151,7 @@ struct MainView: View {
                 }
                 // A tap on a transfers notification: the list for a failure, else where the files are. With a text
                 // editor open, each waits for it (DriveStore.whenEditorAllows, as links do): Keep editing drops it.
-                .onChange(of: TransferNotices.shared.opening, initial: true) { _, target in
+                .onChange(of: appeared ? TransferNotices.shared.opening : nil, initial: true) { _, target in
                     guard let target else { return }
                     switch target {
                     case .transfers: TransferNotices.shared.opening = nil; store.whenEditorAllows { showingTransfers = true }
@@ -162,7 +169,7 @@ struct MainView: View {
                 }
                 // A tapped notice: Shared for a share, Account for devices (pushed there), two-step sign-in and families, someone
                 // waiting to join their family's page with Let them in open, else as it was.
-                .onChange(of: PhonePush.shared.opening, initial: true) { _, target in
+                .onChange(of: appeared ? PhonePush.shared.opening : nil, initial: true) { _, target in
                     switch target {
                     case .shared: PhonePush.shared.opening = nil; store.route = .shared(byMe: false)
                     // Account clears it once Devices is pushed; kept editing, it goes without being opened.
@@ -178,7 +185,7 @@ struct MainView: View {
                 }
                 // A Home Screen quick action (signed out, it waited for sign-in): Search, or the + menu's
                 // action in the folder last added to, or Files when that folder is gone.
-                .onChange(of: QuickActions.shared.pending, initial: true) { _, action in
+                .onChange(of: appeared ? QuickActions.shared.pending : nil, initial: true) { _, action in
                     guard let action else { return }
                     QuickActions.shared.pending = nil
                     if action == .search { store.whenEditorAllows { tab = .search }; return }
@@ -194,7 +201,7 @@ struct MainView: View {
                         store.route = .files(folder: folder == root ? nil : folder, preview: nil)
                     }
                 }
-                .onChange(of: model.pendingLink, initial: true) { _, url in
+                .onChange(of: appeared ? model.pendingLink : nil, initial: true) { _, url in
                     guard let url else { return }
                     model.pendingLink = nil
                     Task { await route(url, store: store) }

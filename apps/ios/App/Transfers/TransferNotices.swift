@@ -159,23 +159,33 @@ final class TransferNotices: NSObject, UNUserNotificationCenterDelegate {
 
     // MARK: - UNUserNotificationCenterDelegate
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    /*
+     * The handler, never the `async` form: that one calls it on a background thread, and UIKit, which answers a tap that
+     * opened the app by saving its state in there, throws off the main thread and takes the app down.
+     */
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping () -> Void) {
+        nonisolated(unsafe) let done = completionHandler
         let info = response.notification.request.content.userInfo
         let action = response.actionIdentifier
         // A push's notice (the extension wrote where it goes); one the extension never reached opens the app as it was.
         if response.notification.request.content.categoryIdentifier == Self.pushCategory || info["aps"] != nil {
             let open = PushOpening(userInfo: info)
-            if action == UNNotificationDefaultActionIdentifier { await MainActor.run { PhonePush.shared.tapped(open) } }
+            Task { @MainActor in
+                if action == UNNotificationDefaultActionIdentifier { PhonePush.shared.tapped(open) }
+                done()
+            }
             return
         }
         let target = info["target"] as? String
         let retry = (info["retry"] as? [String] ?? []).compactMap(UUID.init(uuidString:))
-        await MainActor.run {
+        Task { @MainActor in
             if action == Self.retryAction {
                 for id in retry { BackgroundTransfers.shared.retry(id) }
             } else if action == UNNotificationDefaultActionIdentifier {
                 opening = Self.decode(target)
             }
+            done()
         }
     }
 
