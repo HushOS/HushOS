@@ -104,6 +104,17 @@ bun run core:android   # then bun run android:run
 
 `apps/ios/AGENTS.md` and `apps/android/AGENTS.md` cover the toolchains, simulators and emulators.
 
+### Mac app
+
+The Mac app shares the iPhone app's Swift package and most of its Files extension. It is in development, and no release carries it. After `bun run core:apple`:
+
+```sh
+bun run macos:build                              # compiles it, unsigned
+DEVELOPMENT_TEAM=<team id> bun run macos:run     # signs it for this Mac and opens it
+```
+
+Finder loads only a signed extension. See `apps/macos/AGENTS.md`.
+
 ## Commands
 
 ### Everyday
@@ -772,7 +783,7 @@ A crash lands in `crates/hushos-core/fuzz/artifacts/<target>/` or `packages/cryp
 - Every night it fuzzes each target for 10 minutes per engine, on a corpus cached from the night before (minimised before it is saved).
 - Crash and diverging inputs are uploaded as artifacts. A failing night opens a draft security advisory, "Nightly fuzzing failed on main", seen only by maintainers (or adds the night to the open draft). Triage it there; a public issue only once the cause is known not to be a vulnerability.
 - The `Rust core tests` job in `ci.yml` runs `cargo test -p hushos-core` when `crates/`, the Cargo files or `packages/crypto` change. It also lints and tests `hushos-client`, and checks that it compiles for a browser.
-- The `HushOSKit on macOS` job builds the Rust crates for a Mac, then compiles and tests HushOSKit there, when the kit, the crates or the fixtures its tests read change. Nothing in CI runs the suite in an iPhone simulator, so run that by hand (`apps/ios/AGENTS.md`, Testing).
+- The `HushOSKit on macOS` job builds the Rust crates for a Mac, then compiles and tests HushOSKit there and compiles the Mac app, when the kit, the crates or the fixtures its tests read change. Nothing in CI runs the suite in an iPhone simulator, so run that by hand (`apps/ios/AGENTS.md`, Testing).
 
 ## Component playground
 

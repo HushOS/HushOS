@@ -97,7 +97,13 @@ public final class DriveAPI: Sendable {
     public static let clientHeader: String = {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         let valid = version.wholeMatch(of: #/[0-9]+\.[0-9]+\.[0-9]+/#) != nil
-        return "ios/" + (valid ? version : "0.0.0")
+        // A minimum a server sets is for one client: the Mac app has its own version, and its own name.
+        #if os(macOS)
+        let client = "macos/"
+        #else
+        let client = "ios/"
+        #endif
+        return client + (valid ? version : "0.0.0")
     }()
 
     public let session: SharedKeychain.Session

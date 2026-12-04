@@ -89,7 +89,7 @@ const SOURCE_READERS = [
 
 /* Files no unit test reads, SOURCE_READERS aside. */
 const NO_UNIT_TEST = [
-    /^(docs|scripts|apps\/ios|apps\/android|\.[^/]+)\//,
+    /^(docs|scripts|apps\/ios|apps\/android|apps\/macos|\.[^/]+)\//,
     /^crates\/(?![^/]+\/fixtures\/|.+\.txt$)/,
     /^e2e\/(?!fixtures\/.+\/)/,
     /\.md$/,

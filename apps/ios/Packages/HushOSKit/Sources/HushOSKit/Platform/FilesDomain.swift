@@ -1,6 +1,7 @@
 import Foundation
 #if canImport(FileProvider)
 import FileProvider
+import os
 #endif
 
 /*
@@ -124,6 +125,16 @@ public enum FilesDomain {
     public static let identifier = NSFileProviderDomainIdentifier("com.hushos.app.drive")
 
     /*
+     * Finder reads and never writes, until saves have moved to the shared client (docs/client-design.md, section 7): it
+     * makes files a phone never does (.DS_Store, documents that are folders, links), and each needs an answer first.
+     */
+    #if os(macOS)
+    public static let readOnly = true
+    #else
+    public static let readOnly = false
+    #endif
+
+    /*
      * The location for `owner`, who just signed in (or was found signed in at launch). The
      * same account's location is kept, so what Files cached stays. Anyone else's, or one
      * nobody is recorded as owning, is removed with `.removeAll` first: what Files holds in it
@@ -175,7 +186,7 @@ public enum FilesDomain {
      * the extension refused with `.notAuthenticated`, and resumes it only when told the error is
      * resolved. Then everything is listed again, so Files shows the folders without a pull.
      */
-    private static func signedIn() async {
+    public static func signedIn() async {
         let domain = NSFileProviderDomain(identifier: identifier, displayName: "HushOS")
         if let manager = NSFileProviderManager(for: domain) {
             try? await manager.signalErrorResolved(NSFileProviderError(.notAuthenticated))
@@ -197,15 +208,35 @@ public enum FilesDomain {
         if await removeAll(NSFileProviderDomain(identifier: identifier, displayName: "HushOS")), record.read() == leaving { record.clear() }
     }
 
-    /* Removes a domain and everything Files kept in it; whether it went. (`.removeAll` preserves nothing, so its URL is always nil.) */
+    /*
+     * Removes a domain and everything Files kept in it; whether it went. (`.removeAll` preserves nothing, so its URL is always nil.)
+     * On a Mac what never reached HushOS is kept: a file put in Finder's folder may be the only copy, and is the person's.
+     */
     private static func removeAll(_ domain: NSFileProviderDomain) async -> Bool {
         do {
+            #if os(macOS)
+            let kept = try await NSFileProviderManager.remove(domain, mode: .preserveDirtyUserData)
+            if let kept { leftBehind.withLock { $0.append(kept) } }
+            #else
             _ = try await NSFileProviderManager.remove(domain, mode: .removeAll)
+            #endif
             return true
         } catch {
             return false
         }
     }
+
+    #if os(macOS)
+    private static let leftBehind = OSAllocatedUnfairLock<[URL]>(initialState: [])
+
+    /* Where the system put files that were in Finder's folder and never in HushOS, since last asked: the app shows them. */
+    public static func takeLeftBehind() -> [URL] {
+        leftBehind.withLock { urls in
+            defer { urls = [] }
+            return urls
+        }
+    }
+    #endif
 
     /* Tells Files something changed; it re-enumerates through the change feed. */
     /*

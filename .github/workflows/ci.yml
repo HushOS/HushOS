@@ -90,6 +90,8 @@ jobs:
                               apps/ios/Packages/*/Tests/*) return 0 ;;
                               crates/hushos-push/* | crates/hushos-core/fuzz/* | *.md) ;;
                               apps/ios/Packages/* | apps/ios/scripts/build-core.sh | .github/actions/ios-toolchain/*) return 0 ;;
+                              # The Mac app, and what it is made of outside its folder.
+                              apps/macos/* | apps/ios/Files/* | apps/ios/Privacy/* | packages/tokens/generated/Alpine.swift) return 0 ;;
                               # The Xcode the job runs with; a release changes the version beside it.
                               apps/ios/project.yml)
                                   if ! cmp -s <(git show "HEAD^1:$file" | grep xcodeVersion) <(git show "HEAD:$file" | grep xcodeVersion); then
@@ -154,7 +156,7 @@ jobs:
                           apps/web/src/content/*.mdx) app=true ;;
                           # The phone apps: native code the web build never reads. Their own
                           # workflows build and ship them.
-                          apps/ios/* | apps/android/*) ;;
+                          apps/ios/* | apps/android/* | apps/macos/*) ;;
                           # Releases: what builds, signs and publishes the store apps, images and
                           # notes. The browser suites run none of it, and the release runs it.
                           .github/workflows/release.yml | .github/workflows/android-release.yml | .github/workflows/ios-release.yml) ;;
@@ -473,6 +475,13 @@ jobs:
               env:
                   SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 3
               run: swift test
+            # The Mac app itself, unsigned: nobody's certificate is here, and Finder isn't asked to load it.
+            - name: Compile the Mac app
+              run: |
+                  command -v xcodegen > /dev/null || brew install --quiet xcodegen
+                  cd apps/macos
+                  xcodegen generate --quiet
+                  xcodebuild -project HushOSMac.xcodeproj -scheme HushOS -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath DerivedData -skipPackagePluginValidation -quiet CODE_SIGNING_ALLOWED=NO build
 
     # The relay's image, on its own: a relay change never waits on the web suites, and a web
     # change never rebuilds the relay. Pull requests that touch it build it without publishing (a

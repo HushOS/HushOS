@@ -1,0 +1,2 @@
+// Signing needs a team (DEVELOPMENT_TEAM), given on the command line or in Local.xcconfig (not committed).
+#include? "Local.xcconfig"

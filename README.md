@@ -119,6 +119,7 @@ apps/
     web/          The site, the app and the API
     ios/          iPhone app, with its Files, share and widget extensions
     android/      Android app
+    macos/        Mac app, with HushOS in Finder; in development
 crates/
     hushos-client/  What a client asks for, keeps and opens, in Rust; no app uses it yet
     hushos-core/    The client side of the protocol in Rust, shared by both phone apps

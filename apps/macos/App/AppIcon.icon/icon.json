@@ -1,0 +1,19 @@
+{
+    "fill": { "solid": "srgb:0.00000,0.00000,0.00000,1.00000" },
+    "groups": [
+        {
+            "layers": [
+                {
+                    "glass": false,
+                    "image-name": "mark.svg",
+                    "name": "mark",
+                    "position": { "scale": 1.52, "translation-in-points": [0, 0] }
+                }
+            ],
+            "shadow": { "kind": "none", "opacity": 0 },
+            "specular": false,
+            "translucency": { "enabled": false, "value": 0.5 }
+        }
+    ],
+    "supported-platforms": { "squares": ["macOS"] }
+}

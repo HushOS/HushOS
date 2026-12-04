@@ -91,6 +91,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         FamilyFilesDomains.shared.sweepUnrecorded()
         // Decrypted downloads (and partials) Files never took, older than a day.
         TemporaryCopies.sweep()
+        #if os(macOS)
+        TemporaryCopies.sweepDownloads()
+        #endif
         super.init()
     }
 
@@ -101,7 +104,12 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
      * reach (the app can't open this extension's container).
      */
     func invalidate() {
-        if SharedKeychain.session == nil { TemporaryCopies.claim(nil) }
+        // A session the server said is over or removed is nobody's either, though it may still be stored as this runs.
+        if let session = SharedKeychain.session {
+            if let verdict = SessionVerdicts.of(session), [.ended, .removed].contains(verdict) { TemporaryCopies.claim(nil) }
+        } else {
+            TemporaryCopies.claim(nil)
+        }
         // A family location removed (or any let go of meanwhile): its copies in this process go with it.
         FamilyFilesDomains.shared.sweepUnrecorded()
     }
@@ -226,9 +234,15 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 // Decrypted into the extension's own temporary directory; Files moves it into place. The path is the
                 // item's and its version's, so when Files asks again after a failure the partial is continued, not orphaned.
                 let item = try await vault.resolve(itemIdentifier.rawValue)
-                let directory = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("downloads/\(item.id)/\(item.node.currentVersion?.id ?? "none")", isDirectory: true)
-                try copyGate.perform { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+                let directory = Unbacked.downloads
+                    .appendingPathComponent("\(item.id)/\(item.node.currentVersion?.id ?? "none")", isDirectory: true)
+                try copyGate.perform {
+                    #if os(macOS)
+                    // Marked out of backups as it is made: a Mac keeps it in the shared folder, which a backup takes.
+                    Unbacked.folder(Unbacked.downloads)
+                    #endif
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                }
                 let file = directory.appendingPathComponent("content")
                 try await vault.download(itemIdentifier.rawValue, to: file, gate: copyGate) { fraction in
                     progress.completedUnitCount = Int64(fraction * 100)
@@ -252,9 +266,19 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     options: NSFileProviderCreateItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
         let progress = Progress(totalUnitCount: 100)
-        if family != nil {
-            // A family location is read only: nothing is made in it from Files.
-            completionHandler(nil, [], false, CocoaError(.fileWriteNoPermission))
+        #if os(macOS)
+        // Finder's own notes about a folder (how it is shown, its icon) stay on this Mac, and are no failure.
+        if [".DS_Store", ".localized", "Icon\r"].contains(itemTemplate.filename) || itemTemplate.filename.hasPrefix("._") {
+            completionHandler(nil, [], false, NSFileProviderError(.excludedFromSync))
+            return progress
+        }
+        #endif
+        if family != nil || FilesDomain.readOnly {
+            // Read only: nothing is made in it from Files. The file stays where it was put, and is never answered as gone: it
+            // may have been moved here, and be the only copy.
+            completionHandler(nil, [], false, FilesDomain.readOnly
+                ? CocoaError(.fileWriteNoPermission, userInfo: [NSLocalizedDescriptionKey: "This isn’t in HushOS. Finder can’t add files yet, so move it somewhere else and add it on the web."])
+                : CocoaError(.fileWriteNoPermission))
             return progress
         }
         let task = Task {
@@ -288,7 +312,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     options: NSFileProviderModifyItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
         let progress = Progress(totalUnitCount: 100)
-        if family != nil {
+        if family != nil || FilesDomain.readOnly {
             // Read only: contents, a name or a place are refused, and nothing is sent. What Files changes on its own when a
             // file is opened (last used, tags, ranks, attributes) is acknowledged without being stored, as the drive does,
             // or every opened file would wait to sync for ever.
@@ -298,10 +322,17 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             }
             Task {
                 do {
-                    let current = try await familyItem(item.itemIdentifier, source: try requireFamily(), name: familyName)
+                    let current: NSFileProviderItem
+                    if family != nil {
+                        current = try await familyItem(item.itemIdentifier, source: try requireFamily(), name: familyName)
+                    } else {
+                        let vault = try requireVault()
+                        let rootId = try await vault.rootId()
+                        current = FileProviderItem(try await vault.resolve(item.itemIdentifier == .rootContainer ? rootId : item.itemIdentifier.rawValue), rootId: rootId)
+                    }
                     completionHandler(current, [], false, nil)
                 } catch {
-                    completionHandler(nil, [], false, FamilyErrors.translate(error, domain: self.domain.identifier))
+                    completionHandler(nil, [], false, family != nil ? FamilyErrors.translate(error, domain: self.domain.identifier) : Self.translate(error))
                 }
                 progress.completedUnitCount = 100
             }
@@ -362,7 +393,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     options: NSFileProviderDeleteItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping (Error?) -> Void) -> Progress {
         let progress = Progress(totalUnitCount: 1)
-        if family != nil {
+        if family != nil || FilesDomain.readOnly {
             completionHandler(NSFileProviderError(.deletionRejected))
             progress.completedUnitCount = 1
             return progress

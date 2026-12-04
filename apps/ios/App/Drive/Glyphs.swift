@@ -110,13 +110,3 @@ extension PageGlyph {
         })
     }
 }
-
-/* The web's rule (apps/web/src/lib/drive/drive.ts formatBytes): counted in 1024s, labelled KB, MB, GB, TB; whole numbers from 100 up. */
-func formatBytes(_ value: Int64) -> String {
-    let units = ["B", "KB", "MB", "GB", "TB"]
-    var n = Double(max(value, 0))
-    var unit = 0
-    while n >= 1024 && unit < units.count - 1 { n /= 1024; unit += 1 }
-    if unit == 0 { return "\(Int(n)) B" }
-    return n >= 100 ? "\(Int(n.rounded())) \(units[unit])" : String(format: "%.1f %@", n, units[unit])
-}

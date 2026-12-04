@@ -101,7 +101,11 @@ function argb(hex: string) {
 const swift = `// ${header}
 
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Alpine colours. Each resolves to light, dark or their high-contrast twins from the trait collection;
 /// a few lift in the dark inside a sheet, popover or menu (\`userInterfaceLevel == .elevated\`).
@@ -132,6 +136,7 @@ ${Object.entries(space)
 }
 
 extension Color {
+    #if canImport(UIKit)
     init(alpineLight light: UInt32, dark: UInt32, lightHigh: UInt32, darkHigh: UInt32, darkElevated: UInt32? = nil) {
         self.init(uiColor: UIColor { traits in
             let high = traits.accessibilityContrast == .high
@@ -145,6 +150,25 @@ extension Color {
             )
         })
     }
+    #else
+    /// On a Mac the appearance says light, dark and high contrast; nothing is lifted, since a window's layers are its own.
+    init(alpineLight light: UInt32, dark: UInt32, lightHigh: UInt32, darkHigh: UInt32, darkElevated: UInt32? = nil) {
+        self.init(nsColor: NSColor(name: nil) { appearance in
+            let value = switch appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
+            case .darkAqua: dark
+            case .accessibilityHighContrastAqua: lightHigh
+            case .accessibilityHighContrastDarkAqua: darkHigh
+            default: light
+            }
+            return NSColor(
+                srgbRed: CGFloat((value >> 16) & 0xFF) / 255,
+                green: CGFloat((value >> 8) & 0xFF) / 255,
+                blue: CGFloat(value & 0xFF) / 255,
+                alpha: CGFloat((value >> 24) & 0xFF) / 255
+            )
+        })
+    }
+    #endif
 }
 `;
 

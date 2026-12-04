@@ -17,7 +17,21 @@ public enum Unbacked {
     }
 
     /* The app group's folders that hold any of it. */
-    static let names = ["offline", "transfers", "share-staging", "state", "local"]
+    static let names = ["offline", "transfers", "share-staging", "state", "local", finderDownloads]
+
+    /*
+     * On a Mac, where the Finder extension decrypts a file before the system takes it: in the shared folder, so the app's
+     * sign-out reaches a download that was cut off, whether the extension is running or not. The iPhone's has a temporary
+     * folder of its own that goes with it.
+     */
+    static let finderDownloads = "downloads"
+    public static var downloads: URL {
+        #if os(macOS)
+        group.appendingPathComponent(finderDownloads, isDirectory: true)
+        #else
+        AppGroup.temporary.appendingPathComponent(finderDownloads, isDirectory: true)
+        #endif
+    }
 
     /* Loose files that once sat at the top of the group, unmarked after any atomic write; moved into `local` once. */
     static let looseFiles = ["files-parents.json", "account-owner", "mirror.sqlite", "mirror.sqlite-wal", "mirror.sqlite-shm"]
@@ -205,6 +219,20 @@ public enum TemporaryCopies {
 
     static let alwaysPrefixes = ["kit-", "picked-", "copy-", "save-"]
     static let cachedFolders = ["opened", "links", "downloads"]
+
+    /* The Finder extension's downloads that were cut off, older than a day, in the shared folder where a Mac keeps them. */
+    public static func sweepDownloads(now: Date = Date()) {
+        let files = FileManager.default
+        for node in (try? files.contentsOfDirectory(at: Unbacked.downloads, includingPropertiesForKeys: nil)) ?? [] {
+            let versions = (try? files.contentsOfDirectory(at: node, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+            var kept = versions.count
+            for version in versions {
+                let touched = (try? version.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                if now.timeIntervalSince(touched) > maxAge, (try? files.removeItem(at: version)) != nil { kept -= 1 }
+            }
+            if kept == 0 { try? files.removeItem(at: node) }
+        }
+    }
 
     public static func sweep(in temporary: URL = AppGroup.temporary, now: Date = Date()) {
         let files = FileManager.default
