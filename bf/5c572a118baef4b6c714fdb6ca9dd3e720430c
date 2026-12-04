@@ -1,0 +1,55 @@
+.github/workflows/proofs.yml
+  s_fae533fd7639dd::t_0acf5805775d61 1-44
+crates/hushos-client/AGENTS.md
+  s_fae533fd7639dd::t_2849618048aac7 38-39,61-80
+crates/hushos-client/proofs/.gitignore
+  s_fae533fd7639dd::t_1b687ae18f1c58 1
+crates/hushos-client/proofs/Feed.lean
+  s_fae533fd7639dd::t_433e26d94bc040 1-9
+crates/hushos-client/proofs/Feed/Check.lean
+  s_fae533fd7639dd::t_84a164c77d4b73 1-8
+crates/hushos-client/proofs/Feed/Disk.lean
+  s_fae533fd7639dd::t_ae9266c582c9e9 1-154
+crates/hushos-client/proofs/Feed/Knows.lean
+  s_fae533fd7639dd::t_7f5e678c592e35 1-76
+crates/hushos-client/proofs/Feed/Model.lean
+  s_fae533fd7639dd::t_5c978f14aadf87 1-355
+crates/hushos-client/proofs/Feed/Page.lean
+  s_fae533fd7639dd::t_307f4b3fe7dc08 1-67
+crates/hushos-client/proofs/Feed/Right.lean
+  s_fae533fd7639dd::t_49917464b8b00b 1-364
+crates/hushos-client/proofs/Feed/Server.lean
+  s_fae533fd7639dd::t_885bd9bd379abe 1-64
+crates/hushos-client/proofs/Feed/Steps.lean
+  s_fae533fd7639dd::t_5203ffac5efc7d 1-269
+crates/hushos-client/proofs/Feed/World.lean
+  s_fae533fd7639dd::t_bc5ac3a92f54ea 1-176
+crates/hushos-client/proofs/Replay.lean
+  s_fae533fd7639dd::t_e3eb639efcbf5e 1-221
+crates/hushos-client/proofs/lake-manifest.json
+  s_fae533fd7639dd::t_96eccdf2434330 1-8
+crates/hushos-client/proofs/lakefile.toml
+  s_fae533fd7639dd::t_0ff41692f9658c 1-9
+crates/hushos-client/proofs/lean-toolchain
+  s_fae533fd7639dd::t_b3b27c14d29ee0 1
+crates/hushos-client/tests/common/mod.rs
+  s_fae533fd7639dd::t_8a6ae03926d37e 14-141,180-195,208,213,217,221,225,229,234,267,269,369,399-400,413,420,425,465-468,470-476
+crates/hushos-client/tests/random.rs
+  s_fae533fd7639dd::t_9031aa3e2476bd 9-10,15,17,206-207,209-214
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bf5c572a118baef4b6c714fdb6ca9dd3e720430c",
+  "prompts": {},
+  "sessions": {
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
