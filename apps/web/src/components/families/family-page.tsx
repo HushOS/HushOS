@@ -459,6 +459,7 @@ export function FamilyPage({
                         family={family}
                         manager={manager}
                         sharing={view.policies.sharing}
+                        checking={sync.isPlaceholderData || sync.isError || sync.isPaused}
                         unknownPolicies={view.unknownPolicies}
                     />
                 )}

@@ -388,9 +388,19 @@ extension DriveStore {
      * the family's turn): a check queued behind a refresh shows what it found after it, a refusal as
      * much as a fork or a removal, and an older answer of any kind never covers a newer one.
      */
-    func adopt(_ state: FamilyState, of summary: GroupSummary, revision: UInt64?, session: Session) async {
+    func adopt(_ state: FamilyState, of summary: GroupSummary, revision: UInt64?, filesGeneration: UInt64? = nil, session: Session) async {
         guard current(session) else { return }
-        await show(state, of: summary, previous: familyStates[summary.id], revision: revision, session: session)
+        await show(state, of: summary, previous: familyStates[summary.id], revision: revision, filesGeneration: filesGeneration, session: session)
+    }
+
+    /*
+     * The member list read again after a change to it, whatever refresh is under way, and shown by the time this returns.
+     * Its folders are listed again behind it: that can take a while, and nothing about the list waits for it.
+     */
+    func readAgain(_ summary: GroupSummary, session: Session) async {
+        guard let found = try? await inFamily(session, { (await $0.syncRevised(summary), await $0.takeEnded()) }), current(session) else { return }
+        if let ended = found.1 { report(ended) }
+        Task.immediate { await adopt(found.0.state, of: summary, revision: found.0.revision, filesGeneration: found.0.filesGeneration, session: session) }
     }
 
     /*

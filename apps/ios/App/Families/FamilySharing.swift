@@ -10,10 +10,10 @@ import SwiftUI
 extension DriveStore {
     /*
      * The family's Sharing setting changed, as the session's own work: kept on this phone when no answer came, said
-     * when refused, the family read again after. Whether it landed.
+     * when refused, and the member list read again after (`readAgain`), so what the setting shows next is the list's.
      */
-    func changeSharing(_ summary: GroupSummary, to policy: SharingPolicy) async -> Bool {
-        guard let session = beginSession() else { return false }
+    func changeSharing(_ summary: GroupSummary, to policy: SharingPolicy) async {
+        guard let session = beginSession() else { return }
         var answer: Answered<RoleEnd>?
         var failure: Error?
         do {
@@ -23,24 +23,23 @@ extension DriveStore {
         }
         // What the gate's kept calls came to, before this one's own words.
         await sayKeptEnds(session)
-        guard current(session) else { return false }
+        guard current(session) else { return }
         if let failure {
             if endsSession(failure) {
                 report(failure)
-                return false
+                return
             }
             notify("Couldn’t change that. \(FamilyWords.error(failure))")
-            await refreshFamily(summary, session: session)
-            return false
+            await readAgain(summary, session: session)
+            return
         }
-        guard case .answered(let end)? = answer else { return false }
+        guard case .answered(let end)? = answer else { return }
         switch end {
         case .pending(let reason): notify("Saved on this device. \(reason)")
         case .refused(let words), .waiting(let words): notify("Couldn’t change that. \(words)")
         case .landed, .wiped: break
         }
-        if end == .wiped { await refreshFamilies(force: true, session: session) } else { await refreshFamily(summary, session: session) }
-        return end == .landed
+        if end == .wiped { await refreshFamilies(force: true, session: session) } else { await readAgain(summary, session: session) }
     }
 
     /* Every share and link made from the family's folders (managers only). */
@@ -63,8 +62,8 @@ struct FamilySharingSections: View {
 
     /* A narrower choice waiting for "Change who can share?". */
     @State private var narrowing: SharingPolicy?
-    /* The choice on its way, shown until the member list carries it. */
-    @State private var choosing: SharingPolicy?
+    /* The choice being sent: what the setting shows, locked, until the member list is read again. */
+    @State private var sending: SharingPolicy?
     @State private var listing: FamilySharesListing?
     @State private var names: [String: String] = [:]
     @State private var listError: String?
@@ -72,16 +71,26 @@ struct FamilySharingSections: View {
     @State private var endingIds: Set<String> = []
 
     private var manages: Bool { store.manages(summary.id) }
+    /* The member list is the one last checked, not one kept for reading while a check gets no answer: only that one is changed. */
+    private var checked: Bool {
+        if case .accepted = store.familyStates[summary.id] { return true }
+        return false
+    }
     private static let choices: [SharingPolicy] = [.off, .managers, .everyone]
 
     var body: some View {
         Section {
             if manages {
-                Picker("Sharing", selection: Binding(get: { choosing ?? view.sharing }, set: { choose($0) })) {
-                    ForEach(Self.choices, id: \.self) { policy in Text(FamilySharingWords.label(policy)).tag(policy) }
+                HStack(spacing: Alpine.Space.s2) {
+                    Text("Sharing").foregroundStyle(Alpine.ink).accessibilityHidden(true)
+                    Spacer(minLength: Alpine.Space.s2)
+                    if sending != nil { ProgressView().controlSize(.small).accessibilityLabel("Saving") }
+                    Picker("Sharing", selection: Binding(get: { sending ?? view.sharing }, set: { choose($0) })) {
+                        ForEach(Self.choices, id: \.self) { policy in Text(FamilySharingWords.label(policy)).tag(policy) }
+                    }
+                    .pickerStyle(.menu).tint(Alpine.primary).labelsHidden()
+                    .disabled(view.unknownPolicies || sending != nil || !checked)
                 }
-                .pickerStyle(.menu).tint(Alpine.inkMuted)
-                .disabled(view.unknownPolicies || choosing != nil)
                 .alpineRow()
                 .alert(FamilySharingWords.narrowTitle, isPresented: Binding(get: { narrowing != nil }, set: { if !$0 { narrowing = nil } })) {
                     narrowButtons
@@ -147,15 +156,17 @@ struct FamilySharingSections: View {
 
     /* A narrower choice asks first (what it no longer allows ends at once); a wider one goes. */
     private func choose(_ next: SharingPolicy) {
-        guard next != view.sharing, choosing == nil else { return }
+        guard next != view.sharing, sending == nil else { return }
         if view.sharing.narrows(to: next) { narrowing = next } else { change(to: next) }
     }
 
     private func change(to next: SharingPolicy) {
-        choosing = next
+        // Asked again here: a check can have got no answer while the question was up.
+        guard checked, !view.unknownPolicies, sending == nil else { return }
+        sending = next
         Task {
-            _ = await store.changeSharing(summary, to: next)
-            choosing = nil
+            await store.changeSharing(summary, to: next)
+            sending = nil
             if manages { await load() }
         }
     }

@@ -1088,6 +1088,10 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     var sharingAsk by mutableStateOf<SharingAsk?>(null)
         private set
 
+    /* What the setting shows: the choice being sent, locked, until the member list is read again; else the list's. */
+    fun sharing(groupId: String, view: FamilyView): com.hushos.core.SharingPolicy =
+        sharingAsk?.takeIf { it.groupId == groupId && it.busy }?.to ?: view.sharing
+
     private fun viewOf(groupId: String): FamilyView? = (states[groupId] as? FamilyState.Accepted)?.view ?: shown[groupId]
 
     fun askSharing(groupId: String, to: com.hushos.core.SharingPolicy) {
@@ -1101,12 +1105,19 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     fun confirmSharing() {
         val ask = sharingAsk?.takeIf { !it.busy } ?: return
+        // Asked again here: a check can have got no answer while the question was up.
+        if ((states[ask.groupId] as? FamilyState.Accepted)?.view?.unknownPolicies != false) { sharingAsk = null; return }
         val summary = list?.firstOrNull { it.id == ask.groupId } ?: run { sharingAsk = null; return }
         val s = begin() ?: return
         sharingAsk = ask.copy(busy = true)
         model.familyScope.launch {
             val result = gate.run(s) { s.owner.families.setSharing(summary, ask.to) }
             if (result == null || !gate.current(s)) return@launch
+            // Landed: shown by the member list itself before the setting is free again, whatever refresh is under way.
+            if (result.getOrNull() == com.hushos.app.data.families.PolicyEnd.Landed) {
+                readAgain(summary, s)
+                if (!gate.current(s)) return@launch
+            }
             sharingAsk = null
             sayCleared(s)
             val end = result.getOrElse { error ->
@@ -1116,7 +1127,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 return@launch
             }
             when (end) {
-                com.hushos.app.data.families.PolicyEnd.Landed -> { refreshFamily(summary, session = s); loadOutside(ask.groupId, s); refreshGrants(s) }
+                com.hushos.app.data.families.PolicyEnd.Landed -> { loadOutside(ask.groupId, s); refreshGrants(s) }
                 is com.hushos.app.data.families.PolicyEnd.Pending -> model.notice("Saved on this device. ${end.words}", untilRead = false)
                 is com.hushos.app.data.families.PolicyEnd.Refused -> model.notice("Couldn’t change that. ${end.words}", untilRead = false)
                 com.hushos.app.data.families.PolicyEnd.Wiped -> refreshFamilies(force = true, session = s)
@@ -1699,6 +1710,27 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         // What is shared in its folders now, seen by this phone (quietly: missed, the next check does it). After the check is
         // over: while one runs, another asked for (a change that just landed) is skipped, and this would hold it open longer.
         checked?.let { view -> gate.run(s) { s.owner.families.seeFamilyShares(summary.id, view) } }
+    }
+
+    /*
+     * The member list read again after a change to it, whatever refresh is under way, and shown by the time this returns.
+     * Its folders are listed again behind it, and what each check sees to: that can take a while, and nothing about the
+     * list waits for it.
+     */
+    private suspend fun readAgain(summary: GroupSummary, s: FamilySession) {
+        val revised = (gate.run(s) { s.owner.families.syncRevised(summary) } ?: return).getOrElse { error ->
+            error.rethrowIfCancelled()
+            if (error is NotAuthenticated) model.lostSession()
+            return
+        }
+        // Undispatched: the new list is shown before this goes on, not when its turn comes.
+        model.familyScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            show(revised.state, summary, s, revised.revision.takeIf { it > 0L })
+            (revised.state as? FamilyState.Accepted)?.view?.let { view ->
+                gate.run(s) { s.owner.settleOwedRemovals(view.areas.map { it.workspaceId }) }
+                gate.run(s) { s.owner.families.seeFamilyShares(summary.id, view) }
+            }
+        }
     }
 
     /* A family folder on screen checks its family again when the last check is older than `maxAge`. */
