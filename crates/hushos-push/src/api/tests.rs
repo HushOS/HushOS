@@ -533,6 +533,30 @@ async fn a_dead_token_is_dropped_with_every_handle_on_it_and_a_failure_drops_not
     assert_eq!(harness.fcm.sent().len(), 2, "a failed push keeps its registration");
 }
 
+/// Without the reason, a wrong key or topic looks like a phone that is off. With more than the reason, the log would say who.
+#[tokio::test]
+async fn the_hourly_line_says_what_pushes_were_refused_for_and_whose_never() {
+    let mut harness = Harness::new(Settings::default());
+    let token = fcm_token(4);
+    let (handle, _) = harness.register("fcm", &token).await;
+    harness.fcm.answer(&token, Outcome::Failed);
+    for _ in 0..3 {
+        harness.ping(&handle, "other").await;
+    }
+    harness.drain().await;
+    let line = harness.deliverer.counters.take_line();
+    assert!(line.ends_with("failed=3; fcm 400 SomeReason: 3"), "{line}");
+    assert!(!line.contains(&token) && !line.contains(&handle));
+    assert!(harness.deliverer.counters.take_line().ends_with("failed=0"), "each hour on its own");
+
+    // However many kinds there are, the line stays one a person can read.
+    for status in 0..1000 {
+        harness.deliverer.counters.refused(Platform::Apns, &status.to_string());
+    }
+    let line = harness.deliverer.counters.take_line();
+    assert!(line.ends_with("; others: 980") && line.len() < 1000, "{line}");
+}
+
 #[tokio::test]
 async fn deleting_needs_the_handles_own_secret() {
     let mut harness = Harness::new(Settings::default());
