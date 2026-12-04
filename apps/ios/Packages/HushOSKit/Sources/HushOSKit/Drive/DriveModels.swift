@@ -87,7 +87,7 @@ public struct NodeView: Codable, Sendable, Equatable, Hashable {
     public let keyEnvelope: String
     public let metadataVersion: UInt64
     public let metadataEnvelope: String
-    public let currentVersion: VersionView?
+    public private(set) var currentVersion: VersionView?
     public let trashedAt: String?
     public let changeSeq: Int?
     public let createdAt: String?
@@ -105,6 +105,17 @@ public struct NodeView: Codable, Sendable, Equatable, Hashable {
     public var prevParentKeyEpoch: UInt64? = nil
 
     public var isFolder: Bool { kind == "folder" }
+
+    /*
+     * The answer to a change of a file's name or place, with the version the file had: the server leaves it out there. Taken
+     * as it comes, the file has no contents until the feed is read, and a save after it would seem to start from nothing.
+     */
+    func keeping(_ version: VersionView?) -> NodeView {
+        guard !isFolder, currentVersion == nil else { return self }
+        var row = self
+        row.currentVersion = version
+        return row
+    }
 }
 
 public struct GrantView: Codable, Sendable, Equatable {

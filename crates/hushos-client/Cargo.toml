@@ -14,6 +14,10 @@ serde = { version = "1.0.169", features = ["derive"] }
 # raw_value: a row is kept exactly as the server sent it, fields this version doesn't know included.
 serde_json = { version = "1.0", features = ["raw_value"] }
 thiserror = "2"
+# Names a Mac takes for one name: an accent written two ways.
+unicode-normalization = "0.1"
+# And by case, as Unicode folds it.
+caseless = "0.2"
 # macro-scaffolding: from 0.33 a default feature; without it the bindings come out empty (as in hushos-core).
 uniffi = { version = "0.33", optional = true, default-features = false, features = [
     "macro-scaffolding",

@@ -398,6 +398,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "caseless"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b6fd507454086c8edfd769ca6ada439193cdb209c7681712ef6275cccbfe5d8"
+dependencies = [
+ "unicode-normalization",
+]
+
+[[package]]
 name = "cbc"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1393,9 +1402,11 @@ dependencies = [
 name = "hushos-client"
 version = "0.1.0"
 dependencies = [
+ "caseless",
  "serde",
  "serde_json",
  "thiserror",
+ "unicode-normalization",
  "uniffi",
 ]
 

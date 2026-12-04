@@ -100,6 +100,15 @@ public enum DeviceModel {
         return pad ? "iPad" : "iPhone"
     }
 
+    /* This device's kind, as a name for something it made: never the name its owner gave it. */
+    public static var current: String {
+        #if os(macOS)
+        "Mac"
+        #else
+        name(identifier: identifier(), pad: false)
+        #endif
+    }
+
     /* The hardware identifier: the simulated model's on a simulator, the machine's on a device. */
     public static func identifier() -> String? {
         #if targetEnvironment(simulator)

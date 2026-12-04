@@ -883,6 +883,7 @@ See `docs/identity-pq-design.md`.
     - Thumbnails, and the change feed as sync anchor.
 - `FileProviderUIController` shows the OPAQUE sign-in inside Files when the session is gone.
 - `documentStorageURL` asserts in a replicated extension. Decrypt into the temp directory and let Files move the file.
+- A save from Files goes by the version it started from, as one from Finder does (`DiskSaves.swift`, `Vault+Disk.swift`; `apps/macos/AGENTS.md`, Saving from Finder): over someone else's it goes beside it. Until 2026-12-04 it replaced whatever was current.
 - Items advertise write capabilities even for read-only paths. The simulator's volume refuses the read-only flags.
 
 ### The domain and its owner

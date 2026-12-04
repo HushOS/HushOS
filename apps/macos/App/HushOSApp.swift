@@ -20,9 +20,10 @@ struct HushOSApp: App {
         Window("HushOS", id: "main") {
             RootView()
                 .environment(model)
-                .task { await model.start() }
         }
         .windowResizability(.contentSize)
+        // Opened by the menu bar item as the app starts, unless the Mac opened it at login.
+        .defaultLaunchBehavior(.suppressed)
         .commands {
             CommandGroup(replacing: .newItem) {}
         }
@@ -31,12 +32,33 @@ struct HushOSApp: App {
         MenuBarExtra {
             MenuBarItems().environment(model)
         } label: {
-            Image("MenuMark").accessibilityLabel("HushOS")
+            MenuBarMark().environment(model)
         }
     }
 }
 
+/* The one view that is there whenever the app is: it starts the session, and opens the window when a person opened the app. */
+private struct MenuBarMark: View {
+    @Environment(MacModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Image("MenuMark").accessibilityLabel("HushOS").task {
+            if !AppDelegate.atLogin { openWindow(id: "main") }
+            await model.start()
+        }
+    }
+}
+
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private(set) static var atLogin = false
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        Self.atLogin = event?.eventID == kAEOpenApplication && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+
     /* Closing the window leaves HushOS in the menu bar and in Finder. */
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }

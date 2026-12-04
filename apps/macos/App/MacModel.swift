@@ -2,6 +2,7 @@ import AppKit
 import FileProvider
 import HushOSKit
 import Observation
+import ServiceManagement
 import os
 
 private let log = Logger(subsystem: "com.hushos.app", category: "finder")
@@ -21,10 +22,16 @@ final class MacModel {
     static let defaultOrigin = "https://hushos.com"
     /* How often Finder is told to ask what changed, while the app runs. */
     private static let interval: Duration = .seconds(30)
+    /* How many of those until Finder tries again what there was no room for: five minutes. */
+    private static let roomEvery = 10
 
     private(set) var state: State = .checking
     private(set) var user: SessionUser?
     private(set) var storage: StorageAllowance?
+    /* Files on their way from Finder to HushOS, and those it can't take. */
+    private(set) var saving = 0
+    private(set) var refused: [DiskRefusals.Refusal] = []
+    private var uploads: Progress?
     private(set) var finder: Finder = .adding
     private(set) var pendingStep: PendingSignIn?
     /* Why the last step, or the last session, ended: sign-in says it once. */
@@ -34,6 +41,7 @@ final class MacModel {
     private var watching: Task<Void, Never>?
     private var enabling: Task<Void, Never>?
     private var started = false
+    private var looks = 0
     private(set) var signingIn = false
 
     /* The server's host, for "Signing in to …" when it isn't HushOS's own. */
@@ -261,6 +269,10 @@ final class MacModel {
         if finder != .adding { await readFinder() }
         // Finder pauses the location when it is refused, and goes on only when told that is over.
         if doubted { await FilesDomain.signedIn() } else { FilesDomain.signal() }
+        // So are saves that met no answer, whether or not this app met none itself, and those that met no room.
+        await FilesDomain.resume(after: [.serverUnreachable])
+        if looks % Self.roomEvery == 0 { await FilesDomain.resume(after: [.insufficientQuota]) }
+        looks += 1
     }
 
     /* The window's own question, asked while it shows: nothing else has a use for the answer. */
@@ -268,6 +280,41 @@ final class MacModel {
         guard state == .signedIn, let fresh = try? await Auth.storage(), state == .signedIn else { return }
         storage = fresh
     }
+
+    /* Names of files, so only of the account signed in, whose location Finder has: asked before and after the wait. */
+    func readWaiting() async {
+        guard state == .signedIn, let session = SharedKeychain.sessionInUse, FilesDomainOwner.shared.read() == AccountOwner(session) else {
+            refused = []
+            saving = 0
+            return
+        }
+        let found = await FilesDomain.refused()
+        guard state == .signedIn, SharedKeychain.sessionInUse == session, FilesDomainOwner.shared.read() == AccountOwner(session) else { return }
+        if uploads == nil { uploads = FilesDomain.uploads() }
+        let left = uploads.map { $0.isFinished ? 0 : max(0, ($0.fileTotalCount ?? 0) - ($0.fileCompletedCount ?? 0)) } ?? 0
+        guard found != refused || left != saving else { return }
+        refused = found
+        saving = left
+        // What was just saved or refused changes what is left.
+        await readStorage()
+    }
+
+    /* Open when the person signs in to this Mac, in the menu bar alone: only then do changes made elsewhere reach Finder. */
+    var opensAtLogin: Bool { loginItem == .enabled }
+    private var loginItem = SMAppService.mainApp.status
+
+    func openAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            log.error("open at login: \((error as NSError).code)")
+        }
+        loginItem = SMAppService.mainApp.status
+        // Turned off in System Settings once: only there can it be turned on again.
+        if on, loginItem == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+    }
+
+    func readLoginItem() { loginItem = SMAppService.mainApp.status }
 
     /*
      * Acts on a session that is over, as any process of ours has on record or as the server just said (`answer`, which a
@@ -344,6 +391,9 @@ final class MacModel {
         enabling?.cancel()
         user = nil
         storage = nil
+        refused = []
+        saving = 0
+        uploads = nil
         pendingStep = nil
         state = .signedOut
     }

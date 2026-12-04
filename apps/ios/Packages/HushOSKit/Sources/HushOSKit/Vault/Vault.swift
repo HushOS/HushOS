@@ -183,6 +183,8 @@ public actor Vault {
      * is a verdict, a newer one (moved meanwhile) is read afresh. This process only; a cold one asks once more.
      */
     var feedSuspects: [NodeRef: String] = [:]
+    /* How far the feed was read for each folder listed for a change made on disk, and what was in it and put in it since (Vault+Disk.swift). */
+    var diskListed: [String: (seq: Int, ids: Set<String>)] = [:]
     private let indexURL: URL?
     /* The tree mirror on disk and the catalogue built from it (see Vault+Catalogue); a test sets its own. */
     var mirror: Mirror?

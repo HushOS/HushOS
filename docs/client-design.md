@@ -14,7 +14,7 @@ Settled with the owner (2026-12-02):
 - **The crate comes before the Windows and Linux apps**, and the phones move onto it one piece at a time.
 - **The Mac app starts with it**, so the crate is never shaped by phones alone.
 
-The crate and its first piece are built (step 1 of section 8), and both phones' builds carry it (step 2). No app uses it yet. `crates/hushos-client/AGENTS.md` holds the rules as they are in the code.
+The crate and its first piece are built (step 1 of section 8), and both phones' builds carry it (step 2). The Mac's and the iPhone's saves from disk go by its rules since 2026-12-04 (`disk.rs`). No app uses the feed yet. `crates/hushos-client/AGENTS.md` holds the rules as they are in the code.
 
 Decided in this document, for the owner to confirm or overturn:
 
@@ -127,7 +127,7 @@ These are requirements for the first piece, so that it isn't phone-shaped:
 - **Opening rows.** The app opens them as today, with its keys and its trust checks. The crate sees envelopes as bytes it doesn't read.
 - **Names**, so also sorting, search and Recent, which break ties by name.
 - **Family folders and shares**, which have their own feeds and rules.
-- **Writing** of any kind.
+- **Writing** of any kind. (Since then: what becomes of a change made in the computer's file manager, as plain functions in `disk.rs`. The app still sends it.)
 
 Nothing in this piece can lose a file or a key. If it goes wrong, the mirror is cleared and fetched again. That is why it goes first.
 
@@ -227,9 +227,10 @@ It lives in `apps/macos` with its own XcodeGen project, and uses `HushOSKit` and
 - **The keychain.** The kit asks for the data protection keychain, and a program outside the app group is refused (`MacKeychainTests`). The signed app and its Finder extension both read what one of them wrote, under the app group's name, as on the iPhone.
 - **The app group and signing.** Settled (owner, 2026-12-03): the iPhone app's bundle ids and app group, so one App Store listing can hold both. Each has a development profile for this Mac. Nothing is made for distribution yet.
 - **Turning it on.** macOS adds the location switched off, and only the person can turn it on, in Finder. The app shows them the button to press.
-- **The top folder.** macOS leaves it open to new files whatever we say, so one dropped there is refused, with words, and kept when the account leaves. Writing from Finder (piece 3) is what ends it.
+- **Saving from Finder.** Settled (owner, 2026-12-04: two-way, before families and the Lean trial). It runs on the Swift client, whose uploads the iPhone has long used, with the rules in the shared client so that Windows and Linux decide the same. Piece 3 moves the rest.
 - **What Finder keeps in the clear.** Opened files lie decrypted in `~/Library/CloudStorage`, as any provider's do, until they are freed or the account signs out. Whether Time Machine, File Sharing and Spotlight reach them has to be stated, and settled where we can.
-- **What Finder does that Files doesn't:** `.DS_Store`, documents that are really folders (Pages, app bundles), links, and extended attributes. Each needs a stated answer before the first write from Finder. Until then the location is read only.
+- **What Finder does that Files doesn't.** Settled in `apps/macos/AGENTS.md` (Saving from Finder): `.DS_Store`, locks and links stay on the Mac, and so do tags and attributes. Documents that are really folders are refused, with words, until HushOS has a form for them.
+- **Changes made elsewhere, with the app quit.** They don't arrive: only the app tells Finder to look. It can open at login. A push from the server would end it.
 - **Keep on this Mac** and freeing space, which macOS offers and iOS doesn't.
 - **Where it is sold:** the Mac App Store, a notarised download, or both. That decides updates too.
 - **Intel Macs.** Only Apple silicon has been built.
@@ -241,7 +242,7 @@ Each step is one pull request or a few, and leaves every app working.
 1. **The crate, used by nobody.** The feed and tree, the shared scenarios in Rust and on the web, the CI job and the browser compile check. Built 2026-12-02. Its version stays fixed until an app ships it, as `hushos-webp`'s does.
 2. **Builds.** One library for each app holding both crates (`crates/hushos-native`), with Swift and Kotlin for each, since two Rust libraries in one app clash. A macOS slice. `HushOSKit` compiled and tested for macOS in CI. Built 2026-12-03.
     - The core is now compiled with link-time optimisation, which the workspace's profile always asked for. Most likely Cargo left it out while the core was also built as a Rust library. The functions and the bindings are the same.
-3. **The Mac app's first run:** sign in, and a read-only Finder location on this Mac only. Built 2026-12-03 (`apps/macos`). It runs on today's Swift client. The Lean trial on the feed's rules (owner, 2026-12-03) comes after this step.
+3. **The Mac app's first run:** sign in, and a read-only Finder location on this Mac only. Built 2026-12-03 (`apps/macos`). It runs on today's Swift client. Then saving from Finder (built 2026-12-04), families' folders in Finder, and the Lean trial on the feed's rules (owner, 2026-12-04).
 4. **iPhone, Android and Mac move to the crate together**, and the Swift and Kotlin it replaces are deleted in the same pull request. The iPhone and the Mac move as one, because both use `HushOSKit`.
 5. **Stop and judge** (below).
 
@@ -250,7 +251,7 @@ Then, if it goes on:
 | Piece                          | Why in this order                                                                          |
 | ------------------------------ | ------------------------------------------------------------------------------------------ |
 | 2. Contacts and rollback rules | Mostly decisions, with little network. A difference between apps here is a security fault. |
-| 3. Saves, uploads, conflicts   | Finder can't be written to well without it. The apps still move the bytes.                 |
+| 3. Saves, uploads, conflicts   | The rules for a save from disk are in. The apps still move the bytes.                      |
 | 4. Key rotation                | A fault here can lock someone out of their files, so it waits until the pattern is proven. |
 | 5. Families                    | The largest. A desktop can ship without it.                                                |
 
@@ -274,6 +275,6 @@ The numbers before the change are measured at the start of step 4, from the comm
 
 ## 9. Open questions
 
-1. **Is the Mac app public before Finder can write?** Recommended: no. A read-only location would disappoint people who expect a drive. It stays ours until piece 3.
+1. **Is the Mac app public before Finder can write?** It saves since 2026-12-04. What is left before that: where it is sold, updates, and what it keeps in the clear.
 2. **What does CI cost for macOS?** The job (`HushOSKit on macOS`) runs when the kit, the crates or the fixtures its tests read change, on a pull request and when that lands. How long it takes on a runner isn't known until it has run there.
 3. **When does the public roadmap change?** Settled: "Desktop apps" moved to Now with step 3, where `CONTRIBUTING.md` already had it.
