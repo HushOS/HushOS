@@ -328,6 +328,8 @@ private final class Seen<Value: Sendable>: @unchecked Sendable {
         let other = Task {
             try await Task.sleep(for: .milliseconds(30))
             server.open()
+            // It has the code to approve with only once this device revealed its half, however slow the machine is.
+            for _ in 0 ..< 2000 where server.current == "opened" { try await Task.sleep(for: .milliseconds(5)) }
             try await Task.sleep(for: .milliseconds(30))
             server.set("approved")
         }
