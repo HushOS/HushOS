@@ -1067,15 +1067,19 @@ Files: `Drive/OfflineFamilies.swift` (the records), `Families/FamilyKeeps.swift`
 ### Family screens
 
 - `App/Families/Families.swift`.
-- Account's Families section (route 2): hidden on a server without families or with none. A pass within a minute is reused; pull to refresh always checks.
-- The family page shows:
+- A family has two pages, `FamilyPage` with a `Part`: its folders, which Files' top row opens (`FamilyPlaceRow`, above this person's own folders), and its settings, which the folders' gear and Account's Families section open. Both are hidden on a server without families or with none. A pass within a minute is reused; pull to refresh always checks.
+    - Pushed by value (`FamilyRoute`), the destinations declared at the stack's root in `BrowseView` and `AccountView` (`familyDestinations`). `DriveStore.familyToOpen` names the page to open: `.folders` goes to Files (a join), `.settings` to Account (a "waiting to join" notice).
+    - The settings can be on screen over the folders, and in both tabs at once. The dialogs' state is the store's, so a page presents them only while it is the one seen (`FamilyPage.shown`); each dialog belongs to one part.
+    - A leave (`LeftFamily`) takes both tabs' stacks back to their own page: the family's pages see it, and `BrowseView` itself for a family folder a link opened (Info's Folder), which has no family page under it.
+    - The count on Files' row is who waits to be let in (`waitingInFamily`), read once a minute while Files' top is on screen (`countWaiting`), a manager's only.
+- Both pages show the family's check:
     - the hard warning with Technical details;
     - Couldn't check with Try again;
     - not in it any more;
     - the join screen while waiting or unchecked;
     - previous keys;
-    - folders the member list names that aren't its own;
-    - Family folders;
+    - folders the member list names that aren't its own.
+- The folders page then shows Family folders; the settings page:
     - Members, with roles from the accepted list and names from route 3;
     - Technical details.
 - Each folder is a `FolderView`, read only (no Add, Select, paste bar) unless this device may write there.
@@ -1087,7 +1091,7 @@ Files: `Drive/OfflineFamilies.swift` (the records), `Families/FamilyKeeps.swift`
     - `refreshTrash(.family)` asks every openable folder (`Vault.trashList(inFamily:)`, opened by the ledger) and says when one was left out (`TrashList.unopened`) or a row didn't open (`TrashList.unread`, with the folders above it, so the confirm knows which go with a deleted folder). It shows only in its session and while `FamilyListings` admits it.
     - Runs are `TrashRuns` (restore, purge) and `EmptyTrashPlan`; each request is `DriveStore.sendTrash`, which stops the run once the session or the family is over. The vault holds it to the Trash it came from (`purge(_:from:)`, `restore(…from:)`) and asks `allowed` (`TrashGate.mayWrite`: the family's accepted check, which a check with no answer isn't) and then the folder's write state in the final gate, right before it is sent: `allowed` travels there on the task (`SendPermit`), never only checked as the write begins. A listed row whose path holds another workspace's folder is not opened (`unread`). A row goes to its place's top when the server says its folder is in the Trash, whatever older folder is held here. My files' Empty Trash then drains the server's batches; the family's asks only for what is listed.
     - Tests: `TrashPlaceTests`, `FamilyTrashTests`.
-- Family items offer Versions and Keep on this phone (read-only folders too, and the whole folder on the family page's press and hold) but never Report or Save a copy; Share (people, links, Who can open) only while the family's Sharing setting allows this person (`FolderPlace.family(_, mayShare:)`, `FamilyView.mayShare`), the folder is writable and not waiting; Copy, Rename, Move, Colour and Trash only while writable; New folder and the file tools only while writable and not waiting; uploads and pastes while writable (an upload waits out the key change in the queue).
+- Family items offer Versions and Keep on this phone (read-only folders too, and the whole folder by a press and hold on the family's folders page) but never Report or Save a copy; Share (people, links, Who can open) only while the family's Sharing setting allows this person (`FolderPlace.family(_, mayShare:)`, `FamilyView.mayShare`), the folder is writable and not waiting; Copy, Rename, Move, Colour and Trash only while writable; New folder and the file tools only while writable and not waiting; uploads and pastes while writable (an upload waits out the key change in the queue).
 - A family folder that can't be opened (cleared by a fork or refusal, or refused on listing) shows `FolderProblem.family` with FamilyWords' words and Try again (the family checked again). Never "Nothing here yet".
 - A family folder on screen checks its family again when the last check is over three minutes old, and on returning to the foreground at most once a minute.
 - Sign-out calls `FamilySync.forget()`, which drops the session's sync and wipes its ledger.

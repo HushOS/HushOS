@@ -1085,5 +1085,30 @@ public struct ManagedLoads: Sendable, Equatable {
 
     public func admits(_ groupId: String, _ load: UInt64) -> Bool { latest[groupId.lowercased()] == load }
 
-    public mutating func reset() { latest = [:] }
+    /* The load or change begun last, for a read that begins none of its own: it is admitted only while nothing began since. */
+    public func current(_ groupId: String) -> UInt64? { latest[groupId.lowercased()] }
+
+    /* Who waits is read by the lists' loads and for the count in Files: of two reads, the one begun later is kept, whichever lands last. */
+    private var reads: [String: (begun: UInt64, landed: UInt64)] = [:]
+
+    public mutating func beginRead(_ groupId: String) -> UInt64 {
+        reads[groupId.lowercased(), default: (0, 0)].begun += 1
+        return reads[groupId.lowercased()]!.begun
+    }
+
+    /* Whether this read's answer is kept: not once a read begun after it landed. */
+    public mutating func lands(_ groupId: String, read: UInt64) -> Bool {
+        guard let seen = reads[groupId.lowercased()], read > seen.landed else { return false }
+        reads[groupId.lowercased()]!.landed = read
+        return true
+    }
+
+    public mutating func reset() {
+        latest = [:]
+        reads = [:]
+    }
+
+    public static func == (a: ManagedLoads, b: ManagedLoads) -> Bool {
+        a.latest == b.latest && a.reads.mapValues(\.begun) == b.reads.mapValues(\.begun) && a.reads.mapValues(\.landed) == b.reads.mapValues(\.landed)
+    }
 }

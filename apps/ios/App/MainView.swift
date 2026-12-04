@@ -124,8 +124,13 @@ struct MainView: View {
                     if scenePhase == .active { await ApprovalInbox.shared.load() }
                     if scenePhase == .active { await store.liveSync() }
                 }
-                // A family opened from the invitation sheet is pushed in Account, where its row is.
-                .onChange(of: store.familyToOpen) { _, groupId in if groupId != nil { store.whenEditorAllows { tab = .account } } }
+                // A family's folders open in Files (the invitation sheet's), its settings in Account.
+                .onChange(of: store.familyToOpen) { _, route in
+                    guard let route else { return }
+                    store.whenEditorAllows {
+                        if case .folders = route { tab = .files } else { tab = .account }
+                    }
+                }
                 // Anything that routes (a link, Info's Folder row) brings its tab forward.
                 .onChange(of: store.route) { _, link in
                     switch link {

@@ -52,7 +52,7 @@ import com.hushos.app.ui.account.PhraseScreen
 import com.hushos.app.ui.account.RecoverScreen
 import com.hushos.app.ui.account.SignInScreen
 import com.hushos.app.ui.account.SignupScreen
-import com.hushos.app.ui.drive.BrowseScreen
+import com.hushos.app.ui.drive.FilesScreen
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.Gate
@@ -302,8 +302,9 @@ private fun Main(model: DriveViewModel, state: DriveState) {
             request == "transfers" -> { transfersOpen = true; model.clearRequest() }
             // These are taken (and cleared) by the screen they open: the link browser, a folder, By me, Trash.
             request.startsWith("link:") || request.startsWith("shared:") -> tab = Tab.SHARED
-            request.startsWith("files:") -> tab = Tab.FILES
-            request == "trash" || request == "words" || request.startsWith("family:") || request.startsWith("letin:") || request == "devices" -> tab = Tab.ACCOUNT
+            // A folder, or the family's folders (an invitation joined).
+            request.startsWith("files:") || request.startsWith("family:") -> tab = Tab.FILES
+            request == "trash" || request == "words" || request.startsWith("letin:") || request == "devices" -> tab = Tab.ACCOUNT
             // A tapped families or two-step notice: Account, where the families and sign-in settings are.
             request == "families" || request == "account" -> { tab = Tab.ACCOUNT; model.clearRequest() }
             request.startsWith("node:") -> scope.launch {
@@ -457,7 +458,7 @@ private fun Main(model: DriveViewModel, state: DriveState) {
                         Box(Modifier.fillMaxSize().readableWidth()) {
                             when (tab) {
                                 Tab.HOME -> HomeScreen(model, state, home, go = { home = it })
-                                Tab.FILES -> BrowseScreen(model, state, takesLinks = true)
+                                Tab.FILES -> FilesScreen(model, state)
                                 Tab.SHARED -> SharedScreen(model, state)
                                 Tab.ACCOUNT -> AccountScreen(model, state)
                             }

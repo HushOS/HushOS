@@ -90,9 +90,9 @@ struct InvitationSheet: View {
         working = Task { await request() }
     }
 
-    /* The family's page, pushed in Account where its row is (never inside this sheet), once in or already in. */
+    /* The family's folders, pushed in Files where its row is (never inside this sheet), once in or already in. */
     private func open(family groupId: String) {
-        store.familyToOpen = groupId
+        store.familyToOpen = .folders(groupId)
         dismiss()
     }
 

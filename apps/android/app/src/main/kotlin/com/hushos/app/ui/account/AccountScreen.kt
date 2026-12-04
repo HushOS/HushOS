@@ -109,8 +109,8 @@ import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.formatQuota
 import com.hushos.app.ui.drive.formatSpace
 import com.hushos.app.ui.families.FamiliesSection
-import com.hushos.app.ui.families.FamilyFolderScreen
 import com.hushos.app.ui.families.FamilyPage
+import com.hushos.app.ui.families.FamilyPart
 import com.hushos.app.ui.families.FamilyRoute
 import com.hushos.app.ui.openWebPage
 import com.hushos.app.ui.privacyUrl
@@ -158,8 +158,6 @@ fun AccountScreen(model: DriveViewModel, state: DriveState) {
     var familyRoute by rememberSaveable { mutableStateOf<String?>(null) }
     // /app/trash: straight to Trash.
     LaunchedEffect(state.request) {
-        // A family to open (an invitation joined, or "Open Lindqvist family"): its page, from Account's top.
-        state.request?.takeIf { it.startsWith("family:") }?.let { page = Page.MAIN; familyRoute = FamilyRoute.Page(it.removePrefix("family:")).save(); model.clearRequest() }
         // A tapped "waiting to join" notice: the family's page, with Let them in open for them once its waiting list is read.
         // Only for the family this account is in (route 2 read first if it hasn't been): a notice for any other lands on the
         // family it is in, with no Let them in (noticeLanding).
@@ -170,7 +168,7 @@ fun AccountScreen(model: DriveViewModel, state: DriveState) {
                 val landing = com.hushos.app.ui.families.noticeLanding(families.list, opening.groupId)
                 families.openLetIn(opening.groupId, opening.waiting)
                 page = Page.MAIN
-                landing.groupId?.let { group -> familyRoute = FamilyRoute.Page(group).save() }
+                landing.groupId?.let { group -> familyRoute = FamilyRoute.Settings(group).save() }
             }
             model.clearRequest()
         }
@@ -209,15 +207,12 @@ fun AccountScreen(model: DriveViewModel, state: DriveState) {
         Page.REPLACE -> { ReplaceKeysScreen(model, state) { page = Page.MAIN }; return }
         Page.MAIN -> {}
     }
-    when (val route = FamilyRoute.of(familyRoute)) {
-        is FamilyRoute.Page -> {
-            // Left before a notice's Let them in could open (its list not read): it doesn't open on a later visit.
-            val leave = { to: String? -> model.families.dropOpening(route.groupId); familyRoute = to }
-            FamilyPage(model, route.groupId, openFolder = { leave(FamilyRoute.Folder(route.groupId, it.id, it.workspaceId).save()) }) { leave(null) }
-            return
-        }
-        is FamilyRoute.Folder -> { FamilyFolderScreen(model, state, route.groupId, route.rootId, route.workspaceId) { familyRoute = FamilyRoute.Page(route.groupId).save() }; return }
-        null -> {}
+    // A family's settings; its folders are in Files.
+    (FamilyRoute.of(familyRoute) as? FamilyRoute.Settings)?.let { route ->
+        // Left before a notice's Let them in could open (its list not read): it doesn't open on a later visit.
+        val leave = { model.families.dropOpening(route.groupId); familyRoute = null }
+        FamilyPage(model, route.groupId, FamilyPart.SETTINGS, onLeft = leave, onBack = leave)
+        return
     }
     val scroll = androidx.compose.material3.TopAppBarDefaults.enterAlwaysScrollBehavior()
     Scaffold(
@@ -241,7 +236,7 @@ fun AccountScreen(model: DriveViewModel, state: DriveState) {
             Subheader("Plan and storage")
             PlanCard(state) { page = Page.PLAN }
             // As the web's sidebar row and iOS's section: one row per family, absent on a server without families.
-            FamiliesSection(model) { familyRoute = FamilyRoute.Page(it).save() }
+            FamiliesSection(model) { familyRoute = FamilyRoute.Settings(it).save() }
             NotificationsSection()
             Subheader("Sign-in and recovery")
             AccountRow("Change password", null, Icons.Outlined.Password) { page = Page.PASSWORD }
