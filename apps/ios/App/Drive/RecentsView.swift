@@ -15,6 +15,8 @@ struct TagKey: Hashable {
 
 struct HomeView: View {
     @Environment(DriveStore.self) private var store
+    /* The tabs have finished appearing (MainView): a notice's tap that opened the app pushes its page only then. */
+    let appeared: Bool
     @State private var loaded = false
     /* The tag Recent is narrowed to, with the place whose list it is in (nil workspace: My files). */
     @State private var tagFilter: TagKey?
@@ -128,7 +130,7 @@ struct HomeView: View {
             }
             // A tap on "“Lisbon” is on this phone".
             .navigationDestination(isPresented: $showingPhone) { OnThisPhoneView() }
-            .onChange(of: TransferNotices.shared.opening, initial: true) { _, target in
+            .onChange(of: appeared ? TransferNotices.shared.opening : nil, initial: true) { _, target in
                 // Never under an open editor: the shell holds it until the editor answers (MainView, DriveStore.whenEditorAllows).
                 guard target == .phone, !store.editorOpen else { return }
                 TransferNotices.shared.opening = nil

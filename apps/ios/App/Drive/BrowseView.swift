@@ -49,9 +49,11 @@ struct BrowseView: View {
         .task(id: store.sessionKey) {
             rootId = await store.loadRoot()
             // It couldn't be read (the server, or no connection yet): asked again while Files waits for it, saying nothing more.
-            while rootId == nil {
+            while rootId == nil, store.rootMayLoad {
                 try? await Task.sleep(for: .seconds(10))
-                guard !Task.isCancelled, store.error != DriveStore.sessionEnded else { return }
+                guard !Task.isCancelled else { return }
+                // A session being asked about gets no requests; one the server says stands after all goes on from here.
+                if store.error == DriveStore.sessionEnded { continue }
                 rootId = await store.loadRoot(quietly: true)
             }
         }

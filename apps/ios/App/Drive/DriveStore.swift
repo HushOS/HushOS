@@ -677,7 +677,13 @@ final class DriveStore {
         if let networkToken { NetworkWatch.shared.stop(networkToken) }
     }
 
-    /* `quietly`: one more try after a failure already said; only a session that ended is. */
+    /*
+     * The top folder's last failure was one that passes (no answer, a busy server, a session asked about): asking again may
+     * help. Keys that don't open never do, and each try for a drive with no top folder yet writes on the server.
+     */
+    @ObservationIgnored private(set) var rootMayLoad = true
+
+    /* `quietly`: one more try after a failure already said; a session that ended is said, and so is what the identity finds. */
     func loadRoot(quietly: Bool = false) async -> String? {
         if let rootId { return rootId }
         do {
@@ -688,7 +694,7 @@ final class DriveStore {
             // identity again before it signs.
             let identity = Task { [vault] in try await vault.prepareIdentity() }
             let id = try await vault.rootId()
-            do { try await identity.value } catch { if !(error is URLError), !quietly || endsThisSession(error) { report(error) } }
+            do { try await identity.value } catch { if !(error is URLError) { report(error) } }
             rootId = id
             names[id] = "HushOS"
             myWorkspace = try? await vault.workspaceId()
@@ -700,6 +706,7 @@ final class DriveStore {
             Task { await buildCatalogue() }
             return id
         } catch {
+            rootMayLoad = FamilySync.transient(error) || endsThisSession(error)
             if !quietly || endsThisSession(error) { report(error) }
             return nil
         }

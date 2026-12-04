@@ -66,7 +66,7 @@ struct MainView: View {
             if let store {
                 withTransfersAccessory(store, TabView(selection: $tab) {
                     Tab("Home", systemImage: "house", value: MainTab.home) {
-                        HomeView().environment(store)
+                        HomeView(appeared: appeared).environment(store)
                     }
                     Tab("Files", systemImage: "folder", value: MainTab.files) {
                         BrowseView().environment(store)
