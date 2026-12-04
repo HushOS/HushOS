@@ -57,7 +57,7 @@ internal fun SharingSetting(model: DriveViewModel, groupId: String, view: Family
             if (asking?.busy == true) CircularProgressIndicator(Modifier.padding(start = AlpineSpace.S2).size(16.dp).semantics { contentDescription = "Saving" }, strokeWidth = 2.dp)
         }
         val choices = listOf(SharingPolicy.OFF, SharingPolicy.MANAGERS, SharingPolicy.EVERYONE)
-        // The choice under way shows as chosen while it is sent, and until the family is read again.
+        // The choice under way shows as chosen until the member list is read again.
         val shown = families.sharing(groupId, view)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             choices.forEachIndexed { index, choice ->

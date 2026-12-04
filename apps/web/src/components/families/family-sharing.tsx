@@ -58,7 +58,6 @@ export function FamilySharing({
     family,
     manager,
     sharing,
-    rosterDigest,
     unknownPolicies,
 }: {
     userId: string;
@@ -66,19 +65,13 @@ export function FamilySharing({
     family: string;
     manager: boolean;
     sharing: SharingPolicy;
-    /* The member list `sharing` is from. */
-    rosterDigest: string;
     unknownPolicies: boolean;
 }) {
     const queryClient = useQueryClient();
     const [asking, setAsking] = useState<SharingPolicy | null>(null);
-    // The choice being sent.
+    // The choice being sent: what the setting shows, locked, until the member list is read again.
     const [sending, setSending] = useState<SharingPolicy | null>(null);
-    // The last one that landed, and the member list it was made over: it stands until this page shows another.
-    const [landed, setLanded] = useState<{ policy: SharingPolicy; over: string } | null>(null);
     const busy = sending !== null;
-    // What the setting is now, as far as this page knows: what it shows, and what a choice narrows from.
-    const shown = sending ?? (landed?.over === rosterDigest ? landed.policy : sharing);
     // What the last key change on this device did with the family's shares, for the manager who ran it.
     const [carried, setCarried] = useState<string | null>(null);
     useEffect(
@@ -98,28 +91,23 @@ export function FamilySharing({
             });
             const failed = stageFailure(staged, { family });
             if (failed) throw new Error(failed);
+            cue('success');
+            await afterFamilyChange(queryClient, userId);
         } catch (cause) {
-            setSending(null);
-            setAsking(null);
             cue('error');
             toast.add({
                 type: 'error',
                 title: 'Couldn’t change who can share',
                 description: errorCopy(cause, { family }),
             });
-            return;
+        } finally {
+            setSending(null);
+            setAsking(null);
         }
-        // It landed: the setting is free again, and the family's folders are checked behind it.
-        setLanded({ policy: next, over: rosterDigest });
-        setSending(null);
-        setAsking(null);
-        cue('success');
-        await afterFamilyChange(queryClient, userId);
-        await queryClient.invalidateQueries({ queryKey: familySharesKey(userId, groupId) });
     }
     const choose = (next: SharingPolicy) => {
-        if (next === shown) return;
-        if (narrows(shown, next)) setAsking(next);
+        if (next === sharing) return;
+        if (narrows(sharing, next)) setAsking(next);
         else void change(next);
     };
     const label = SHARING_CHOICES.find((choice) => choice.value === sharing)?.label ?? 'Off';
@@ -141,7 +129,7 @@ export function FamilySharing({
                     {manager ? (
                         <span className="flex items-center gap-2">
                             <Select
-                                value={shown}
+                                value={sending ?? sharing}
                                 onValueChange={(next) => next && choose(next as SharingPolicy)}
                                 items={SHARING_CHOICES}
                                 disabled={busy || unknownPolicies}

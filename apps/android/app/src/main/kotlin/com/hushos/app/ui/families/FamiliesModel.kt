@@ -1088,23 +1088,17 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     var sharingAsk by mutableStateOf<SharingAsk?>(null)
         private set
 
-    /* The last choice that landed, by family, and the member list it was made over: it stands until this phone shows another. */
-    private val sharingLanded = mutableStateMapOf<String, Pair<com.hushos.core.SharingPolicy, String>>()
-
-    /* What the setting is now, as far as this phone knows: what it shows, and what a choice narrows from. */
+    /* What the setting shows: the choice being sent, locked, until the member list is read again; else the list's. */
     fun sharing(groupId: String, view: FamilyView): com.hushos.core.SharingPolicy =
-        sharingAsk?.takeIf { it.groupId == groupId && it.busy }?.to
-            ?: sharingLanded[groupId]?.takeIf { (_, over) -> over == view.rosterDigest }?.first
-            ?: view.sharing
+        sharingAsk?.takeIf { it.groupId == groupId && it.busy }?.to ?: view.sharing
 
     private fun viewOf(groupId: String): FamilyView? = (states[groupId] as? FamilyState.Accepted)?.view ?: shown[groupId]
 
     fun askSharing(groupId: String, to: com.hushos.core.SharingPolicy) {
         val view = viewOf(groupId) ?: return
-        val now = sharing(groupId, view)
-        if (sharingAsk?.busy == true || to == now || view.unknownPolicies || !manages(groupId)) return
+        if (sharingAsk?.busy == true || to == view.sharing || view.unknownPolicies || !manages(groupId)) return
         sharingAsk = SharingAsk(groupId, to)
-        if (!com.hushos.app.data.families.narrows(now, to)) confirmSharing()
+        if (!com.hushos.app.data.families.narrows(view.sharing, to)) confirmSharing()
     }
 
     fun dismissSharing() { if (sharingAsk?.busy != true) sharingAsk = null }
@@ -1113,12 +1107,15 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val ask = sharingAsk?.takeIf { !it.busy } ?: return
         val summary = list?.firstOrNull { it.id == ask.groupId } ?: run { sharingAsk = null; return }
         val s = begin() ?: return
-        val over = viewOf(ask.groupId)?.rosterDigest
         sharingAsk = ask.copy(busy = true)
         model.familyScope.launch {
             val result = gate.run(s) { s.owner.families.setSharing(summary, ask.to) }
             if (result == null || !gate.current(s)) return@launch
-            if (result.getOrNull() == com.hushos.app.data.families.PolicyEnd.Landed && over != null) sharingLanded[ask.groupId] = ask.to to over
+            // Landed: shown by the member list itself before the setting is free again, whatever refresh is under way.
+            if (result.getOrNull() == com.hushos.app.data.families.PolicyEnd.Landed) {
+                readAgain(summary, s)
+                if (!gate.current(s)) return@launch
+            }
             sharingAsk = null
             sayCleared(s)
             val end = result.getOrElse { error ->
@@ -1128,7 +1125,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 return@launch
             }
             when (end) {
-                com.hushos.app.data.families.PolicyEnd.Landed -> { refreshFamily(summary, session = s); loadOutside(ask.groupId, s); refreshGrants(s) }
+                com.hushos.app.data.families.PolicyEnd.Landed -> { loadOutside(ask.groupId, s); refreshGrants(s) }
                 is com.hushos.app.data.families.PolicyEnd.Pending -> model.notice("Saved on this device. ${end.words}", untilRead = false)
                 is com.hushos.app.data.families.PolicyEnd.Refused -> model.notice("Couldn’t change that. ${end.words}", untilRead = false)
                 com.hushos.app.data.families.PolicyEnd.Wiped -> refreshFamilies(force = true, session = s)
@@ -1713,6 +1710,27 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         checked?.let { view -> gate.run(s) { s.owner.families.seeFamilyShares(summary.id, view) } }
     }
 
+    /*
+     * The member list read again after a change to it, whatever refresh is under way, and shown by the time this returns.
+     * Its folders are listed again behind it, and what each check sees to: that can take a while, and nothing about the
+     * list waits for it.
+     */
+    private suspend fun readAgain(summary: GroupSummary, s: FamilySession) {
+        val revised = (gate.run(s) { s.owner.families.syncRevised(summary) } ?: return).getOrElse { error ->
+            error.rethrowIfCancelled()
+            if (error is NotAuthenticated) model.lostSession()
+            return
+        }
+        // Undispatched: the new list is shown before this goes on, not when its turn comes.
+        model.familyScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            show(revised.state, summary, s, revised.revision.takeIf { it > 0L })
+            (revised.state as? FamilyState.Accepted)?.view?.let { view ->
+                gate.run(s) { s.owner.settleOwedRemovals(view.areas.map { it.workspaceId }) }
+                gate.run(s) { s.owner.families.seeFamilyShares(summary.id, view) }
+            }
+        }
+    }
+
     /* A family folder on screen checks its family again when the last check is older than `maxAge`. */
     suspend fun refreshIfStale(folderId: String, maxAgeMs: Long, session: FamilySession? = null) {
         val s = session ?: begin() ?: return
@@ -2092,7 +2110,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         syncDone.values.forEach { it.complete() }; syncDone.clear(); tagPlacesSeen = emptySet()
         checkedAt.clear(); joining.clear(); syncedAt = 0L; folders = FamilyFolders(); held = null; heldStack = emptyMap(); shownRevision.clear()
         walks.clear(); walking.clear(); walkEnded.clear(); leaving = null; leftFamily = null
-        carryReports.clear(); sharingAsk = null; sharingLanded.clear(); sharedOutside.clear(); outsideErrors.clear(); endAsk = null
+        carryReports.clear(); sharingAsk = null; sharedOutside.clear(); outsideErrors.clear(); endAsk = null
         waiting.clear(); invitations.clear(); managedErrors.clear(); managedLoads.clear(); waitingRows.clear(); inviting = null; turningDown = null; cancelling = null
         roleAsk = null; roleBusy = null; lettingIn = null; letInOpening = null
         // The notices went with the session: what is still kept on disk is said again by the next one.
