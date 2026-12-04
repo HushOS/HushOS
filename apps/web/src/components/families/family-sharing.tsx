@@ -183,7 +183,7 @@ export function FamilySharing({
                         <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
                         <Button
                             variant="destructive"
-                            disabled={busy || checking}
+                            disabled={busy || checking || unknownPolicies}
                             onClick={() => asking && void change(asking)}
                         >
                             <PendingLabel pending={busy} idle="Change" busy="Changing" />
