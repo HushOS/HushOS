@@ -1,0 +1,37 @@
+apps/ios/App/Drive/BrowseView.swift
+  s_566b8e0c4467a4::t_aa38c154829220 52,54-56
+apps/ios/App/Drive/DriveStore.swift
+  s_566b8e0c4467a4::t_93c5a5d27afd8e 680-686,697,709
+apps/ios/App/Drive/RecentsView.swift
+  s_566b8e0c4467a4::t_62594e7ae691bd 18-19,133
+apps/ios/App/Transfers/TransferNotices.swift
+  s_566b8e0c4467a4::t_bdcabd8d7dae45 162-168,174-177,182,188
+apps/ios/AGENTS.md
+  s_fae533fd7639dd::t_d0bc6981c82d0f 170-172
+apps/ios/App/MainView.swift
+  s_fae533fd7639dd::t_c2cf17297c328a 69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f7b2cc92e29aec3ac2c23e8f2eed2c6f5670582a",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
