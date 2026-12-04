@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
@@ -17,6 +19,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hushos.app.data.families.FamilyView
@@ -48,10 +52,13 @@ internal fun SharingSetting(model: DriveViewModel, groupId: String, view: Family
     }
     val locked = view.unknownPolicies || asking?.busy == true
     Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2)) {
-        Text("Sharing", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(bottom = AlpineSpace.S2))
+        Row(Modifier.padding(bottom = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
+            Text("Sharing", style = MaterialTheme.typography.bodyLarge)
+            if (asking?.busy == true) CircularProgressIndicator(Modifier.padding(start = AlpineSpace.S2).size(16.dp).semantics { contentDescription = "Saving" }, strokeWidth = 2.dp)
+        }
         val choices = listOf(SharingPolicy.OFF, SharingPolicy.MANAGERS, SharingPolicy.EVERYONE)
-        // The choice under way shows as chosen while it is sent.
-        val shown = asking?.takeIf { it.busy }?.to ?: view.sharing
+        // The choice under way shows as chosen while it is sent, and until the family is read again.
+        val shown = families.sharing(groupId, view)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             choices.forEachIndexed { index, choice ->
                 SegmentedButton(selected = shown == choice, onClick = { families.askSharing(groupId, choice) }, enabled = !locked,

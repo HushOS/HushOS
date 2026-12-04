@@ -1088,13 +1088,21 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     var sharingAsk by mutableStateOf<SharingAsk?>(null)
         private set
 
+    /* A choice that landed, by family, shown until the family is read again (its folders are listed with it, which takes a while). */
+    private val sharingLanded = mutableStateMapOf<String, com.hushos.core.SharingPolicy>()
+
+    /* What the setting shows: the choice being sent, one that just landed, or the member list's. */
+    fun sharing(groupId: String, view: FamilyView): com.hushos.core.SharingPolicy =
+        sharingAsk?.takeIf { it.groupId == groupId && it.busy }?.to ?: sharingLanded[groupId] ?: view.sharing
+
     private fun viewOf(groupId: String): FamilyView? = (states[groupId] as? FamilyState.Accepted)?.view ?: shown[groupId]
 
     fun askSharing(groupId: String, to: com.hushos.core.SharingPolicy) {
         val view = viewOf(groupId) ?: return
-        if (sharingAsk?.busy == true || to == view.sharing || view.unknownPolicies || !manages(groupId)) return
+        val now = sharing(groupId, view)
+        if (sharingAsk?.busy == true || to == now || view.unknownPolicies || !manages(groupId)) return
         sharingAsk = SharingAsk(groupId, to)
-        if (!com.hushos.app.data.families.narrows(view.sharing, to)) confirmSharing()
+        if (!com.hushos.app.data.families.narrows(now, to)) confirmSharing()
     }
 
     fun dismissSharing() { if (sharingAsk?.busy != true) sharingAsk = null }
@@ -1107,6 +1115,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         model.familyScope.launch {
             val result = gate.run(s) { s.owner.families.setSharing(summary, ask.to) }
             if (result == null || !gate.current(s)) return@launch
+            if (result.getOrNull() == com.hushos.app.data.families.PolicyEnd.Landed) sharingLanded[ask.groupId] = ask.to
             sharingAsk = null
             sayCleared(s)
             val end = result.getOrElse { error ->
@@ -1116,7 +1125,12 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 return@launch
             }
             when (end) {
-                com.hushos.app.data.families.PolicyEnd.Landed -> { refreshFamily(summary, session = s); loadOutside(ask.groupId, s); refreshGrants(s) }
+                com.hushos.app.data.families.PolicyEnd.Landed -> {
+                    refreshFamily(summary, session = s)
+                    // Another choice made meanwhile is the one to show.
+                    if (gate.current(s) && sharingLanded[ask.groupId] == ask.to) sharingLanded.remove(ask.groupId)
+                    loadOutside(ask.groupId, s); refreshGrants(s)
+                }
                 is com.hushos.app.data.families.PolicyEnd.Pending -> model.notice("Saved on this device. ${end.words}", untilRead = false)
                 is com.hushos.app.data.families.PolicyEnd.Refused -> model.notice("Couldn’t change that. ${end.words}", untilRead = false)
                 com.hushos.app.data.families.PolicyEnd.Wiped -> refreshFamilies(force = true, session = s)
@@ -2080,7 +2094,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         syncDone.values.forEach { it.complete() }; syncDone.clear(); tagPlacesSeen = emptySet()
         checkedAt.clear(); joining.clear(); syncedAt = 0L; folders = FamilyFolders(); held = null; heldStack = emptyMap(); shownRevision.clear()
         walks.clear(); walking.clear(); walkEnded.clear(); leaving = null; leftFamily = null
-        carryReports.clear(); sharingAsk = null; sharedOutside.clear(); outsideErrors.clear(); endAsk = null
+        carryReports.clear(); sharingAsk = null; sharingLanded.clear(); sharedOutside.clear(); outsideErrors.clear(); endAsk = null
         waiting.clear(); invitations.clear(); managedErrors.clear(); managedLoads.clear(); waitingRows.clear(); inviting = null; turningDown = null; cancelling = null
         roleAsk = null; roleBusy = null; lettingIn = null; letInOpening = null
         // The notices went with the session: what is still kept on disk is said again by the next one.

@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Setting, SettingsGroup } from '@/components/account/settings';
 import { stageFailure } from '@/components/families/members';
-import { PendingLabel } from '@/components/shared/motion';
+import { PendingLabel, Spinner } from '@/components/shared/motion';
 import {
     AlertDialog,
     AlertDialogCancel,
@@ -70,6 +70,9 @@ export function FamilySharing({
     const queryClient = useQueryClient();
     const [asking, setAsking] = useState<SharingPolicy | null>(null);
     const [busy, setBusy] = useState(false);
+    // The choice made here: shown while it is sent, and until the family is read again.
+    const [chosen, setChosen] = useState<SharingPolicy | null>(null);
+    const shown = chosen ?? sharing;
     // What the last key change on this device did with the family's shares, for the manager who ran it.
     const [carried, setCarried] = useState<string | null>(null);
     useEffect(
@@ -82,6 +85,7 @@ export function FamilySharing({
 
     async function change(next: SharingPolicy) {
         setBusy(true);
+        setChosen(next);
         try {
             const staged = await stageChange(familyContext(userId), groupId, {
                 kind: 'policies',
@@ -89,24 +93,33 @@ export function FamilySharing({
             });
             const failed = stageFailure(staged, { family });
             if (failed) throw new Error(failed);
-            cue('success');
-            await afterFamilyChange(queryClient, userId);
-            await queryClient.invalidateQueries({ queryKey: familySharesKey(userId, groupId) });
         } catch (cause) {
+            setChosen(null);
+            setBusy(false);
+            setAsking(null);
             cue('error');
             toast.add({
                 type: 'error',
                 title: 'Couldn’t change who can share',
                 description: errorCopy(cause, { family }),
             });
+            return;
+        }
+        // It landed: the setting is free again, and the family's folders are checked behind it.
+        setBusy(false);
+        setAsking(null);
+        cue('success');
+        try {
+            await afterFamilyChange(queryClient, userId);
+            await queryClient.invalidateQueries({ queryKey: familySharesKey(userId, groupId) });
         } finally {
-            setBusy(false);
-            setAsking(null);
+            // Another choice made meanwhile is the one to show.
+            setChosen((current) => (current === next ? null : current));
         }
     }
     const choose = (next: SharingPolicy) => {
-        if (next === sharing) return;
-        if (narrows(sharing, next)) setAsking(next);
+        if (next === shown) return;
+        if (narrows(shown, next)) setAsking(next);
         else void change(next);
     };
     const label = SHARING_CHOICES.find((choice) => choice.value === sharing)?.label ?? 'Off';
@@ -126,26 +139,31 @@ export function FamilySharing({
                     }
                 >
                     {manager ? (
-                        <Select
-                            value={sharing}
-                            onValueChange={(next) => next && choose(next as SharingPolicy)}
-                            items={SHARING_CHOICES}
-                            disabled={busy || unknownPolicies}
-                        >
-                            <SelectTrigger
-                                className="h-9 w-[148px] pointer-coarse:h-11"
-                                aria-label="Who can share"
+                        <span className="flex items-center gap-2">
+                            <Select
+                                value={shown}
+                                onValueChange={(next) => next && choose(next as SharingPolicy)}
+                                items={SHARING_CHOICES}
+                                disabled={busy || unknownPolicies}
                             >
-                                <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                                {SHARING_CHOICES.map((choice) => (
-                                    <SelectItem key={choice.value} value={choice.value}>
-                                        {choice.label}
-                                    </SelectItem>
-                                ))}
-                            </SelectContent>
-                        </Select>
+                                <SelectTrigger
+                                    className="h-9 w-[148px] pointer-coarse:h-11"
+                                    aria-label="Who can share"
+                                    aria-busy={busy}
+                                >
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {SHARING_CHOICES.map((choice) => (
+                                        <SelectItem key={choice.value} value={choice.value}>
+                                            {choice.label}
+                                        </SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                            {/* After the choice, so nothing moves as it comes and goes. */}
+                            {busy && <Spinner className="text-muted-foreground" />}
+                        </span>
                     ) : (
                         <span className="font-semibold">{label}</span>
                     )}
