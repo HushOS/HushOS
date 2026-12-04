@@ -328,6 +328,8 @@ private final class Seen<Value: Sendable>: @unchecked Sendable {
         let other = Task {
             try await Task.sleep(for: .milliseconds(30))
             server.open()
+            // It has the code to approve with only once this device revealed its half, however slow the machine is.
+            for _ in 0 ..< 2000 where server.current == "opened" { try await Task.sleep(for: .milliseconds(5)) }
             try await Task.sleep(for: .milliseconds(30))
             server.set("approved")
         }
@@ -339,6 +341,8 @@ private final class Seen<Value: Sendable>: @unchecked Sendable {
         }
         try await other.value
         #expect(done == "signed in")
+        // Approved with the code this device revealed, once, never because the wait for it ran out.
+        #expect(server.calls("/reveal").count == 1)
         // Never before the server said approved, whatever was on screen meanwhile.
         #expect(states.values.contains(.waiting))
         #expect(answers.values.count == 3)
