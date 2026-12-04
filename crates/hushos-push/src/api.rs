@@ -4,10 +4,11 @@
 //! background, so a server learns nothing from the answer: a registered handle, an unknown one
 //! and a dead one get the same response at the same speed.
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, State};
@@ -87,6 +88,9 @@ impl Pushers {
     }
 }
 
+/// Kinds of refusal counted apart in one hour; any past them count together.
+const REFUSALS: usize = 20;
+
 /// Counts, the only thing the relay reports about its traffic.
 #[derive(Default)]
 pub struct Counters {
@@ -98,12 +102,18 @@ pub struct Counters {
     pub delivered: AtomicU64,
     pub dead: AtomicU64,
     pub failed: AtomicU64,
+    /// What Apple and Google refused pushes for, by platform: `apns 403 InvalidProviderToken`.
+    /// Nothing about a token or a handle is in it.
+    pub refusals: Mutex<BTreeMap<String, u64>>,
 }
 
 impl Counters {
     /// One line of counts since the last call, which resets them.
     pub fn take_line(&self) -> String {
         let take = |counter: &AtomicU64| counter.swap(0, Ordering::Relaxed);
+        let refusals =
+            std::mem::take(&mut *self.refusals.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        let refusals: String = refusals.iter().map(|(kind, times)| format!("; {kind}: {times}")).collect();
         format!(
             "registered={} deleted={} pings accepted={} limited={} dropped={} delivered={} dead={} failed={}",
             take(&self.registered),
@@ -114,7 +124,16 @@ impl Counters {
             take(&self.delivered),
             take(&self.dead),
             take(&self.failed),
-        )
+        ) + &refusals
+    }
+
+    fn refused(&self, platform: Platform, why: &str) {
+        let mut refusals = self.refusals.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut kind = format!("{} {why}", platform.as_str());
+        if refusals.len() >= REFUSALS && !refusals.contains_key(&kind) {
+            kind = "others".to_owned();
+        }
+        *refusals.entry(kind).or_default() += 1;
     }
 }
 
@@ -212,7 +231,11 @@ pub async fn deliver(deliverer: &Deliverer, job: Job) {
         return;
     }
     let Some(pusher) = deliverer.pushers.get(platform) else { return };
-    match pusher.send(&token, &job.push).await {
+    let answer = pusher.send(&token, &job.push).await;
+    if answer.outcome != Outcome::Delivered {
+        deliverer.counters.refused(platform, &answer.why);
+    }
+    match answer.outcome {
         Outcome::Delivered => count(&deliverer.counters.delivered),
         Outcome::Failed => count(&deliverer.counters.failed),
         Outcome::Dead => {

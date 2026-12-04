@@ -36,7 +36,7 @@
     - When the limit table is full, new keys are refused until a sweep frees room; a sweep runs at most once a second.
     - Every minute a sweep forgets each record that has refilled, so an address or handle is held at most about an hour after its last use however quiet the relay is. The public page (`GET /`) promises this; keep the two together.
     - Limits are kept in memory, so run one instance. A restart refills them.
-- **Logs.** No requests or payloads. One line an hour of counts.
+- **Logs.** No requests or payloads. One line an hour of counts. It ends with what Apple and Google refused pushes for, by platform and their own one-word reason (`apns 403 InvalidProviderToken: 12`), since a wrong key or topic fails every push and shows nowhere else.
 
 ## Where it lives and how it deploys
 

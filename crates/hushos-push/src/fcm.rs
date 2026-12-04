@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
-use crate::push::{BoxFuture, Outcome, Push, Pusher};
+use crate::push::{Answer, BoxFuture, Outcome, Push, Pusher};
 
 const SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
 
@@ -112,29 +112,26 @@ pub fn message(token: &str, push: &Push) -> Value {
 /// What Google's answer means for the token. Only `UNREGISTERED` (sent with 404) says the token
 /// is gone; `INVALID_ARGUMENT` and `SENDER_ID_MISMATCH` can be the relay's own mistake, and
 /// must not delete every registration.
-pub fn classify(status: u16, body: &[u8]) -> Outcome {
+pub fn classify(status: u16, body: &[u8]) -> Answer {
     if (200..300).contains(&status) {
-        return Outcome::Delivered;
+        return Answer::new(Outcome::Delivered, status, "");
     }
     let body: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-    let unregistered = body["error"]["details"]
+    let code = body["error"]["details"]
         .as_array()
-        .is_some_and(|details| details.iter().any(|detail| detail["errorCode"] == "UNREGISTERED"));
+        .and_then(|details| details.iter().find_map(|detail| detail["errorCode"].as_str()));
     // A bare 404 NOT_FOUND is not enough: a wrong project or URL answers it for every token.
-    if unregistered {
-        Outcome::Dead
-    } else {
-        Outcome::Failed
-    }
+    let outcome = if code == Some("UNREGISTERED") { Outcome::Dead } else { Outcome::Failed };
+    Answer::new(outcome, status, code.or(body["error"]["status"].as_str()).unwrap_or_default())
 }
 
 impl Pusher for FcmPusher {
-    fn send<'a>(&'a self, token: &'a str, push: &'a Push) -> BoxFuture<'a, Outcome> {
+    fn send<'a>(&'a self, token: &'a str, push: &'a Push) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
-            let Some(access) = self.access_token().await else { return Outcome::Failed };
+            let Some(access) = self.access_token().await else { return Answer::none("no token") };
             let response =
                 self.client.post(&self.send_url).bearer_auth(access).json(&message(token, push)).send().await;
-            let Ok(response) = response else { return Outcome::Failed };
+            let Ok(response) = response else { return Answer::none("no answer") };
             let status = response.status().as_u16();
             if status == 401 {
                 *self.cached.lock().await = None;
@@ -159,10 +156,10 @@ mod tests {
 
     #[test]
     fn only_unregistered_makes_a_token_dead() {
-        assert_eq!(classify(200, b"{\"name\":\"projects/p/messages/1\"}"), Outcome::Delivered);
-        assert_eq!(classify(404, &error(404, "NOT_FOUND", Some("UNREGISTERED"))), Outcome::Dead);
+        assert_eq!(classify(200, b"{\"name\":\"projects/p/messages/1\"}").outcome, Outcome::Delivered);
+        assert_eq!(classify(404, &error(404, "NOT_FOUND", Some("UNREGISTERED"))).outcome, Outcome::Dead);
         // A wrong project or URL: 404 for every token, and no UNREGISTERED. The registrations stay.
-        assert_eq!(classify(404, &error(404, "NOT_FOUND", None)), Outcome::Failed);
+        assert_eq!(classify(404, &error(404, "NOT_FOUND", None)).outcome, Outcome::Failed);
         for (status, name, code) in [
             (400, "INVALID_ARGUMENT", Some("INVALID_ARGUMENT")),
             (403, "PERMISSION_DENIED", Some("SENDER_ID_MISMATCH")),
@@ -171,10 +168,14 @@ mod tests {
             (500, "INTERNAL", Some("INTERNAL")),
             (503, "UNAVAILABLE", Some("UNAVAILABLE")),
         ] {
-            assert_eq!(classify(status, &error(status, name, code)), Outcome::Failed, "{status} {name}");
+            let answer = classify(status, &error(status, name, code));
+            assert_eq!(
+                answer,
+                Answer { outcome: Outcome::Failed, why: format!("{status} {}", code.unwrap()) }
+            );
         }
-        assert_eq!(classify(502, b"<html>bad gateway</html>"), Outcome::Failed);
-        assert_eq!(classify(404, b"<html>not found</html>"), Outcome::Failed);
+        assert_eq!(classify(502, b"<html>bad gateway</html>").outcome, Outcome::Failed);
+        assert_eq!(classify(404, b"<html>not found</html>").outcome, Outcome::Failed);
     }
 
     #[test]

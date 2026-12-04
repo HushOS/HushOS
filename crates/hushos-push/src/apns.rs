@@ -11,7 +11,7 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::push::{BoxFuture, Outcome, Push, Pusher, FALLBACK_TEXT};
+use crate::push::{Answer, BoxFuture, Outcome, Push, Pusher, FALLBACK_TEXT};
 
 pub const PRODUCTION_HOST: &str = "https://api.push.apple.com";
 pub const SANDBOX_HOST: &str = "https://api.sandbox.push.apple.com";
@@ -147,22 +147,23 @@ struct Refusal {
 
 /// What Apple's answer means for the token. Only an answer about the token itself makes it
 /// dead: one about the relay's own key or topic must not delete every registration.
-pub fn classify(status: u16, body: &[u8]) -> Outcome {
+pub fn classify(status: u16, body: &[u8]) -> Answer {
     let reason = serde_json::from_slice::<Refusal>(body).map(|refusal| refusal.reason).unwrap_or_default();
-    match (status, reason.as_str()) {
+    let outcome = match (status, reason.as_str()) {
         (200, _) => Outcome::Delivered,
         (410, _) => Outcome::Dead,
         // Not `DeviceTokenNotForTopic`: with a wrong APNS_TOPIC every token answers it, and
         // treating it as dead would delete every iOS registration on the first ping each.
         (400, "BadDeviceToken") => Outcome::Dead,
         _ => Outcome::Failed,
-    }
+    };
+    Answer::new(outcome, status, &reason)
 }
 
 impl Pusher for ApnsPusher {
-    fn send<'a>(&'a self, token: &'a str, push: &'a Push) -> BoxFuture<'a, Outcome> {
+    fn send<'a>(&'a self, token: &'a str, push: &'a Push) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
-            let Some(bearer) = self.auth.bearer() else { return Outcome::Failed };
+            let Some(bearer) = self.auth.bearer() else { return Answer::none("no token") };
             let response = self
                 .client
                 .post(format!("{}/3/device/{token}", self.host))
@@ -174,7 +175,7 @@ impl Pusher for ApnsPusher {
                 .json(&self.kind.payload(push))
                 .send()
                 .await;
-            let Ok(response) = response else { return Outcome::Failed };
+            let Ok(response) = response else { return Answer::none("no answer") };
             let status = response.status().as_u16();
             let body = response.bytes().await.unwrap_or_default();
             if status == 403 {
@@ -196,10 +197,10 @@ mod tests {
 
     #[test]
     fn only_answers_about_the_token_make_it_dead() {
-        assert_eq!(classify(200, b""), Outcome::Delivered);
-        assert_eq!(classify(410, &refusal("Unregistered")), Outcome::Dead);
-        assert_eq!(classify(410, &refusal("ExpiredToken")), Outcome::Dead);
-        assert_eq!(classify(400, &refusal("BadDeviceToken")), Outcome::Dead);
+        assert_eq!(classify(200, b"").outcome, Outcome::Delivered);
+        assert_eq!(classify(410, &refusal("Unregistered")).outcome, Outcome::Dead);
+        assert_eq!(classify(410, &refusal("ExpiredToken")).outcome, Outcome::Dead);
+        assert_eq!(classify(400, &refusal("BadDeviceToken")).outcome, Outcome::Dead);
         // The relay's own mistakes, and Apple's: the registrations stay. A wrong APNS_TOPIC makes
         // every token answer DeviceTokenNotForTopic.
         for (status, reason) in [
@@ -215,9 +216,10 @@ mod tests {
             (500, "InternalServerError"),
             (503, "ServiceUnavailable"),
         ] {
-            assert_eq!(classify(status, &refusal(reason)), Outcome::Failed, "{status} {reason}");
+            let answer = classify(status, &refusal(reason));
+            assert_eq!(answer, Answer { outcome: Outcome::Failed, why: format!("{status} {reason}") });
         }
-        assert_eq!(classify(400, b"not json"), Outcome::Failed);
+        assert_eq!(classify(400, b"not json").outcome, Outcome::Failed);
     }
 
     /// Nothing of the ping reaches Apple in a push for the folder: every one is the same.

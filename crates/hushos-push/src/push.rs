@@ -100,8 +100,37 @@ pub enum Outcome {
     Failed,
 }
 
+/// An outcome, and what a refusal was for, as the hourly line counts it: `403 InvalidProviderToken`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub outcome: Outcome,
+    /// Empty when delivered.
+    pub why: String,
+}
+
+impl Answer {
+    /// `reason` is Apple's or Google's own name for it: a word, or it is left out, so nothing else
+    /// they might one day send reaches the log.
+    pub fn new(outcome: Outcome, status: u16, reason: &str) -> Answer {
+        let word = !reason.is_empty()
+            && reason.len() <= 40
+            && reason.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let why = match outcome {
+            Outcome::Delivered => String::new(),
+            _ if word => format!("{status} {reason}"),
+            _ => status.to_string(),
+        };
+        Answer { outcome, why }
+    }
+
+    /// Nobody answered, or nothing could be asked.
+    pub fn none(why: &'static str) -> Answer {
+        Answer { outcome: Outcome::Failed, why: why.to_owned() }
+    }
+}
+
 pub trait Pusher: Send + Sync {
-    fn send<'a>(&'a self, token: &'a str, push: &'a Push) -> BoxFuture<'a, Outcome>;
+    fn send<'a>(&'a self, token: &'a str, push: &'a Push) -> BoxFuture<'a, Answer>;
 }
 
 #[cfg(test)]
@@ -129,10 +158,25 @@ pub mod fake {
     }
 
     impl Pusher for FakePusher {
-        fn send<'a>(&'a self, token: &'a str, push: &'a Push) -> BoxFuture<'a, Outcome> {
+        fn send<'a>(&'a self, token: &'a str, push: &'a Push) -> BoxFuture<'a, Answer> {
             self.sent.lock().unwrap().push((token.to_owned(), push.clone()));
             let outcome = self.outcomes.lock().unwrap().get(token).copied().unwrap_or(Outcome::Delivered);
-            Box::pin(async move { outcome })
+            Box::pin(async move { Answer::new(outcome, 400, "SomeReason") })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_word_of_a_refusal_is_kept() {
+        let why = |reason| Answer::new(Outcome::Failed, 400, reason).why;
+        assert_eq!(why("TopicDisallowed"), "400 TopicDisallowed");
+        assert_eq!(why(""), "400");
+        assert_eq!(why("bad token 0011223344"), "400");
+        assert_eq!(why(&"ab".repeat(32)), "400");
+        assert_eq!(Answer::new(Outcome::Delivered, 200, "").why, "");
     }
 }
