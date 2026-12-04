@@ -24,6 +24,18 @@ public struct SessionDevice: Codable, Sendable, Equatable {
     }
 }
 
+/*
+ * A time the server rounded down to the hour: when a device was last seen or added, when a method of two-step sign-in was
+ * last used. Never an exact one, which this would move.
+ */
+public enum RoundedHour {
+    /*
+     * The latest moment it can mean: the hour's end, or now. The hour is UTC's, so where the clocks are half an hour off it
+     * (India) it can begin before midnight and hold a moment after it, and the day it is shown as is then never one too early.
+     */
+    public static func latest(_ date: Date, now: Date = Date()) -> Date { min(date.addingTimeInterval(3600 - 0.001), now) }
+}
+
 /* One of the account's devices, as the list shows it. Kind and name are null for a device that never described itself. */
 public struct AccountDevice: Codable, Sendable, Equatable, Identifiable {
     public let id: String
@@ -36,14 +48,8 @@ public struct AccountDevice: Codable, Sendable, Equatable, Identifiable {
     public let current: Bool
     public let signedIn: Bool
 
-    /*
-     * The latest moment `lastSeenAt` can mean, for the day it is shown as. The server rounds it down to UTC's hour, which
-     * can begin before midnight and hold a moment after it where the clocks are half an hour off (India): the day is then
-     * never one too early.
-     */
-    public func seen(now: Date = Date()) -> Date? {
-        parseDate(lastSeenAt).map { min($0.addingTimeInterval(3600 - 0.001), now) }
-    }
+    /* When it was last seen, for the day it is shown as. */
+    public func seen(now: Date = Date()) -> Date? { parseDate(lastSeenAt).map { RoundedHour.latest($0, now: now) } }
 
     /* What the list calls it: its name, else what it is, else an unknown device. */
     public var label: String {

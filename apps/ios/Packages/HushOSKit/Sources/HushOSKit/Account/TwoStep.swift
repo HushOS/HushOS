@@ -783,13 +783,13 @@ public struct TwoStepStatus: Sendable, Equatable {
 
         /* The line under a method: where a passkey lives, when it was added and when it was last used. `day` words a date ("14 Nov"). */
         public func line(day: (Date) -> String) -> String {
-            [synced ? "Saved in a password manager" : nil, createdAt.map { "Added \(day($0))" }, lastUsedAt.map { "Last used \(day($0))" }]
+            [synced ? "Saved in a password manager" : nil, createdAt.map { "Added \(day($0))" }, lastUsedAt.map { "Last used \(day(RoundedHour.latest($0)))" }]
                 .compactMap { $0 }.joined(separator: " · ")
         }
 
         /* The authenticator app's one fact: when it was last used, or when it was added if it never was. Empty when the server gave no date. */
         public func latest(day: (Date) -> String) -> String {
-            lastUsedAt.map { "Last used \(day($0))" } ?? createdAt.map { "Added \(day($0))" } ?? ""
+            lastUsedAt.map { "Last used \(day(RoundedHour.latest($0)))" } ?? createdAt.map { "Added \(day($0))" } ?? ""
         }
     }
 
@@ -819,7 +819,7 @@ public struct TwoStepStatus: Sendable, Equatable {
 
         /* The line under it: what it is, in the Devices list's words, and when it was added. `day` words a date ("14 Nov"). */
         public func line(day: (Date) -> String) -> String {
-            [AccountDevice.kindWords(kind), createdAt.map { "Added \(day($0))" }].compactMap { $0 }.joined(separator: " · ")
+            [AccountDevice.kindWords(kind), createdAt.map { "Added \(day(RoundedHour.latest($0)))" }].compactMap { $0 }.joined(separator: " · ")
         }
     }
 
