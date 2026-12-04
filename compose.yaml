@@ -190,6 +190,9 @@ services:
             # The worker emails a dissolved family's last member and invitees (only with families
             # on, so it reads GROUPS_ENABLED too), and its payer when it ends their plan.
             GROUPS_ENABLED: ${GROUPS_ENABLED:-true}
+            # The worker tells a Mac that its HushOS folder changed (docs/self-hosting.md, Notifications).
+            NOTIFICATIONS_ENABLED: ${NOTIFICATIONS_ENABLED:-true}
+            PUSH_RELAY_URL: ${PUSH_RELAY_URL-https://push.hushos.com}
             EMAIL_ADAPTER: ${EMAIL_ADAPTER:-}
             EMAIL_FROM: ${EMAIL_FROM:-}
             SMTP_HOST: ${SMTP_HOST:-}

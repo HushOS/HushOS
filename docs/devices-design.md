@@ -242,7 +242,7 @@ There is no marketing, ever.
 
 A push carries nothing about what happened. Each event is a row in `notification_events`. The push is a ping naming that row by a random id, and the device fetches the row over its own session (`GET /api/notifications/:id`) and writes the notification itself.
 
-**Every ping the app wakes for shows a notification**, including pings for an unknown id or one that fails to fetch ("New activity in HushOS"). Silent probing by a server (section 7) is then visible.
+**Every ping the app wakes for shows a notification**, including pings for an unknown id or one that fails to fetch ("New activity in HushOS"). Silent probing by a server (section 7) is then visible. The one exception is word that a Mac's HushOS folder changed (section 13), which is no event and goes to a registration of its own.
 
 - **iOS:** an alert with `mutable-content`, whose fallback text is "New activity in HushOS". The Notification Service Extension fetches the event and replaces the text. On every failure, the extension overwrites the text with that fixed string, so the text in the relay's payload is never what is shown.
 - **Android:** a high-priority FCM data message. The app's messaging service fetches the event and posts the notification, with `VISIBILITY_PRIVATE` and a public version that carries only "New activity in HushOS".
@@ -307,6 +307,7 @@ What conversion does not protect against is in `docs/envelope-migrations.md` 7 a
 - **Devices:** each account's devices, their self-reported names and kinds, how and when each was approved, and when each was last seen.
 - **Approval requests:** the rough location of each new device while its request is open.
 - **Where a device is, on demand.** Every ping makes the device fetch the event from its server, so the server, or anyone who learns a handle, can wake a phone up to the relay's limits and log its current IP address and network: an approximate location. The visible notification for every ping (section 5) makes this seen; it does not prevent it.
+- **Where a Mac is, silently.** A push for its HushOS folder makes macOS ask the server what changed and shows nothing, so a server can locate a Mac that has the folder without its person seeing it. The app asks the server every 30 seconds while it runs, which tells it the same; what the push adds is the time the app is closed. That is why the iPhone's Files app has no such push, though Apple offers it there too.
 - **Notifications:** that an event happened, and which kind (it already knows when something is shared, invited or approved); push registrations; and when it sent each ping.
 - **Apple and Google:** that a device received a ping at a time.
 - **The relay:** the same, plus the sending server's address and the device's push token.
@@ -337,6 +338,7 @@ Base64url without padding; ids lowercase UUIDs.
 | `POST /api/auth/approvals/wait/cancel`          | `{ token }` or a device session                                                                                 |                                                                                                                  |
 | `PUT /api/auth/security/device-approval`        | `{ level, reauth, approval }`                                                                                   | `level`: `off`, `approve`, `keys`; 409 `policy` below a required level                                           |
 | `PUT /api/notifications/registration`           | `{ kind: 'relay', handle }` or `{ kind: 'webpush', subscription }`                                              | Per device                                                                                                       |
+| `PUT /api/notifications/folder`                 | `{ handle }`                                                                                                    | Per device: a Mac's relay handle for the folder in its Finder; `DELETE` ends it; 501 without a relay             |
 | `GET /api/notifications`                        | → `{ notifications: [{ id, kind, createdAt, data }], more }`                                                    | Every event this device has not been handed yet, oldest first, 100 at a time                                     |
 | `GET /api/notifications/:id`                    | → `{ notification: { id, kind, createdAt, data } }`                                                             | Only to the account it is for; `data` holds ids (share, group, invitation) and what the server already knows     |
 | `GET`/`PUT /api/notifications/settings`         | `{ shared, family }` → `{ settings: { shared, family }, relay }`                                                | Security events and guardian activity are not settings. `relay` is `PUSH_RELAY_URL`, null when empty             |
@@ -458,6 +460,14 @@ Milestone 3 and the notification parts of milestone 5 are built, on the web, iPh
 - `PUSH_RELAY_URL` (default `https://push.hushos.com`; empty turns app pushes off), written up in `docs/self-hosting.md`. The server names its relay in `GET`/`PUT /api/notifications/settings` (`relay`, null when empty).
 
 **Web Push** (RFC 8291). The payload is the event id only. The server makes its VAPID key pair at first use (`server_secrets`) and pushes only to the four browsers' push services. The service worker (`public/push-sw.js`, scope `/hushos-push/`) asks an open tab for the words and shows "New activity in HushOS" otherwise; Account → Notifications turns it on for a browser. The CSP needs nothing new: the worker is a same-origin script.
+
+**The HushOS folder on a Mac** (`FolderPush.swift` in HushOSKit, `folder_registrations`). With the Mac app closed, nothing else tells Finder that the drive changed.
+
+- The Mac app takes a PushKit token (`PKPushType.fileProvider`), registers it with the relay as `apns-files` and hands the server the handle: `PUT /api/notifications/folder`, `{ handle }`. At sign-in and at every start, with no question, and only where the server's push settings answer `folder: true` (it has a relay). It asks nothing of the person and shows nothing.
+- The worker looks every five seconds for registrations whose drive's `change_seq` is past `pinged_seq`, and pings each, class `files`, at most once in 30 seconds. So no write has to remember to say so, and a change within the half minute is told at its end. Taking one only holds it for those 30 seconds; `pinged_seq` moves once the relay has answered for it, so a ping the relay didn't take, or whose worker died, is tried again. A handle new to the server is pinged once at once, since nobody knows how far that Finder had looked. One whose session is over is not pinged. After the relay it is best effort: what Apple drops is told by the next change, or by the app when it opens.
+- Apple hands the push to macOS, which wakes the Finder extension; it reads the change feed as at any other time. macOS takes it in seconds while the folder is in use or as it is opened, and otherwise when it suits the Mac: up to 25 minutes later when tried. Apple refuses a higher priority for it. The app, when it runs, still tells Finder every 30 seconds.
+- Only the account's own drive. A family's folders would need their own location named in the push, which would tell Apple and the relay of the family.
+- It ends wherever the notices' registration does: sign-out, removal, a password change elsewhere, recovery (`endPushes` in `packages/db/src/auth.ts`).
 
 **Not yet: naming the shared item.** On every client a Shared with you notice names the sender (from the person's checked contacts) but not the item, which needs the share's keys, and on iOS needs them in the extension.
 

@@ -66,6 +66,7 @@ final class MacModel {
     func start() async {
         guard !started else { return }
         started = true
+        Task { await FolderPush.retryDeletions() }
         if leaving {
             SharedKeychain.delete(SharedKeychain.sessionAccount)
             SharedKeychain.delete(SharedKeychain.deviceIdentityAccount)
@@ -164,6 +165,7 @@ final class MacModel {
         finder = .adding
         Task { await addToFinder() }
         watch()
+        FolderPush.shared.start()
     }
 
     private func remember(_ email: String) {
@@ -299,7 +301,7 @@ final class MacModel {
         await readStorage()
     }
 
-    /* Open when the person signs in to this Mac, in the menu bar alone: only then do changes made elsewhere reach Finder. */
+    /* Open when the person signs in to this Mac, in the menu bar alone: what waits to be saved shows there, and changes made elsewhere reach Finder even from a server without a push relay. */
     var opensAtLogin: Bool { loginItem == .enabled }
     private var loginItem = SMAppService.mainApp.status
 

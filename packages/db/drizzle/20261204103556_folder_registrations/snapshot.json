@@ -1,0 +1,263 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "62619089-1f89-46c0-add0-e1227c164ae4",
+    "prevIds": ["803f4d15-b050-46bb-b48c-fd2ee3db6a5d", "80090e6e-83c0-462a-b579-420f5c65c3fc"],
+    "footprints": [
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "folder_registrations"],
+            "writes": [
+                "s|tbl|public.folder_registrations",
+                "n|tbl|public.folder_registrations",
+                "e|tbl|public.folder_registrations",
+                "n|rel|public.folder_registrations",
+                "n|type|public.folder_registrations",
+                "n|rel|public.folder_registrations_pkey"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "folder_registrations",
+                "folder_registrations_user_idx"
+            ],
+            "writes": [
+                "s|idx|public.folder_registrations_user_idx",
+                "n|idx|public.folder_registrations_user_idx",
+                "e|idx|public.folder_registrations_user_idx",
+                "n|rel|public.folder_registrations_user_idx"
+            ],
+            "reads": [
+                "n|tbl|public.folder_registrations",
+                "n|sch|public",
+                "n|col|public.folder_registrations.user_id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "folder_registrations"],
+            "writes": [
+                "s|fk|public.folder_registrations.folder_registrations_device_id_account_devices_id_fkey",
+                "n|fk|public.folder_registrations.folder_registrations_device_id_account_devices_id_fkey",
+                "e|fk|public.folder_registrations.folder_registrations_device_id_account_devices_id_fkey",
+                "n|con|public.folder_registrations.folder_registrations_device_id_account_devices_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.folder_registrations",
+                "n|sch|public",
+                "n|tbl|public.account_devices",
+                "n|sch|public",
+                "n|col|public.folder_registrations.device_id",
+                "n|col|public.account_devices.id",
+                "e|uniqueness|public.account_devices.id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "folder_registrations"],
+            "writes": [
+                "s|fk|public.folder_registrations.folder_registrations_user_id_users_id_fkey",
+                "n|fk|public.folder_registrations.folder_registrations_user_id_users_id_fkey",
+                "e|fk|public.folder_registrations.folder_registrations_user_id_users_id_fkey",
+                "n|con|public.folder_registrations.folder_registrations_user_id_users_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.folder_registrations",
+                "n|sch|public",
+                "n|tbl|public.users",
+                "n|sch|public",
+                "n|col|public.folder_registrations.user_id",
+                "n|col|public.users.id",
+                "e|uniqueness|public.users.id"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "folder_registrations",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "folder_registrations",
+                "name": "device_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "folder_registrations",
+                "name": "user_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "folder_registrations",
+                "name": "handle",
+                "type": "text",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "folder_registrations",
+                "name": "pinged_seq",
+                "type": "bigint",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "0",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "folder_registrations",
+                "name": "pinged_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "folder_registrations",
+                "name": "created_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "now()",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "folder_registrations",
+                "name": "folder_registrations_user_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "user_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "folder_registrations",
+                "name": "folder_registrations_device_id_account_devices_id_fkey",
+                "nameExplicit": false,
+                "columns": ["device_id"],
+                "schemaTo": "public",
+                "tableTo": "account_devices",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "folder_registrations",
+                "name": "folder_registrations_user_id_users_id_fkey",
+                "nameExplicit": false,
+                "columns": ["user_id"],
+                "schemaTo": "public",
+                "tableTo": "users",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "folder_registrations",
+                "name": "folder_registrations_pkey",
+                "columns": ["device_id"],
+                "nameExplicit": false,
+                "entityType": "pks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "folder_registrations",
+                "name": "folder_registrations_handle_valid",
+                "value": "\"handle\" ~ '^[A-Za-z0-9_-]{43}$'",
+                "entityType": "checks"
+            }
+        }
+    ]
+}

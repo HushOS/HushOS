@@ -39,7 +39,10 @@ DEVELOPMENT_TEAM=<team id> bun run macos:run     # signs for this Mac and opens 
 - **Leaving isn't over until the location is gone.** `MacModel.leaving` is set before the session goes and cleared once macOS has no location of ours. Until then each launch, and each try to sign in, finishes it (`finishLeaving`).
 - **Whose location it is** is asked before it is shown as ready or opened (`FilesDomainOwner`): every account's has the one name, and a replacement can fail.
 - **A session in doubt opens nothing** (`SharedKeychain.sessionInUse`), and both are asked again after the wait for the folder's address.
-- **Nothing tells Finder to look but the app.** It signals every 30 seconds while it runs, in the menu bar too. With the app quit, opening and saving work (the system starts the extension), and nothing made elsewhere arrives (none in 150 s, 2026-12-04). **Open at login** (`SMAppService`) starts it without its window.
+- **Nothing tells Finder to look but the app.** It signals every 30 seconds while it runs, in the menu bar too. With the app quit, opening and saving work (the system starts the extension), and nothing made elsewhere arrived (none in 150 s, 2026-12-04), so the server sends word of it (below). **Open at login** (`SMAppService`) starts it without its window.
+- **With the app closed, a push does it** (`FolderPush` in HushOSKit, `docs/devices-design.md` 13). The token is PushKit's, and only the app gets one: the Finder extension's App ID has no push permission, and asking there gives nothing. Needs `com.apple.developer.aps-environment`, which the project sets. The relay has to know `apns-files`, and sends at priority 5: Apple refuses 10.
+- **macOS takes that push when it likes.** In seconds while the folder is in use, and within a second of it being opened. Left alone, it held one for 57 seconds, one for 12 minutes and one for 25 (2026-12-04, a development build, which has Apple's test connection almost to itself). `log stream --debug` on `apsd` shows the topic go from `opportunistic` to `enabled` and back.
+- The menu bar icon's drawing is 18 points wide, as it is shown. macOS shrinks a larger one only while it is the label's plain picture, and once showed it 539 wide across the bar.
 - The sidebar's icon is a symbol in the extension (`Files/Assets.xcassets/hushos.mark.symbolset`), named by `CFBundleSymbolName`. A symbol is one outline: overlapping shapes cut each other. It needs its small, medium and large drawings: Finder takes the large one, and a missing one isn't made from another. Their heights are those of Apple's `house`.
 
 ## Saving from Finder
@@ -64,7 +67,6 @@ The rules are the shared client's (`crates/hushos-client/src/disk.rs`), carried 
 ## Not there yet
 
 - Documents that are folders
-- What is made elsewhere, with the app quit: that takes a push from the server
 - Undo of a delete from Finder: the item is in HushOS's trash, not the Mac's
 - A kind of its own at the server, which knows web, ios and android: a Mac describes itself as `ios`, named "Mac", and without a signing key, so it is never offered to approve a sign-in. Its requests say `macos/<version>`.
 - A passkey or another device as the second step: codes, backup codes and the phrase are

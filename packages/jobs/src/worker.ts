@@ -5,7 +5,7 @@ import {
     setEndPersonalPlanQueue,
 } from '@hushos/billing/server';
 import { LATEST_MIGRATION, missingTablePrivileges, schemaState } from '@hushos/db';
-import { initProcessLogger, log } from '@hushos/logging';
+import { initProcessLogger, log, sanitizeFailure } from '@hushos/logging';
 import type { Job } from 'pg-boss';
 import { createBoss, ensureQueues, queues, type JobPayloads } from './client';
 import { groupsEnv } from '@hushos/env/groups';
@@ -13,6 +13,7 @@ import { evidenceConfigured, replicaConfigured } from '@hushos/env/storage';
 import { cleanupExpired } from './jobs/cleanup-expired';
 import { groupsDissolveNotices, groupsPurgeDissolved } from './jobs/groups';
 import { twoStepReseal } from './jobs/two-step';
+import { folderPingsOn, pingChangedFolders } from '@hushos/auth/folder-pings';
 import { currentRelease, startReleaseTasks } from './jobs/release';
 import {
     driveAuditObjects,
@@ -249,7 +250,37 @@ for (const [queue, cron, handler] of driveJobs) {
     });
 }
 
+/*
+ * A Mac's HushOS folder, told that its drive changed: every few seconds, and not a job, as there
+ * is nothing to queue, retry or keep. Several workers share the work (takeFolderPings).
+ */
+const FOLDER_PINGS_EVERY_MS = 5_000;
+async function pingFolders() {
+    let failing = false;
+    while (!stopping) {
+        try {
+            const { sent, failed } = await pingChangedFolders();
+            // Said when it starts and when it ends. A look with nothing to send says neither.
+            if (failed && !failing)
+                log.warn({ message: 'The push relay is not taking pings for folders.' });
+            else if (failing && sent && !failed)
+                log.info({ message: 'The push relay takes pings for folders again.' });
+            failing = failed > 0 || (failing && !sent);
+        } catch (error) {
+            log.error({
+                message: 'Looking for changed folders failed.',
+                failure: sanitizeFailure(error),
+            });
+            // The database, then: give it a minute.
+            await Bun.sleep(60_000);
+        }
+        await Bun.sleep(FOLDER_PINGS_EVERY_MS);
+    }
+}
+
 let stopping = false;
+if (folderPingsOn()) void pingFolders();
+
 async function shutdown(signal: string) {
     if (stopping) return;
     stopping = true;

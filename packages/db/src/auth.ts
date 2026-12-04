@@ -13,6 +13,7 @@ import {
     ne,
     or,
     sql,
+    type SQL,
 } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { db } from './client';
@@ -21,6 +22,7 @@ import { ownStorage, poolName, storageFigures } from './pool';
 import { pgCode } from './readiness';
 import { keyedHash } from './hash-key';
 import {
+    folderRegistrations,
     notificationRegistrations,
     personalWorkspaces,
     workspaceKeys,
@@ -523,9 +525,7 @@ export async function signOutDevice(tokenHash: Buffer) {
                 );
             await tx.delete(sessions).where(eq(sessions.deviceId, session.deviceId));
             // Signed out, the device gets no more pushes.
-            await tx
-                .delete(notificationRegistrations)
-                .where(eq(notificationRegistrations.deviceId, session.deviceId));
+            await endPushes(tx, (table) => eq(table.deviceId, session.deviceId!));
         }
         await tx.delete(sessions).where(eq(sessions.tokenHash, tokenHash));
     });
@@ -676,13 +676,22 @@ async function actingDevice(tx: Tx, userId: string, sessionTokenHash: Buffer) {
     return acting?.deviceId ?? null;
 }
 
+/* No more pushes to these devices: neither notices nor word that a Mac's folder changed. */
+async function endPushes(
+    tx: Tx,
+    which: (
+        table: typeof notificationRegistrations | typeof folderRegistrations,
+    ) => SQL | undefined,
+) {
+    await tx.delete(notificationRegistrations).where(which(notificationRegistrations));
+    await tx.delete(folderRegistrations).where(which(folderRegistrations));
+}
+
 /* Ends every session of `deviceIds` and remembers their tokens for a week, so the devices learn why. */
 async function endDeviceSessions(tx: Tx, deviceIds: string[]) {
     if (deviceIds.length === 0) return;
     // A removed device gets no more pushes (docs/devices-design.md 5).
-    await tx
-        .delete(notificationRegistrations)
-        .where(inArray(notificationRegistrations.deviceId, deviceIds));
+    await endPushes(tx, (table) => inArray(table.deviceId, deviceIds));
     const ended = await tx
         .delete(sessions)
         .where(inArray(sessions.deviceId, deviceIds))
@@ -1047,9 +1056,7 @@ export async function resetAccountPassword(input: {
         // Every device is signed out, so none is pushed to any more: a notice on the lock
         // screen of a device that was just signed out of the account is what signing out
         // ends. Each asks again when it next signs in.
-        await tx
-            .delete(notificationRegistrations)
-            .where(eq(notificationRegistrations.userId, user.id));
+        await endPushes(tx, (table) => eq(table.userId, user.id));
         await tx.delete(opaqueLoginAttempts).where(eq(opaqueLoginAttempts.userId, user.id));
         await tx.delete(accountRecoveryAttempts).where(eq(accountRecoveryAttempts.userId, user.id));
         await tx
@@ -1658,16 +1665,12 @@ async function changeSecurity(
         // no more: each asks again when it next signs in. The device that made the change
         // keeps its registration: it proved the password for this very change, and it is
         // signed in again by the change or by its own next request, as the same device.
-        await tx
-            .delete(notificationRegistrations)
-            .where(
-                and(
-                    eq(notificationRegistrations.userId, user.id),
-                    current.deviceId
-                        ? ne(notificationRegistrations.deviceId, current.deviceId)
-                        : undefined,
-                ),
-            );
+        await endPushes(tx, (table) =>
+            and(
+                eq(table.userId, user.id),
+                current.deviceId ? ne(table.deviceId, current.deviceId) : undefined,
+            ),
+        );
         await tx.delete(opaqueLoginAttempts).where(eq(opaqueLoginAttempts.userId, user.id));
         await tx.delete(accountRecoveryAttempts).where(eq(accountRecoveryAttempts.userId, user.id));
         await tx

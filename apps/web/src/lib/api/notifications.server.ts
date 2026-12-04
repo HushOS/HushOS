@@ -72,6 +72,22 @@ export const notificationsApi = new Elysia()
                 { body: t.Object({}), response: { 200: unregisteredResponse } },
                 ({ sessionToken }) => auth.unregisterForNotifications(sessionToken),
             )
+            .put(
+                '/notifications/folder',
+                {
+                    // A Mac's relay handle for the folder in its Finder.
+                    body: t.Object({
+                        handle: t.String({ pattern: auth.RELAY_HANDLE_PATTERN.source }),
+                    }),
+                    response: { 200: registeredResponse },
+                },
+                ({ sessionToken, body }) => auth.registerFolder(sessionToken, body.handle),
+            )
+            .delete(
+                '/notifications/folder',
+                { body: t.Object({}), response: { 200: unregisteredResponse } },
+                ({ sessionToken }) => auth.unregisterFolder(sessionToken),
+            )
             .get(
                 '/notifications/web-push-key',
                 { response: { 200: webPushKeyResponse } },

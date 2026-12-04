@@ -14,7 +14,8 @@
         "./crypto-transport": "./src/crypto-transport.ts",
         "./api": "./src/api.ts",
         "./http": "./src/http.ts",
-        "./two-step-keys": "./src/two-step-keys.ts"
+        "./two-step-keys": "./src/two-step-keys.ts",
+        "./folder-pings": "./src/folder-pings.ts"
     },
     "scripts": {
         "typecheck": "tsc --noEmit",

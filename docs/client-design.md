@@ -230,7 +230,7 @@ It lives in `apps/macos` with its own XcodeGen project, and uses `HushOSKit` and
 - **Saving from Finder.** Settled (owner, 2026-12-04: two-way, before families and the Lean trial). It runs on the Swift client, whose uploads the iPhone has long used, with the rules in the shared client so that Windows and Linux decide the same. Piece 3 moves the rest.
 - **What Finder keeps in the clear.** Opened files lie decrypted in `~/Library/CloudStorage`, as any provider's do, until they are freed or the account signs out. Whether Time Machine, File Sharing and Spotlight reach them has to be stated, and settled where we can.
 - **What Finder does that Files doesn't.** Settled in `apps/macos/AGENTS.md` (Saving from Finder): `.DS_Store`, locks and links stay on the Mac, and so do tags and attributes. Documents that are really folders are refused, with words, until HushOS has a form for them.
-- **Changes made elsewhere, with the app quit.** They don't arrive: only the app tells Finder to look. It can open at login. A push from the server would end it.
+- **Changes made elsewhere, with the app closed.** Settled (owner, 2026-12-04): the server sends word through the push relay, and macOS wakes the Finder extension (`docs/devices-design.md` 13). The privacy policy has to say so before the app ships.
 - **Keep on this Mac** and freeing space, which macOS offers and iOS doesn't.
 - **Where it is sold:** the Mac App Store, a notarised download, or both. That decides updates too.
 - **Intel Macs.** Only Apple silicon has been built.
