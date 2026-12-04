@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.14.0](https://github.com/HushOS/HushOS/compare/v1.13.0...v1.14.0) (2026-12-04)
+
+
+### Features
+
+* **drive:** put the family at the top of Files on the phones ([#587](https://github.com/HushOS/HushOS/issues/587)) ([8744f24](https://github.com/HushOS/HushOS/commit/8744f246d59f61644171a0e6f2c614276ce1d3bb))
+* **macos:** add a Mac app with HushOS in Finder, read only ([#584](https://github.com/HushOS/HushOS/issues/584)) ([febac83](https://github.com/HushOS/HushOS/commit/febac838159970451942937515417d10a310e302))
+* **macos:** keep Finder up to date while the Mac app is closed ([#593](https://github.com/HushOS/HushOS/issues/593)) ([7499b38](https://github.com/HushOS/HushOS/commit/7499b3861c055aaa01d703545baf7e6c62beab10))
+* **macos:** save from Finder, so the HushOS folder syncs both ways ([#588](https://github.com/HushOS/HushOS/issues/588)) ([8584a7a](https://github.com/HushOS/HushOS/commit/8584a7a7e75a36ecbbad7e6e514dcd1d5b66887d))
+* **push:** let the relay tell a Mac that its HushOS folder changed ([#590](https://github.com/HushOS/HushOS/issues/590)) ([90fe1e5](https://github.com/HushOS/HushOS/commit/90fe1e5f0adc5419d03893774471d350a16af9cd))
+* **push:** say what Apple and Google refuse pushes for ([#594](https://github.com/HushOS/HushOS/issues/594)) ([9e29e68](https://github.com/HushOS/HushOS/commit/9e29e684bc4f41ee1bbb4084118d992b23e52a1d))
+
+
+### Bug fixes
+
+* **auth:** say the right day for a device used just after midnight ([#586](https://github.com/HushOS/HushOS/issues/586)) ([41e7194](https://github.com/HushOS/HushOS/commit/41e7194c75bc6ef978e1588bf2e5d1a88471316f))
+* **auth:** say the right day in two-step sign-in just after midnight ([#589](https://github.com/HushOS/HushOS/issues/589)) ([120e0ac](https://github.com/HushOS/HushOS/commit/120e0acb7a57646db003c46a48e2a4730072ed6b))
+* **drive:** never hand out the version before a save ([#583](https://github.com/HushOS/HushOS/issues/583)) ([1133fca](https://github.com/HushOS/HushOS/commit/1133fcac757d2e8a978c0c25ee17c38454f13489))
+* **ios:** stop a tapped notification from crashing the app ([#591](https://github.com/HushOS/HushOS/issues/591)) ([089e346](https://github.com/HushOS/HushOS/commit/089e3463712b46fe3ba6df24626021ec2e3589e6))
+* **push:** send a push for a folder at normal priority ([#595](https://github.com/HushOS/HushOS/issues/595)) ([d79509a](https://github.com/HushOS/HushOS/commit/d79509a2f484b6970eb3ee54d54712b0987cbdbb))
+
 ## [1.13.0](https://github.com/HushOS/HushOS/compare/v1.12.0...v1.13.0) (2026-12-03)
 
 
