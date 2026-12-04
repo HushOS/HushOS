@@ -196,6 +196,9 @@ export async function dragOnto(page: Page, source: Locator, target: Locator, say
 export async function newFolder(page: Page) {
     await page.getByRole('button', { name: 'Add', exact: true }).click();
     await page.getByRole('menuitem', { name: /new folder/i }).click();
+    // Gone, not only hidden behind the dialog (by role it is, at once): a folder can be made before the menu has
+    // faded, and the next press on Add would find this one's items, with its own menu still to open.
+    await expect(page.locator('[role=menu]')).toHaveCount(0);
 }
 
 /* In Contacts: adds someone by email, at once and without words (docs/optional-verification.md 6.2). */
