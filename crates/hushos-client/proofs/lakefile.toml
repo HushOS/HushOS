@@ -1,0 +1,9 @@
+name = "feed"
+defaultTargets = ["Feed", "replay"]
+
+[[lean_lib]]
+name = "Feed"
+
+[[lean_exe]]
+name = "replay"
+root = "Replay"

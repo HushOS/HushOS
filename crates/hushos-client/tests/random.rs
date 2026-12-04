@@ -6,12 +6,15 @@
 //! A failure prints its seed: `SEED=… cargo test -p hushos-client --test random`.
 //! `SEEDS=200000 cargo test --release …` runs that many, after a change to a rule.
 //! Keep what it found as a scenario (`fixtures/feed-scenarios.json`).
+//!
+//! `TRACE=<file>` writes down all that happened, for `proofs/Replay.lean` to do again and compare.
 
 mod common;
 
 use std::collections::BTreeMap;
+use std::io::Write;
 
-use common::{App, Disk, Server};
+use common::{trace, App, Disk, Server};
 use hushos_client::{Failure, FeedStep, Place, RowKind, Standing};
 
 /// SplitMix64: the same seed gives the same run on every machine.
@@ -200,7 +203,15 @@ fn every_device_comes_to_what_the_server_has() {
         return run(seed.parse().unwrap());
     }
     let seeds = std::env::var("SEEDS").map_or(1_000, |count| count.parse().unwrap());
+    let mut file =
+        std::env::var("TRACE").ok().map(|path| std::io::BufWriter::new(std::fs::File::create(path).unwrap()));
     for seed in 0..seeds {
+        if let Some(file) = &mut file {
+            trace::start();
+            run(seed);
+            writeln!(file, "run {seed}\n{}\nend", trace::take().join("\n")).unwrap();
+            continue;
+        }
         if let Err(panic) = std::panic::catch_unwind(|| run(seed)) {
             eprintln!("SEED={seed}");
             std::panic::resume_unwind(panic);
