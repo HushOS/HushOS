@@ -46,7 +46,15 @@ struct BrowseView: View {
             .familyDestinations(store: store) { path = NavigationPath() }
         }
         // Keyed on the session: a first load a new session's adoption dropped is asked again under it.
-        .task(id: store.sessionKey) { rootId = await store.loadRoot() }
+        .task(id: store.sessionKey) {
+            rootId = await store.loadRoot()
+            // It couldn't be read (the server, or no connection yet): asked again while Files waits for it, saying nothing more.
+            while rootId == nil {
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled, store.error != DriveStore.sessionEnded else { return }
+                rootId = await store.loadRoot(quietly: true)
+            }
+        }
         .onChange(of: store.route, initial: true) { _, link in
             guard shown, let link else { return }
             Task { await route(link) }
@@ -247,7 +255,8 @@ struct FolderView: View {
         .navigationBarBackButtonHidden(selecting)
         .toolbar(selecting ? .hidden : .automatic, for: .tabBar)
         .navigationDestination(for: Opened.self) { folder in
-            FolderView(folderId: folder.id, title: folder.name)
+            // Handed over, not inherited: the header's buttons can be drawn before a pushed folder has its stack's environment.
+            FolderView(folderId: folder.id, title: folder.name).environment(store)
         }
         .refreshable {
             await store.refresh(folder: folderId)

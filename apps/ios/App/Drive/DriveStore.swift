@@ -677,7 +677,8 @@ final class DriveStore {
         if let networkToken { NetworkWatch.shared.stop(networkToken) }
     }
 
-    func loadRoot() async -> String? {
+    /* `quietly`: one more try after a failure already said; only a session that ended is. */
+    func loadRoot(quietly: Bool = false) async -> String? {
         if let rootId { return rootId }
         do {
             // The identity beside the workspace, one round trip instead of two: a version 1 identity is
@@ -687,7 +688,7 @@ final class DriveStore {
             // identity again before it signs.
             let identity = Task { [vault] in try await vault.prepareIdentity() }
             let id = try await vault.rootId()
-            do { try await identity.value } catch { if !(error is URLError) { report(error) } }
+            do { try await identity.value } catch { if !(error is URLError), !quietly || endsThisSession(error) { report(error) } }
             rootId = id
             names[id] = "HushOS"
             myWorkspace = try? await vault.workspaceId()
@@ -699,7 +700,7 @@ final class DriveStore {
             Task { await buildCatalogue() }
             return id
         } catch {
-            report(error)
+            if !quietly || endsThisSession(error) { report(error) }
             return nil
         }
     }
