@@ -10,6 +10,7 @@ import {
 import * as signed from '../test/signed';
 import { db } from './client';
 import * as drive from './drive';
+import * as rotations from './rotations';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { driveNodes, workspaceKeys } from './schema';
 import { sealShareCursor } from './share-cursor';
@@ -301,6 +302,163 @@ describe('change feeds', () => {
                 })
             ).status,
         ).toBe('bad-cursor');
+    });
+});
+
+/*
+ * The file an upload will make is there from the moment it begins, so that the upload has
+ * something to finish, and nobody is told of it until it does. A write that gave it a change
+ * number would put it in every device's feed, and cancelling the upload takes the row away with
+ * no deletion for them to hear of: they would keep a file that isn't there.
+ */
+describe('a file whose first upload has not finished', () => {
+    const begin = async () => {
+        const id = randomUUID();
+        const objectId = randomUUID();
+        const keyEpoch = await epoch();
+        const begun = await signed.beginUpload({
+            workspaceId: owner.workspaceId,
+            userId: owner.userId,
+            node: {
+                existing: false,
+                id,
+                parentId: rootId,
+                envelopes: {
+                    keyEpoch,
+                    parentKeyEpoch: rootEpoch,
+                    keyEnvelope: env(),
+                    metadataEnvelope: meta(),
+                },
+            },
+            version: { id: randomUUID(), contentKeyEnvelope: env() },
+            object: {
+                id: objectId,
+                objectKey: `ws/${owner.workspaceId}/${objectId}`,
+                contentSuite: 2,
+                chunkSize: 8 * 1024 * 1024,
+                chunkCount: 1,
+                contentNonce: randomBytes(16),
+                ciphertextSize: 1040n,
+            },
+            multipartId: `mp-${objectId}`,
+            expiresAt: new Date(Date.now() + 3600_000),
+        });
+        if (begun.status !== 'ok') throw new Error(begun.status);
+        return { id, keyEpoch, uploadId: begun.uploadId };
+    };
+    type Pending = Awaited<ReturnType<typeof begin>>;
+    const workspaceId = () => owner.workspaceId;
+    const writes: [string, (file: Pending, folderId: string, folderEpoch: number) => unknown][] = [
+        [
+            'renamed',
+            ({ id, keyEpoch }) =>
+                signed.renameNode({
+                    workspaceId: workspaceId(),
+                    nodeId: id,
+                    userId: owner.userId,
+                    metadataVersion: 1,
+                    keyEpoch,
+                    metadataEnvelope: meta(),
+                }),
+        ],
+        [
+            'moved',
+            ({ id }, parentId, parentKeyEpoch) =>
+                drive.moveNode({
+                    workspaceId: workspaceId(),
+                    nodeId: id,
+                    parentId,
+                    parentKeyEpoch,
+                    keyEnvelope: env(),
+                }),
+        ],
+        ['trashed', ({ id }) => drive.trashNode({ workspaceId: workspaceId(), nodeId: id })],
+        [
+            'trashed in a batch',
+            async ({ id }) =>
+                (
+                    await drive.trashNodes({
+                        workspaceId: workspaceId(),
+                        nodeIds: [id],
+                        writer: owner.userId,
+                    })
+                )[0],
+        ],
+        ['removed', ({ id }) => drive.removeNode({ workspaceId: workspaceId(), nodeId: id })],
+        [
+            'shared',
+            ({ id, keyEpoch }) =>
+                drive.createShare({
+                    workspaceId: workspaceId(),
+                    nodeId: id,
+                    granterUserId: owner.userId,
+                    granteeUserId: guest.userId,
+                    role: 'viewer',
+                    keyEpoch,
+                    shareEnvelope: randomBytes(4565),
+                }),
+        ],
+        [
+            'linked',
+            ({ id, keyEpoch }) =>
+                drive.createLink({
+                    id: randomUUID(),
+                    workspaceId: workspaceId(),
+                    nodeId: id,
+                    granterUserId: owner.userId,
+                    tokenHash: randomBytes(32),
+                    keyEpoch,
+                    linkEnvelope: env(),
+                    linkSalt: randomBytes(16),
+                    secretEnvelope: randomBytes(104),
+                    hasPassword: false,
+                    expiresAt: null,
+                }),
+        ],
+        // Not in the feed by itself, but it would hold the workspace's one key change open.
+        [
+            'given new keys',
+            ({ id }) =>
+                rotations.startRotation({
+                    workspaceId: workspaceId(),
+                    nodeId: id,
+                    startedBy: owner.userId,
+                }),
+        ],
+    ];
+
+    test.each(writes)('can’t be %s, so cancelling it leaves nothing behind', async (_, write) => {
+        const other = await folder(rootId, rootEpoch);
+        const since = (await drive.getPersonalWorkspace(owner.userId))!.changeSeq;
+        const heard = async () =>
+            (await drive.listChanges({ workspaceId: owner.workspaceId, since })).changes;
+        const file = await begin();
+
+        const answer = await write(file, other.id, other.keyEpoch);
+        expect(await heard()).toEqual([]);
+        expect(answer).toMatchObject(
+            (answer as { status: string }).status === 'refused'
+                ? { reason: 'not-found' }
+                : { status: 'not-found' },
+        );
+
+        await drive.abortUpload(owner.workspaceId, file.uploadId);
+        expect(await heard()).toEqual([]);
+        expect(await db.$count(driveNodes, eq(driveNodes.id, file.id))).toBe(0);
+    });
+
+    test('is like any other once it has', async () => {
+        const other = await folder(rootId, rootEpoch);
+        const file = await begin();
+        const started = await drive.startCompleting(owner.workspaceId, file.uploadId);
+        if (started.status !== 'ok') throw new Error(started.status);
+        const done = await drive.finishCompleting(owner.workspaceId, file.uploadId, 1040n);
+        expect(done.status).toBe('published');
+        for (const [name, write] of writes.slice(0, 3))
+            expect(await write(file, other.id, other.keyEpoch), name).toMatchObject({
+                status: 'ok',
+                node: { id: file.id },
+            });
     });
 });
 

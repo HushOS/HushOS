@@ -117,6 +117,7 @@ type ChainRow = {
     purged_at: Date | null;
     removed_at: Date | null;
     height_bound: number;
+    change_seq: string | null;
     depth: number;
 };
 
@@ -143,11 +144,11 @@ export async function walk(tx: Tx, nodeId: string): Promise<Walk | null> {
     const result = await tx.execute<ChainRow>(sql`
         with recursive chain as (
             select id, parent_id, workspace_id, kind, key_epoch, trashed_at, purged_at,
-                   removed_at, height_bound, 1 as depth
+                   removed_at, height_bound, change_seq, 1 as depth
             from drive_nodes where id = ${nodeId}
             union all
             select n.id, n.parent_id, n.workspace_id, n.kind, n.key_epoch, n.trashed_at,
-                   n.purged_at, n.removed_at, n.height_bound, c.depth + 1
+                   n.purged_at, n.removed_at, n.height_bound, n.change_seq, c.depth + 1
             from drive_nodes n join chain c on n.id = c.parent_id
             where c.depth < ${WALK_CAP}
         )
@@ -165,11 +166,12 @@ async function walkAll(tx: Tx, nodeIds: string[]): Promise<Map<string, Walk | nu
     const result = await tx.execute<ChainRow & { origin: string }>(sql`
         with recursive chain as (
             select id as origin, id, parent_id, workspace_id, kind, key_epoch, trashed_at,
-                   purged_at, removed_at, height_bound, 1 as depth
+                   purged_at, removed_at, height_bound, change_seq, 1 as depth
             from drive_nodes where id = any(string_to_array(${nodeIds.join(',')}, ',')::uuid[])
             union all
             select c.origin, n.id, n.parent_id, n.workspace_id, n.kind, n.key_epoch,
-                   n.trashed_at, n.purged_at, n.removed_at, n.height_bound, c.depth + 1
+                   n.trashed_at, n.purged_at, n.removed_at, n.height_bound, n.change_seq,
+                   c.depth + 1
             from drive_nodes n join chain c on n.id = c.parent_id
             where c.depth < ${WALK_CAP}
         )
@@ -206,6 +208,23 @@ function chainWalk(rows: ChainRow[]): Walk | null {
         purged: rows.some((row) => row.purged_at !== null),
         rootId: top.id,
     };
+}
+
+/*
+ * Whether a node someone names by id is there for them to change: in this workspace, not
+ * purged, and published. The file a first upload will make has no change number until the
+ * upload finishes, and nobody is told of it. A write to it would give it one: every device
+ * would hear of the file, and cancelling the upload removes the row with no tombstone to
+ * take it back (dropUnseenNode). Finishing, attaching and cancelling an upload go by the
+ * upload, and don't ask this.
+ */
+export function changeable(chain: Walk | null, workspaceId: string): chain is Walk {
+    return (
+        chain !== null &&
+        chain.node.workspace_id === workspaceId &&
+        !chain.purged &&
+        chain.node.change_seq !== null
+    );
 }
 
 /*
@@ -1061,8 +1080,7 @@ export async function renameNode(input: {
     return db.transaction(async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.userId);
         const chain = await walk(tx, input.nodeId);
-        if (!chain || chain.node.workspace_id !== input.workspaceId || chain.purged)
-            return { status: 'not-found' as const };
+        if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
         if (chain.trashed) return { status: 'trashed' as const };
         // A family folder's top folder carries the folder's name, which those who manage the
         // family give and change, as they make and delete family folders: anyone else renames
@@ -1126,8 +1144,7 @@ export async function moveNode(input: {
     return db.transaction(async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
         const chain = await walk(tx, input.nodeId);
-        if (!chain || chain.node.workspace_id !== input.workspaceId || chain.purged)
-            return { status: 'not-found' as const };
+        if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
         if (chain.node.parent_id === null) return { status: 'root' as const };
         if (chain.trashed) return { status: 'trashed' as const };
         const destination = await walk(tx, input.parentId);
@@ -1257,8 +1274,7 @@ async function inBatch<T>(work: (tx: Tx, holding: () => () => void) => Promise<T
 
 /* Why a node may not go to the trash, by its walk; null when it may. */
 function trashRefusal(chain: Walk | null, workspaceId: string) {
-    if (!chain || chain.node.workspace_id !== workspaceId || chain.purged)
-        return 'not-found' as const;
+    if (!changeable(chain, workspaceId)) return 'not-found' as const;
     if (chain.node.parent_id === null) return 'root' as const;
     if (chain.trashed) return 'trashed' as const;
     return null;
@@ -1438,8 +1454,7 @@ export async function removeNode(input: { workspaceId: string; nodeId: string })
 export async function removeNodeIn(tx: Tx, input: { workspaceId: string; nodeId: string }) {
     const changeSeq = await nextChangeSeq(tx, input.workspaceId);
     const chain = await walk(tx, input.nodeId);
-    if (!chain || chain.node.workspace_id !== input.workspaceId || chain.purged)
-        return { status: 'not-found' as const };
+    if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
     if (chain.node.parent_id === null) return { status: 'root' as const };
     const now = new Date();
     await tx
@@ -1466,8 +1481,7 @@ export async function removeNodeIn(tx: Tx, input: { workspaceId: string; nodeId:
 
 /* Why a node may not come back from the trash, by its walk; null when it may. */
 function restoreRefusal(chain: Walk | null, workspaceId: string) {
-    if (!chain || chain.node.workspace_id !== workspaceId || chain.purged)
-        return 'not-found' as const;
+    if (!changeable(chain, workspaceId)) return 'not-found' as const;
     if (chain.node.trashed_at === null) return 'not-trashed' as const;
     if (chain.node.removed_at) return 'removed' as const;
     return null;
@@ -3633,8 +3647,7 @@ export async function purgeNode(input: { workspaceId: string; nodeId: string; wr
 
 /* Why a node may not be deleted forever, by its walk; null when it may. */
 function purgeRefusal(chain: Walk | null, workspaceId: string) {
-    if (!chain || chain.node.workspace_id !== workspaceId || chain.purged)
-        return 'not-found' as const;
+    if (!changeable(chain, workspaceId)) return 'not-found' as const;
     if (chain.node.parent_id === null) return 'root' as const;
     if (chain.node.trashed_at === null) return 'not-trashed' as const;
     return null;
@@ -4532,8 +4545,7 @@ export async function createShare(input: CreateShare) {
         if (family.kind === 'personal' && input.record) return { status: 'invalid' as const };
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.granterUserId);
         const chain = await walk(tx, input.nodeId);
-        if (!chain || chain.node.workspace_id !== input.workspaceId || chain.purged)
-            return { status: 'not-found' as const };
+        if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
         if (chain.trashed) return { status: 'trashed' as const };
         if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
         if (input.granteeUserId === input.granterUserId) return { status: 'self' as const };
@@ -5020,8 +5032,7 @@ export async function createLink(input: CreateLink) {
         // made on one device and a rotation applied on another are ordered, never interleaved.
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.granterUserId);
         const chain = await walk(tx, input.nodeId);
-        if (!chain || chain.node.workspace_id !== input.workspaceId || chain.purged)
-            return { status: 'not-found' as const };
+        if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
         if (chain.trashed) return { status: 'trashed' as const };
         if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
         const moved = await versionMoved(tx, input.nodeId, input.expectedVersionId);
