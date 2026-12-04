@@ -1,0 +1,27 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_566b8e0c4467a4::t_d1fb7af58b928a 1091-1092,1094,1096-1098,1116,1121,1131
+apps/ios/App/Families/FamilySharing.swift
+  s_566b8e0c4467a4::t_aea5a55e821cfa 67-70,78-83,92,97,164,169-170,172-173
+apps/web/src/components/families/family-page.tsx
+  s_566b8e0c4467a4::t_281470723dde85 462
+apps/web/src/components/families/family-sharing.test.tsx
+  s_566b8e0c4467a4::t_0ff9d96013ea07 68
+apps/web/src/components/families/family-sharing.tsx
+  s_566b8e0c4467a4::t_9de7039b752521 61,69-70,75-81,93,102,113-114,117-118
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e3423b68ac831fae3db5d7490d6142c56b0d109b",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
