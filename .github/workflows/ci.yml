@@ -1025,15 +1025,36 @@ jobs:
                       exit 0
                   fi
                   echo "skip=false" >> "$GITHUB_OUTPUT"
+            # Coolify answers 200 and skips an app whose last deployment it is still finishing, which
+            # goes on for some 20 seconds after the release before is ready and its job has ended.
+            # Those it skipped are asked for again, alone: the others are on their way. It answers
+            # `deployments` for apps named by `uuid`, and `message` beside `details` for a `tag`.
+            # A webhook that isn't Coolify's is asked once, whatever it says.
             - name: Request deployment
               if: steps.gate.outputs.skip == 'false'
               env:
                   DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
                   DEPLOY_WEBHOOK_TOKEN: ${{ secrets.DEPLOY_WEBHOOK_TOKEN }}
               run: |
-                  curl --request POST --fail --silent --show-error --max-time 30 --output /dev/null \
-                    --header "Authorization: Bearer $DEPLOY_WEBHOOK_TOKEN" \
-                    "$DEPLOY_WEBHOOK_URL"
+                  url=$DEPLOY_WEBHOOK_URL
+                  options=$(tr '&' '\n' <<< "${DEPLOY_WEBHOOK_URL#*\?}" | sed -E '/^(uuid|tag)=/d' | paste -sd '&' -)
+                  for _ in $(seq 1 30); do
+                    answer=$(curl --request POST --fail --silent --show-error --max-time 30 \
+                      --header "Authorization: Bearer $DEPLOY_WEBHOOK_TOKEN" "$url")
+                    skipped=$(jq -r '
+                      .deployments // ([[.message[]?], [.details[]?]] | transpose | map(.[1] + {message: .[0]}))
+                      | map(select(.message // "" | test("already queued")) | .resource_uuid // empty) | join(",")
+                    ' <<< "$answer" 2> /dev/null || true)
+                    if [[ -z "$skipped" ]]; then
+                      echo "Deployment requested."
+                      exit 0
+                    fi
+                    echo "The last deployment is still finishing; asking again for what was skipped."
+                    url="${DEPLOY_WEBHOOK_URL%%\?*}?uuid=$skipped${options:+&$options}"
+                    sleep 10
+                  done
+                  echo "The last deployment never finished." >&2
+                  exit 1
             # A later commit's `latest` can land between the gate and the pull, and production
             # then comes up on it: that release counts too.
             - name: Wait for the published release
