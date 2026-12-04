@@ -1,0 +1,57 @@
+name: Proofs
+
+# The proofs about the change feed's rules (crates/hushos-client/proofs), and that they are about the
+# code there is: the random test writes down what it did, and the Lean copy of the rules does it again.
+# Its own workflow, for the few changes that reach it: Lean is a download of 600 MB.
+on:
+    pull_request:
+        paths:
+            [
+                'crates/hushos-client/**',
+                'packages/drive/src/protocol.ts',
+                '.github/workflows/proofs.yml',
+            ]
+    push:
+        branches: [main]
+        paths:
+            [
+                'crates/hushos-client/**',
+                'packages/drive/src/protocol.ts',
+                '.github/workflows/proofs.yml',
+            ]
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+    feed:
+        name: The change feed
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@v7
+            # `keptFor` in proofs/Feed/Server.lean, which the 30 days of a fill were chosen by.
+            - name: The server keeps a deletion for 90 days
+              run: grep -q '^export const TOMBSTONE_DAYS = 90;$' packages/drive/src/protocol.ts
+            - name: Install Lean
+              env:
+                  # https://github.com/leanprover/elan/releases/tag/v4.5.0
+                  ELAN: https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz
+                  SHA256: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+              run: |
+                  curl --fail --silent --show-error --location --max-time 120 --output "$RUNNER_TEMP/elan.tar.gz" "$ELAN"
+                  echo "$SHA256  $RUNNER_TEMP/elan.tar.gz" | sha256sum --check
+                  tar -xzf "$RUNNER_TEMP/elan.tar.gz" -C "$RUNNER_TEMP"
+                  "$RUNNER_TEMP/elan-init" -y --no-modify-path --default-toolchain none
+                  echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+            - name: Check the proofs
+              working-directory: crates/hushos-client/proofs
+              run: lake build
+            - name: Run the rules beside the code
+              run: |
+                  TRACE="$RUNNER_TEMP/trace.txt" SEEDS=2000 cargo test --release --locked -p hushos-client --test random
+                  crates/hushos-client/proofs/.lake/build/bin/replay "$RUNNER_TEMP/trace.txt" 2000

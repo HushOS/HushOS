@@ -11,6 +11,134 @@ use hushos_client::{
 
 pub const WORKSPACE: &str = "ws";
 
+/// What happened, a line each, for `proofs/Replay.lean` to do again and compare. Only while
+/// `tests/random.rs` writes it down.
+pub mod trace {
+    use std::cell::{Cell, RefCell};
+
+    use hushos_client::{Failure, FeedAnswer, FeedStep, MirrorState, RowKind, RowShape};
+
+    thread_local! {
+        static LINES: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+        static APPS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn start() {
+        LINES.set(Some(Vec::new()));
+        APPS.set(0);
+    }
+    pub fn take() -> Vec<String> {
+        LINES.take().unwrap_or_default()
+    }
+    pub fn on() -> bool {
+        LINES.with_borrow(Option::is_some)
+    }
+    pub fn line(text: impl FnOnce() -> String) {
+        LINES.with_borrow_mut(|lines| {
+            if let Some(lines) = lines {
+                lines.push(text());
+            }
+        });
+    }
+    pub fn next_app() -> usize {
+        APPS.replace(APPS.get() + 1)
+    }
+
+    /// `root` is 0, and `n7` is 7.
+    pub fn id(id: &str) -> &str {
+        id.strip_prefix('n').unwrap_or("0")
+    }
+    fn parent(parent: Option<&str>) -> &str {
+        parent.map_or("-", id)
+    }
+    pub fn state(state: &MirrorState) -> String {
+        let filling = state.filling_since.map_or("-".to_owned(), |at| at.to_string());
+        format!("{} {} {} {filling}", state.generation, state.cursor, u8::from(state.whole))
+    }
+    /// One row, without spaces: id, folder, kind, change, trash, key.
+    pub fn row(row: &RowShape) -> String {
+        let kind = match row.kind {
+            RowKind::Folder => 'd',
+            RowKind::File => 'f',
+            RowKind::Gone => 'g',
+        };
+        let (id, parent) = (id(&row.id), parent(row.parent.as_deref()));
+        format!("{id},{parent},{kind},{},{},{}", row.change_seq, u8::from(row.trashed), row.key_epoch)
+    }
+    fn rows<'a>(of: impl Iterator<Item = &'a RowShape>) -> String {
+        of.map(|shape| format!(" {}", row(shape))).collect()
+    }
+    fn failure(of: Failure) -> String {
+        format!("{of:?}")
+    }
+
+    /// A page as the server sent it.
+    fn page(body: &str) -> String {
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        let flag = |name: &str| u8::from(body[name].as_bool().unwrap());
+        let mut text = format!("{} {} {}", body["nextCursor"], flag("hasMore"), flag("resync"));
+        for change in body["changes"].as_array().unwrap() {
+            let seq = &change["changeSeq"];
+            if change["kind"] == "tombstone" {
+                text += &format!(" {},{seq}", id(change["nodeId"].as_str().unwrap()));
+                continue;
+            }
+            let node = &change["node"];
+            text += &format!(
+                " {},{},{},{seq},{},{}",
+                id(node["id"].as_str().unwrap()),
+                parent(node["parentId"].as_str()),
+                if node["kind"] == "folder" { 'd' } else { 'f' },
+                u8::from(!node["trashedAt"].is_null()),
+                node["keyEpoch"],
+            );
+        }
+        text
+    }
+
+    pub fn answer(app: usize, step: &FeedStep, answer: &FeedAnswer) {
+        line(|| match answer {
+            FeedAnswer::State(at) => format!("state {app} {}", state(at)),
+            FeedAnswer::Page(body) => {
+                let FeedStep::Ask { since, .. } = step else { unreachable!() };
+                format!("page {app} {since} {}", page(body))
+            }
+            FeedAnswer::Committed => format!("committed {app}"),
+            FeedAnswer::Moved => format!("moved {app}"),
+            FeedAnswer::Rows { state: at, rows: held } => {
+                format!("rows {app} {}{}", state(at), rows(held.iter()))
+            }
+            FeedAnswer::Opened { .. } => format!("opened {app}"),
+            FeedAnswer::Failed(why) => format!("failed {app} {}", failure(*why)),
+        });
+    }
+
+    pub fn step(app: usize, step: &FeedStep) {
+        line(|| match step {
+            FeedStep::ReadState => format!("> {app} readState"),
+            FeedStep::Ask { since, limit } => format!("> {app} ask {since} {limit}"),
+            FeedStep::Commit { batch } => {
+                let gone: String = batch.deletes.iter().map(|gone| format!(" {}", id(gone))).collect();
+                format!(
+                    "> {app} commit {} {} {}{}{gone}",
+                    u8::from(batch.clear),
+                    state(&batch.expect),
+                    state(&batch.next),
+                    rows(batch.puts.iter().map(|put| &put.shape)),
+                )
+            }
+            FeedStep::ReadRows => format!("> {app} readRows"),
+            FeedStep::Open { .. } => format!("> {app} open"),
+            FeedStep::Finished { report } => format!(
+                "> {app} finished {} {} {}",
+                u8::from(report.reached_head),
+                u8::from(report.partial),
+                report.failure.map_or("-".to_owned(), failure),
+            ),
+        });
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Item {
     pub parent: Option<String>,
@@ -49,6 +177,22 @@ impl Server {
         item
     }
 
+    /// The item as it is now, for the trace.
+    fn noted(&self, id: &str) {
+        let item = &self.items[id];
+        trace::line(|| {
+            let (folder, parent) = (if item.folder { 'd' } else { 'f' }, item.parent.as_deref());
+            let (trashed, purged) = (u8::from(item.trashed), u8::from(item.purged));
+            format!(
+                "item {} {} {folder} {} {trashed} {} {purged}",
+                trace::id(id),
+                parent.map_or("-", trace::id),
+                item.seq,
+                item.key_epoch,
+            )
+        });
+    }
+
     pub fn add(&mut self, id: &str, parent: Option<&str>, folder: bool) {
         self.seq += 1;
         let item = Item {
@@ -61,26 +205,33 @@ impl Server {
             seq: self.seq,
         };
         assert!(self.items.insert(id.to_owned(), item).is_none());
+        self.noted(id);
     }
 
     pub fn trash(&mut self, id: &str) {
         self.touch(id).trashed = true;
+        self.noted(id);
     }
     pub fn restore(&mut self, id: &str) {
         self.touch(id).trashed = false;
+        self.noted(id);
     }
     pub fn rename(&mut self, id: &str, name: &str) {
         self.touch(id).name = name.to_owned();
+        self.noted(id);
     }
     pub fn rekey(&mut self, id: &str) {
         self.touch(id).key_epoch += 1;
+        self.noted(id);
     }
     pub fn relocate(&mut self, id: &str, to: &str) {
         self.touch(id).parent = Some(to.to_owned());
+        self.noted(id);
     }
     /// Delete forever: the item alone. What was inside waits for the job.
     pub fn purge(&mut self, id: &str) {
         self.touch(id).purged = true;
+        self.noted(id);
     }
     /// The job: everything left in something deleted for good, deepest last.
     pub fn sweep(&mut self) {
@@ -101,6 +252,7 @@ impl Server {
     /// Tombstones this old are dropped, and older cursors have to start over.
     pub fn expire(&mut self) {
         self.now += 91 * 24 * 60 * 60 * 1000;
+        trace::line(|| format!("now {}", self.now));
         let old: Vec<String> = self
             .items
             .iter()
@@ -113,6 +265,7 @@ impl Server {
         for id in old {
             let item = self.items.remove(&id).unwrap();
             self.dropped = self.dropped.max(item.seq);
+            trace::line(|| format!("expired {}", trace::id(&id)));
         }
     }
 
@@ -213,6 +366,7 @@ impl Disk {
     pub fn clear(&mut self) {
         self.rows.clear();
         self.state = MirrorState { generation: self.state.generation + 1, ..MirrorState::default() };
+        trace::line(|| "clear".to_owned());
     }
 
     pub fn shapes(&self) -> Vec<RowShape> {
@@ -242,6 +396,8 @@ pub struct App {
     pub filling: bool,
     /// Tried, and would not open.
     shut: BTreeSet<String>,
+    /// Its number in the trace.
+    number: usize,
 }
 
 impl App {
@@ -254,16 +410,19 @@ impl App {
             reports: Vec::new(),
             filling: false,
             shut: BTreeSet::new(),
+            number: trace::next_app(),
         }
     }
 
     pub fn begin(&mut self, server: &Server) {
         self.filling = false;
         self.step = Some(self.feed.begin(server.now).unwrap());
+        trace::line(|| format!("begin {} {}", self.number, server.now));
     }
 
     pub fn cancel(&mut self) {
         self.feed.cancel();
+        trace::line(|| format!("cancel {}", self.number));
         self.step = None;
         self.filling = false;
     }
@@ -287,6 +446,15 @@ impl App {
                 failed.retain(|row| !self.open_row(disk, row));
                 FeedAnswer::Opened { failed: failed.into_iter().map(|row| row.id).collect() }
             }
+            (FeedStep::Commit { batch }, Some(failure)) => {
+                // Written, and the app hears that it wasn't.
+                if failure == Failure::Storage && batch.next.cursor % 2 == 1 && batch.expect == disk.state {
+                    self.filling |= batch.clear;
+                    disk.commit(batch);
+                    trace::line(|| format!("unheard {}", self.number));
+                }
+                FeedAnswer::Failed(failure)
+            }
             (_, Some(failure)) => FeedAnswer::Failed(failure),
             (FeedStep::ReadState, _) => {
                 self.filling |= !disk.state.whole;
@@ -303,8 +471,19 @@ impl App {
             }
             (FeedStep::Finished { .. }, _) => unreachable!(),
         };
-        match self.feed.answer(answer).unwrap() {
+        trace::answer(self.number, &step, &answer);
+        let next = self.feed.answer(answer).unwrap();
+        trace::step(self.number, &next);
+        match next {
             FeedStep::Finished { report } => {
+                trace::line(|| {
+                    let places = self.places();
+                    let held = places.iter().map(|(id, place)| {
+                        let parent = place.parent.as_deref().map_or("-", trace::id);
+                        format!(" {},{parent},{},{:?}", trace::id(id), place.change_seq, place.standing)
+                    });
+                    format!("tree {}{}", self.number, held.collect::<String>())
+                });
                 self.filling = false;
                 self.hear(&report);
                 self.reports.push(report);
