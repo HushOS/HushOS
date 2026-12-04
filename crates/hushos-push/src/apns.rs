@@ -85,6 +85,15 @@ impl Kind {
         }
     }
 
+    /// A notice is shown at once (10). Apple refuses that of a push for a folder (`BadPriority`), which
+    /// shows nothing: 5, which it may hold back to save power.
+    fn priority(self) -> &'static str {
+        match self {
+            Kind::Notice => "10",
+            Kind::Files => "5",
+        }
+    }
+
     fn topic(self, app: &str) -> String {
         match self {
             Kind::Notice => app.to_owned(),
@@ -170,7 +179,7 @@ impl Pusher for ApnsPusher {
                 .header("authorization", format!("bearer {bearer}"))
                 .header("apns-topic", &self.topic)
                 .header("apns-push-type", self.kind.push_type())
-                .header("apns-priority", "10")
+                .header("apns-priority", self.kind.priority())
                 .header("apns-expiration", (unix_now() + EXPIRY.as_secs()).to_string())
                 .json(&self.kind.payload(push))
                 .send()
@@ -238,6 +247,7 @@ mod tests {
         );
         assert_eq!(Kind::Files.topic("com.hushos.app"), "com.hushos.app.pushkit.fileprovider");
         assert_eq!((Kind::Files.push_type(), Kind::Notice.push_type()), ("fileprovider", "alert"));
+        assert_eq!((Kind::Files.priority(), Kind::Notice.priority()), ("5", "10"));
         assert_eq!(Kind::Notice.topic("com.hushos.app"), "com.hushos.app");
     }
 
