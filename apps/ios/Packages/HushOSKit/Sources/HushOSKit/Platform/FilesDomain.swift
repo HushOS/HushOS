@@ -125,16 +125,6 @@ public enum FilesDomain {
     public static let identifier = NSFileProviderDomainIdentifier("com.hushos.app.drive")
 
     /*
-     * Finder reads and never writes, until saves have moved to the shared client (docs/client-design.md, section 7): it
-     * makes files a phone never does (.DS_Store, documents that are folders, links), and each needs an answer first.
-     */
-    #if os(macOS)
-    public static let readOnly = true
-    #else
-    public static let readOnly = false
-    #endif
-
-    /*
      * The location for `owner`, who just signed in (or was found signed in at launch). The
      * same account's location is kept, so what Files cached stays. Anyone else's, or one
      * nobody is recorded as owning, is removed with `.removeAll` first: what Files holds in it
@@ -235,6 +225,38 @@ public enum FilesDomain {
             defer { urls = [] }
             return urls
         }
+    }
+    #endif
+
+    #if os(macOS)
+    /*
+     * Finder's uploads as the system counts them, a file's first included, which its list of pending items leaves out. Kept by
+     * whoever reads it: the system moves it on while it is held.
+     */
+    public static func uploads() -> Progress? {
+        NSFileProviderManager(for: NSFileProviderDomain(identifier: identifier, displayName: "HushOS"))?.globalProgress(for: .uploading)
+    }
+
+    /* What HushOS can't take and is still in the folder. One taken away before it was ever saved is nobody's trouble, and the extension is never told of it. */
+    public static func refused(_ refusals: DiskRefusals = .shared) async -> [DiskRefusals.Refusal] {
+        guard let manager = NSFileProviderManager(for: NSFileProviderDomain(identifier: identifier, displayName: "HushOS")) else { return [] }
+        var found: [DiskRefusals.Refusal] = []
+        for refusal in refusals.read() {
+            guard let folder = try? await manager.getUserVisibleURL(for: NSFileProviderItemIdentifier(refusal.folder)) else { continue }
+            let held = folder.startAccessingSecurityScopedResource()
+            defer { if held { folder.stopAccessingSecurityScopedResource() } }
+            if FileManager.default.fileExists(atPath: folder.appendingPathComponent(refusal.name).path) { found.append(refusal) }
+        }
+        return found
+    }
+
+    /*
+     * Finder stops trying when the server can't be reached or there is no room, until it is told that is over. Nothing is
+     * sent when nothing waited.
+     */
+    public static func resume(after codes: [NSFileProviderError.Code]) async {
+        guard let manager = NSFileProviderManager(for: NSFileProviderDomain(identifier: identifier, displayName: "HushOS")) else { return }
+        for code in codes { try? await manager.signalErrorResolved(NSFileProviderError(code)) }
     }
     #endif
 

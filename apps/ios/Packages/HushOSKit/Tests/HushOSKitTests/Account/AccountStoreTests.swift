@@ -44,6 +44,8 @@ extension OfflineStore {
             root.appendingPathComponent("local/marks/dm3BIs9g8rvG3OeM5lsOQA.json"),
             // An editor's draft, sealed.
             root.appendingPathComponent("local/drafts/AoryqQ4hNnH9KklxFbvPsw.json"),
+            root.appendingPathComponent(DiskJournal.path),
+            root.appendingPathComponent(DiskRefusals.path),
             // A family's join check, named by account and family.
             root.appendingPathComponent("local/groups/alice_family.holds"),
             root.appendingPathComponent("local/settings-marks.json"),

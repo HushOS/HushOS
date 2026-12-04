@@ -15,10 +15,9 @@ let package = Package(
     ],
     targets: [
         // The BIP-39 English list, copied from crates/hushos-core/src/bip39-english.txt (a test keeps them equal), for fingerprint words.
-        .target(name: "HushOSKit", dependencies: [.product(name: "HushOSCore", package: "HushOSCore"), .product(name: "Markdown", package: "swift-markdown"),
+        .target(name: "HushOSKit", dependencies: [.product(name: "HushOSCore", package: "HushOSCore"), .product(name: "HushOSClient", package: "HushOSCore"), .product(name: "Markdown", package: "swift-markdown"),
             .product(name: "cmark-gfm", package: "swift-cmark"), .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
         ], resources: [.copy("Resources/bip39-english.txt")]),
-        // HushOSClient, which the kit itself doesn't use yet (docs/client-design.md, section 8): ClientLibraryTests.
         .testTarget(name: "HushOSKitTests", dependencies: ["HushOSKit", .product(name: "HushOSClient", package: "HushOSCore")]),
     ]
 )

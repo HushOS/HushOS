@@ -191,7 +191,7 @@ extension Vault {
             keyEpoch: item.node.keyEpoch, metadataEnvelope: base64urlEncode(bytes: sealed), metadataSignature: signature
         )
         guard node.id.lowercased() == nodeId.lowercased() else { throw DriveAPIError.server(500, "HushOS answered for a different item.") }
-        return try adopt(node, nodeKey: key, metadata: metadata, in: item.node.workspaceId)
+        return try adopt(node.keeping(item.node.currentVersion), nodeKey: key, metadata: metadata, in: item.node.workspaceId)
     }
 
     private func rewrap(_ item: Opened, under parent: Opened) async throws -> String {
@@ -437,7 +437,7 @@ extension Vault {
                 nodeId: nodeId, workspaceId: item.node.workspaceId, parentId: parent.id,
                 parentKeyEpoch: parent.node.keyEpoch, keyEnvelope: try await rewrap(item, under: parent)
             )
-            return try adopt(node, nodeKey: key, metadata: item.metadata, in: item.node.workspaceId)
+            return try adopt(node.keeping(item.node.currentVersion), nodeKey: key, metadata: item.metadata, in: item.node.workspaceId)
         }
     }
 
@@ -1147,12 +1147,13 @@ extension Vault {
         public var versionId: String? = nil
     }
 
-    private func upload(
+    /* `settles`: a completion no answer came to is asked again, as a move's is: the server answers it with the file as it landed. */
+    func upload(
         source: PlainSource, name: String, mime: String?, in parentId: String, replacing: Opened?,
         thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String],
         moveOf: MoveSource?, expected: String?? = nil, keepName: Bool = false, onBegun: @Sendable (BegunIds) throws -> Void = { _ in },
         onCompleting: @Sendable (String) throws -> Void = { _ in }, progress: @Sendable (Double) -> Void, held: NodeRef? = nil,
-        editSession: EditSessionSave? = nil
+        editSession: EditSessionSave? = nil, settles: Bool = false
     ) async throws -> Opened {
         return try await writing {
             let begun = try await begin(source: source, name: name, mime: mime, parentId: parentId, replacing: replacing,
@@ -1216,7 +1217,7 @@ extension Vault {
                                                   keepName: begun.keepName)
                     } catch DriveAPIError.transport(let why) {
                         attempt += 1
-                        guard moveOf != nil, attempt < 4 else { throw DriveAPIError.transport(why) }
+                        guard moveOf != nil || settles, attempt < 4 else { throw DriveAPIError.transport(why) }
                         try await Task.sleep(for: .seconds(attempt))
                     }
                 }
@@ -1501,7 +1502,7 @@ extension Vault {
         try sendingIntoFamily(node.workspaceId)
         let renamed = try await api.rename(nodeId: node.id, workspaceId: node.workspaceId, metadataVersion: node.metadataVersion, keyEpoch: node.keyEpoch,
                                            metadataEnvelope: base64urlEncode(bytes: sealed), metadataSignature: signature)
-        return try adopt(renamed, nodeKey: nodeKey, metadata: final, in: node.workspaceId)
+        return try adopt(renamed.keeping(node.currentVersion), nodeKey: nodeKey, metadata: final, in: node.workspaceId)
     }
 
     public func abortUpload(_ sealed: SealedUpload) async {

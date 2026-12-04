@@ -33,8 +33,18 @@ struct AccountView: View {
                 case .failed:
                     LabeledContent("HushOS in Finder") { Button("Try again") { Task { await model.retryFinder() } } }
                 }
+                if model.finder == .ready, model.saving > 0 {
+                    LabeledContent("Saving \(items(model.saving))") { ProgressView().controlSize(.small) }
+                }
+                ForEach(model.refused.prefix(3)) { item in
+                    LabeledContent {} label: {
+                        Text(item.name).lineLimit(1).truncationMode(.middle)
+                        Text(item.why).foregroundStyle(Alpine.danger)
+                    }
+                }
+                if model.refused.count > 3 { Text("And \(model.refused.count - 3) more").foregroundStyle(.secondary) }
             } footer: {
-                Text(finderNote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                if let finderNote { Text(finderNote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
             }
 
             Section {
@@ -44,6 +54,7 @@ struct AccountView: View {
                     ProgressView(value: min(1, Double(storage.used) / Double(storage.quota))).tint(Alpine.primary).accessibilityHidden(true)
                 }
                 if let host = model.selfHostedName { LabeledContent("Server", value: host) }
+                Toggle("Open at login", isOn: Binding { model.opensAtLogin } set: { model.openAtLogin($0) })
                 LabeledContent("Sharing, editing and settings") { Button("Open on the web") { model.openWeb("/app") } }
             }
 
@@ -57,6 +68,13 @@ struct AccountView: View {
                 try? await Task.sleep(for: .seconds(60))
             }
         }
+        .task {
+            while !Task.isCancelled {
+                await model.readWaiting()
+                model.readLoginItem()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
         .alert("Sign out of HushOS on this Mac?", isPresented: $confirming) {
             Button("Sign out") { Task { await model.signOut() } }
             Button("Cancel", role: .cancel) {}
@@ -65,10 +83,13 @@ struct AccountView: View {
         }
     }
 
-    private var finderNote: String {
+    private func items(_ count: Int) -> String { count == 1 ? "1 item" : "\(count) items" }
+
+    /* Only when something is asked of the person, or went wrong. */
+    private var finderNote: String? {
         switch model.finder {
         case .adding: "Adding HushOS to Finder."
-        case .ready: "Files download when you open them. Finder can’t add or change files yet."
+        case .ready: nil
         case .off: "macOS asks this once, and only you can answer it."
         case .waiting: "HushOS is checking that you’re still signed in. It goes on when it can reach the server."
         case .failed: "HushOS couldn’t be added to Finder."

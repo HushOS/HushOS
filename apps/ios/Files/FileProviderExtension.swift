@@ -261,45 +261,144 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         identifier == .rootContainer ? try await vault.rootId() : identifier.rawValue
     }
 
-    /* A folder or a file from Files: a sealed folder node, or an encrypted upload. */
+    /*
+     * What the disk keeps and HushOS has nowhere for: tags, a file's own dates, extended attributes, whether it can be run. On a
+     * Mac they are handed back as still to do: asked once more and given back unchanged, the system takes them for unsupported
+     * and leaves them as they are. Acknowledged, it would write HushOS's answer over them, which is nothing.
+     */
+    private static func unsupported(_ fields: NSFileProviderItemFields) -> NSFileProviderItemFields {
+        #if os(macOS)
+        fields.subtracting([.contents, .filename, .parentItemIdentifier])
+        #else
+        fields.subtracting([.contents, .filename, .parentItemIdentifier, .contentModificationDate, .creationDate, .lastUsedDate, .tagData, .favoriteRank, .extendedAttributes])
+        #endif
+    }
+
+    #if os(macOS)
+    /* What Safari is still downloading is a bundle with its own notes inside. A folder somebody gave the same ending isn't. */
+    private static func isSafarisDownload(_ item: NSFileProviderItem, _ url: URL?) -> Bool {
+        guard item.filename.lowercased().hasSuffix(".download"), let url, let notes = NSDictionary(contentsOf: url.appendingPathComponent("Info.plist")) else { return false }
+        return notes.allKeys.contains { ($0 as? String)?.hasPrefix("DownloadEntry") == true }
+    }
+    #endif
+
+    /*
+     * A document that is a folder of files (`.rtfd`, an app, some Pages documents). The system hands it over as one item and
+     * wants one regular file back for it, which HushOS has no form for. It stays where it was put, and Finder and the app say why.
+     */
+    private static let folderDocument = NSFileProviderError(.cannotSynchronize, userInfo: [NSLocalizedDescriptionKey:
+        "This document is really a folder of files, which HushOS can’t save yet. It stays on this Mac. Compress it, or save it in another format, to add it."])
+
+    /*
+     * The app is told what can't be saved and why (nil: it is saved). Not what goes by itself once there is a connection or a
+     * sign-in, nor what the system settles (a name that is taken, an item that is gone).
+     */
+    private func told(_ item: NSFileProviderItem, _ error: Error?, _ vault: Vault) {
+        #if os(macOS)
+        var why: String?
+        switch error {
+        case nil: break
+        case let error as NSFileProviderError:
+            switch error.code {
+            case .insufficientQuota: why = DriveAPIError.noRoom
+            case .cannotSynchronize:
+                guard let words = error.userInfo[NSLocalizedDescriptionKey] as? String else { return }
+                why = words
+            default: return
+            }
+        case let error as CocoaError where error.code == .userCancelled: return
+        case let error?: why = error.localizedDescription
+        }
+        vault.diskRefusals.note(item.itemIdentifier.rawValue, name: item.filename, folder: item.parentItemIdentifier.rawValue, why: why)
+        #endif
+    }
+
+    /* An error of a change made on disk. A name that is taken is the system's to settle, and no room is said as that. */
+    private static func translateChange(_ error: Error, rootId: String? = nil) -> Error {
+        switch error {
+        case let taken as DiskCollision:
+            return NSError.fileProviderErrorForCollision(with: FileProviderItem(taken.existing, rootId: rootId ?? ""))
+        case let gone as DiskFolderGone:
+            // The folder, not what was put in it: the system makes it again first.
+            return NSError.fileProviderErrorForNonExistentItem(withIdentifier: gone.id == rootId ? .rootContainer : NSFileProviderItemIdentifier(gone.id))
+        case is DiskFolderNotEmpty:
+            return NSFileProviderError(.directoryNotEmpty)
+        #if os(macOS)
+        case DriveAPIError.server(402, _), DriveAPIError.server(413, _), DriveAPIError.server(507, _):
+            return NSFileProviderError(.insufficientQuota)
+        #endif
+        default:
+            return translate(error)
+        }
+    }
+
+    /* A folder or a file from Files or Finder: a sealed folder node, or an encrypted upload. */
     func createItem(basedOn itemTemplate: NSFileProviderItem, fields: NSFileProviderItemFields, contents url: URL?,
                     options: NSFileProviderCreateItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
         let progress = Progress(totalUnitCount: 100)
+        let isFolder = itemTemplate.contentType == .folder
         #if os(macOS)
-        // Finder's own notes about a folder (how it is shown, its icon) stay on this Mac, and are no failure.
-        if [".DS_Store", ".localized", "Icon\r"].contains(itemTemplate.filename) || itemTemplate.filename.hasPrefix("._") {
+        let isDirectory = isFolder || itemTemplate.contentType?.conforms(to: .directory) == true
+        // What the Mac and its apps leave in a folder, and a link to somewhere on this Mac, stay here, and are no failure.
+        if HushOSKit.staysOnDisk(itemTemplate.filename, folder: isDirectory) || itemTemplate.contentType == .symbolicLink || Self.isSafarisDownload(itemTemplate, url) {
             completionHandler(nil, [], false, NSFileProviderError(.excludedFromSync))
             return progress
         }
         #endif
-        if family != nil || FilesDomain.readOnly {
-            // Read only: nothing is made in it from Files. The file stays where it was put, and is never answered as gone: it
-            // may have been moved here, and be the only copy.
-            completionHandler(nil, [], false, FilesDomain.readOnly
-                ? CocoaError(.fileWriteNoPermission, userInfo: [NSLocalizedDescriptionKey: "This isn’t in HushOS. Finder can’t add files yet, so move it somewhere else and add it on the web."])
-                : CocoaError(.fileWriteNoPermission))
+        if family != nil {
+            // Read only: nothing is made in it from Files.
+            completionHandler(nil, [], false, CocoaError(.fileWriteNoPermission))
             return progress
         }
         let task = Task {
+            var rootId: String?
+            var admitted: Vault?
             do {
                 let vault = try requireVault()
-                let rootId = try await vault.rootId()
+                admitted = vault
+                #if os(macOS)
+                if isDirectory, !isFolder { throw Self.folderDocument }
+                #endif
+                let top = try await vault.rootId()
+                rootId = top
                 let parentId = try await parentNodeId(itemTemplate.parentItemIdentifier, vault: vault)
+                // The same each time the system asks for this one, and nobody's else.
+                let key = itemTemplate.itemIdentifier.rawValue
+                let mayExist = options.contains(.mayAlreadyExist)
+                log.notice("new \(key, privacy: .public): options \(options.rawValue), contents \(url != nil)")
                 let created: Opened
-                if itemTemplate.contentType == .folder {
-                    created = try await vault.createFolder(in: parentId, name: itemTemplate.filename)
-                } else {
-                    guard let url else { throw CocoaError(.featureUnsupported) }
+                // Not what is on disk: someone saved over it before its answer came, and theirs is fetched.
+                var fetch = false
+                if isFolder {
+                    created = try await vault.addFolderFromDisk(key, name: itemTemplate.filename, in: parentId, mayExist: mayExist)
+                } else if let url {
                     let mime = itemTemplate.contentType?.preferredMIMEType
-                    created = try await vault.upload(
-                        fileURL: url, name: itemTemplate.filename, mime: mime, in: parentId, replacing: nil,
-                        thumbnail: Thumbnails.make(for: url, mime: mime)
-                    ) { fraction in progress.completedUnitCount = Int64(fraction * 100) }
+                    let contents = DiskContents(file: url, mime: mime, thumbnail: Thumbnails.make(for: url, mime: mime)) { fraction in
+                        progress.completedUnitCount = Int64(fraction * 100)
+                    }
+                    let made = try await vault.addFromDisk(key, contents, name: itemTemplate.filename, in: parentId, mayExist: mayExist)
+                    created = made.file
+                    fetch = !made.current
+                } else if mayExist {
+                    // A file the system has only the name of: HushOS's, or nobody's.
+                    let known = try await vault.knownOnDisk(itemTemplate.filename, in: parentId)
+                    completionHandler(known.map { FileProviderItem($0, rootId: top) }, [], false, nil)
+                    return
+                } else {
+                    throw CocoaError(.featureUnsupported)
                 }
-                completionHandler(FileProviderItem(created, rootId: rootId), [], false, nil)
+                #if os(macOS)
+                let pending = Self.unsupported(fields)
+                #else
+                let pending: NSFileProviderItemFields = []
+                #endif
+                told(itemTemplate, nil, vault)
+                completionHandler(FileProviderItem(created, rootId: top), pending, fetch, nil)
             } catch {
-                completionHandler(nil, [], false, Self.translate(error))
+                let said = Self.translateChange(error, rootId: rootId)
+                if let admitted { told(itemTemplate, said, admitted) }
+                completionHandler(nil, [], false, said)
             }
         }
         progress.cancellationHandler = { task.cancel() }
@@ -312,7 +411,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     options: NSFileProviderModifyItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
         let progress = Progress(totalUnitCount: 100)
-        if family != nil || FilesDomain.readOnly {
+        if family != nil {
             // Read only: contents, a name or a place are refused, and nothing is sent. What Files changes on its own when a
             // file is opened (last used, tags, ranks, attributes) is acknowledged without being stored, as the drive does,
             // or every opened file would wait to sync for ever.
@@ -322,66 +421,83 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             }
             Task {
                 do {
-                    let current: NSFileProviderItem
-                    if family != nil {
-                        current = try await familyItem(item.itemIdentifier, source: try requireFamily(), name: familyName)
-                    } else {
-                        let vault = try requireVault()
-                        let rootId = try await vault.rootId()
-                        current = FileProviderItem(try await vault.resolve(item.itemIdentifier == .rootContainer ? rootId : item.itemIdentifier.rawValue), rootId: rootId)
-                    }
+                    let current = try await familyItem(item.itemIdentifier, source: try requireFamily(), name: familyName)
                     completionHandler(current, [], false, nil)
                 } catch {
-                    completionHandler(nil, [], false, family != nil ? FamilyErrors.translate(error, domain: self.domain.identifier) : Self.translate(error))
+                    completionHandler(nil, [], false, FamilyErrors.translate(error, domain: self.domain.identifier))
                 }
                 progress.completedUnitCount = 100
             }
             return progress
         }
         let task = Task {
+            var rootId: String?
+            var admitted: Vault?
             do {
                 let vault = try requireVault()
-                let rootId = try await vault.rootId()
-                let nodeId = item.itemIdentifier.rawValue
-                var current = try await vault.resolve(nodeId)
-                var remaining = changedFields
-                if changedFields.contains(.parentItemIdentifier) {
-                    if item.parentItemIdentifier == .trashContainer {
-                        try await vault.trash(nodeId)
-                        completionHandler(nil, [], false, nil)
-                        return
-                    }
-                    let parentId = try await parentNodeId(item.parentItemIdentifier, vault: vault)
-                    current = try await vault.move(nodeId, to: parentId)
-                    remaining.remove(.parentItemIdentifier)
+                admitted = vault
+                let top = try await vault.rootId()
+                rootId = top
+                let nodeId = item.itemIdentifier == .rootContainer ? top : item.itemIdentifier.rawValue
+                let moved = changedFields.contains(.parentItemIdentifier)
+                if moved, item.parentItemIdentifier == .trashContainer {
+                    try await vault.trashFromDisk(nodeId, withContents: true)
+                    completionHandler(nil, [], false, nil)
+                    return
                 }
-                if changedFields.contains(.filename) {
-                    current = try await vault.rename(nodeId, to: item.filename)
-                    remaining.remove(.filename)
-                }
+                let parentId = try await parentNodeId(item.parentItemIdentifier, vault: vault)
+                let pending = Self.unsupported(changedFields)
+                log.notice("change \(nodeId, privacy: .public): fields \(changedFields.rawValue), base \(String(data: version.contentVersion, encoding: .utf8) ?? "?", privacy: .public), options \(options.rawValue)")
+                let renamed = changedFields.contains(.filename)
+                // The contents first: over a file someone else saved meanwhile they go beside it, and its name and place are theirs.
                 if changedFields.contains(.contents), let newContents {
-                    let mime = current.metadata.mime
+                    let mime = item.contentType?.preferredMIMEType
+                    let contents = DiskContents(file: newContents, mime: mime, thumbnail: Thumbnails.make(for: newContents, mime: mime)) { fraction in
+                        progress.completedUnitCount = Int64(fraction * 100)
+                    }
+                    // Nothing on disk was ever known to be what HushOS has: nothing to go over.
+                    let base = version.contentVersion == NSFileProviderItemVersion.beforeFirstSyncComponent ? nil : String(data: version.contentVersion, encoding: .utf8)
                     do {
-                        current = try await vault.upload(
-                            fileURL: newContents, name: current.name, mime: mime, in: current.node.parentId ?? rootId,
-                            replacing: current, thumbnail: Thumbnails.make(for: newContents, mime: mime)
-                        ) { fraction in progress.completedUnitCount = Int64(fraction * 100) }
+                        let save = try await vault.saveFromDisk(nodeId, contents, base: base, name: item.filename, in: parentId)
+                        told(item, nil, vault)
+                        switch save {
+                        case .savedAnew(let file, let current):
+                            completionHandler(FileProviderItem(file, rootId: top), pending, !current, nil)
+                        case .saved(let file, let current):
+                            var answer = file
+                            var left = pending
+                            if moved || renamed {
+                                do {
+                                    if let placed = try await vault.placeFromDisk(file.id, in: moved ? parentId : nil, name: renamed ? item.filename : nil) { answer = placed }
+                                } catch {
+                                    // The contents are saved whatever becomes of this: the system asks for the rest by itself.
+                                    log.notice("place later: \(nodeId, privacy: .public)")
+                                    left.formUnion(changedFields.intersection([.filename, .parentItemIdentifier]))
+                                }
+                            }
+                            completionHandler(FileProviderItem(answer, rootId: top), left, !current, nil)
+                        case .keptBoth(let theirs, let copy, _):
+                            log.notice("kept both: \(nodeId, privacy: .public) and \(copy.id, privacy: .public)")
+                            // The file on disk goes back to theirs, and the copy appears beside it.
+                            completionHandler(FileProviderItem(theirs, rootId: top), pending, true, nil)
+                            FilesDomain.signal(folderId: copy.node.parentId)
+                        }
                     } catch is UploadLanded {
                         // The new version is on the server; only its row couldn't be looked up here. Answered as done, never an
-                        // error, so Files doesn't send the same contents again as another version. The next enumeration shows it.
+                        // error, so the same contents aren't sent again as another version. What is there now is fetched.
+                        completionHandler(FileProviderItem(try await vault.resolve(nodeId), rootId: top), pending, true, nil)
                     }
-                    remaining.remove(.contents)
+                    return
                 }
-                // Dates and other fields have no home in the sealed metadata yet; they are acknowledged, not stored.
-                remaining.remove(.contentModificationDate)
-                remaining.remove(.creationDate)
-                remaining.remove(.lastUsedDate)
-                remaining.remove(.tagData)
-                remaining.remove(.favoriteRank)
-                remaining.remove(.extendedAttributes)
-                completionHandler(FileProviderItem(current, rootId: rootId), remaining, false, nil)
+                let current = moved || renamed ? try await vault.placeFromDisk(nodeId, in: moved ? parentId : nil, name: renamed ? item.filename : nil)
+                    : try await vault.resolve(nodeId)
+                // Gone from HushOS, or in its trash: it goes from the disk too.
+                guard let current else { throw NSFileProviderError(.noSuchItem) }
+                completionHandler(FileProviderItem(current, rootId: top), pending, false, nil)
             } catch {
-                completionHandler(nil, [], false, Self.translate(error))
+                let said = Self.translateChange(error, rootId: rootId)
+                if changedFields.contains(.contents), let admitted { told(item, said, admitted) }
+                completionHandler(nil, [], false, said)
             }
         }
         progress.cancellationHandler = { task.cancel() }
@@ -393,18 +509,18 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     options: NSFileProviderDeleteItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping (Error?) -> Void) -> Progress {
         let progress = Progress(totalUnitCount: 1)
-        if family != nil || FilesDomain.readOnly {
+        if family != nil {
             completionHandler(NSFileProviderError(.deletionRejected))
             progress.completedUnitCount = 1
             return progress
         }
+        log.notice("delete \(identifier.rawValue, privacy: .public): options \(options.rawValue)")
         Task {
             do {
-                let vault = try requireVault()
-                try await vault.trash(identifier.rawValue)
+                try await requireVault().trashFromDisk(identifier.rawValue, withContents: options.contains(.recursive))
                 completionHandler(nil)
             } catch {
-                completionHandler(Self.translate(error))
+                completionHandler(Self.translateChange(error))
             }
             progress.completedUnitCount = 1
         }

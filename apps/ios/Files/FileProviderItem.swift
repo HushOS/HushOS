@@ -34,23 +34,11 @@ final class FileProviderItem: NSObject, NSFileProviderItem {
 
     /* Everything Files can do with a node; the extension carries each out against the Drive API. */
     var capabilities: NSFileProviderItemCapabilities {
-        if FilesDomain.readOnly { return opened.node.kind == "folder" ? [.allowsReading, .allowsContentEnumerating, .allowsEvicting] : [.allowsReading, .allowsEvicting] }
         // `allowsEvicting` is what lets Files offer "Remove Download" and, with pinning declared, "Keep Downloaded".
         return opened.node.kind == "folder"
             ? [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems, .allowsRenaming, .allowsReparenting, .allowsTrashing, .allowsDeleting, .allowsEvicting]
             : [.allowsReading, .allowsWriting, .allowsRenaming, .allowsReparenting, .allowsTrashing, .allowsDeleting, .allowsEvicting]
     }
-
-    #if os(macOS)
-    /*
-     * The permissions Finder goes by. The system leaves the top folder open whatever this says, so a file can still be put
-     * there: `createItem` says it isn't in HushOS, and leaving keeps it (FilesDomain.removeAll).
-     */
-    var fileSystemFlags: NSFileProviderFileSystemFlags {
-        guard FilesDomain.readOnly else { return opened.node.kind == "folder" ? [.userReadable, .userWritable, .userExecutable] : [.userReadable, .userWritable] }
-        return opened.node.kind == "folder" ? [.userReadable, .userExecutable] : [.userReadable]
-    }
-    #endif
 
     var documentSize: NSNumber? { opened.size.map { NSNumber(value: $0) } }
 
@@ -61,8 +49,7 @@ final class FileProviderItem: NSObject, NSFileProviderItem {
     var itemVersion: NSFileProviderItemVersion {
         NSFileProviderItemVersion(
             contentVersion: (opened.node.currentVersion?.id ?? "none").data(using: .utf8)!,
-            // What Finder may do is part of it: an item it already has is read again when that changes.
-            metadataVersion: "\(opened.node.metadataVersion)\(FilesDomain.readOnly ? "-r" : "")".data(using: .utf8)!
+            metadataVersion: String(opened.node.metadataVersion).data(using: .utf8)!
         )
     }
 

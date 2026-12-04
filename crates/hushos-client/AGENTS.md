@@ -41,6 +41,14 @@ What a HushOS client does, decided once for every native app: which changes to a
 - **A row is opened again** when it changed, or when a key above it changed or first opened. One that would not open is tried again only then, or when the tree is read from the mirror again.
     - The step names each row's version, since another process may have moved the mirror on. A row opened as a version it isn't can leave what is inside under an old key.
 
+## Changes made on the person's disk (`disk.rs`)
+
+Plain functions, for every app with a folder in the computer's file manager. They decide and never ask.
+
+- `save_over`: a save replaces only the version it started from, or one this computer published from that same version and never heard of.
+- `stays_on_disk`: what the computer and its apps leave behind. A name a person might give their own file is never one: a file left out by mistake isn't backed up, and nobody notices.
+- `conflict_name`, `free_name`: whatever the case of the names there, and never longer than a file system takes.
+
 ## Tests
 
 - `tests/scenarios.rs` runs the shared scenarios. Add one for every fault found, with its outcome written by hand.
