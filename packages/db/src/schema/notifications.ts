@@ -181,6 +181,37 @@ export const notificationRegistrations = pgTable(
 );
 
 /*
+ * One per Mac with the HushOS folder in its Finder: the relay handle its app was given for it
+ * (docs/push-relay.md, `apns-files`). A push to it says only that the account's own drive changed,
+ * and macOS asks what. It shows nothing and is no notification: it has no event and no setting.
+ * It ends with the device's sessions, as the registration above does.
+ *
+ * - pinged_seq: the drive's change count (workspaces.change_seq) at the last push the relay took.
+ *   Behind it, the folder has something to hear of.
+ * - pinged_at: when a worker last took it on, whether or not its push was taken. A drive that keeps
+ *   changing is pushed about once each half minute, and a push that was lost is sent again then.
+ */
+export const folderRegistrations = pgTable(
+    'folder_registrations',
+    {
+        deviceId: uuid('device_id')
+            .primaryKey()
+            .references(() => accountDevices.id, { onDelete: 'cascade' }),
+        userId: uuid('user_id')
+            .notNull()
+            .references(() => users.id, { onDelete: 'cascade' }),
+        handle: text().notNull(),
+        pingedSeq: bigint('pinged_seq', { mode: 'number' }).notNull().default(0),
+        pingedAt: timestamp('pinged_at', { withTimezone: true }),
+        createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    },
+    (table) => [
+        index('folder_registrations_user_idx').on(table.userId),
+        check('folder_registrations_handle_valid', sql`${table.handle} ~ '^[A-Za-z0-9_-]{43}$'`),
+    ],
+);
+
+/*
  * What happened, as only the server knows it: the kind, and the few facts it already holds (who
  * shared, which family). Never a name it cannot read. `id` is what a push names; `seq` orders an
  * account's events for a device's list. Kept 30 days.

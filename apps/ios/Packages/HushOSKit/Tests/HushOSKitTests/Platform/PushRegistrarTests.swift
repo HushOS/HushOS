@@ -99,10 +99,10 @@ final class PushMemory: @unchecked Sendable {
                          handle: oldHandle, deleteSecret: oldSecret)
     }
 
-    func registrar(_ memory: PushMemory) -> PushRegistrar {
+    func registrar(_ memory: PushMemory, platform: String = "apns-sandbox", route: PushRoute = .notices) -> PushRegistrar {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [PushStubProtocol.self]
-        return PushRegistrar(keep: memory.keep, transport: configuration, platform: "apns-sandbox", usable: { $0 })
+        return PushRegistrar(keep: memory.keep, transport: configuration, platform: platform, route: route, usable: { $0 })
     }
 
     /* The relay registers and deletes; the server answers its PUT with `put`; `onPut` runs as the PUT arrives. */
@@ -113,7 +113,7 @@ final class PushMemory: @unchecked Sendable {
                 switch (method, url) {
                 case ("POST", Self.relay + "/v1/register"):
                     return (200, #"{"handle":"\#(newHandle)","deleteSecret":"\#(newSecret)"}"#)
-                case ("PUT", Self.server + "/api/notifications/registration"):
+                case ("PUT", Self.server + "/api/notifications/registration"), ("PUT", Self.server + "/api/notifications/folder"):
                     onPut()
                     return (put, put == 200 ? #"{"registered":true}"# : #"{"message":"No"}"#)
                 case ("DELETE", _) where url.hasPrefix(Self.relay + "/v1/register/"):
@@ -164,6 +164,61 @@ final class PushMemory: @unchecked Sendable {
         #expect(memory.keep.contacts() == nil, "contacts' names came back after the sign-out")
         await registrar.drain()
     }
+
+    /*
+     * A Mac's folder registers under a kind of its own and at a route of its own. Sent as a notice's, the relay would push it
+     * alerts, and the server would ping it for every notice of the account.
+     */
+    @Test func aFolderIsRegisteredAsAFolder() async throws {
+        let memory = PushMemory(session: maya)
+        answering(put: 200)
+        try await registrar(memory, platform: "apns-files-sandbox", route: .folder).register(token: token, relay: Self.relay)
+        let asked = seen.filter { $0.method != "DELETE" }
+        #expect(asked.map(\.url) == [Self.relay + "/v1/register", Self.server + "/api/notifications/folder"])
+        #expect(asked.first?.body["platform"] == "apns-files-sandbox")
+        #expect(asked.last?.body == ["handle": newHandle])
+        #expect(memory.keep.read()?.handle == newHandle)
+    }
+
+    /* Asked for by an account that left before its turn came, or with a token Apple replaced since: nothing is sent, and what is kept stays. */
+    @Test func aRegistrationNobodyWantsAnyMoreSendsNothing() async throws {
+        let memory = PushMemory(session: other, registration: previous())
+        answering(put: 200)
+        let registrar = registrar(memory, platform: "apns-files-sandbox", route: .folder)
+        try await registrar.register(token: token, relay: Self.relay, while: { [maya] in $0 == maya })
+        await registrar.settle(relay: nil, while: { [maya] in $0 == maya })
+        #expect(seen.isEmpty)
+        #expect(memory.keep.read() == previous())
+    }
+
+    /* Sam signs in just after Maya's registration was let through: Sam's server never said it wants one, so it is told nothing. */
+    @Test func aRegistrationLetThroughForOneAccountIsNeverAnothers() async throws {
+        let memory = PushMemory(session: maya)
+        answering(put: 200)
+        let registrar = registrar(memory, platform: "apns-files-sandbox", route: .folder)
+        _ = try? await registrar.register(token: token, relay: Self.relay, while: { [other] _ in
+            memory.set { $0.session = other }
+            return true
+        })
+        #expect(!seen.contains { $0.method == "PUT" })
+        #expect(memory.keep.read() == nil)
+        #expect(seen.last?.method == "DELETE")
+    }
+
+    #if os(macOS)
+    /* A server from before folders names its relay for notices. Given this Mac's token, the relay would keep one nobody can use, at every start. */
+    @Test func aServerThatTellsNoFoldersIsGivenNoToken() async throws {
+        let memory = PushMemory(session: maya)
+        let registrar = registrar(memory, platform: "apns-files-sandbox", route: .folder)
+        for (folder, expected) in [("", nil), (#","folder":false"#, nil), (#","folder":true"#, Self.relay)] as [(String, String?)] {
+            PushStubProtocol.lock.withLock {
+                PushStubProtocol.seen = []
+                PushStubProtocol.answer = { _, _ in (200, #"{"settings":{"shared":true,"family":true},"relay":"\#(Self.relay)"\#(folder)}"#) }
+            }
+            #expect(try await FolderPush.relay(maya, registrar: registrar, while: { _ in true }) == expected)
+        }
+    }
+    #endif
 
     @Test func aServerThatRefusesTheHandlePutsBackWhatWasKeptAndDeletesTheNewOne() async throws {
         let memory = PushMemory(session: maya, registration: previous())
@@ -258,6 +313,11 @@ final class PushMemory: @unchecked Sendable {
 
     @Test func aDevelopmentProfileIsTheSandbox() {
         #expect(AppGroup.apsEnvironment(inProfile: profile("<key>aps-environment</key><string>development</string>")) == "development")
+    }
+
+    /* A Mac's profile has the entitlement under a longer name. Missed, every Mac would register as one without push. */
+    @Test func aMacsProfileIsReadToo() {
+        #expect(AppGroup.apsEnvironment(inProfile: profile("<key>com.apple.developer.aps-environment</key><string>development</string>")) == "development")
     }
 
     @Test func anAdHocOrDistributionProfileIsProduction() {

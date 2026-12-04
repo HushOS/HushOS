@@ -57,5 +57,13 @@ import Testing
         #expect(AppGroup.embeddedProfile(of: share) == (try profile("no-groups")))
         // An extension outside an app's PlugIns has no app to fall back on.
         #expect(AppGroup.embeddedProfile(of: stray) == nil)
+
+        // A Mac app keeps its own in Contents, and its extensions there too.
+        let mac = root.appendingPathComponent("Mac/HushOS.app")
+        let finder = mac.appendingPathComponent("Contents/PlugIns/HushOSFiles.appex")
+        try FileManager.default.createDirectory(at: finder, withIntermediateDirectories: true)
+        try sideloaded.write(to: mac.appendingPathComponent("Contents/embedded.provisionprofile"))
+        #expect(AppGroup.embeddedProfile(of: mac) == sideloaded)
+        #expect(AppGroup.embeddedProfile(of: finder) == sideloaded)
     }
 }

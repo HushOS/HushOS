@@ -4,6 +4,8 @@ import { notificationsEnv } from '@hushos/env/notifications';
 import { log as serverLog } from '@hushos/logging';
 import { authEnv } from '@hushos/env/auth';
 import { allEnded } from './after-reply';
+import { hash } from './internal';
+import { pingRelay, RELAY_HANDLE_PATTERN } from './relay';
 import { getSession } from './server';
 import { AuthError } from './tokens';
 import {
@@ -24,40 +26,10 @@ import {
  * On by default; with NOTIFICATIONS_ENABLED=false nothing is recorded and the routes answer 501.
  */
 
+export { RELAY_HANDLE_PATTERN };
+
 export function notificationsEnabled() {
     return notificationsEnv.NOTIFICATIONS_ENABLED;
-}
-
-/* A relay handle as the apps hand it over: 32 bytes, Base64url without padding. */
-export const RELAY_HANDLE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
-
-const PING_TIMEOUT_MS = 5_000;
-
-/*
- * Pings each handle once. The relay answers every ping alike and retries nothing; a ping that
- * fails is a device that fetches the event with the rest when it next wakes, so failures are
- * counted for the caller's log and never raised.
- */
-async function pingRelay(handles: string[], id: string, eventClass: 'security' | 'other') {
-    const relay = notificationsEnv.PUSH_RELAY_URL;
-    if (!relay || !handles.length) return { sent: 0, failed: 0 };
-    const results = await Promise.allSettled(
-        handles.map(async (handle) => {
-            const response = await fetch(`${relay}/v1/ping`, {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ handle, id, class: eventClass }),
-                signal: AbortSignal.timeout(PING_TIMEOUT_MS),
-                // The relay never redirects; one that did would be sent the handle again.
-                redirect: 'error',
-            });
-            // Nothing to read: release the connection.
-            await response.body?.cancel();
-            if (response.status !== 202) throw new Error(`relay ${response.status}`);
-        }),
-    );
-    const failed = results.filter((result) => result.status === 'rejected').length;
-    return { sent: handles.length - failed, failed };
 }
 
 /*
@@ -235,6 +207,32 @@ export async function unregisterForNotifications(sessionToken: string | null) {
     return { removed: await notificationsRepository.deleteRegistration(userId, deviceId) };
 }
 
+/*
+ * PUT /api/notifications/folder: where this Mac is told that the account's own drive changed, for
+ * the HushOS folder in its Finder. Apart from the notices' registration: it shows nothing, and a
+ * Mac has one whether or not its person wants notices.
+ */
+export async function registerFolder(sessionToken: string | null, handle: string) {
+    const { userId, deviceId } = await requireDevice(sessionToken);
+    // Nobody would ever be pinged, and the app would think its folder is kept up to date.
+    if (!relayUrl()) throw new AuthError('Notifications are not available on this server.', 501);
+    if (!RELAY_HANDLE_PATTERN.test(handle)) throw new AuthError('That is not a push handle.');
+    const kept = await notificationsRepository.putFolderRegistration({
+        userId,
+        deviceId,
+        handle,
+        tokenHash: hash(sessionToken!),
+    });
+    if (!kept) throw new AuthError('Sign in to manage notifications.', 401);
+    return { registered: true as const };
+}
+
+/* DELETE /api/notifications/folder: no more word of changes to this Mac. */
+export async function unregisterFolder(sessionToken: string | null) {
+    const { userId, deviceId } = await requireDevice(sessionToken);
+    return { removed: await notificationsRepository.deleteFolderRegistration(userId, deviceId) };
+}
+
 /* An event as a device reads it: each kind with its own data. */
 export type NotificationView = {
     [K in NotificationKind]: { id: string; kind: K; data: NotificationData[K]; createdAt: string };
@@ -282,11 +280,16 @@ function relayUrl() {
 
 /*
  * GET and PUT /api/notifications/settings: the toggles (security notices are not among them),
- * and the relay the phone apps register with.
+ * the relay the apps register with, and whether a Mac's folder can be told of changes through it
+ * (absent from a server before that, which a Mac then gives no token for).
  */
 export async function getNotificationSettings(sessionToken: string | null) {
     const userId = await requireAccount(sessionToken);
-    return { settings: await notificationsRepository.getSettings(userId), relay: relayUrl() };
+    return {
+        settings: await notificationsRepository.getSettings(userId),
+        relay: relayUrl(),
+        folder: relayUrl() !== null,
+    };
 }
 
 export async function putNotificationSettings(
@@ -297,5 +300,6 @@ export async function putNotificationSettings(
     return {
         settings: await notificationsRepository.putSettings(userId, settings),
         relay: relayUrl(),
+        folder: relayUrl() !== null,
     };
 }

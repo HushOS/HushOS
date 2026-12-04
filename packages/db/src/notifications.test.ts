@@ -1,10 +1,18 @@
-import { eq } from 'drizzle-orm';
+import { randomBytes } from 'node:crypto';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { closeDatabase, createTestAccount, resetDatabase } from '../test/helpers';
 import * as auth from './auth';
 import { db } from './client';
 import * as notifications from './notifications';
-import { accountDevices, notificationEvents, notificationRegistrations } from './schema';
+import {
+    accountDevices,
+    folderRegistrations,
+    notificationEvents,
+    notificationRegistrations,
+    sessions,
+    workspaces,
+} from './schema';
 
 /*
  * Notifications (docs/devices-design.md 5): what each account's devices are pinged for and can
@@ -373,5 +381,153 @@ describe('web push', () => {
         await expect(
             db.insert(notificationRegistrations).values({ deviceId, userId: owner.userId }),
         ).rejects.toThrow();
+    });
+});
+
+/*
+ * The HushOS folder in a Mac's Finder: told that its drive changed, once, and again when it
+ * changes again, however it was changed. A Mac that isn't told shows old files until its app is
+ * opened; one that is told too often is throttled by Apple, and then not told at all.
+ */
+describe('a Mac’s folder', () => {
+    const start = new Date('2026-12-04T10:00:00Z');
+    const at = (seconds: number) => new Date(start.getTime() + seconds * 1000);
+
+    async function mac(letter: string) {
+        const account = await createTestAccount();
+        const deviceId = await device(account.userId);
+        const tokenHash = randomBytes(32);
+        await db.insert(sessions).values({
+            userId: account.userId,
+            deviceId,
+            tokenHash,
+            credentialVersion: 1,
+            expiresAt: new Date(Date.now() + 3_600_000),
+        });
+        const put = (to: string) =>
+            notifications.putFolderRegistration({
+                userId: account.userId,
+                deviceId,
+                handle: handle(to),
+                tokenHash,
+            });
+        expect(await put(letter)).toBe(true);
+        return { ...account, deviceId, tokenHash, put };
+    }
+    /* What every write to a drive does, whatever wrote it. */
+    async function change(workspaceId: string, by = 1) {
+        await db
+            .update(workspaces)
+            .set({ changeSeq: sql`${workspaces.changeSeq} + ${by}` })
+            .where(eq(workspaces.id, workspaceId));
+    }
+    /* A worker's round with a relay that takes everything. */
+    async function told(now: Date) {
+        const pings = await notifications.takeFolderPings(now, 20);
+        await notifications.folderPingsTaken(pings);
+        return pings.map((ping) => ping.handle).sort();
+    }
+
+    test('is told of a change once, and nobody else is', async () => {
+        const owner = await mac('A');
+        await mac('B');
+        expect(await told(at(0))).toEqual([]);
+        await change(owner.workspaceId);
+        expect(await told(at(1))).toEqual([handle('A')]);
+        expect(await told(at(100))).toEqual([]);
+    });
+
+    test('is told of a drive that keeps changing once each half minute, the last change included', async () => {
+        const owner = await mac('A');
+        await change(owner.workspaceId);
+        expect(await told(at(0))).toEqual([handle('A')]);
+        // Three hundred files copied in.
+        await change(owner.workspaceId, 300);
+        expect(await told(at(5))).toEqual([]);
+        expect(await told(at(29))).toEqual([]);
+        expect(await told(at(30))).toEqual([handle('A')]);
+        expect(await told(at(90))).toEqual([]);
+    });
+
+    test('is told again when the relay never took it, or the worker stopped, and once only then', async () => {
+        const owner = await mac('A');
+        await change(owner.workspaceId);
+        // Taken on, and never heard of again.
+        const lost = await notifications.takeFolderPings(at(0), 20);
+        expect(lost).toHaveLength(1);
+        expect(await told(at(10))).toEqual([]);
+        expect(await told(at(30))).toEqual([handle('A')]);
+        expect(await told(at(90))).toEqual([]);
+        // A worker's late word of an older push takes nothing back.
+        await change(owner.workspaceId);
+        expect(await told(at(120))).toEqual([handle('A')]);
+        await notifications.folderPingsTaken(lost);
+        expect(await told(at(180))).toEqual([]);
+    });
+
+    /* Signed out everywhere by a password change or a recovery while its PUT was on the way. */
+    test('a session that ended registers nothing', async () => {
+        const owner = await mac('A');
+        await db.delete(sessions).where(eq(sessions.userId, owner.userId));
+        await db.delete(folderRegistrations);
+        expect(await owner.put('B')).toBe(false);
+        expect(await db.select().from(folderRegistrations)).toEqual([]);
+    });
+
+    test('two workers never both tell it', async () => {
+        const owner = await mac('A');
+        await change(owner.workspaceId);
+        const both = await Promise.all(
+            Array.from({ length: 5 }, () => notifications.takeFolderPings(at(0), 20)),
+        );
+        expect(both.flat()).toHaveLength(1);
+    });
+
+    test('a removed Mac is told nothing, and its registration goes', async () => {
+        const owner = await mac('A');
+        await db
+            .update(accountDevices)
+            .set({ revokedAt: new Date() })
+            .where(eq(accountDevices.id, owner.deviceId));
+        await change(owner.workspaceId);
+        expect(await told(at(0))).toEqual([]);
+        expect(await notifications.dropRevokedRegistrations()).toBe(1);
+        expect(await db.select().from(folderRegistrations)).toEqual([]);
+    });
+
+    /* Something may have changed between Finder's last look and the registration. */
+    test('a handle new here is told once at once, and registering it again tells nothing', async () => {
+        const owner = await mac('A');
+        await change(owner.workspaceId);
+        const before = await notifications.takeFolderPings(at(0), 20);
+        expect(await owner.put('C')).toBe(true);
+        // What the old one was told, the new one wasn't.
+        await notifications.folderPingsTaken(before);
+        expect(await told(at(1))).toEqual([handle('C')]);
+        // Every start of the app.
+        expect(await owner.put('C')).toBe(true);
+        expect(await told(at(90))).toEqual([]);
+    });
+
+    /* Run out, or ended by a suspension, which removes no device: it could ask nothing when told. */
+    test('a Mac whose session is over is told nothing', async () => {
+        const [expiring, suspended] = [await mac('A'), await mac('B')];
+        await db.delete(sessions).where(eq(sessions.userId, suspended.userId));
+        await change(expiring.workspaceId);
+        await change(suspended.workspaceId);
+        expect(await told(new Date())).toEqual([handle('A')]);
+        await change(expiring.workspaceId);
+        expect(await told(new Date(Date.now() + 7_200_000))).toEqual([]);
+    });
+
+    test('only as many as asked for are held, who has waited longest first', async () => {
+        const macs = [await mac('A'), await mac('B'), await mac('C')];
+        for (const { workspaceId } of macs) await change(workspaceId);
+        const first = await notifications.takeFolderPings(at(0), 2);
+        expect(first).toHaveLength(2);
+        const rest = await notifications.takeFolderPings(at(1), 2);
+        expect([...first, ...rest].map((ping) => ping.handle).sort()).toEqual(
+            ['A', 'B', 'C'].map(handle),
+        );
     });
 });

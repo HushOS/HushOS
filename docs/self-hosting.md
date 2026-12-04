@@ -141,6 +141,7 @@ What the worker needs:
 - **Optional:** the `STORAGE_REPLICA_*` and `STORAGE_EVIDENCE_*` settings.
 - **With billing enabled:** `APP_ORIGIN`, `BILLING_PROVIDER`, `POLAR_ACCESS_TOKEN`, `POLAR_ENVIRONMENT` and `BILLING_GRACE_DAYS`. Never the webhook secret.
 - **With families on:** `GROUPS_ENABLED`, which the worker reads as the web service does. Give both the same value.
+- **For the HushOS folder on a Mac:** `NOTIFICATIONS_ENABLED` and `PUSH_RELAY_URL`, the same as the web service's when you set them there.
 - **For two-step sign-in:** the same `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` (or their `_FILE` forms) as the web service, and `OPAQUE_SERVER_SETUP` when you keep the setup in the environment. The worker re-seals authenticator secrets after a key rotation. See [Two-step sign-in](#two-step-sign-in).
 - **With families on, for email:** `APP_ORIGIN` and the same `EMAIL_*` settings as the web service, plus the `SMTP_*`, `RESEND_API_KEY` or `AWS_*` ones its adapter uses.
 
@@ -872,7 +873,7 @@ Every page carries one:
 
 ## Notifications
 
-On by default: `NOTIFICATIONS_ENABLED=false` turns them off. The web service reads it and `PUSH_RELAY_URL`; the worker only deletes events past 30 days, flag or not. The design is `docs/devices-design.md` 5; the relay is `docs/push-relay.md`.
+On by default: `NOTIFICATIONS_ENABLED=false` turns them off. The web service and the worker read it and `PUSH_RELAY_URL`: give both the same. The worker also deletes events past 30 days, flag or not. The design is `docs/devices-design.md` 5; the relay is `docs/push-relay.md`.
 
 - **What happens.** Each event (a new sign-in, a device removed, something shared, a family invitation, someone waiting to join) is a row. A push names it by a random id, and the device fetches it over its own session and writes the notification itself. Nothing in a push says what happened.
 - **The phone apps** can only be reached through Apple and Google with HushOS's own credentials, so pings for them go to the relay: `PUSH_RELAY_URL`, `https://push.hushos.com` by default. Set it empty to send none.
@@ -880,6 +881,7 @@ On by default: `NOTIFICATIONS_ENABLED=false` turns them off. The web service rea
     - The apps use `https://push.hushos.com` only (a debug build also a relay on the developer's computer). A server with `PUSH_RELAY_URL` empty, or naming another relay, gets no phone pushes, and the apps hide their Notifications section: a push token is never handed to a host a server chose.
 - **What the relay learns:** that a handle got a ping, from your server's address, at a time, and its class: `security` (a sign-in, a device removed, a change to two-step sign-in) or `other`. It holds each device's APNs or FCM token, which identifies the device to Apple or Google, never the account or what happened. Apple and Google learn that a device received a ping at a time, and its tag, which stays the same for each account on that device: they can tell how many HushOS accounts a phone holds and how often each is pinged.
 - **A ping can locate a device.** Every ping wakes the device to fetch from your server, so your server, or anyone who learns a handle, can make a phone connect and log its address, up to the relay's limits. Every ping shows a notification, so this is seen, not prevented.
+- **The HushOS folder on a Mac** (the Mac app is in development) is told that its drive changed, so Finder can look with the app closed. The worker looks every five seconds and pings the relay about once each half minute for a drive that keeps changing, class `files`. Such a push carries nothing, not even a tag, and **shows nothing**. Apple learns that a HushOS folder on that Mac changed, and when; the relay learns the same, with your server's address. Unlike a notice, it isn't seen: your server, or anyone who learns the handle, can make the Mac connect and log its address without its person noticing. The app asks your server every 30 seconds while it runs, so it learns the same from that. It is a registration of its own (`PUT /api/notifications/folder`), made at sign-in and gone with it.
 - **Browsers** need no relay: the server pushes to the browser's own push service (Google's, Mozilla's, Apple's or Microsoft's, and no other host), encrypted to the browser and signed with this server's VAPID key, which it makes at first use and keeps in the database (`server_secrets`). The push carries only the event id; an open, unlocked HushOS tab writes the words, and otherwise the browser shows "New activity in HushOS". The push service learns that a browser received an encrypted push at a time.
 - **What the server keeps:** each device's relay handle or browser subscription, the events for 30 days, and two toggles per account (Shared with you, Families). Security notices cannot be turned off.
 

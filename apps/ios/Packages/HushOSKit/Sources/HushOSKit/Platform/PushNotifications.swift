@@ -110,24 +110,34 @@ public struct PushKeep: Sendable {
     static let registrationAccount = "push-registration"
     static let pendingAccount = "push-pending-deletions"
 
-    static let keychain = PushKeep(
-        session: { SharedKeychain.session },
-        read: { SharedKeychain.read(registrationAccount, as: PushRegistration.self) },
-        write: { (try? SharedKeychain.write(registrationAccount, $0)) != nil },
-        delete: { SharedKeychain.delete(registrationAccount) },
-        pending: { SharedKeychain.read(pendingAccount, as: [PushPendingDeletion].self) ?? [] },
-        setPending: { list in
-            if list.isEmpty {
-                SharedKeychain.delete(pendingAccount)
-                return true
-            }
-            return (try? SharedKeychain.write(pendingAccount, list)) != nil
-        },
+    static let keychain = kept(
+        as: registrationAccount, pending: pendingAccount,
         contacts: { SharedKeychain.read(PushContactNames.account, as: PushContactNames.self) },
         setContacts: { names in
             if let names { try? SharedKeychain.write(PushContactNames.account, names) } else { SharedKeychain.delete(PushContactNames.account) }
         }
     )
+
+    /* A registration and its pending deletions under names of their own, beside the notices'. */
+    static func kept(as registrationAccount: String, pending pendingAccount: String, contacts: @escaping @Sendable () -> PushContactNames? = { nil },
+                     setContacts: @escaping @Sendable (PushContactNames?) -> Void = { _ in }) -> PushKeep {
+        PushKeep(
+            session: { SharedKeychain.session },
+            read: { SharedKeychain.read(registrationAccount, as: PushRegistration.self) },
+            write: { (try? SharedKeychain.write(registrationAccount, $0)) != nil },
+            delete: { SharedKeychain.delete(registrationAccount) },
+            pending: { SharedKeychain.read(pendingAccount, as: [PushPendingDeletion].self) ?? [] },
+            setPending: { list in
+                if list.isEmpty {
+                    SharedKeychain.delete(pendingAccount)
+                    return true
+                }
+                return (try? SharedKeychain.write(pendingAccount, list)) != nil
+            },
+            contacts: contacts,
+            setContacts: setContacts
+        )
+    }
 }
 
 /* One after another: each operation starts once the one before it has finished, its awaits included. */
@@ -151,6 +161,25 @@ final class RefuseRedirects: NSObject, URLSessionTaskDelegate, Sendable {
                     newRequest request: URLRequest) async -> URLRequest? { nil }
 }
 
+/* What a registration is for, at the server: notices, or word that a Mac's folder changed (FolderPush.swift). */
+enum PushRoute: Sendable {
+    case notices, folder
+
+    var path: String {
+        switch self {
+        case .notices: "/api/notifications/registration"
+        case .folder: "/api/notifications/folder"
+        }
+    }
+
+    func body(_ handle: String) -> [String: Any] {
+        switch self {
+        case .notices: ["kind": "relay", "handle": handle]
+        case .folder: ["handle": handle]
+        }
+    }
+}
+
 /*
  * Registering, turning off and forgetting, one at a time (`turns`). Forgetting is synchronous (a
  * wipe calls it) and moves `generation` under `lock`; every write of the registration is made under
@@ -161,16 +190,18 @@ final class PushRegistrar: @unchecked Sendable {
     let keep: PushKeep
     let transport: URLSessionConfiguration
     let platform: String
+    let route: PushRoute
     let usable: @Sendable (String?) -> String?
     private let lock = NSLock()
     private var generation: UInt64 = 0
     private let turns = PushTurns()
     private let deletions = PushTurns()
 
-    init(keep: PushKeep, transport: URLSessionConfiguration, platform: String, usable: @escaping @Sendable (String?) -> String?) {
+    init(keep: PushKeep, transport: URLSessionConfiguration, platform: String, route: PushRoute = .notices, usable: @escaping @Sendable (String?) -> String?) {
         self.keep = keep
         self.transport = transport
         self.platform = platform
+        self.route = route
         self.usable = usable
     }
 
@@ -211,7 +242,7 @@ final class PushRegistrar: @unchecked Sendable {
     }
 
     private func putHandle(_ handle: String, _ session: SharedKeychain.Session) async throws {
-        let reply = try await request(session, "/api/notifications/registration", method: "PUT", body: ["kind": "relay", "handle": handle])
+        let reply = try await request(session, route.path, method: "PUT", body: route.body(handle))
         guard reply.status == 200 else { throw Self.refusal(reply.json) }
     }
 
@@ -288,8 +319,13 @@ final class PushRegistrar: @unchecked Sendable {
         keep.session() == session && generation == began
     }
 
-    func register(token: Data, relay: String) async throws {
-        try await turns.run { [self] in try await registerNow(token: token, relay: relay) }
+    /* `wanted`: asked as its turn comes, with the session signed in then. False, and nothing is sent: what asked for it was for another, or is out of date. */
+    func register(token: Data, relay: String, while wanted: @escaping @Sendable (SharedKeychain.Session) -> Bool = { _ in true }) async throws {
+        try await turns.run { [self] in
+            guard let session = keep.session() else { throw AuthError.message("Sign in first.") }
+            guard wanted(session) else { return }
+            try await registerNow(token: token, relay: relay, session: session)
+        }
     }
 
     /*
@@ -298,8 +334,7 @@ final class PushRegistrar: @unchecked Sendable {
      * so a stop in between leaves the handle the next start sends again. A server that refuses it
      * puts back what was kept before, but only for the same session: never after a sign-out.
      */
-    private func registerNow(token: Data, relay: String) async throws {
-        guard let session = keep.session() else { throw AuthError.message("Sign in first.") }
+    private func registerNow(token: Data, relay: String, session: SharedKeychain.Session) async throws {
         guard let relay = usable(relay) else { throw PushNotifications.PushError.refused("This server’s notifications can’t reach this iPhone.") }
         let hex = token.map { String(format: "%02x", $0) }.joined()
         let began = lock.withLock { generation }
@@ -342,7 +377,7 @@ final class PushRegistrar: @unchecked Sendable {
     func turnOff() async throws {
         try await turns.run { [self] in
             guard let session = keep.session() else { throw AuthError.message("Sign in first.") }
-            let reply = try await request(session, "/api/notifications/registration", method: "DELETE", body: [:])
+            let reply = try await request(session, route.path, method: "DELETE", body: [:])
             guard reply.status == 200 else { throw Self.refusal(reply.json) }
             let kept = lock.withLock { () -> PushRegistration? in
                 guard keep.session() == session, let kept = keep.read(), kept.belongs(to: session) else { return nil }
@@ -358,10 +393,10 @@ final class PushRegistrar: @unchecked Sendable {
      * A server that names no relay now, or another one: the kept registration can never be reached
      * or turned off from there, so it goes (the server told first, best effort).
      */
-    func settle(relay: String?) async {
+    func settle(relay: String?, while wanted: @escaping @Sendable (SharedKeychain.Session) -> Bool = { _ in true }) async {
         _ = try? await turns.run { [self] in
-            guard let session = keep.session(), let kept = keep.read(), kept.belongs(to: session), kept.relay != relay else { return }
-            _ = try? await request(session, "/api/notifications/registration", method: "DELETE", body: [:])
+            guard let session = keep.session(), wanted(session), let kept = keep.read(), kept.belongs(to: session), kept.relay != relay else { return }
+            _ = try? await request(session, route.path, method: "DELETE", body: [:])
             let gone = lock.withLock { () -> Bool in
                 guard keep.session() == session, keep.read() == kept else { return false }
                 keep.delete()

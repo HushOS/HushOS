@@ -139,16 +139,25 @@ public enum AppGroup {
             let plist = try? PropertyListSerialization.propertyList(from: data[start.lowerBound..<end.upperBound], format: nil) as? [String: Any],
             let entitlements = plist["Entitlements"] as? [String: Any]
         else { return nil }
-        return entitlements["aps-environment"] as? String
+        // A Mac's has the prefix.
+        return (entitlements["aps-environment"] ?? entitlements["com.apple.developer.aps-environment"]) as? String
     }
 
-    /* The bundle's embedded.mobileprovision; an extension without one of its own reads its app's. */
+    /*
+     * The bundle's provisioning profile; an extension without one of its own reads its app's. An iPhone's is
+     * embedded.mobileprovision at the top, a Mac's embedded.provisionprofile in Contents.
+     */
     static func embeddedProfile(of bundle: URL) -> Data? {
-        if let own = try? Data(contentsOf: bundle.appendingPathComponent("embedded.mobileprovision")) { return own }
-        // Extensions live in <App>.app/PlugIns or <App>.app/Extensions.
+        func own(_ bundle: URL) -> Data? {
+            (try? Data(contentsOf: bundle.appendingPathComponent("embedded.mobileprovision")))
+                ?? (try? Data(contentsOf: bundle.appendingPathComponent("Contents/embedded.provisionprofile")))
+        }
+        if let own = own(bundle) { return own }
+        // Extensions live in <App>.app/PlugIns or <App>.app/Extensions, on a Mac in Contents of it.
         let parent = bundle.deletingLastPathComponent()
         guard bundle.pathExtension == "appex", ["PlugIns", "Extensions"].contains(parent.lastPathComponent) else { return nil }
-        return try? Data(contentsOf: parent.deletingLastPathComponent().appendingPathComponent("embedded.mobileprovision"))
+        let holder = parent.deletingLastPathComponent()
+        return own(holder.lastPathComponent == "Contents" ? holder.deletingLastPathComponent() : holder)
     }
 
     private static func declared(in bundle: Bundle) -> String {

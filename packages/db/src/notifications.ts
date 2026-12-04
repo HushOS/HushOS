@@ -1,7 +1,8 @@
-import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { db } from './client';
 import {
     accountDevices,
+    folderRegistrations,
     groupMemberships,
     NOTIFICATION_KINDS,
     notificationDataValid,
@@ -10,7 +11,10 @@ import {
     notificationSettings,
     type NotificationClass,
     type NotificationKind,
+    personalWorkspaces,
+    sessions,
     users,
+    workspaces,
 } from './schema';
 
 /* Notifications (docs/devices-design.md 5); the tables are in schema/notifications.ts. */
@@ -366,22 +370,158 @@ export async function memberHoldersOf(groupId: string) {
 
 /*
  * Registrations of devices removed some other way (revoked as idle by the cleanup job): the
- * removal paths that sign a device out delete its registration at once.
+ * removal paths that sign a device out delete its registrations at once.
  */
 export async function dropRevokedRegistrations() {
+    let dropped = 0;
+    for (const table of [notificationRegistrations, folderRegistrations]) {
+        const removed = await db
+            .delete(table)
+            .where(
+                inArray(
+                    table.deviceId,
+                    db
+                        .select({ id: accountDevices.id })
+                        .from(accountDevices)
+                        .where(sql`${accountDevices.revokedAt} is not null`),
+                ),
+            )
+            .returning({ deviceId: table.deviceId });
+        dropped += removed.length;
+    }
+    return dropped;
+}
+
+/* ------------------------------------------------------------------------- */
+/* The HushOS folder in a Mac's Finder                                        */
+/* ------------------------------------------------------------------------- */
+
+/* A drive that keeps changing is pushed about at most this often; the relay allows no more. */
+export const FOLDER_PING_INTERVAL_MS = 30_000;
+
+/*
+ * Registers (or replaces) where a Mac is told that the account's own drive changed. Nobody knows
+ * how far its Finder has looked, so a handle new here is told once at once, and from then on of
+ * what is news. False, and nothing kept, when the session it came with is over: asked under the account's row, which every end of a session takes first
+ * (a password change, a recovery, a sign-out), so none of them can be overtaken by it.
+ */
+export async function putFolderRegistration(input: {
+    userId: string;
+    deviceId: string;
+    handle: string;
+    tokenHash: Buffer;
+}) {
+    const { userId, deviceId, handle } = input;
+    return db.transaction(async (tx) => {
+        await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
+        const [session] = await tx
+            .select({ id: sessions.id })
+            .from(sessions)
+            .where(
+                and(
+                    eq(sessions.tokenHash, input.tokenHash),
+                    eq(sessions.userId, userId),
+                    eq(sessions.deviceId, deviceId),
+                    gt(sessions.expiresAt, new Date()),
+                ),
+            );
+        if (!session) return false;
+        await tx
+            .insert(folderRegistrations)
+            .values({ userId, deviceId, handle, pingedSeq: 0 })
+            .onConflictDoUpdate({
+                target: folderRegistrations.deviceId,
+                set: { handle, pingedSeq: 0, pingedAt: null },
+                setWhere: and(
+                    eq(folderRegistrations.userId, userId),
+                    ne(folderRegistrations.handle, handle),
+                ),
+            });
+        return true;
+    });
+}
+
+/* Whether this device had one, now removed. */
+export async function deleteFolderRegistration(userId: string, deviceId: string) {
     const removed = await db
-        .delete(notificationRegistrations)
+        .delete(folderRegistrations)
         .where(
-            inArray(
-                notificationRegistrations.deviceId,
-                db
-                    .select({ id: accountDevices.id })
-                    .from(accountDevices)
-                    .where(sql`${accountDevices.revokedAt} is not null`),
+            and(eq(folderRegistrations.deviceId, deviceId), eq(folderRegistrations.userId, userId)),
+        )
+        .returning({ deviceId: folderRegistrations.deviceId });
+    return removed.length > 0;
+}
+
+export type FolderPing = { deviceId: string; handle: string; seq: number };
+
+/*
+ * The Macs to tell that their drive changed, each held for the half minute from now, so two
+ * workers never both tell one. Held is not told: `folderPingsTaken` says which the relay took, and
+ * one it didn't, or whose worker stopped, comes up again at the end of the half minute.
+ */
+export async function takeFolderPings(now: Date, limit: number): Promise<FolderPing[]> {
+    const due = db
+        .select({
+            deviceId: folderRegistrations.deviceId,
+            seq: sql<number>`${workspaces.changeSeq}`.mapWith(Number).as('seq'),
+        })
+        .from(folderRegistrations)
+        .innerJoin(
+            accountDevices,
+            and(
+                eq(accountDevices.id, folderRegistrations.deviceId),
+                isNull(accountDevices.revokedAt),
             ),
         )
-        .returning({ deviceId: notificationRegistrations.deviceId });
-    return removed.length;
+        // Signed out by time alone, or its account suspended, a Mac could ask nothing when told.
+        .innerJoin(
+            sessions,
+            and(eq(sessions.deviceId, folderRegistrations.deviceId), gt(sessions.expiresAt, now)),
+        )
+        .innerJoin(personalWorkspaces, eq(personalWorkspaces.userId, folderRegistrations.userId))
+        .innerJoin(workspaces, eq(workspaces.id, personalWorkspaces.workspaceId))
+        .where(
+            and(
+                gt(workspaces.changeSeq, folderRegistrations.pingedSeq),
+                or(
+                    isNull(folderRegistrations.pingedAt),
+                    lte(
+                        folderRegistrations.pingedAt,
+                        new Date(now.getTime() - FOLDER_PING_INTERVAL_MS),
+                    ),
+                ),
+            ),
+        )
+        // Who has waited longest, so a long list is worked through and nobody is left for last.
+        .orderBy(sql`${folderRegistrations.pingedAt} nulls first`)
+        .limit(limit)
+        .for('update', { of: folderRegistrations, skipLocked: true })
+        .as('due');
+    return db
+        .update(folderRegistrations)
+        .set({ pingedAt: now })
+        .from(due)
+        .where(eq(folderRegistrations.deviceId, due.deviceId))
+        .returning({
+            deviceId: folderRegistrations.deviceId,
+            handle: folderRegistrations.handle,
+            seq: due.seq,
+        });
+}
+
+/* The relay took these: what had changed by then is told. Never for a handle replaced meanwhile, nor back over a later one. */
+export async function folderPingsTaken(pings: FolderPing[]) {
+    for (const ping of pings)
+        await db
+            .update(folderRegistrations)
+            .set({ pingedSeq: ping.seq })
+            .where(
+                and(
+                    eq(folderRegistrations.deviceId, ping.deviceId),
+                    eq(folderRegistrations.handle, ping.handle),
+                    lt(folderRegistrations.pingedSeq, ping.seq),
+                ),
+            );
 }
 
 /* A browser's subscription its push service no longer has (404 or 410): no more pushes to it. */
