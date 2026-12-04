@@ -1,0 +1,25 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_566b8e0c4467a4::t_c81b6826e8ab5d 1108-1109
+apps/ios/App/Families/FamilySharing.swift
+  s_566b8e0c4467a4::t_1eeb258972c8fd 164-165
+apps/web/src/components/families/family-page.tsx
+  s_566b8e0c4467a4::t_3e3ac264f9ec07 462
+apps/web/src/components/families/family-sharing.tsx
+  s_566b8e0c4467a4::t_8d9511a7026dc4 61,69-70,140,186
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "91fe8c2efa39dd30964b0e9d91ffd042a61a86f5",
+  "prompts": {},
+  "sessions": {
+    "s_566b8e0c4467a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6dac3959-035d-4ca2-88ce-5a4e2c0efc5a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
