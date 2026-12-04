@@ -109,12 +109,12 @@ pub struct Answer {
 }
 
 impl Answer {
-    /// `reason` is Apple's or Google's own name for it: a word, or it is left out, so nothing else
-    /// they might one day send reaches the log.
+    /// `reason` is Apple's or Google's own name for it. Theirs are letters and underscores; anything
+    /// with a digit in it, as every token and handle has, is left out.
     pub fn new(outcome: Outcome, status: u16, reason: &str) -> Answer {
         let word = !reason.is_empty()
             && reason.len() <= 40
-            && reason.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            && reason.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_');
         let why = match outcome {
             Outcome::Delivered => String::new(),
             _ if word => format!("{status} {reason}"),
@@ -176,6 +176,7 @@ mod tests {
         assert_eq!(why("TopicDisallowed"), "400 TopicDisallowed");
         assert_eq!(why(""), "400");
         assert_eq!(why("bad token 0011223344"), "400");
+        assert_eq!(why("0123456789abcdef0123456789abcdef"), "400");
         assert_eq!(why(&"ab".repeat(32)), "400");
         assert_eq!(Answer::new(Outcome::Delivered, 200, "").why, "");
     }
