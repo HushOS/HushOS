@@ -1,0 +1,21 @@
+apps/web/src/components/families/family-page.tsx
+  s_fe732417ee9cdb::t_0b4ea94a77d3c6 462
+apps/web/src/components/families/family-sharing.tsx
+  s_fe732417ee9cdb::t_5013bb5224b570 186
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f2d64cdbf3e75f0f938885bc7cad998e8089e8ac",
+  "prompts": {},
+  "sessions": {
+    "s_fe732417ee9cdb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b6666194-df82-46a7-a1ef-33e06788ffe9",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
