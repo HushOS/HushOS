@@ -24,7 +24,7 @@ CI runs each spec on a two-worker shard of a slow runner, against the production
 
 - **Never assert pixel-exact boundaries.** Linux CI renders fonts with different metrics from macOS. Assert an order, a range or a tolerance (`editing-preview.spec.ts` counts a block within 2 px of the top as on the boundary).
 - **Order steps so timing can't matter.** CI runners are several times slower than a laptop. A window that is seconds long locally can close on CI before the next step runs: an editor's draft is kept two seconds after typing, so a second tab opened after the first one typed was offered that draft on CI. Open both before either types, wait for what the app shows rather than for a duration, and never rely on a step being fast.
-- **Let closing UI finish.** A menu or dialog that is animating out can still take the next key. Wait until it is gone (`toHaveCount(0)`) before a step that presses Escape or types.
+- **Let closing UI finish.** A menu or dialog that is animating out can still take the next key. Wait until it is gone (`toHaveCount(0)`) before a step that presses Escape or types. A menu whose item opened a dialog is hidden from roles at once and comes back as the dialog closes, if it is still fading: wait for `locator('[role=menu]')`, as `newFolder()` does, or the next step finds the old menu's items.
 
 ### Switches
 
