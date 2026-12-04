@@ -1,0 +1,19 @@
+apps/macos/App/Assets.xcassets/MenuMark.imageset/mark.svg
+  s_fae533fd7639dd::t_5c5854a3c68382 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8192e4084bb0c2e2e8475797ed3dcc94e8b1949f",
+  "prompts": {},
+  "sessions": {
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
