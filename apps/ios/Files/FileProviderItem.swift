@@ -23,7 +23,7 @@ final class FileProviderItem: NSObject, NSFileProviderItem {
         return NSFileProviderItemIdentifier(parentId)
     }
 
-    var filename: String { opened.node.id == rootId ? "HushOS" : opened.metadata.name }
+    var filename: String { opened.node.id == rootId ? FilesDomain.name : opened.metadata.name }
 
     var contentType: UTType {
         if opened.node.kind == "folder" { return .folder }
