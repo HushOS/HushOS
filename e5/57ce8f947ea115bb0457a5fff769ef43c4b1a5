@@ -1,0 +1,83 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/platform/ClientLibraryTest.kt
+  s_fae533fd7639dd::t_39a991b5f3ee37 32-34,39
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Platform/ClientLibraryTests.swift
+  s_fae533fd7639dd::t_d2f17cb6bb122c 24-26,31
+apps/web/src/lib/api/drive-responses.server.ts
+  s_fae533fd7639dd::t_97ee267983c1e1 327-328
+apps/web/src/lib/api/drive-responses.test.ts
+  s_fae533fd7639dd::t_5810ccd2bad69e 742-743,750-751
+crates/hushos-client/AGENTS.md
+  s_fae533fd7639dd::t_6aa65adc5d9249 36-39,72-74,84
+crates/hushos-client/proofs/Feed/Disk.lean
+  s_fae533fd7639dd::t_fe673e6884f48f 21-23,25,27,40-42,50-59,108,110,120,125
+crates/hushos-client/proofs/Feed/Knows.lean
+  s_fae533fd7639dd::t_20f939803a1cc3 29,32-33,35,37-39,43,48-49,64,69-70,75
+crates/hushos-client/proofs/Feed/Model.lean
+  s_fae533fd7639dd::t_0b3893514e2bc1 57-59,69,200,204,266,270,276,282-285,287,310
+crates/hushos-client/proofs/Feed/Page.lean
+  s_fae533fd7639dd::t_34a881b5076f16 13-14,40-41,43
+crates/hushos-client/proofs/Feed/Right.lean
+  s_fae533fd7639dd::t_b83621392859a8 27-29,44-45,91-92,99-100,124,126,135,140,179,184-185,192,198-199,204-205,210-211,216-218,223,225,234,245-247,250,256,258-259,271,289,304,309,313,361,364
+crates/hushos-client/proofs/Feed/Server.lean
+  s_fae533fd7639dd::t_0a558d260c0e56 5,33-34,48,51-52
+crates/hushos-client/proofs/Feed/Steps.lean
+  s_fae533fd7639dd::t_05e906db9eb734 20,23,25,27,29,36,47-48,57,61,63,68-69,71,76,84,90,92-93,95-96,103-104,119,138-139,156-157,160,177-178,186,194-195,197,201-219,237-238,240-242,248,255,257-258,266-267,269
+crates/hushos-client/proofs/Feed/World.lean
+  s_fae533fd7639dd::t_ad491ddd59e8fe 11,18-19,56,58,66-67,90,93,108,124-125,144,150
+crates/hushos-client/proofs/Replay.lean
+  s_fae533fd7639dd::t_e2cefa49cacb5b 39,42,104,129,135,140,145,154-156
+crates/hushos-client/src/bindings.rs
+  s_fae533fd7639dd::t_3cbf065d2b288b 26-28
+crates/hushos-client/src/feed.rs
+  s_fe732417ee9cdb::t_422b0b2ced4fa7 92-94,192-196,249,251,377,382-384,386-390,414,446-448,453
+crates/hushos-client/src/mirror.rs
+  s_fae533fd7639dd::t_04133a8969fbcd 18-22
+crates/hushos-client/src/page.rs
+  s_fae533fd7639dd::t_2152fabe1fef6d 12,37-40,50-52,85-101,106-120,168-175
+crates/hushos-client/tests/common/mod.rs
+  s_fae533fd7639dd::t_ca7dae0920e271 55,79-86,174,257-259,308,423,425-426,561,572
+crates/hushos-client/tests/random.rs
+  s_fae533fd7639dd::t_1fccc8669821f7 40,77-78,96,109
+crates/hushos-client/tests/scenarios.rs
+  s_fae533fd7639dd::t_9237676b79a582 91
+crates/hushos-client/tests/sessions.rs
+  s_fae533fd7639dd::t_fceecda8616908 80,103,138,153,175,190,204,211,216,357-359,383,438-453,478,481,492,504-509,511,534-545,551-565,572,574,590,608,625-626
+docs/client-design.md
+  s_fae533fd7639dd::t_7e88e7da34d2b8 102,148,157
+packages/db/src/drive.changes.test.ts
+  s_fae533fd7639dd::t_7363f6c977759a 519-541
+packages/db/src/drive.ts
+  s_fae533fd7639dd::t_213ad20c7056dc 5399-5406
+packages/drive/src/api.ts
+  s_fae533fd7639dd::t_22297191cd7e17 152-157,163-164
+packages/drive/src/client.catalogue.test.ts
+  s_fae533fd7639dd::t_3f2ee90bab49e5 46-47,50-51
+packages/drive/src/feed-scenarios.test.ts
+  s_fae533fd7639dd::t_43adcf6ab7f3d7 116-117
+packages/drive/src/server.ts
+  s_fae533fd7639dd::t_45b6ec9ee1e0c5 3318-3319
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e557ce8f947ea115bb0457a5fff769ef43c4b1a5",
+  "prompts": {},
+  "sessions": {
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fe732417ee9cdb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b6666194-df82-46a7-a1ef-33e06788ffe9",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
