@@ -1,5 +1,14 @@
 import Foundation
 import HushOSCore
+import os
+
+/*
+ * Marks for Instruments' Points of Interest: building the catalogue, and within it the pulls, reading the mirror and
+ * filing the rows, each build under its own id. The app marks the whole of opening the drive (DriveStore.loadRoot). The
+ * same marks stay when the catalogue moves to the shared crate, so the two can be timed alike (docs/client-design.md,
+ * section 8, "When to stop").
+ */
+let catalogueMarks = OSSignposter(subsystem: "com.hushos.app", category: .pointsOfInterest)
 
 /*
  * The catalogue, as the web builds one from its mirror: the whole workspace
@@ -177,6 +186,9 @@ extension Vault {
      */
     private func performBuild(pulled already: Bool = false) async -> Bool {
         guard let mirror else { return false }
+        let mark = catalogueMarks.makeSignpostID()
+        let building = catalogueMarks.beginInterval("Build catalogue", id: mark, "\(already ? "after a sync's pull" : "with its own pull")")
+        defer { catalogueMarks.endInterval("Build catalogue", building) }
         catalogueState = .building
         let workspaceId: String
         do { workspaceId = try await loadWorkspace().workspaceId } catch {
@@ -188,6 +200,8 @@ extension Vault {
             for other in mirror.workspaces() where other != workspaceId { mirror.clear(other) }
             var pulled = true
             if !already {
+                let pulling = catalogueMarks.beginInterval("Pull feed", id: mark, "from the cursor")
+                defer { catalogueMarks.endInterval("Pull feed", pulling) }
                 do { _ = try await pullFeed(workspaceId) } catch DriveAPIError.transport(let message) {
                     // No network: the tree already on this phone opens as it was; the next sync catches up.
                     if mirror.cursor(workspaceId) == 0 { throw DriveAPIError.transport(message) }
@@ -198,6 +212,9 @@ extension Vault {
             let reached = pulled
             func read() async throws -> (rows: [NodeView], cursor: Int) {
                 try await withFeedTurn {
+                    // Once the turn is had: a pull holding it is not the mirror's reading.
+                    let reading = catalogueMarks.beginInterval("Read mirror", id: mark)
+                    defer { catalogueMarks.endInterval("Read mirror", reading) }
                     let rows = mirror.rows(workspaceId)
                     cataloguePurged.formUnion(mirror.purged(workspaceId))
                     if reached { mirror.prunePurged(workspaceId, rows: rows) }
@@ -207,10 +224,16 @@ extension Vault {
             var (rows, cursor) = try await read()
             if missedPage(parentsFirst(rows).orphans) && pulled {
                 // A row without its parent is a page this device missed: start over once.
-                _ = try await pullFeed(workspaceId, fromNothing: true)
+                let refilling = catalogueMarks.beginInterval("Pull feed", id: mark, "from nothing, a page was missed")
+                do { _ = try await pullFeed(workspaceId, fromNothing: true) } catch {
+                    catalogueMarks.endInterval("Pull feed", refilling)
+                    throw error
+                }
+                catalogueMarks.endInterval("Pull feed", refilling)
                 (rows, cursor) = try await read()
             }
             // Over a catalogue already filed, what differs is owed to the next sync (`takeOwed`): its cursor is at the head by then.
+            let filing = catalogueMarks.beginInterval("File catalogue", id: mark, "\(rows.count) rows")
             let before = catalogueFiled ? filedRows() : nil
             letGo(of: rows, at: cursor, in: workspaceId)
             catalogueChildren = [:]
@@ -220,6 +243,7 @@ extension Vault {
             catalogueHeldBack = []
             holdBack(rows, except: ordered, atHead: pulled, in: workspaceId)
             if let before { catalogueOwed.formUnion(differing(before, filedRows())) }
+            catalogueMarks.endInterval("File catalogue", filing)
             catalogueState = .ready
             catalogueFiled = true
             catalogueBehind = false

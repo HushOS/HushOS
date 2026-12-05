@@ -3,6 +3,8 @@ import HushOSKit
 import os
 
 private let log = Logger(subsystem: "com.hushos.app.files", category: "enumerator")
+/* Listing a folder, for Instruments' Points of Interest: timed alike before and after the shared crate (docs/client-design.md, section 8). */
+private let marks = OSSignposter(subsystem: "com.hushos.app.files", category: .pointsOfInterest)
 
 /* Files keeps an enumerator open across sign-ins, so each pass goes through the gate again rather than keeping a vault. */
 final class FileProviderEnumerator: NSObject, NSFileProviderEnumerator {
@@ -19,20 +21,25 @@ final class FileProviderEnumerator: NSObject, NSFileProviderEnumerator {
 
     func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
         Task {
+            // A folder's listing, from the gate on: a cold one opens the workspace first. Each its own id, as Files may
+            // ask for two folders at once. The working set and the Trash list nothing here.
+            let folder = container != .workingSet && container != .trashContainer
+            let listing = folder ? marks.beginInterval("List folder", id: marks.makeSignpostID()) : nil
+            defer { if let listing { marks.endInterval("List folder", listing) } }
             do {
                 let vault = try gate.open()
                 let rootId = try await vault.rootId()
-                if container == .workingSet || container == .trashContainer {
+                if !folder {
                     observer.finishEnumerating(upTo: nil)
                     return
                 }
                 let folderId = container == .rootContainer ? rootId : container.rawValue
-                let listing = try await vault.listChildren(of: folderId)
+                let children = try await vault.listChildren(of: folderId)
                 var items: [FileProviderItem] = []
-                for child in listing.children {
+                for child in children.children {
                     if let opened = await vault.item(child.id) { items.append(FileProviderItem(opened, rootId: rootId)) }
                 }
-                log.notice("container \(self.container.rawValue, privacy: .public): \(listing.children.count) children, \(items.count) items")
+                log.notice("container \(self.container.rawValue, privacy: .public): \(children.children.count) children, \(items.count) items")
                 observer.didEnumerate(items)
                 observer.finishEnumerating(upTo: nil)
             } catch {
