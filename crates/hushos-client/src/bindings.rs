@@ -23,9 +23,9 @@ impl Feed {
         Feed(Mutex::new(crate::Feed::new(&workspace_id)))
     }
 
-    /// Begins a session, at this time in milliseconds. Refused while one runs.
-    pub fn begin(&self, now_ms: u64) -> Result<FeedStep, FeedError> {
-        self.held().begin(now_ms)
+    /// Begins a session. Refused while one runs.
+    pub fn begin(&self) -> Result<FeedStep, FeedError> {
+        self.held().begin()
     }
 
     /// Takes the answer to the step last given, and gives the next.

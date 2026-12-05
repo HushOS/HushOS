@@ -21,14 +21,14 @@ import Testing
         let changes = rows.enumerated().map { #"{"kind":"node","changeSeq":\#($0 + 1),"node":\#($1)}"# }.joined(separator: ",")
         let feed = Feed(workspaceId: "w")
 
-        #expect(try feed.begin(nowMs: 1_800_000_000_000) == .readState)
-        #expect(throws: FeedError.Busy) { try feed.begin(nowMs: 1_800_000_000_000) }
-        let empty = MirrorState(generation: 0, cursor: 0, whole: false, fillingSince: nil)
+        #expect(try feed.begin() == .readState)
+        #expect(throws: FeedError.Busy) { try feed.begin() }
+        let empty = MirrorState(generation: 0, cursor: 0, whole: false, fillingFrom: nil)
         #expect(try feed.answer(answer: .state(empty)) == .ask(since: 0, limit: 500))
         // An answer to another step is a fault in the app, and changes nothing.
         #expect(throws: FeedError.Unexpected) { try feed.answer(answer: .committed) }
 
-        guard case .commit(let batch) = try feed.answer(answer: .page(#"{"changes":[\#(changes)],"nextCursor":2,"hasMore":false,"resync":false}"#)) else {
+        guard case .commit(let batch) = try feed.answer(answer: .page(#"{"changes":[\#(changes)],"nextCursor":2,"hasMore":false,"resync":false,"head":2,"droppedThrough":0}"#)) else {
             Issue.record("a page is kept before anything else")
             return
         }

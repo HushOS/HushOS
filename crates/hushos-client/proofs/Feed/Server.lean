@@ -2,7 +2,7 @@ import Feed.Model
 
 /-
 The server's side of the feed, as `listChanges` in `packages/db/src/drive.ts` serves it: each item once, at
-its latest change, and a deletion for 90 days.
+its latest change, and a deletion for a while. How long matters to no rule of the feed.
 -/
 namespace Feed
 
@@ -11,7 +11,6 @@ structure Item where
   row : Row
   /-- Deleted for good: a tombstone. Nothing changes it any more. -/
   purged : Bool := false
-  purgedAt : Nat := 0
   /-- The tombstone was dropped from the feed. -/
   expired : Bool := false
 deriving DecidableEq, Repr, Inhabited
@@ -22,11 +21,6 @@ structure Server where
   seq : Nat := 0
   /-- The newest tombstone that was dropped. -/
   dropped : Nat := 0
-  /-- The time there and on every device, in milliseconds. -/
-  now : Nat := 0
-
-/-- How long a tombstone stays in the feed, at least. -/
-def keptFor : Nat := 90 * day
 
 def Item.entry (item : Item) : Entry := if item.purged then .tombstone item.row.seq else .item item.row
 
@@ -36,6 +30,8 @@ structure Serves (server : Server) (since : Nat) (page : Page) : Prop where
   upto : page.next ≤ server.seq
   last : page.more = false → page.next = server.seq
   resync : page.resync = true ↔ 0 < since ∧ since < server.dropped
+  head : page.head = server.seq
+  dropped : page.dropped = server.dropped
   entries : ∀ id, page.entries id = (server.items id).bind fun item =>
     if since < item.row.seq ∧ item.row.seq ≤ page.next ∧ item.expired = false then some item.entry else none
 
@@ -49,18 +45,15 @@ inductive Server.Next (server : Server) : Server → Prop where
   /-- One is deleted for good. -/
   | purge (id : Id) (item : Item) (there : server.items id = some item) (live : item.purged = false) :
       Server.Next server { server with
-        items := fun other => if other = id then some { row := { item.row with seq := server.seq + 1 }, purged := true, purgedAt := server.now }
+        items := fun other => if other = id then some { row := { item.row with seq := server.seq + 1 }, purged := true }
                               else server.items other
         seq := server.seq + 1 }
-  /-- A tombstone old enough is dropped. -/
-  | expire (id : Id) (item : Item) (there : server.items id = some item) (gone : item.purged = true)
-      (old : item.purgedAt + keptFor ≤ server.now) :
+  /-- A tombstone is dropped, at any time after the deletion. -/
+  | expire (id : Id) (item : Item) (there : server.items id = some item) (gone : item.purged = true) :
       Server.Next server { server with
         items := fun other => if other = id then some { item with expired := true } else server.items other
         dropped := max server.dropped item.row.seq }
   /-- A number is taken and nothing changes: a write that was refused after it took one. -/
   | skip : Server.Next server { server with seq := server.seq + 1 }
-  /-- Time passes. -/
-  | wait (now : Nat) (later : server.now ≤ now) : Server.Next server { server with now }
 
 end Feed

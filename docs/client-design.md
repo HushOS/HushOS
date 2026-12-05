@@ -99,7 +99,7 @@ Rules for every session:
 
 - **One session at a time per mirror in a process.** A second `begin` while one runs is an error, not a wait. The apps already take turns (`withFeedTurn`, `syncLock`), and a missing turn should fail a test rather than corrupt a mirror.
 - **No globals.** Everything hangs off one object per account and workspace, so a desktop can hold several accounts.
-- **Time comes in as an argument.** Reading the clock would also fail in a browser.
+- **No time comes in.** A fill from nothing is judged by the server's change numbers, never by a clock (`crates/hushos-client/AGENTS.md`). Reading one would also fail in a browser.
 - **A failed step is an answer too:** unreachable, refused, or signed out. The session decides what that means. Today each app decides for itself.
 
 ### What the Mac asks for that a phone doesn't
@@ -145,7 +145,7 @@ Where the three differ today:
 Three rules are new, and no client has them yet:
 
 - **A folder deleted forever leaves a marker in the mirror**, in its place, until nothing is under it. What was inside still has something above it, so the phones' separate list of such folders, and the rows they hold back for them, aren't needed.
-- **A first download that is cut off carries on**, however often. A phone that is suspended every few seconds starts over today once the server has dropped any deletion, because the next try looks like a device that is months behind. The mirror keeps when the fill began, and the server keeps a deletion for 90 days.
+- **A first download that is cut off carries on**, however often. A phone that is suspended every few seconds starts over today once the server has dropped any deletion, because the next try looks like a device that is months behind. The mirror keeps where the server was when the fill began, and each page says how far the server has dropped deletions.
 - **"Start over" is heeded on every page**, not only the first. The server says it when it has dropped a deletion this device never heard of, which can happen between two pages. Filling from nothing is the exception, where it says so on every page and means nothing.
 
 The iPhone's mirror holds rows with fields dropped, so it moves to a new generation once, which fetches the tree again. That costs each iPhone one full download of its list of files, not of the files.
@@ -154,7 +154,7 @@ The iPhone's mirror holds rows with fields dropped, so it moves to a new generat
 
 The app gives the crate a store with one contract:
 
-- `state(workspace)`: the generation, the cursor, whether the rows are whole (as they were at the end of the feed, not halfway through a sync), and when a fill from nothing that isn't done began
+- `state(workspace)`: the generation, the cursor, whether the rows are whole (as they were at the end of the feed, not halfway through a sync), and where the server was when a fill from nothing that isn't done began
 - `commit(batch)`: puts, deletes, the new cursor, and a clear if asked for, in one transaction. It is refused as `Moved` when the state isn't the one the batch expects.
 - `rows(workspace)`: every row's shape with the state they stand at, read together. The shape is six small fields the store keeps in columns beside the server's JSON, so building the tree reads no JSON back.
 

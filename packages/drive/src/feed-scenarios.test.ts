@@ -113,6 +113,8 @@ function server(page: number) {
                 nextCursor: found.length > changes.length ? changes.at(-1)!.changeSeq : seq,
                 hasMore: found.length > changes.length,
                 resync: since > 0 && since < dropped,
+                head: seq,
+                droppedThrough: dropped,
             };
         },
     };

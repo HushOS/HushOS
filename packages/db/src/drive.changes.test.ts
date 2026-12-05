@@ -516,6 +516,29 @@ describe('a feed whose newest change was a deletion the server has dropped', () 
         expect(behind.resync).toBe(true);
     });
 
+    /*
+     * A device filling its copy from nothing keeps where the server was at its first page. It may
+     * carry on after any break while the server has dropped no deletion past that: one made since
+     * the fill began has a higher number. Both come from the page's own moment.
+     */
+    test('says where it is and how far it has dropped deletions, as of the page', async () => {
+        const kept = await folder(rootId, rootEpoch);
+        const fresh = await drive.listChanges({ workspaceId: workspaceId(), since: 0 });
+        expect(fresh).toMatchObject({ head: kept.changeSeq, droppedThrough: 0 });
+        const began = fresh.head;
+
+        // A deletion made after the fill began, the workspace's last change, and its tombstone
+        // dropped: the page says how far, past where the fill began.
+        await deleteAndForget();
+        const now = (await drive.getPersonalWorkspace(owner.userId))!.changeSeq;
+        const later = await drive.listChanges({
+            workspaceId: workspaceId(),
+            since: kept.changeSeq!,
+        });
+        expect(later).toMatchObject({ resync: true, head: now, droppedThrough: now });
+        expect(later.droppedThrough).toBeGreaterThan(began);
+    });
+
     test('tells a share’s reader the same when its last page was just full', async () => {
         const project = await folder(rootId, rootEpoch);
         const shareId = await shareWithGuest(project);

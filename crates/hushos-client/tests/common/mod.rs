@@ -52,7 +52,7 @@ pub mod trace {
         parent.map_or("-", id)
     }
     pub fn state(state: &MirrorState) -> String {
-        let filling = state.filling_since.map_or("-".to_owned(), |at| at.to_string());
+        let filling = state.filling_from.map_or("-".to_owned(), |at| at.to_string());
         format!("{} {} {} {filling}", state.generation, state.cursor, u8::from(state.whole))
     }
     /// One row, without spaces: id, folder, kind, change, trash, key.
@@ -76,7 +76,14 @@ pub mod trace {
     fn page(body: &str) -> String {
         let body: serde_json::Value = serde_json::from_str(body).unwrap();
         let flag = |name: &str| u8::from(body[name].as_bool().unwrap());
-        let mut text = format!("{} {} {}", body["nextCursor"], flag("hasMore"), flag("resync"));
+        let mut text = format!(
+            "{} {} {} {} {}",
+            body["nextCursor"],
+            flag("hasMore"),
+            flag("resync"),
+            body["head"],
+            body["droppedThrough"],
+        );
         for change in body["changes"].as_array().unwrap() {
             let seq = &change["changeSeq"];
             if change["kind"] == "tombstone" {
@@ -157,8 +164,6 @@ pub struct Server {
     pub items: BTreeMap<String, Item>,
     pub seq: u64,
     pub dropped: u64,
-    /// The time there and on every device, in milliseconds.
-    pub now: u64,
     /// The most changes it sends at once, whatever was asked for.
     pub page: usize,
     pub asked: Vec<u64>,
@@ -166,7 +171,7 @@ pub struct Server {
 
 impl Server {
     pub fn new(page: usize) -> Server {
-        Server { items: BTreeMap::new(), seq: 0, dropped: 0, now: 1_000, page, asked: Vec::new() }
+        Server { items: BTreeMap::new(), seq: 0, dropped: 0, page, asked: Vec::new() }
     }
 
     fn touch(&mut self, id: &str) -> &mut Item {
@@ -249,10 +254,10 @@ impl Server {
             self.purge(&id);
         }
     }
-    /// Tombstones this old are dropped, and older cursors have to start over.
+    /// Every tombstone nothing is under any more is dropped, as if all were
+    /// old enough, and older cursors have to start over. No device keeps time:
+    /// that a deletion stays a while matters to no rule of the feed.
     pub fn expire(&mut self) {
-        self.now += 91 * 24 * 60 * 60 * 1000;
-        trace::line(|| format!("now {}", self.now));
         let old: Vec<String> = self
             .items
             .iter()
@@ -300,6 +305,7 @@ impl Server {
         serde_json::json!({
             "changes": changes, "nextCursor": next, "hasMore": more,
             "resync": since > 0 && since < self.dropped,
+            "head": self.seq, "droppedThrough": self.dropped,
         })
         .to_string()
     }
@@ -414,10 +420,10 @@ impl App {
         }
     }
 
-    pub fn begin(&mut self, server: &Server) {
+    pub fn begin(&mut self) {
         self.filling = false;
-        self.step = Some(self.feed.begin(server.now).unwrap());
-        trace::line(|| format!("begin {} {}", self.number, server.now));
+        self.step = Some(self.feed.begin().unwrap());
+        trace::line(|| format!("begin {}", self.number));
     }
 
     pub fn cancel(&mut self) {
@@ -552,7 +558,7 @@ impl App {
 
     /// A whole session, with nothing in its way.
     pub fn sync(&mut self, server: &mut Server, disk: &mut Disk) -> SyncReport {
-        self.begin(server);
+        self.begin();
         for _ in 0..10_000 {
             if self.act(server, disk, None) {
                 return self.reports.last().unwrap().clone();
@@ -563,7 +569,7 @@ impl App {
 
     /// A session whose requests fail after `pages` of them were answered.
     pub fn sync_cut_off(&mut self, server: &mut Server, disk: &mut Disk, pages: usize) -> SyncReport {
-        self.begin(server);
+        self.begin();
         let mut answered = 0;
         for _ in 0..10_000 {
             let asking = matches!(self.step, Some(FeedStep::Ask { .. }));

@@ -54,6 +54,9 @@ structure Page where
   next : Nat
   more : Bool
   resync : Bool
+  /-- The workspace's last change, and the newest deletion no longer in the feed, as of this page. -/
+  head : Nat
+  dropped : Nat
 
 /-- `MirrorBatch`: the puts and deletes are one `Edits`. -/
 structure Batch where
@@ -63,7 +66,7 @@ structure Batch where
   next : Mirror
 
 inductive Failure where
-  | unreachable | refused | signedOut | storage | malformed | crowded
+  | unreachable | refused | signedOut | storage | malformed | outdated | crowded
 deriving DecidableEq, Repr
 
 structure Report where
@@ -103,7 +106,6 @@ inductive At where
 
 structure Session where
   «at» : At := .state
-  now : Nat
   mirror : Mirror := {}
   since : Nat := 0
   follows : Bool := false
@@ -130,9 +132,6 @@ structure Feed where
   session : Option Session := none
 
 def crowded : Nat := 32
-def day : Nat := 24 * 60 * 60 * 1000
-/-- `FILL_GOOD_FOR`. -/
-def fillGoodFor : Nat := 30 * day
 
 section
 -- Every id there may be, for the questions that go through all of them.
@@ -187,9 +186,6 @@ def Feed.failed (feed : Feed) (session : Session) (failure : Failure) : Feed × 
 def Feed.own (feed : Feed) : Option (Nat × Nat) :=
   feed.stand.map fun (gen, cursor) => (gen, (feed.pending.map (·.cursor)).getD cursor)
 
-/-- A fill begun then may still carry on. -/
-def young (now began : Nat) : Bool := began ≤ now && now < began + fillGoodFor
-
 /-- Whether the tree takes the changes as they come, from where it stands. -/
 def Feed.follows (feed : Feed) (state : Mirror) : Bool :=
   match feed.own with
@@ -201,11 +197,11 @@ def Feed.start (feed : Feed) (session : Session) (state : Mirror) : Feed × Step
   if feed.follows state then
     feed.ask { session with follows := true, since := (feed.own.map (·.2)).getD 0, filling := false }
   else
-    let filling := state.cursor = 0 || state.filling.any (young session.now)
+    let filling := state.cursor = 0 || state.filling.isSome
     ({ feed with pending := none } : Feed).ask { session with follows := false, since := state.cursor, filling }
 
 def Feed.clear (feed : Feed) (session : Session) : Feed × Step :=
-  let next : Mirror := { gen := session.mirror.gen + 1, cursor := 0, whole := false, filling := some session.now }
+  let next : Mirror := { gen := session.mirror.gen + 1, cursor := 0, whole := false, filling := none }
   ({ feed with session := some { session with «at» := .clear next } },
     .commit { expect := session.mirror, clear := true, edits := fun _ => none, next })
 
@@ -267,24 +263,28 @@ def Page.whole (page : Page) (base : Mirror) : Bool :=
   else !page.more
 
 /-- Where the mirror stands once this page is on it. -/
-def Page.over (page : Page) (base : Mirror) (now : Nat) : Mirror :=
+def Page.over (page : Page) (base : Mirror) : Mirror :=
   { gen := base.gen
     cursor := max base.cursor page.next
     whole := page.whole base
-    filling := if page.whole base then none else base.filling <|> (if base.cursor = 0 then some now else none) }
+    filling := if page.whole base then none else base.filling <|> (if base.cursor = 0 then some page.head else none) }
 
 /-- Commits what a page adds to the mirror, if anything. -/
 def Feed.keep (feed : Feed) (session : Session) (page : Page) : Feed × Step :=
   let kept : Kept := { edits := fun id => (page.entries id).map (feed.edit id), next := page.next, more := page.more }
   let fresh := freshOver session.mirror.cursor feed.edit page.entries
-  let next := page.over session.mirror session.now
+  let next := page.over session.mirror
   if next = session.mirror ∧ ids.all fun id => (fresh id).isNone then feed.kept ids session kept
   else
     ({ feed with session := some { session with «at» := .commit kept next } },
       .commit { expect := session.mirror, clear := false, edits := fresh, next })
 
+/-- A fill from nothing has heard of every deletion of what it holds while none past where it began was dropped. -/
+def Session.intact (session : Session) (page : Page) : Bool :=
+  session.filling && (session.since = 0 || session.mirror.filling.any (page.dropped ≤ ·))
+
 def Feed.page (feed : Feed) (session : Session) (page : Page) : Feed × Step :=
-  if page.resync ∧ !session.filling then
+  if page.resync ∧ !session.intact page then
     if session.follows ∧ session.since < session.mirror.cursor then
       ({ feed with pending := none } : Feed).ask { session with follows := false, since := session.mirror.cursor }
     else feed.clear session
@@ -307,7 +307,7 @@ def Feed.rows (feed : Feed) (session : Session) (state : Mirror) (rows : Rows) :
       ({ feed with unjudged := true, partly := feed.partly || ids.any (waiting ids rows) } : Feed).finish session
     else feed.judge ids session
 
-def Feed.begin (feed : Feed) (now : Nat) : Feed × Step := ({ feed with session := some { now } }, .readState)
+def Feed.begin (feed : Feed) : Feed × Step := ({ feed with session := some {} }, .readState)
 
 def Feed.cancel (feed : Feed) : Feed := { feed with session := none }
 

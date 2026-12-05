@@ -18,12 +18,13 @@ theorem Mirrored.committed {batch} (wrote : mirrored.commit server asked batch =
     exact ⟨same, rfl, rfl, rfl, rfl⟩
   · simp [Mirrored.commit, Disk.commit, same] at wrote
 
-/-- **A page written to disk, while the server goes on changing and others write too.** Here the times come in: what is
-missing from a fill because it left the feed was deleted 90 days before, and the fill, with this session, is younger. -/
+/-- **A page written to disk, while the server goes on changing and others write too.** What is missing from a fill
+because it left the feed was deleted at or before `dropped`, which is no further than where the fill began. Whatever
+the disk holds was deleted after that, if at all. No clock is asked. -/
 theorem Writing.ok {feed : Feed} {session kept next batch} (sound : Sound ids server) (disk : mirrored.Ok server)
-    (writing : Writing server mirrored began asked feed session kept next batch) (soon : server.now < session.now + sessionFor)
+    (writing : Writing server mirrored began asked feed session kept next batch)
     (wrote : mirrored.commit server asked batch = some after) : after.Ok server := by
-  obtain ⟨entries, edit, writes, sent, edits, _⟩ := writing.page
+  obtain ⟨entries, edit, dropped, writes, sent, drops, edits, _⟩ := writing.page
   obtain ⟨expect, state, rows, born, filled⟩ := Mirrored.committed wrote
   have same : mirrored.disk.state = session.mirror := by rw [← expect, writing.expect]
   have to := writing.to; have cursor := writing.cursor; have time := sent.asked
@@ -36,8 +37,9 @@ theorem Writing.ok {feed : Feed} {session kept next batch} (sound : Sound ids se
     | true => exact (writing.asking.follows follows).2.2.1
     | false => exact Nat.le_of_eq (writing.asking.reads follows).1
   have filledIn : session.filling = true → ∀ id item, server.items id = some item → item.expired = true →
-      mirrored.disk.state.cursor < item.row.seq → mirrored.disk.rows id = none ∨ ∃ row, mirrored.disk.rows id = some row ∧ row.kind = .gone := by
-    intro filling id item there expired _
+      mirrored.disk.state.cursor < item.row.seq → item.row.seq ≤ dropped →
+      mirrored.disk.rows id = none ∨ ∃ row, mirrored.disk.rows id = some row ∧ row.kind = .gone := by
+    intro filling id item there expired later within
     cases held : mirrored.disk.rows id with
     | none => exact .inl rfl
     | some row =>
@@ -45,9 +47,16 @@ theorem Writing.ok {feed : Feed} {session kept next batch} (sound : Sound ids se
       refine Classical.byContradiction fun live => ?_
       have old := sound.expired id item there expired
       have since := disk.since id row item held live there old.1
-      rcases writing.asking.fills filling (by rw [same]) with zero | young
-      · have := disk.empty (by rw [same]; exact zero) id; simp [held] at this
-      · simp only [sessionFor, fillGoodFor, keptFor, day] at *; omega
+      have nonzero : mirrored.disk.state.cursor ≠ 0 := fun zero => by have := disk.empty zero id; simp [held] at this
+      -- A fill reads from where the mirror is.
+      have reads : session.since = mirrored.disk.state.cursor := by
+        rw [same]
+        cases follows : session.follows with
+        | true => have := (writing.asking.follows follows).2.2.2; simp_all
+        | false => exact (writing.asking.reads follows).1
+      rcases drops filling (by omega) with below | ⟨t, from_, upto⟩
+      · omega
+      · have := (disk.filling t (by rw [same]; exact from_)).2 (by omega); omega
   have knows := disk.knows.page sound writes sent reaches filledIn
   have entered : ∀ id row, after.disk.rows id = some row →
       mirrored.disk.rows id = some row ∧ freshOver session.mirror.cursor edit entries id = none ∨
@@ -96,9 +105,9 @@ theorem Writing.ok {feed : Feed} {session kept next batch} (sound : Sound ids se
   · rw [born]; exact disk.born
   · have := disk.filled; rw [filled]; split <;> omega
 
-theorem Clearing.ok {mirror : Mirror} {t} (sound : Sound ids server) (disk : mirrored.Ok server) (time : t ≤ server.now) (last : asked ≤ server.now)
+theorem Clearing.ok {mirror : Mirror} (sound : Sound ids server) (disk : mirrored.Ok server) (last : asked ≤ server.seq)
     (wrote : mirrored.commit server asked { expect := mirror, clear := true, edits := fun _ => none
-                                            next := { gen := mirror.gen + 1, cursor := 0, whole := false, filling := some t } } = some after) :
+                                            next := { gen := mirror.gen + 1, cursor := 0, whole := false, filling := none } } = some after) :
     after.Ok server := by
   obtain ⟨expect, state, rows, born, filled⟩ := Mirrored.committed wrote
   simp only [ite_true] at rows born
@@ -108,12 +117,12 @@ theorem Clearing.ok {mirror : Mirror} {t} (sound : Sound ids server) (disk : mir
     exact ⟨Nat.zero_le _, fun id _ => none_ id, fun id item there seq => by have := sound.first id item there; dsimp only at seq; omega,
       fun id row held => by simp [none_] at held⟩
   · intro id row item held; simp [none_] at held
-  · intro t' filling; rw [state] at filling ⊢; simp at filling; exact ⟨by omega, fun some_ => absurd some_ (Nat.lt_irrefl 0)⟩
+  · intro t' filling; rw [state] at filling; simp at filling
   · intro whole; rw [state] at whole; simp at whole
   · rw [born]; exact Nat.le_refl _
   · have := disk.filled; rw [filled]; split <;> omega
 
-theorem Pruning.ok {session : Session} {markers batch} (disk : mirrored.Ok server) (last : asked ≤ server.now)
+theorem Pruning.ok {session : Session} {markers batch} (disk : mirrored.Ok server) (last : asked ≤ server.seq)
     (pruning : Pruning server session markers batch) (wrote : mirrored.commit server asked batch = some after) : after.Ok server := by
   obtain ⟨gone, rfl⟩ := pruning
   obtain ⟨expect, state, rows, born, filled⟩ := Mirrored.committed wrote

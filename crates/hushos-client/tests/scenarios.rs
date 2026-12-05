@@ -88,7 +88,7 @@ fn run(scenario: Scenario) {
         let mut theirs = 0;
         let mut pages = 0;
         let mut during = step.during;
-        app.begin(&server);
+        app.begin();
         loop {
             let asking = matches!(app.step, Some(FeedStep::Ask { .. }));
             if asking && during.as_ref().is_some_and(|during| during.after == pages) {
