@@ -125,6 +125,16 @@ public enum FilesDomain {
     public static let identifier = NSFileProviderDomainIdentifier("com.hushos.app.drive")
 
     /*
+     * What the location is called. Finder shows "HushOS - " before each location's name once there is more than one (a
+     * family's beside the drive's), so on the Mac it is "My files", as the apps call it. The iPhone's Files app keeps "HushOS".
+     */
+    #if os(macOS)
+    public static let name = "My files"
+    #else
+    public static let name = "HushOS"
+    #endif
+
+    /*
      * The location for `owner`, who just signed in (or was found signed in at launch). The
      * same account's location is kept, so what Files cached stays. Anyone else's, or one
      * nobody is recorded as owning, is removed with `.removeAll` first: what Files holds in it
@@ -147,6 +157,10 @@ public enum FilesDomain {
         let ours = existing.first { $0.identifier == identifier }
         switch FilesDomainOwner.plan(domainExists: ours != nil, recorded: record.read(), signingIn: owner) {
         case .keep:
+            // Added under another name by an older version: adding it again by its identifier renames it, and keeps what it holds.
+            if let ours, ours.displayName != name, still() {
+                try? await NSFileProviderManager.add(NSFileProviderDomain(identifier: identifier, displayName: name))
+            }
             // The same account: its families' locations stay, any other account's (or one a revocation left without a record) go.
             await families.reconcile(owner: owner).value
             await signedIn()
@@ -163,7 +177,7 @@ public enum FilesDomain {
             _ = await removeAll(stale)
         }
         guard still(), (try? record.write(owner)) != nil else { return }
-        let domain = NSFileProviderDomain(identifier: identifier, displayName: "HushOS")
+        let domain = NSFileProviderDomain(identifier: identifier, displayName: name)
         #if DEBUG && targetEnvironment(simulator)
         domain.testingModes = .alwaysEnabled
         #endif
@@ -177,7 +191,7 @@ public enum FilesDomain {
      * resolved. Then everything is listed again, so Files shows the folders without a pull.
      */
     public static func signedIn() async {
-        let domain = NSFileProviderDomain(identifier: identifier, displayName: "HushOS")
+        let domain = NSFileProviderDomain(identifier: identifier, displayName: name)
         if let manager = NSFileProviderManager(for: domain) {
             try? await manager.signalErrorResolved(NSFileProviderError(.notAuthenticated))
         }
@@ -195,7 +209,7 @@ public enum FilesDomain {
         // The families' locations first, each record only once its location went: one that stays is refused to anyone else.
         await families.removeAll()
         guard record.read() == leaving else { return }
-        if await removeAll(NSFileProviderDomain(identifier: identifier, displayName: "HushOS")), record.read() == leaving { record.clear() }
+        if await removeAll(NSFileProviderDomain(identifier: identifier, displayName: name)), record.read() == leaving { record.clear() }
     }
 
     /*
@@ -222,7 +236,7 @@ public enum FilesDomain {
      * whoever reads it: the system moves it on while it is held.
      */
     public static func uploads() -> Progress? {
-        NSFileProviderManager(for: NSFileProviderDomain(identifier: identifier, displayName: "HushOS"))?.globalProgress(for: .uploading)
+        NSFileProviderManager(for: NSFileProviderDomain(identifier: identifier, displayName: name))?.globalProgress(for: .uploading)
     }
 
     /* What HushOS can't take and is still in the folder. One taken away before it was ever saved is nobody's trouble, and the extension is never told of it. */
@@ -267,7 +281,7 @@ public enum FilesDomain {
     }
 
     public static func signal(folderId: String? = nil) {
-        let domain = NSFileProviderDomain(identifier: identifier, displayName: "HushOS")
+        let domain = NSFileProviderDomain(identifier: identifier, displayName: name)
         guard let manager = NSFileProviderManager(for: domain) else { return }
         manager.signalEnumerator(for: .workingSet) { _ in }
         manager.signalEnumerator(for: .rootContainer) { _ in }

@@ -209,7 +209,7 @@ final class MacModel {
     func openInFinder() async {
         await readFinder()
         guard finder == .ready || finder == .off else { return }
-        if !(await open(NSFileProviderDomain(identifier: FilesDomain.identifier, displayName: "HushOS"), for: { FilesDomainOwner.shared.read() == $0 })) { await readFinder() }
+        if !(await open(NSFileProviderDomain(identifier: FilesDomain.identifier, displayName: FilesDomain.name), for: { FilesDomainOwner.shared.read() == $0 })) { await readFinder() }
     }
 
     /* Whether the location was one to open. `its`: whether it is that account's, asked before and after the wait for its folder. */
