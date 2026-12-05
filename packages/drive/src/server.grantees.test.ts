@@ -20,6 +20,7 @@ import {
     uploadInput,
     type Account,
 } from '../test/fixtures';
+import { driveRepository } from '@hushos/db';
 import * as server from './server';
 
 /*
@@ -379,10 +380,19 @@ describe('a grantee', () => {
         expect(begun.upload.status).toBe('open');
         const { rotation } = await server.startRotation(owner.userId, ws, project.id);
         expect(rotation.targetEpoch).toBeGreaterThan(counter + 7);
-        const work = await server.rotationWork(owner.userId, ws, project.id, null);
-        expect(work.nodes.map((node) => node.id)).toEqual(
-            expect.arrayContaining([made.nodes[0]!.id, begun.upload.nodeId]),
-        );
+        const work = async () =>
+            (await server.rotationWork(owner.userId, ws, project.id, null)).nodes.map((n) => n.id);
+        // The file isn't work while its upload is unfinished: finishing after its folder's turn
+        // is conflicted, so it never lands under a key the rotation lets go.
+        expect(await work()).toContain(made.nodes[0]!.id);
+        expect(await work()).not.toContain(begun.upload.nodeId);
+        // Finished before then, it is published at the epoch it was written at: work.
+        const upload = (await driveRepository.getUpload(ws, begun.upload.id))!;
+        await driveRepository.startCompleting(ws, upload.id);
+        expect(
+            await driveRepository.finishCompleting(ws, upload.id, upload.ciphertextSize!),
+        ).toMatchObject({ status: 'published' });
+        expect(await work()).toContain(begun.upload.nodeId);
     });
 
     /*

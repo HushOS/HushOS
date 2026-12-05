@@ -1467,6 +1467,8 @@ The distinction matters because the tree moves while a rotation runs:
     - A node moved there keeps its own `created_at` and its old key, so it is work. While it waits for its turn, the whole fresh subtree above it is work too, parents first.
     - The residual is the one a re-wrap of a node at the target already accepts: a fresh node moved for a while under a folder not yet re-keyed had an envelope under that folder's old key. It was never served to the person shut out, and the next rotation that covers it re-keys it.
     - The next rotation that covers it re-keys it like any other node below its target.
+- A new file whose upload hasn't finished is not work either (see the work set below): it has no `change_seq` for a batch to name, so it would hold the rotation open until the upload ended, up to a day.
+    - Test: `a new file still uploading isn’t work, and lands only under the new key` (`drive.rotations.test.ts`).
 
 Epochs alone are not enough for that check.
 
@@ -1484,10 +1486,10 @@ That reader must hold both keys of the root, which is the part a previous envelo
 - A grantee who unlocks mid-rotation opens the previous envelope to reach unrotated children and the new one for rotated ones.
 - The previous grant is cleared with the previous envelopes when the rotation finishes.
 
-The work set is a paginated server query, `GET /api/drive/nodes/rotate?root=&cursor=`, over every node in the subtree whose own or parent-key epoch is below the target, visible or not.
+The work set is a paginated server query, `GET /api/drive/nodes/rotate?root=&cursor=`, over every published node in the subtree whose own or parent-key epoch is below the target.
 
-- Not the feed: a file whose first upload is still in flight has no `change_seq` and is in no feed.
-- A rotation that walked the feed would skip it, clear the previous envelopes, and leave the finished upload unreadable.
+- A file whose first upload is still in flight has no `change_seq`, is in no feed, and is not work either.
+- It is safe to skip because completion checks the folder's key: a file nobody has seen yet whose folder was re-keyed since begin is `conflicted`, never published there, and is attached as a new file under the new key (`settleCompletion`, and the same-file attach refuses it). An upload that finishes before its folder's turn publishes the file, which is then work like any other.
 - A crashed client resumes from the same query.
 - When it returns nothing, the rotation row is finished and the previous envelopes and grants are cleared.
 

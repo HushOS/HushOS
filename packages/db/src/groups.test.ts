@@ -3371,9 +3371,10 @@ describe('departures', () => {
                 released: true,
             });
 
+            // The new file isn't work while its upload is unfinished: nothing is published under it.
             const read = await work(group, root.id, target);
             expect(read.map((node) => node.id).sort()).toEqual(
-                [trips.id, photo.node.id, doc.node.id, fresh.nodeId].sort(),
+                [trips.id, photo.node.id, doc.node.id].sort(),
             );
             // Before the walk reaches Trips: two uploads finish. They publish under keys the
             // walk has yet to replace (their envelopes were written at begin, before the
@@ -3414,13 +3415,13 @@ describe('departures', () => {
                 });
             expect(await besideTrips(trips.keyEpoch)).toMatchObject({ status: 'rotating' });
 
-            // The walk sends what it read: the photo and the new file moved since, so it is told
-            // to read again rather than leave their new versions under the old keys.
+            // The walk sends what it read: the photo moved since, so it is told to read again rather
+            // than leave its new version under the old key. The new file, published meanwhile under
+            // Trips' old key, is work now: read again, it comes back with the photo.
             expect(await send(group, root.id, target, creator.userId, read)).toEqual({
                 [trips.id]: 'ok',
                 [photo.node.id]: 'stale',
                 [doc.node.id]: 'ok',
-                [fresh.nodeId]: 'stale',
             });
             const again = await work(group, root.id, target);
             expect(again.map((node) => node.id).sort()).toEqual(
