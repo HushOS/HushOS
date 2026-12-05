@@ -58,7 +58,7 @@ import {
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
-import { useIsDesktop } from '@/hooks/use-mobile';
+import { useMediaQuery } from '@/hooks/use-mobile';
 import { segmentOn, segmentTrack } from '@/components/ui/segment';
 import { unlockedNow } from '@/lib/auth/auth-view';
 import { deviceSession } from '@/lib/account/device-session';
@@ -712,7 +712,9 @@ export function TextEditor({
      */
     const [preview, setPreview] = useState<{ text: string | null; stale: boolean } | null>(null);
     /* Rendered only while it can be seen: beside the source on a wide screen, or chosen on a narrow one. */
-    const wide = useIsDesktop();
+    // Side by side wherever each pane is at least a phone's width: the editor fills the window, so a
+    // laptop's half-screen window shows both too (Tailwind's `md`, which moves with the font size).
+    const wide = useMediaQuery('(min-width: 48rem)');
     const previewShown = markdown && (wide || pane === 'preview');
     // By the name's language, or the recorded type when the name gives none (an extensionless JSON file).
     const checks = structuredKindOf(language, loadFrom.metadata?.mime);
@@ -1724,7 +1726,7 @@ export function TextEditor({
                       // A narrow screen shows one at a time; a wide one shows both side by side.
                       <fieldset
                           className={cn(
-                              'm-0 inline-flex min-w-0 shrink-0 rounded-md border-0 p-0.5 lg:hidden',
+                              'm-0 inline-flex min-w-0 shrink-0 rounded-md border-0 p-0.5 md:hidden',
                               segmentTrack,
                           )}
                       >
@@ -1908,7 +1910,7 @@ export function TextEditor({
                         data-text-editor
                         className={cn(
                             'min-h-0 min-w-0 flex-1 overflow-hidden',
-                            markdown && pane === 'preview' && 'max-lg:hidden',
+                            markdown && pane === 'preview' && 'max-md:hidden',
                             tableShown && 'hidden',
                         )}
                     />
@@ -1937,7 +1939,7 @@ export function TextEditor({
                             aria-label={editorWords.preview}
                             data-markdown-preview
                             // No scroll anchoring: the preview moves only with the source or the person.
-                            className="min-h-0 min-w-0 flex-1 overflow-auto border-rule [overflow-anchor:none] lg:border-l"
+                            className="min-h-0 min-w-0 flex-1 overflow-auto border-rule [overflow-anchor:none] md:border-l"
                         >
                             <div ref={previewBody}>
                                 {preview?.stale && (
