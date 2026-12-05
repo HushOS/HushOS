@@ -4,6 +4,7 @@ import {
     LINK_KDF_VERSION,
     SHARE_ENVELOPE_BYTES,
     activeRotation,
+    changeable,
     currentSigningKey,
     nextChangeSeq,
     selectNodes,
@@ -75,8 +76,7 @@ export async function startRotationIn(tx: Tx, input: StartRotationInput) {
         roster: input.byRoster,
     });
     const chain = await walk(tx, input.nodeId);
-    if (!chain || chain.node.workspace_id !== input.workspaceId || chain.purged)
-        return { status: 'not-found' as const };
+    if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
     const active = await activeRotation(tx, input.workspaceId);
     if (active) return { status: 'active' as const, rotation: active };
     let targetEpoch: number;

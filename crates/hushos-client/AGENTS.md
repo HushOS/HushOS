@@ -69,7 +69,7 @@ The feed's rules in Lean, with what is always true of them, whatever happens, in
     3. The mirror never goes back, except by a clear, which says so.
 - **What isn't,** and is the tests' to check: that a session ever ends, what is opened and in what order, the list of changes in a report, whether a row is shown (`Standing`), when a marker may go, that a mirror called whole is, and the bodies of rows. A row's shape can be right and its body old: the end of a key rotation clears a field at the server and gives the item no new number.
 - **What is taken for granted** (`Feed/Server.lean`, `Feed/World.lean`):
-    - Of the server: every change takes the next number, a deletion stays in the feed for 90 days, and an id is never used again. One thing at the server breaks this today: an upload that isn't finished can be moved, which puts it in the feed, and cancelling it then takes it away without a deletion.
+    - Of the server: every change takes the next number, a deletion stays in the feed for 90 days, and an id is never used again. A file whose first upload isn't finished is in no feed, and the server refuses every change to it by its id, so cancelling the upload takes away nothing a device heard of.
     - Of the app: an answer is to the step of the session running. One that comes after `cancel` has to be dropped, as the crate can't tell it from the next session's. A session suspended for 60 days is given up.
     - Of the device: one clock, the server's, and a mirror nobody puts an older copy of in its place.
 - **`Feed/Model.lean` is `feed.rs`, function for function.** Change both, or the comparison stops:
