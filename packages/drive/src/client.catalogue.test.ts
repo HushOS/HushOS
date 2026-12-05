@@ -43,9 +43,12 @@ function server() {
             );
             return {
                 changes,
-                nextCursor: changes.at(-1)?.changeSeq ?? since,
+                // The last page ends at the newest change there ever was, also one no longer there.
+                nextCursor: page.length > limit ? changes.at(-1)!.changeSeq : Math.max(since, seq),
                 hasMore: page.length > limit,
                 resync: since > 0 && since < dropped,
+                head: seq,
+                droppedThrough: dropped,
             };
         },
     } as unknown as DriveApi;

@@ -24,17 +24,9 @@ theorem Current.moves {state} (from_ : began ≤ server.seq) (moves : Moves serv
   · exact ⟨by omega, fun is => by have := same (by omega); rw [born]; exact ⟨by omega, this.2⟩, fun is => by have := later (by omega); omega, filling⟩
   · exact ⟨by omega, fun is => by omega, fun _ => by omega, filling⟩
 
-theorem Asking.moves {feed session} (current : Current server mirrored began session.mirror) (moves : Moves server mirrored after)
-    (asking : Asking mirrored feed session) : Asking after feed session := by
-  refine ⟨asking.follows, asking.reads, fun filling gen => ?_⟩
-  have := current.gen; have := current.same
-  rcases moves with ⟨_, _, _, filled⟩ | _
-  · rcases asking.fills filling (by omega) with zero | young
-    · exact .inl zero
-    · by_cases zero : session.mirror.cursor = 0
-      · exact .inl zero
-      · have := (current.same (by omega)).1; rw [filled (by omega)]; exact .inr young
-  · omega
+theorem Asking.moves {feed session} (_current : Current server mirrored began session.mirror) (_moves : Moves server mirrored after)
+    (asking : Asking mirrored feed session) : Asking after feed session :=
+  ⟨asking.follows, asking.reads⟩
 
 theorem Proc.Ok.moves {proc : Proc} (moves : Moves server mirrored after) (ok : proc.Ok server mirrored) : proc.Ok server after := by
   obtain ⟨feed, rest⟩ := ok
@@ -49,8 +41,8 @@ theorem Proc.Ok.moves {proc : Proc} (moves : Moves server mirrored after) (ok : 
     | none => simp [running, told] at rest
     | some step =>
       simp only [running, told] at rest ⊢
-      obtain ⟨time, from_, last, rest⟩ := rest
-      refine ⟨time, from_, last, ?_⟩
+      obtain ⟨from_, last, rest⟩ := rest
+      refine ⟨from_, last, ?_⟩
       cases «at» : session.at with
       | state => simpa [«at»] using rest
       | page => simp only [«at»] at rest ⊢; exact ⟨rest.1, rest.2.1.moves from_ moves, rest.2.2.moves rest.2.1 moves⟩
@@ -96,16 +88,16 @@ theorem Proc.Ok.next {proc : Proc} (sound : Sound ids server) (next : server.Nex
     | none => simp [running, told] at rest
     | some step =>
       simp only [running, told] at rest ⊢
-      obtain ⟨time, from_, last, rest⟩ := rest
-      refine ⟨by omega, by omega, by omega, ?_⟩
+      obtain ⟨from_, last, rest⟩ := rest
+      refine ⟨by omega, by omega, ?_⟩
       cases «at» : session.at with
       | state => simpa [«at»] using rest
       | page => simp only [«at»] at rest ⊢; exact ⟨rest.1, current rest.2.1, rest.2.2⟩
       | commit kept after =>
         simp only [«at»] at rest ⊢
         obtain ⟨now, batch, is, writing⟩ := rest
-        obtain ⟨entries, edit, writes, sent, page⟩ := writing.page
-        exact ⟨current now, batch, is, { writing with page := ⟨entries, edit, writes, sent.next sound next, page⟩ }⟩
+        obtain ⟨entries, edit, dropped, writes, sent, page⟩ := writing.page
+        exact ⟨current now, batch, is, { writing with page := ⟨entries, edit, dropped, writes, sent.next sound next, page⟩ }⟩
       | clear after => simp only [«at»] at rest ⊢; exact ⟨current rest.1, rest.2⟩
       | rows => simp only [«at»] at rest ⊢; exact ⟨rest.1, fun head => ⟨current (rest.2 head).1, (rest.2 head).2⟩⟩
       | prune markers =>
@@ -129,9 +121,9 @@ theorem Mirrored.Ok.moves {batch} (wrote : mirrored.commit server asked batch = 
 
 /-- What a step leaves on disk is as it should be, and takes nothing from the others. -/
 theorem Reply.ok {session : Session} {feed : Feed} {step answer} (sound : Sound ids server) (disk : mirrored.Ok server)
-    (ok : session.Ok server mirrored began asked feed step) (soon : server.now < session.now + sessionFor)
+    (ok : session.Ok server mirrored began asked feed step)
     (reply : Reply server mirrored asked step answer after) : after.Ok server ∧ (after = mirrored ∨ Moves server mirrored after) := by
-  obtain ⟨time, from_, last, ok⟩ := ok
+  obtain ⟨from_, last, ok⟩ := ok
   have wrote : ∀ batch, step = .commit batch → mirrored.commit server asked batch = some after → after.Ok server ∧ Moves server mirrored after := by
     intro batch is wrote
     cases «at» : session.at with
@@ -140,12 +132,12 @@ theorem Reply.ok {session : Session} {feed : Feed} {step answer} (sound : Sound 
       obtain ⟨_, _, is', writing⟩ := ok
       obtain rfl : _ = batch := by simpa [is] using is'.symm
       have := writing.to; have := writing.gen; have := writing.cursor; have := writing.expect; have := writing.clear
-      exact ⟨writing.ok sound disk soon wrote, Mirrored.Ok.moves wrote (by simp_all) (fun _ => by simp_all; omega)⟩
+      exact ⟨writing.ok sound disk wrote, Mirrored.Ok.moves wrote (by simp_all) (fun _ => by simp_all; omega)⟩
     | clear next =>
       simp only [«at»] at ok
       obtain ⟨_, rfl, is'⟩ := ok
       obtain rfl : _ = batch := by simpa [is] using is'.symm
-      exact ⟨Clearing.ok sound disk time last wrote, Mirrored.Ok.moves wrote (by simp) nofun⟩
+      exact ⟨Clearing.ok sound disk last wrote, Mirrored.Ok.moves wrote (by simp) nofun⟩
     | prune markers =>
       simp only [«at»] at ok
       obtain ⟨_, _, is', pruning⟩ := ok
@@ -184,53 +176,53 @@ theorem Feed.Ok.unmark {feed : Feed} {markers : Id → Bool} {gen c} (ok : feed.
 
 /-- **Whatever a step comes to, the process goes on as it should.** -/
 theorem Proc.Ok.act {proc : Proc} {session step answer feed next} (sound : Sound ids server) (disk : mirrored.Ok server) (ok : proc.Ok server mirrored)
-    (running : proc.feed.session = some session) (told : proc.step = some step) (soon : server.now < session.now + sessionFor)
+    (running : proc.feed.session = some session) (told : proc.step = some step)
     (reply : Reply server mirrored proc.asked step answer after) (answered : proc.feed.answer ids answer = some (feed, next)) :
     ({ proc with feed, step := some next, asked := answer.asked server proc.asked } : Proc).Ok server after := by
   obtain ⟨good, rest⟩ := ok
   simp only [running, told] at rest
-  have left := Reply.ok sound disk rest soon reply
-  obtain ⟨time, from_, last, rest⟩ := rest
+  have left := Reply.ok sound disk rest reply
+  obtain ⟨from_, last, rest⟩ := rest
   have fine : ∀ {out : Feed × Step} {asked}, Fine server after proc.began asked out → out = (feed, next) → asked = answer.asked server proc.asked →
       ({ proc with feed, step := some next, asked := answer.asked server proc.asked } : Proc).Ok server after := by
     rintro out asked ok rfl rfl; exact ok
   have same : ∀ {out : Feed × Step}, Fine server after proc.began proc.asked out → out = (feed, next) →
       ({ proc with feed, step := some next, asked := proc.asked } : Proc).Ok server after := by
     rintro out ok rfl; exact ok
-  have sent : answer.asked server proc.asked ≤ server.now := by cases answer <;> simp [Answer.asked] <;> omega
+  have sent : answer.asked server proc.asked ≤ server.seq := by cases answer <;> simp [Answer.asked] <;> omega
   simp only [Feed.answer, running, Option.bind_eq_bind, Option.bind_some] at answered
   cases «at» : session.at with
   | state =>
     simp only [«at»] at rest; subst rest
     cases reply with
-    | state => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.start_ok good disk time from_ last) answered rfl
-    | failed => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.failed_ok good time from_ last _) answered rfl
+    | state => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.start_ok good disk from_ last) answered rfl
+    | failed => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.failed_ok good from_ last _) answered rfl
   | page =>
     simp only [«at»] at rest
     obtain ⟨rfl, current, asking⟩ := rest
     cases reply with
-    | page _ _ serves => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.page_ok sound good disk time from_ current asking serves) answered rfl
-    | failed => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.failed_ok good time from_ last _) answered rfl
+    | page _ _ serves => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.page_ok sound good disk from_ current asking serves) answered rfl
+    | failed => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.failed_ok good from_ last _) answered rfl
   | rows =>
     simp only [«at»] at rest
     obtain ⟨rfl, head⟩ := rest
     cases reply with
-    | rows => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.rows_ok good disk time from_ last head) answered rfl
-    | failed => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.failed_ok good time from_ last _) answered rfl
+    | rows => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.rows_ok good disk from_ last head) answered rfl
+    | failed => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.failed_ok good from_ last _) answered rfl
   | clear to =>
     simp only [«at»] at rest
     obtain ⟨current, rfl, rfl⟩ := rest
     cases reply with
-    | failed => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.failed_ok good time from_ last _) answered rfl
-    | unheard => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.failed_ok good time from_ last _) answered rfl
-    | moved => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.moved_ok good time from_ last) answered rfl
+    | failed => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.failed_ok good from_ last _) answered rfl
+    | unheard => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.failed_ok good from_ last _) answered rfl
+    | moved => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.moved_ok good from_ last) answered rfl
     | committed _ _ wrote =>
       simp only [«at», Option.pure_def, Option.some.injEq] at answered
       have state := (Mirrored.committed wrote).2.1
       refine fine (Feed.ask_ok (feed := { proc.feed with pending := none })
-        (session := { session with mirror := _, refilled := true, follows := false, filling := true, since := 0 }) good.unpend time from_ last ?_ ?_) answered rfl
+        (session := { session with mirror := _, refilled := true, follows := false, filling := true, since := 0 }) good.unpend from_ last ?_ ?_) answered rfl
       · have now := left.1.current (began := proc.began); rw [state] at now; exact now
-      · exact ⟨nofun, fun _ => ⟨rfl, rfl, fun _ => rfl⟩, fun _ _ => .inl rfl⟩
+      · exact ⟨nofun, fun _ => ⟨rfl, rfl, fun _ => rfl⟩⟩
   | prune markers =>
     simp only [«at»] at rest
     obtain ⟨done, batch, rfl, pruning⟩ := rest
@@ -239,7 +231,7 @@ theorem Proc.Ok.act {proc : Proc} {session step answer feed next} (sound : Sound
         = some (feed, next) → ({ proc with feed, step := some next, asked := proc.asked } : Proc).Ok server after := by
       intro failure answered
       split at answered <;> simp only [Option.some.injEq] at answered
-      · exact same (Feed.failed_ok good time from_ last _) answered
+      · exact same (Feed.failed_ok good from_ last _) answered
       · exact same (Feed.finish_ok good fun _ => done) answered
     cases reply with
     | failed => simp only [«at», Option.pure_def] at answered; exact failed _ answered
@@ -250,32 +242,24 @@ theorem Proc.Ok.act {proc : Proc} {session step answer feed next} (sound : Sound
     simp only [«at»] at rest
     obtain ⟨current, batch, rfl, writing⟩ := rest
     cases reply with
-    | failed => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.failed_ok good time from_ last _) answered rfl
-    | unheard => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.failed_ok good time from_ last _) answered rfl
-    | moved => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.moved_ok good time from_ last) answered rfl
+    | failed => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.failed_ok good from_ last _) answered rfl
+    | unheard => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.failed_ok good from_ last _) answered rfl
+    | moved => simp only [«at», Option.pure_def, Option.some.injEq] at answered; exact fine (Feed.moved_ok good from_ last) answered rfl
     | committed _ _ wrote =>
       simp only [«at», Option.pure_def, Option.some.injEq] at answered
-      obtain ⟨entries, edit, writes, sent, _, edits⟩ := writing.page
+      obtain ⟨entries, edit, dropped, writes, sent, _, _, edits⟩ := writing.page
       have ⟨expect, state, _, _, filled⟩ := Mirrored.committed wrote
       rw [writing.expect] at expect filled
       rw [writing.to] at state
       have now := left.1.current (began := proc.began); rw [state] at now
       have cursor := writing.cursor
-      have kept' : ∀ session' : Session, session'.mirror = to → session'.now = session.now → session'.since = session.since → session'.filling = session.filling →
+      have kept' : ∀ session' : Session, session'.mirror = to → session'.since = session.since → session'.filling = session.filling →
           session'.follows = session.follows → Fine server after proc.began proc.asked (proc.feed.kept ids session' kept) := by
-        intro session' mirror when_ since filling follows
-        refine Feed.kept_ok sound good (by omega) from_ last (by rw [mirror]; exact now) ?_ ?_ ?_ writes (by rw [since, filling]; exact sent) edits (by rw [mirror]; omega)
+        intro session' mirror since filling follows
+        refine Feed.kept_ok sound good from_ last (by rw [mirror]; exact now) ?_ ?_ writes (by rw [since, filling]; exact sent) edits (by rw [mirror]; omega)
           (fun some_ => by have := writing.from_; omega) ?_ writing.head
         · intro is; rw [since, filling]; have := writing.asking.follows (by rw [← follows]; exact is); exact ⟨this.1, this.2.1, this.2.2.2⟩
         · intro is; exact (writing.asking.reads (by rw [← follows]; exact is)).2.1
-        · intro is _
-          rw [filling] at is; rw [mirror, when_, filled]
-          by_cases zero : session.mirror.cursor = 0
-          · right; simp only [zero, ite_true]; have := writing.time; simp only [fillGoodFor, day]; omega
-          · right; simp only [zero, ite_false]
-            rcases writing.asking.fills is (by rw [← expect]) with none_ | young
-            · exact absurd none_ zero
-            · exact young
         · intro zero
           rw [mirror] at zero; rw [filling]
           cases is : session.follows with
@@ -284,7 +268,7 @@ theorem Proc.Ok.act {proc : Proc} {session step answer feed next} (sound : Sound
       split at answered
       all_goals
         refine fine ?_ answered rfl
-        exact kept' _ rfl rfl rfl rfl rfl
+        exact kept' _ rfl rfl rfl rfl
 
 /-! ### And so always -/
 
@@ -302,7 +286,7 @@ theorem World.Ok.next {world changed : World} (ok : world.Ok ids) (next : world.
     simp only [World.put]
     split
     · have feed := (procs i).1
-      exact ⟨⟨feed.tree, feed.held, feed.unbuilt⟩, Nat.le_refl _, Nat.le_refl _, Nat.le_refl _, rfl⟩
+      exact ⟨⟨feed.tree, feed.held, feed.unbuilt⟩, Nat.le_refl _, Nat.le_refl _, rfl⟩
     · exact procs j
   | cancel i =>
     refine ⟨sound, disk, fun j => ?_⟩
@@ -317,16 +301,16 @@ theorem World.Ok.next {world changed : World} (ok : world.Ok ids) (next : world.
     split
     · exact ⟨⟨nofun, nofun, fun _ => rfl⟩, trivial⟩
     · exact procs j
-  | act i session step answer mirrored feed next running told soon reply answered =>
+  | act i session step answer mirrored feed next running told reply answered =>
     have mine := procs i
     have left : mirrored.Ok world.server ∧ (mirrored = world.mirrored ∨ Moves world.server world.mirrored mirrored) := by
       have rest := mine.2
       simp only [running, told] at rest
-      exact Reply.ok sound disk rest soon reply
+      exact Reply.ok sound disk rest reply
     refine ⟨sound, left.1, fun j => ?_⟩
     dsimp only
     split
-    · exact mine.act sound disk running told soon reply answered
+    · exact mine.act sound disk running told reply answered
     · rcases left.2 with rfl | moves
       · exact procs j
       · exact (procs j).moves moves
@@ -374,10 +358,10 @@ theorem the_mirror_never_goes_back {world changed : World} (reached : World.Reac
     changed.mirrored.disk.state.gen = world.mirrored.disk.state.gen ∧ world.mirrored.disk.state.cursor ≤ changed.mirrored.disk.state.cursor := by
   have ok := reached.ok
   cases next with
-  | act i session step answer mirrored feed next running told soon reply answered =>
+  | act i session step answer mirrored feed next running told reply answered =>
     have rest := (ok.procs i).2
     simp only [running, told] at rest
-    rcases (Reply.ok ok.sound ok.mirrored rest soon reply).2 with rfl | ⟨gen, cursor, _⟩ | ⟨gen, _⟩
+    rcases (Reply.ok ok.sound ok.mirrored rest reply).2 with rfl | ⟨gen, cursor, _⟩ | ⟨gen, _⟩
     · exact .inr ⟨rfl, Nat.le_refl _⟩
     · exact .inr ⟨gen, cursor⟩
     · exact .inl gen

@@ -15,9 +15,11 @@ pub struct MirrorState {
     /// sync they aren't: a folder may be gone, and what was moved out of it
     /// still inside. False for a mirror that was never filled.
     pub whole: bool,
-    /// When a fill from nothing that isn't done began, in milliseconds. What is
-    /// missing from the rows then isn't gone.
-    pub filling_since: Option<u64>,
+    /// Where the server was when a fill from nothing that isn't done began: the
+    /// workspace's last change as its first page had it. What is missing from
+    /// the rows then isn't gone, while the server has dropped no deletion past
+    /// it. None before the fill's first page, and once it is done.
+    pub filling_from: Option<u64>,
 }
 
 /// What a row is.

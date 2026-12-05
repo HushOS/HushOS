@@ -5402,6 +5402,14 @@ export async function listChanges(input: { workspaceId: string; since: number; l
             nextCursor: hasMore ? examined : Math.max(examined, workspace?.changeSeq ?? 0),
             hasMore,
             resync: input.since > 0 && input.since < (workspace?.dropped ?? 0),
+            /*
+             * Where the workspace was, and how far its deletions have been dropped, as of this page.
+             * A device filling its copy from nothing keeps the first page's `head`: any deletion
+             * made since has a higher number, so the fill may carry on, cut off however long, while
+             * `droppedThrough` stays at or below it. No clock is asked.
+             */
+            head: workspace?.changeSeq ?? 0,
+            droppedThrough: workspace?.dropped ?? 0,
         };
     }, FEED_SNAPSHOT);
 }

@@ -149,12 +149,19 @@ export type NodeChange =
     | { kind: 'node'; changeSeq: number; node: NodeView }
     | { kind: 'tombstone'; changeSeq: number; nodeId: string; parentId: string | null }
     | { kind: 'entered' | 'left'; changeSeq: number; nodeId: string };
-/* `resync`: the cursor predates a deletion the server no longer keeps a tombstone for; start from zero. */
+/*
+ * `resync`: the cursor predates a deletion the server no longer keeps a tombstone for; start from zero.
+ * `head`: the workspace's last change, and `droppedThrough`: the newest deletion no longer in the feed,
+ * both as of this page. A fill from nothing that began at a `head` at or above `droppedThrough` has
+ * missed no deletion, whatever `resync` says.
+ */
 export type ChangeFeed = {
     changes: NodeChange[];
     nextCursor: number;
     hasMore: boolean;
     resync: boolean;
+    head: number;
+    droppedThrough: number;
 };
 /*
  * A share's feed, as a grantee sees it: only changes inside the share (a

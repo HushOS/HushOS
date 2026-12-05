@@ -37,7 +37,7 @@ impl Random {
 }
 
 /// One thing the server would allow.
-fn change(server: &mut Server, random: &mut Random, filling: bool) {
+fn change(server: &mut Server, random: &mut Random) {
     let truth = server.truth();
     let here: Vec<String> = truth
         .iter()
@@ -74,9 +74,8 @@ fn change(server: &mut Server, random: &mut Random, filling: bool) {
         5 => server.rekey(&id),
         6 | 7 => server.purge(&id),
         _ if random.one_in(2) => server.sweep(),
-        // Tombstones last for weeks: none is made and dropped during one session.
-        _ if !filling => server.expire(),
-        _ => {}
+        // At any time, a fill from nothing included: no rule of the feed asks how long one lasts.
+        _ => server.expire(),
     }
 }
 
@@ -94,8 +93,7 @@ fn run(seed: u64) {
 
     for _ in 0..300 {
         if random.one_in(3) {
-            let filling = apps.iter().any(|app| app.filling || app.step == Some(FeedStep::ReadState));
-            change(&mut server, &mut random, filling);
+            change(&mut server, &mut random);
             continue;
         }
         if random.one_in(120) {
@@ -108,7 +106,7 @@ fn run(seed: u64) {
             if random.one_in(40) {
                 *app = App::new();
             }
-            app.begin(&server);
+            app.begin();
             at_begin[which] = server.truth();
             continue;
         }

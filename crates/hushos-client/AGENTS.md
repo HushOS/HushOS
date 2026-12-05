@@ -33,10 +33,10 @@ What a HushOS client does, decided once for every native app: which changes to a
 - **The mirror says whether it is whole** (`MirrorState::whole`): as it was at the end of the feed, not between two pages of a sync.
     - A tree is read from a mirror that isn't whole only with no network and nothing built yet, and the report then says `partial`. Never tell Finder that what is missing from one is gone.
 - **A page that lost to another process's commit is asked for again**, never written over what that one kept. An item that changed in between is neither on the page as it is now nor on disk as the page had it, and the mirror would be called whole without it.
-- **`resync` is heeded on every page**, except while filling from nothing. The server says it there of every page below the tombstones it has dropped, and it means nothing.
-    - The mirror keeps when the fill began (`filling_since`), so one cut off again and again carries on. After 30 days it starts over: a tombstone lasts 90, so nothing deleted since a younger one began can have left the feed.
-    - One session is taken to be shorter than 60 days, what the 90 leave.
-    - **It trusts the device's clock.** A first sync cut off, gone on with after 90 days by a device whose clock says fewer than 30, keeps what was deleted meanwhile, and says it is done. No app uses the crate yet. Before one does, the server should say how far it was when the fill began, and no clock be asked.
+- **`resync` is heeded on every page**, except while a fill from nothing has heard of every deletion of what it holds. The server says it of every page below the tombstones it has dropped.
+    - The mirror keeps where the server was when the fill began (`filling_from`, the first page's `head`), so one cut off again and again carries on, for however long.
+    - A deletion made since has a higher number. So the fill goes on while a page's `droppedThrough` is no further than where it began, and starts over once it is.
+    - No clock is asked, the device's or the server's. How long the server keeps a deletion matters to no rule here.
 - **A row without a folder at the end of the feed is a page that was missed.** The mirror is cleared and filled, once a session. What still has no folder after that is so at the server (`vouched`).
 - **The report is what the app was last told against what is so now** (`owed`). A session that ended without a report owes it to the next one.
 - **A row is opened again** when it changed, or when a key above it changed or first opened. One that would not open is tried again only then, or when the tree is read from the mirror again.
@@ -69,9 +69,9 @@ The feed's rules in Lean, with what is always true of them, whatever happens, in
     3. The mirror never goes back, except by a clear, which says so.
 - **What isn't,** and is the tests' to check: that a session ever ends, what is opened and in what order, the list of changes in a report, whether a row is shown (`Standing`), when a marker may go, that a mirror called whole is, and the bodies of rows. A row's shape can be right and its body old: the end of a key rotation clears a field at the server and gives the item no new number.
 - **What is taken for granted** (`Feed/Server.lean`, `Feed/World.lean`):
-    - Of the server: every change takes the next number, a deletion stays in the feed for 90 days, and an id is never used again. A file whose first upload isn't finished is in no feed, and the server refuses every change to it by its id, so cancelling the upload takes away nothing a device heard of.
-    - Of the app: an answer is to the step of the session running. One that comes after `cancel` has to be dropped, as the crate can't tell it from the next session's. A session suspended for 60 days is given up.
-    - Of the device: one clock, the server's, and a mirror nobody puts an older copy of in its place.
+    - Of the server: every change takes the next number, a page says where the workspace was and how far its deletions had been dropped as it was served, and an id is never used again. A file whose first upload isn't finished is in no feed, and the server refuses every change to it by its id, so cancelling the upload takes away nothing a device heard of.
+    - Of the app: an answer is to the step of the session running. One that comes after `cancel` has to be dropped, as the crate can't tell it from the next session's.
+    - Of the device: a mirror nobody puts an older copy of in its place. Nothing of its clock.
 - **`Feed/Model.lean` is `feed.rs`, function for function.** Change both, or the comparison stops:
 
 ```sh
@@ -81,4 +81,4 @@ crates/hushos-client/proofs/.lake/build/bin/replay /tmp/trace.txt 2000
 ```
 
 - A proof that no longer holds after a change is either a fault in the change or a rule nobody needed. Find out which before making it pass.
-- **The proofs and the tests catch different mistakes** (2026-12-05). With a fill allowed to go on for 89 days, or a tree followed from position 0, all tests pass and the proofs don't. With a cleared mirror followed, or a partial tree, the proofs hold and the tests fail, since what suffers is what can be opened.
+- **The proofs and the tests catch different mistakes** (2026-12-05). With a fill allowed to go on for 89 days (when a clock decided it), or a tree followed from position 0, all tests pass and the proofs don't. With a cleared mirror followed, or a partial tree, the proofs hold and the tests fail, since what suffers is what can be opened.

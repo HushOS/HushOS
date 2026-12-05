@@ -36,10 +36,10 @@ def ref (text : String) : Option Id := if text = "-" then none else some (nat! t
 
 def failure? : String → Option Failure
   | "Unreachable" => some .unreachable | "Refused" => some .refused | "SignedOut" => some .signedOut
-  | "Storage" => some .storage | "Malformed" => some .malformed | "Crowded" => some .crowded | _ => none
+  | "Storage" => some .storage | "Malformed" => some .malformed | "Outdated" => some .outdated | "Crowded" => some .crowded | _ => none
 def failureName : Failure → String
   | .unreachable => "Unreachable" | .refused => "Refused" | .signedOut => "SignedOut"
-  | .storage => "Storage" | .malformed => "Malformed" | .crowded => "Crowded"
+  | .storage => "Storage" | .malformed => "Malformed" | .outdated => "Outdated" | .crowded => "Crowded"
 
 def mirror : List String → Mirror
   | [gen, cursor, whole, filling] => { gen := nat! gen, cursor := nat! cursor, whole := flag whole, filling := ref filling }
@@ -101,7 +101,7 @@ def showTree (ids : List Id) (tree : Rows) : List String :=
 
 def servesNow (ids : List Id) (server : Server) (since : Nat) (page : Page) : Bool :=
   since ≤ page.next && page.next ≤ server.seq && (page.more || page.next = server.seq) &&
-    page.resync = (0 < since && since < server.dropped) &&
+    page.resync = (0 < since && since < server.dropped) && page.head = server.seq && page.dropped = server.dropped &&
     ids.all fun id => page.entries id = (server.items id).bind fun item =>
       if since < item.row.seq ∧ item.row.seq ≤ page.next ∧ item.expired = false then some item.entry else none
 
@@ -126,25 +126,23 @@ def Run.line (run : Run) (words : List String) : IO Run := do
   | ["item", id, parent, kind, seq, trashed, epoch, purged] =>
     let (id, seq) := (nat! id, nat! seq)
     let held : Item := { row := { parent := ref parent, kind := if kind = "d" then .folder else .file, seq, trashed := flag trashed, epoch := nat! epoch }
-                         purged := flag purged, purgedAt := run.server.now }
+                         purged := flag purged }
     check (seq = run.server.seq + 1 ∧ ((run.server.items id).all fun was => !was.purged)) "a change the model's server doesn't make"
     return { run with server := { run.server with seq, items := (Table.of run.ids none fun other => if other = id then some held else run.server.items other).get } }
   | ["expired", id] =>
     let id := nat! id
     let some held := run.server.items id | throw <| .userError "nothing to expire"
-    check (held.purged ∧ held.purgedAt + keptFor ≤ run.server.now) "a tombstone the model's server still keeps"
+    check held.purged "a tombstone of something not deleted"
     return { run with server := { run.server with
       dropped := max run.server.dropped held.row.seq
       items := (Table.of run.ids none fun other => if other = id then some { held with expired := true } else run.server.items other).get } }
-  | ["now", now] => return { run with server := { run.server with now := nat! now } }
   | ["clear"] => return { run with disk := run.disk.clear }
-  | ["begin", app, now] =>
+  | ["begin", app] =>
     let app := nat! app
     let mut run := run
     while run.feeds.size ≤ app do
       run := { run with feeds := run.feeds.push {}, steps := run.steps.push none, opening := run.opening.push false }
-    if run.server.now = 0 then run := { run with server := { run.server with now := nat! now } }
-    let (feed, step) := run.feeds[app]!.begin (nat! now)
+    let (feed, step) := run.feeds[app]!.begin
     return run.take app feed (some step)
   | ["cancel", app] =>
     -- A device that was never used may be given up too.
@@ -153,8 +151,9 @@ def Run.line (run : Run) (words : List String) : IO Run := do
   | "state" :: app :: rest =>
     check (mirror rest = run.disk.state) s!"the disk stands at {showMirror run.disk.state}"
     run.answer (nat! app) (.state run.disk.state)
-  | "page" :: app :: since :: next :: more :: resync :: entries =>
-    let page : Page := { next := nat! next, more := flag more, resync := flag resync, entries := (Table.of run.ids none (lookup (entries.map entry))).get }
+  | "page" :: app :: since :: next :: more :: resync :: head :: dropped :: entries =>
+    let page : Page := { next := nat! next, more := flag more, resync := flag resync, head := nat! head, dropped := nat! dropped
+                         entries := (Table.of run.ids none (lookup (entries.map entry))).get }
     check (servesNow run.ids run.server (nat! since) page) "a page the model's server doesn't send"
     run.answer (nat! app) (.page page)
   | ["committed", app] =>

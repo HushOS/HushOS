@@ -19,11 +19,6 @@ const PAGE: u32 = 500;
 /// something that keeps clearing it.
 const CROWDED: u32 = 32;
 
-/// How long after it began a fill from nothing may carry on, in milliseconds.
-/// The server keeps a deletion in the feed for 90 days, so nothing deleted
-/// since a younger one began can have left it.
-const FILL_GOOD_FOR: u64 = 30 * 24 * 60 * 60 * 1000;
-
 /// What the app does next.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -94,6 +89,9 @@ pub enum Failure {
     Storage,
     /// The server sent something that isn't a page of the feed.
     Malformed,
+    /// The server is older than this app: its pages don't say where the feed
+    /// stands. Nothing is kept until it is updated.
+    Outdated,
     /// Other processes kept writing the mirror.
     Crowded,
 }
@@ -185,18 +183,17 @@ enum At {
 #[derive(Debug)]
 struct Session {
     at: At,
-    now: u64,
     mirror: MirrorState,
     /// Where this pull has asked to.
     since: u64,
     /// The tree takes the changes as they come. Otherwise it is read from the
     /// mirror again once the mirror is up to date.
     follows: bool,
-    /// The mirror is being filled from nothing, and not for so long that a
-    /// deletion made since can have left the feed. What is missing a folder at
-    /// the end is missing it at the server too, and `resync`, which the server
-    /// says of every page below the tombstones it has dropped, means nothing:
-    /// what those deleted was never here.
+    /// The mirror is being filled from nothing. What is missing a folder at the
+    /// end is missing it at the server too. And `resync`, which the server says
+    /// of every page below the tombstones it has dropped, means nothing while
+    /// none it dropped is past where the fill began: what those deleted was
+    /// never here.
     filling: bool,
     /// Commits lost to other processes since this session last got further.
     moves: u32,
@@ -249,15 +246,14 @@ impl Feed {
         }
     }
 
-    /// Begins a session, at this time in milliseconds. Refused while one runs: a caller that forgot to take
+    /// Begins a session. Refused while one runs: a caller that forgot to take
     /// turns should hear of it.
-    pub fn begin(&mut self, now: u64) -> Result<FeedStep, FeedError> {
+    pub fn begin(&mut self) -> Result<FeedStep, FeedError> {
         if self.session.is_some() {
             return Err(FeedError::Busy);
         }
         self.session = Some(Session {
             at: At::State,
-            now,
             mirror: MirrorState::default(),
             since: 0,
             follows: false,
@@ -378,16 +374,20 @@ impl Feed {
                 session.since = state.cursor;
             }
         }
-        let young = |began: u64| (began..began.saturating_add(FILL_GOOD_FOR)).contains(&session.now);
-        session.filling = !session.follows && (state.cursor == 0 || state.filling_since.is_some_and(young));
+        session.filling = !session.follows && (state.cursor == 0 || state.filling_from.is_some());
         ask(session)
     }
 
     fn page(&mut self, session: &mut Session, body: &str) -> FeedStep {
-        let Some(page) = Page::read(body, &self.workspace, session.since) else {
-            return self.failed(session, Failure::Malformed);
+        let page = match Page::read(body, &self.workspace, session.since) {
+            Ok(page) => page,
+            Err(failure) => return self.failed(session, failure),
         };
-        if page.resync && !session.filling {
+        // A deletion made since the fill began has a higher number than where it began: while none
+        // past that has been dropped, nothing this mirror holds was deleted unheard of.
+        let intact = session.filling
+            && (session.since == 0 || session.mirror.filling_from.is_some_and(|from| page.dropped <= from));
+        if page.resync && !intact {
             // Deletions this pull never heard of have left the feed. The mirror may stand past
             // them, when another process kept it up to date.
             if session.follows && session.since < session.mirror.cursor {
@@ -411,7 +411,7 @@ impl Feed {
                 generation: session.mirror.generation + 1,
                 cursor: 0,
                 whole: false,
-                filling_since: Some(session.now),
+                filling_from: None,
             },
         };
         session.at = At::Clear(batch.next);
@@ -443,13 +443,14 @@ impl Feed {
             Ordering::Equal => base.whole || !page.more,
             Ordering::Greater => !page.more,
         };
-        let filling_since =
-            if whole { None } else { base.filling_since.or((base.cursor == 0).then_some(session.now)) };
+        // The first page of a fill says where the server was when the fill began.
+        let filling_from =
+            if whole { None } else { base.filling_from.or((base.cursor == 0).then_some(page.head)) };
         let next = MirrorState {
             generation: base.generation,
             cursor: base.cursor.max(page.next),
             whole,
-            filling_since,
+            filling_from,
         };
         if next == base && puts.is_empty() && deletes.is_empty() {
             return self.kept(session, kept);

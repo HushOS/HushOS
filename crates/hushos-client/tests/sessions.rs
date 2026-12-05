@@ -77,7 +77,7 @@ fn a_row_older_on_disk_than_the_tree_is_not_taken_for_the_one_it_waits_for() {
     other.sync(&mut server, &mut disk);
 
     server.rekey("docs");
-    app.begin(&server);
+    app.begin();
     while !matches!(app.step, Some(FeedStep::Commit { .. })) {
         app.act(&mut server, &mut disk, None);
     }
@@ -100,7 +100,7 @@ fn a_page_that_lost_to_another_process_is_asked_for_again() {
     server.relocate("letter", "root");
     server.purge("docs");
     let mut app = App::new();
-    app.begin(&server);
+    app.begin();
     while !matches!(app.step, Some(FeedStep::Commit { .. })) {
         app.act(&mut server, &mut disk, None);
     }
@@ -135,7 +135,7 @@ fn a_folder_is_still_put_right_when_another_process_writes_first() {
     other.sync(&mut server, &mut disk);
     disk.rows.remove("docs");
     let mut app = App::new();
-    app.begin(&server);
+    app.begin();
     while !matches!(&app.step, Some(FeedStep::Commit { batch }) if batch.clear) {
         assert!(!app.act(&mut server, &mut disk, None));
     }
@@ -150,7 +150,7 @@ fn a_folder_that_opens_at_last_tells_of_what_is_inside() {
     let mut server = drive(500);
     let mut disk = Disk::default();
     let mut app = App::new();
-    app.begin(&server);
+    app.begin();
     while !matches!(app.step, Some(FeedStep::Open { .. })) {
         app.act(&mut server, &mut disk, None);
     }
@@ -172,7 +172,7 @@ fn half_a_sync_on_disk_is_shown_only_for_want_of_a_network() {
     let mut disk = Disk::default();
     App::new().sync_cut_off(&mut server, &mut disk, 2);
     let mut app = App::new();
-    app.begin(&server);
+    app.begin();
     app.act(&mut server, &mut disk, None);
     let step = app.feed.answer(FeedAnswer::Page("<!doctype html>".to_owned())).unwrap();
     assert_eq!(step, FeedStep::ReadRows);
@@ -187,7 +187,7 @@ fn half_a_sync_on_disk_is_shown_only_for_want_of_a_network() {
 fn a_workspace_id_in_capitals_is_the_same_workspace() {
     let mut feed = Feed::new(&WORKSPACE.to_uppercase());
     let mut server = drive(500);
-    feed.begin(server.now).unwrap();
+    feed.begin().unwrap();
     feed.answer(FeedAnswer::State(MirrorState::default())).unwrap();
     let FeedStep::Commit { batch } = feed.answer(FeedAnswer::Page(server.changes(0, 500))).unwrap() else {
         panic!("nothing to keep");
@@ -201,19 +201,19 @@ fn a_server_that_refuses_is_not_one_out_of_reach() {
     let mut disk = Disk::default();
     App::new().sync(&mut server, &mut disk);
     let mut app = App::new();
-    app.begin(&server);
+    app.begin();
     app.act(&mut server, &mut disk, None);
     assert!(app.act(&mut server, &mut disk, Some(Failure::Refused)));
     assert!(app.reports[0].partial && app.open.is_empty());
 
     // Nor is what a session before it was about to open.
     let mut app = App::new();
-    app.begin(&server);
+    app.begin();
     while !matches!(app.step, Some(FeedStep::Open { .. })) {
         app.act(&mut server, &mut disk, None);
     }
     app.cancel();
-    app.begin(&server);
+    app.begin();
     app.act(&mut server, &mut disk, None);
     assert!(app.act(&mut server, &mut disk, Some(Failure::Refused)));
     assert!(app.open.is_empty());
@@ -354,8 +354,9 @@ fn a_first_fill_gets_there_however_often_it_is_cut_off() {
 }
 
 #[test]
-fn a_first_fill_left_for_months_starts_over() {
-    // What it already had may have been deleted, and the deletion forgotten.
+fn a_first_fill_cut_off_starts_over_once_a_deletion_made_since_was_dropped() {
+    // What it already had was deleted after the fill began, and the deletion forgotten, however
+    // soon after by any clock: its tombstone will never come.
     let mut server = drive(1);
     let mut disk = Disk::default();
     App::new().sync_cut_off(&mut server, &mut disk, 3);
@@ -379,7 +380,7 @@ fn signing_out_while_markers_are_dropped_opens_nothing_more() {
         app.sync(&mut server, &mut disk);
         server.purge(&id);
         server.rename("notes", &id);
-        app.begin(&server);
+        app.begin();
         while !matches!(&app.step, Some(FeedStep::Commit { batch }) if !batch.deletes.is_empty()) {
             assert!(!app.act(&mut server, &mut disk, None));
         }
@@ -435,6 +436,22 @@ fn a_first_fill_is_not_started_over_by_its_own_later_pages() {
 }
 
 #[test]
+fn a_first_fill_cut_off_carries_on_past_deletions_dropped_before_it_began() {
+    // Dropped before the fill's first page: nothing it holds can have been one of them.
+    let mut server = drive(1);
+    server.purge("notes");
+    server.expire();
+    let mut disk = Disk::default();
+    let mut app = App::new();
+    app.sync_cut_off(&mut server, &mut disk, 2);
+    assert!(disk.state.filling_from.is_some());
+    App::new().sync(&mut server, &mut disk);
+    assert_eq!(server.asked.iter().filter(|since| **since == 0).count(), 1);
+    assert!(!disk.rows.contains_key("notes"));
+    assert!(disk.state.whole && disk.state.filling_from.is_none());
+}
+
+#[test]
 fn a_deleted_folder_tells_of_every_folder_below_it() {
     // Files and Finder may be showing one of them.
     let mut server = drive(500);
@@ -458,10 +475,10 @@ fn a_deleted_folder_tells_of_every_folder_below_it() {
 fn a_row_is_kept_byte_for_byte() {
     let node = r#"{ "id":"root", "workspaceId":"ws","parentId":null,"kind":"folder", "keyEpoch":1,"changeSeq":1,"trashedAt":null,"later": {"b":1.50,"a":[ ]} }"#;
     let page = format!(
-        r#"{{"changes":[{{"kind":"node","changeSeq":1,"node":{node}}}],"nextCursor":1,"hasMore":false,"resync":false}}"#
+        r#"{{"changes":[{{"kind":"node","changeSeq":1,"node":{node}}}],"nextCursor":1,"hasMore":false,"resync":false,"head":1,"droppedThrough":0}}"#
     );
     let mut feed = Feed::new(WORKSPACE);
-    feed.begin(1_000).unwrap();
+    feed.begin().unwrap();
     feed.answer(FeedAnswer::State(MirrorState::default())).unwrap();
     let FeedStep::Commit { batch } = feed.answer(FeedAnswer::Page(page)).unwrap() else {
         panic!("nothing to keep");
@@ -472,7 +489,7 @@ fn a_row_is_kept_byte_for_byte() {
 /// The first page of a first sync, answered with this.
 fn first_page(body: &str) -> FeedStep {
     let mut feed = Feed::new(WORKSPACE);
-    feed.begin(1_000).unwrap();
+    feed.begin().unwrap();
     feed.answer(FeedAnswer::State(MirrorState::default())).unwrap();
     feed.answer(FeedAnswer::Page(body.to_owned())).unwrap()
 }
@@ -484,8 +501,14 @@ fn a_reply_that_is_no_page_keeps_nothing() {
             r#"{{"kind":"node","changeSeq":{seq},"node":{{"id":"x","workspaceId":"ws","parentId":"root","kind":"file","keyEpoch":1,"trashedAt":null,"changeSeq":{seq}}}}}"#
         )
     };
+    // As the server sends it: the last page ends where the server is.
+    let marked = |changes: &str, next: u64, more: bool, resync: bool, head: u64, dropped: u64| {
+        format!(
+            r#"{{"changes":[{changes}],"nextCursor":{next},"hasMore":{more},"resync":{resync},"head":{head},"droppedThrough":{dropped}}}"#
+        )
+    };
     let page = |changes: &str, next: u64, more: bool| {
-        format!(r#"{{"changes":[{changes}],"nextCursor":{next},"hasMore":{more},"resync":false}}"#)
+        marked(changes, next, more, false, if more { 9 } else { next }, 0)
     };
     assert!(matches!(first_page(&page(&node(1), 1, false)), FeedStep::Commit { .. }));
     for body in [
@@ -508,9 +531,36 @@ fn a_reply_that_is_no_page_keeps_nothing() {
         // A change that names nothing.
         page(r#"{"kind":"node","changeSeq":1}"#, 1, false),
         page(r#"{"kind":"tombstone","changeSeq":1}"#, 1, false),
+        // The last page, ending short of where the server says it is: the mirror would be called
+        // whole without what comes after.
+        marked(&node(1), 1, false, false, 9, 0),
+        // Past where the server is, or deletions dropped that it hasn't made.
+        marked(&node(1), 1, true, false, 0, 0),
+        marked(&node(1), 1, false, false, 1, 2),
+        // More to come, after the last change there is.
+        marked(&node(1), 1, true, false, 1, 0),
+        // Half of where the feed stands: no older server's reply.
+        page(&node(1), 1, false).replace(r#","droppedThrough":0"#, ""),
+        // `resync` against how far deletions were dropped: from 0 it is never said.
+        marked(&node(1), 1, false, true, 1, 0),
     ] {
         assert_eq!(first_page(&body), FeedStep::ReadRows, "{body}");
     }
+}
+
+#[test]
+fn a_server_from_before_pages_said_where_the_feed_stands_is_told_apart() {
+    // Not a broken reply: the app can say the server needs updating. Nothing is kept meanwhile.
+    let mut feed = Feed::new(WORKSPACE);
+    feed.begin().unwrap();
+    feed.answer(FeedAnswer::State(MirrorState::default())).unwrap();
+    let old = r#"{"changes":[],"nextCursor":0,"hasMore":false,"resync":false}"#;
+    assert_eq!(feed.answer(FeedAnswer::Page(old.to_owned())).unwrap(), FeedStep::ReadRows);
+    let rows = FeedAnswer::Rows { state: MirrorState::default(), rows: Vec::new() };
+    let FeedStep::Finished { report } = feed.answer(rows).unwrap() else {
+        panic!("nothing to open");
+    };
+    assert_eq!(report.failure, Some(Failure::Outdated));
 }
 
 #[test]
@@ -519,9 +569,9 @@ fn another_workspaces_row_never_replaces_one_of_this_ones() {
     let mut disk = Disk::default();
     let mut app = App::new();
     app.sync(&mut server, &mut disk);
-    app.begin(&server);
+    app.begin();
     app.act(&mut server, &mut disk, None);
-    let page = r#"{"changes":[{"kind":"node","changeSeq":9,"node":{"id":"letter","workspaceId":"theirs","parentId":"theirs-root","kind":"file","keyEpoch":1,"trashedAt":null,"changeSeq":9}}],"nextCursor":9,"hasMore":false,"resync":false}"#;
+    let page = r#"{"changes":[{"kind":"node","changeSeq":9,"node":{"id":"letter","workspaceId":"theirs","parentId":"theirs-root","kind":"file","keyEpoch":1,"trashedAt":null,"changeSeq":9}}],"nextCursor":9,"hasMore":false,"resync":false,"head":9,"droppedThrough":0}"#;
     let FeedStep::Commit { batch } = app.feed.answer(FeedAnswer::Page(page.to_owned())).unwrap() else {
         panic!("the cursor moves on");
     };
@@ -537,7 +587,7 @@ fn signing_out_opens_nothing_more() {
     let mut disk = Disk::default();
     App::new().sync(&mut server, &mut disk);
     let mut app = App::new();
-    app.begin(&server);
+    app.begin();
     assert!(!app.act(&mut server, &mut disk, None));
     assert!(app.act(&mut server, &mut disk, Some(Failure::SignedOut)));
     assert_eq!(app.reports[0].failure, Some(Failure::SignedOut));
@@ -555,7 +605,7 @@ fn until_crowded(clears: impl Fn(&FeedStep) -> bool) {
     let mut server = drive(1);
     let mut disk = Disk::default();
     let mut app = App::new();
-    app.begin(&server);
+    app.begin();
     for _ in 0..1_000 {
         if clears(app.step.as_ref().unwrap()) {
             disk.clear();
@@ -572,8 +622,8 @@ fn until_crowded(clears: impl Fn(&FeedStep) -> bool) {
 fn a_caller_that_takes_no_turns_is_told() {
     let mut feed = Feed::new(WORKSPACE);
     assert_eq!(feed.answer(FeedAnswer::Committed), Err(FeedError::Idle));
-    feed.begin(1_000).unwrap();
-    assert_eq!(feed.begin(1_000), Err(FeedError::Busy));
+    feed.begin().unwrap();
+    assert_eq!(feed.begin(), Err(FeedError::Busy));
     // The step given still stands after an answer to another.
     assert_eq!(feed.answer(FeedAnswer::Committed), Err(FeedError::Unexpected));
     assert!(matches!(

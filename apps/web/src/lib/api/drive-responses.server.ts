@@ -324,6 +324,8 @@ export const changesResponse = t.Object({
     resync: t.Boolean(),
     nextCursor: t.Integer(),
     hasMore: t.Boolean(),
+    head: t.Integer(),
+    droppedThrough: t.Integer(),
 });
 
 /* GET /drive/shares/:id/changes: as the workspace feed, without the owner's sequence numbers. */

@@ -9,6 +9,7 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 
+use crate::feed::Failure;
 use crate::mirror::{MirrorRow, RowKind, RowShape};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +34,10 @@ pub(crate) struct Page {
     pub(crate) next: u64,
     pub(crate) more: bool,
     pub(crate) resync: bool,
+    /// The workspace's last change, as of this page.
+    pub(crate) head: u64,
+    /// The newest deletion no longer in the feed, as of this page.
+    pub(crate) dropped: u64,
 }
 
 #[derive(Deserialize)]
@@ -42,6 +47,9 @@ struct WirePage {
     next_cursor: u64,
     has_more: bool,
     resync: bool,
+    /// Left out by a server from before pages said where the feed stands.
+    head: Option<u64>,
+    dropped_through: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -74,12 +82,40 @@ fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Result<O
 }
 
 impl Page {
-    /// Reads a page asked for from `since`; None for anything the feed can't
-    /// have said, so a broken reply keeps nothing and moves no cursor.
-    pub(crate) fn read(body: &str, workspace: &str, since: u64) -> Option<Page> {
-        let wire: WirePage = serde_json::from_str(body).ok()?;
+    /// Reads a page asked for from `since`. Anything the feed can't have said is
+    /// `Malformed`, so a broken reply keeps nothing and moves no cursor.
+    pub(crate) fn read(body: &str, workspace: &str, since: u64) -> Result<Page, Failure> {
+        let wire: WirePage = serde_json::from_str(body).map_err(|_| Failure::Malformed)?;
+        // A server from before pages said where the feed stands. A fill cut off can't tell from its
+        // pages whether a deletion of what it holds was dropped, and without a clock it would start
+        // over on every page: nothing is kept until the server is updated.
+        let (head, dropped) = match (wire.head, wire.dropped_through) {
+            (Some(head), Some(dropped)) => (head, dropped),
+            (None, None) => return Err(Failure::Outdated),
+            // One without the other is no older server's: a broken reply.
+            _ => return Err(Failure::Malformed),
+        };
+        Page::checked(wire, head, dropped, workspace, since).ok_or(Failure::Malformed)
+    }
+
+    fn checked(wire: WirePage, head: u64, dropped: u64, workspace: &str, since: u64) -> Option<Page> {
         // A page that says more is coming and moves nowhere would be asked for again for ever.
         if wire.next_cursor < since || (wire.has_more && wire.next_cursor == since) {
+            return None;
+        }
+        // Nor one that ends past where the server was, or dropped deletions it hadn't made. The last
+        // page ends where the server is: one that stops short would have the mirror called whole.
+        // One with more to come has something after it, so it ends before the server does.
+        if wire.next_cursor > head
+            || dropped > head
+            || (wire.has_more && wire.next_cursor == head)
+            || (!wire.has_more && wire.next_cursor != head)
+        {
+            return None;
+        }
+        // Nor one whose `resync` says something else than how far deletions were dropped: either
+        // could let a fill go on past a deletion it never heard of.
+        if wire.resync != (since > 0 && since < dropped) {
             return None;
         }
         // Nor one that goes on from past its last change, over changes it left out. The last page
@@ -129,6 +165,13 @@ impl Page {
                 entries.insert(id, entry);
             }
         }
-        Some(Page { entries, next: wire.next_cursor, more: wire.has_more, resync: wire.resync })
+        Some(Page {
+            entries,
+            next: wire.next_cursor,
+            more: wire.has_more,
+            resync: wire.resync,
+            head,
+            dropped,
+        })
     }
 }

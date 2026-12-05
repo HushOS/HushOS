@@ -29,14 +29,14 @@ class ClientLibraryTest {
         val rows = listOf(node("top", null, "folder", 1), node("photo", "top", "file", 2))
         val changes = rows.mapIndexed { at, row -> """{"kind":"node","changeSeq":${at + 1},"node":$row}""" }.joinToString(",")
         Feed("w").use { feed ->
-            assertEquals(FeedStep.ReadState, feed.begin(1_800_000_000_000uL))
-            assertThrows(FeedException.Busy::class.java) { feed.begin(1_800_000_000_000uL) }
-            val empty = MirrorState(generation = 0uL, cursor = 0uL, whole = false, fillingSince = null)
+            assertEquals(FeedStep.ReadState, feed.begin())
+            assertThrows(FeedException.Busy::class.java) { feed.begin() }
+            val empty = MirrorState(generation = 0uL, cursor = 0uL, whole = false, fillingFrom = null)
             assertEquals(FeedStep.Ask(since = 0uL, limit = 500u), feed.answer(FeedAnswer.State(empty)))
             // An answer to another step is a fault in the app, and changes nothing.
             assertThrows(FeedException.Unexpected::class.java) { feed.answer(FeedAnswer.Committed) }
 
-            val page = """{"changes":[$changes],"nextCursor":2,"hasMore":false,"resync":false}"""
+            val page = """{"changes":[$changes],"nextCursor":2,"hasMore":false,"resync":false,"head":2,"droppedThrough":0}"""
             val batch = (feed.answer(FeedAnswer.Page(page)) as FeedStep.Commit).batch
             assertEquals(empty, batch.expect)
             assertEquals(2uL, batch.next.cursor)

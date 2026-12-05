@@ -3315,6 +3315,8 @@ export async function changes(userId: string, workspaceId: string, since: number
         resync: page.resync,
         nextCursor: page.nextCursor,
         hasMore: page.hasMore,
+        head: page.head,
+        droppedThrough: page.droppedThrough,
     };
 }
 
