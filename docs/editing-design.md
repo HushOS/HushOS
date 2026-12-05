@@ -34,7 +34,7 @@ Search and replace, multiple cursors, soft wrap (on for Markdown and plain text,
 
 ### Markdown
 
-Editor and preview side by side on wide screens, a toggle on narrow ones. The preview is the viewer's renderer (`components/drive/viewers/rich-text`), sanitized the same way: images and links are named, never fetched, so a document cannot make the browser call out. It follows typing as it happens and scrolls with the source both ways (see As built: the Markdown preview).
+Editor and preview side by side on wide screens (on the web from 48rem, 768px at the default font size, so each pane is at least a phone's width), a toggle on narrow ones. The preview is the viewer's renderer (`components/drive/viewers/rich-text`), sanitized the same way: images and links are named, never fetched, so a document cannot make the browser call out. It follows typing as it happens and scrolls with the source both ways (see As built: the Markdown preview).
 
 ### Tables: CSV and TSV
 
