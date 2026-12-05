@@ -13,7 +13,14 @@ import * as signed from '../test/signed';
 import { db } from './client';
 import * as drive from './drive';
 import * as rotations from './rotations';
-import { driveLinks, driveNodes, driveShares, fileVersions, workspaceKeys } from './schema';
+import {
+    driveLinks,
+    driveNodes,
+    driveShares,
+    driveUploads,
+    fileVersions,
+    workspaceKeys,
+} from './schema';
 import { metadataStatement, versionStatement } from './signatures';
 
 /*
@@ -57,15 +64,17 @@ async function folder(parentId: string, parentKeyEpoch: number, keyEpoch?: numbe
     if (created.status !== 'created') throw new Error(created.status);
     return created.nodes[0]!;
 }
-async function file(parentId: string, parentKeyEpoch: number) {
+/* A new file's upload, begun and left open: its file is nobody's to see until it finishes. */
+async function beginFile(parentId: string, parentKeyEpoch: number) {
     const plaintext = 1n * MiB;
+    const nodeId = randomUUID();
     const objectId = randomUUID();
     const begun = await signed.beginUpload({
         workspaceId: owner.workspaceId,
         userId: owner.userId,
         node: {
             existing: false,
-            id: randomUUID(),
+            id: nodeId,
             parentId,
             envelopes: {
                 keyEpoch: await epoch(),
@@ -88,8 +97,30 @@ async function file(parentId: string, parentKeyEpoch: number) {
         expiresAt: new Date(Date.now() + 3600_000),
     });
     if (begun.status !== 'ok') throw new Error(begun.status);
-    await drive.startCompleting(owner.workspaceId, begun.uploadId);
-    const done = await drive.finishCompleting(owner.workspaceId, begun.uploadId, plaintext + 16n);
+    return { nodeId, uploadId: begun.uploadId, size: plaintext + 16n };
+}
+async function complete(upload: { uploadId: string; size: bigint }) {
+    await drive.startCompleting(owner.workspaceId, upload.uploadId);
+    return drive.finishCompleting(owner.workspaceId, upload.uploadId, upload.size);
+}
+/* A conflicted upload attached as a new file in `parentId`, its envelope under `parentKeyEpoch`. */
+async function besideUnder(uploadId: string, parentId: string, parentKeyEpoch: number) {
+    return signed.attachUpload(owner.workspaceId, uploadId, {
+        mode: 'sibling',
+        userId: owner.userId,
+        node: {
+            id: randomUUID(),
+            parentId,
+            keyEpoch: await epoch(),
+            parentKeyEpoch,
+            keyEnvelope: env(),
+            metadataEnvelope: meta(),
+        },
+        contentKeyEnvelope: env(),
+    });
+}
+async function file(parentId: string, parentKeyEpoch: number) {
+    const done = await complete(await beginFile(parentId, parentKeyEpoch));
     if (done.status !== 'published') throw new Error(done.status);
     return done.node;
 }
@@ -562,6 +593,119 @@ describe('rotation', () => {
         await folder(child.id, child.keyEpoch, 1);
         expect((await rotations.listRotationWork(ws)).nodes).toEqual([]);
         expect(await rotations.finishRotation(ws)).toBe(true);
+    });
+
+    /*
+     * A new file whose upload hasn't finished has no change number, so a batch can't name the one
+     * it read and nothing re-keys it. Listed as work, it held the rotation open until the upload
+     * ended, up to a day. It needs no turn: finishing after its folder's re-key is conflicted, and
+     * the upload lands only attached under the folder's new key.
+     */
+    test('a new file still uploading isn’t work, and lands only under the new key', async () => {
+        const project = await folder(rootId, rootEpoch);
+        const waiting = await beginFile(project.id, project.keyEpoch);
+        const late = await beginFile(project.id, project.keyEpoch);
+        const started = await rotations.startRotation({
+            workspaceId: owner.workspaceId,
+            nodeId: project.id,
+            startedBy: owner.userId,
+        });
+        if (started.status !== 'ok') throw new Error(started.status);
+        const ws = {
+            workspaceId: owner.workspaceId,
+            rootId: project.id,
+            targetEpoch: started.rotation.targetEpoch,
+            userId: owner.userId,
+        };
+        // One that finishes before its folder's turn is published under the old key: work.
+        const published = await complete(late);
+        if (published.status !== 'published') throw new Error(published.status);
+        const work = async () => (await rotations.listRotationWork(ws)).nodes.map((n) => n.id);
+        expect(await work()).toEqual([project.id, late.nodeId]);
+
+        await signed.rotateNodes({ ...ws, nodes: [rotated(await current(project.id), rootEpoch)] });
+        const lateNode = await current(late.nodeId);
+        expect(
+            await signed.rotateNodes({
+                ...ws,
+                nodes: [
+                    rotated(lateNode, ws.targetEpoch, {
+                        versions: [{ id: lateNode.currentVersionId!, contentKeyEnvelope: env() }],
+                    }),
+                ],
+            }),
+        ).toEqual([{ id: late.nodeId, status: 'ok' }]);
+        expect(await work()).toEqual([]);
+        expect(await rotations.finishRotation(ws)).toBe(true);
+
+        // Under the folder's old key, it never lands where it was begun.
+        expect(await complete(waiting)).toMatchObject({ status: 'conflicted' });
+        expect(await besideUnder(waiting.uploadId, project.id, project.keyEpoch)).toMatchObject({
+            status: 'stale',
+        });
+        expect(
+            await besideUnder(waiting.uploadId, project.id, (await current(project.id)).keyEpoch),
+        ).toMatchObject({
+            status: 'published',
+            node: { parentId: project.id, parentKeyEpoch: ws.targetEpoch },
+        });
+        expect(await db.$count(driveNodes, eq(driveNodes.id, waiting.nodeId))).toBe(0);
+    });
+
+    /*
+     * A server from before begin refused it took a second upload onto a file whose first one
+     * hadn't finished (newNode false, no version expected). Left out of the walk all the same, so
+     * it too must not publish the file under its folder's old key, nor attach as it.
+     */
+    test('a second upload an older server took onto an unfinished file lands only under the new key', async () => {
+        const project = await folder(rootId, rootEpoch);
+        const first = await beginFile(project.id, project.keyEpoch);
+        const other = await beginFile(project.id, project.keyEpoch);
+        const [moved] = await db
+            .update(driveUploads)
+            .set({ nodeId: first.nodeId, newNode: false })
+            .where(eq(driveUploads.id, other.uploadId))
+            .returning({ versionId: driveUploads.versionId, keyEpoch: driveUploads.keyEpoch });
+        await db
+            .update(fileVersions)
+            .set({ nodeId: first.nodeId })
+            .where(eq(fileVersions.id, moved!.versionId));
+        await db.delete(driveNodes).where(eq(driveNodes.id, other.nodeId));
+        await db
+            .update(driveUploads)
+            .set({ keyEpoch: (await current(first.nodeId)).keyEpoch })
+            .where(eq(driveUploads.id, other.uploadId));
+        await drive.abortUpload(owner.workspaceId, first.uploadId);
+
+        const started = await rotations.startRotation({
+            workspaceId: owner.workspaceId,
+            nodeId: project.id,
+            startedBy: owner.userId,
+        });
+        if (started.status !== 'ok') throw new Error(started.status);
+        const ws = {
+            workspaceId: owner.workspaceId,
+            rootId: project.id,
+            targetEpoch: started.rotation.targetEpoch,
+            userId: owner.userId,
+        };
+        expect((await rotations.listRotationWork(ws)).nodes.map((n) => n.id)).toEqual([project.id]);
+        await signed.rotateNodes({ ...ws, nodes: [rotated(await current(project.id), rootEpoch)] });
+        expect(await rotations.finishRotation(ws)).toBe(true);
+
+        expect(await complete(other)).toMatchObject({ status: 'conflicted' });
+        expect(
+            await signed.attachUpload(owner.workspaceId, other.uploadId, {
+                mode: 'same-node',
+                userId: owner.userId,
+                keyEpoch: (await current(first.nodeId)).keyEpoch,
+                contentKeyEnvelope: env(),
+            }),
+        ).toMatchObject({ status: 'conflicted' });
+        expect(await current(first.nodeId)).toMatchObject({ currentVersionId: null });
+        expect(
+            await besideUnder(other.uploadId, project.id, (await current(project.id)).keyEpoch),
+        ).toMatchObject({ status: 'published', node: { parentKeyEpoch: ws.targetEpoch } });
     });
 
     /*

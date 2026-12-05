@@ -384,6 +384,11 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
     //   fresh: it is re-wrapped, or the finish would forget the key that opens it.
     // - An older node in a fresh subtree (moved there, its own created_at and key kept) that
     //   still needs its turn makes the whole fresh subtree above it work, parents first.
+    // A new file whose upload hasn't finished (no change_seq) is not in the tree at all: a batch
+    // can't name a change of it, so as work it would hold the rotation open until the upload
+    // ended, and as an older node under a fresh folder it would make that subtree work. It needs
+    // no turn: finishing after its folder's re-key is conflicted (settleCompletion), and it lands
+    // only attached under the new key; finishing before, it is published and work like any other.
     const result = await tx.execute<SubtreeRow>(sql`
         with recursive started as (
             select coalesce(
@@ -408,7 +413,7 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
                         else array[]::uuid[] end,
                    t.chain
             from drive_nodes n join tree t on n.parent_id = t.id
-            where n.purged_at is null and t.depth < 64
+            where n.purged_at is null and n.change_seq is not null and t.depth < 64
         ),
         reached as (
             select distinct t.above[1] as top from tree t

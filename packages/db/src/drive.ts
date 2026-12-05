@@ -2666,7 +2666,10 @@ async function settleCompletion(
     if (!node) return { status: 'not-found' as const };
     // For a new file too (null): never over a version someone else published on it.
     if (node.currentVersionId !== row.expectedVersionId) conflicted = true;
-    else if (row.newNode) {
+    // Publishing a file nobody has seen yet (a new file, or a second upload onto one that an older
+    // server took): its key is wrapped under its folder's key as it was at begin, and a rotation
+    // never re-keys an unpublished file. A folder re-keyed since is a conflict.
+    else if (row.newNode || node.currentVersionId === null) {
         const parent = chain.ancestors.at(-1);
         if (!parent || parent.keyEpoch !== node.parentKeyEpoch) conflicted = true;
     }
@@ -2947,8 +2950,11 @@ async function attachUploadOnce(
                 (node.parentId !== row.expectedParentId || chain.trashed)
             )
                 return { status: 'conflicted' as const, currentVersionId: null };
+            // A file nobody has seen yet takes no attach as itself: its key is wrapped under its
+            // folder's key as it was at begin, which a rotation may have let go since.
             if (
                 row.newNode ||
+                node.currentVersionId === null ||
                 node.currentVersionId !== row.expectedVersionId ||
                 !(await stillAmendable(tx, row, input.userId))
             )
