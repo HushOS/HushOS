@@ -1,0 +1,29 @@
+docs/drive-design.md
+  s_fae533fd7639dd::t_f5a566e7a93a27 1470-1471,1489,1491-1492
+packages/db/src/drive.rotations.test.ts
+  s_fae533fd7639dd::t_e61c91ba909438 16-23,67-68,70,77,100-123,598-710
+packages/db/src/drive.ts
+  s_fae533fd7639dd::t_915bcc29781c5a 2669-2672,2953-2954,2957
+packages/db/src/groups.test.ts
+  s_fae533fd7639dd::t_68b768aa634334 3374,3377,3418-3420
+packages/db/src/rotations.ts
+  s_fae533fd7639dd::t_71bf081b1a876f 387-391,416
+packages/drive/src/server.grantees.test.ts
+  s_fae533fd7639dd::t_fba3b09f490756 23,383-395
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ddb23c33c2d0d6159f0f8a01a6460a9badbaffe6",
+  "prompts": {},
+  "sessions": {
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
