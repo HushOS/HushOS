@@ -244,6 +244,8 @@ Each step is one pull request or a few, and leaves every app working.
     - The core is now compiled with link-time optimisation, which the workspace's profile always asked for. Most likely Cargo left it out while the core was also built as a Rust library. The functions and the bindings are the same.
 3. **The Mac app's first run:** sign in, and a read-only Finder location on this Mac only. Built 2026-12-03 (`apps/macos`). It runs on today's Swift client. Then saving from Finder (built 2026-12-04), families' folders in Finder (read only, built 2026-12-04), and the Lean trial on the feed's rules (owner, 2026-12-04).
 4. **iPhone, Android and Mac move to the crate together**, and the Swift and Kotlin it replaces are deleted in the same pull request. The iPhone and the Mac move as one, because both use `HushOSKit`.
+    - The iPhone and the Mac moved first, on their own (owner, 2026-12-07): there was no Android phone to measure on. Android keeps its own code until its numbers before can be taken. The Swift the move replaced was deleted in the same pull request.
+    - The Files extension still reads the server's feed from its own anchor and keeps no catalogue. Whether it moves is a separate decision.
 5. **Stop and judge** (below).
 
 Then, if it goes on:

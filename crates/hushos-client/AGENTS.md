@@ -2,7 +2,7 @@
 
 What a HushOS client does, decided once for every native app: which changes to ask for, what to keep on disk, and what to open in what order. `docs/client-design.md` is the plan.
 
-- No app uses it yet, though both phones' builds now carry it (`crates/hushos-native`). The first piece is the change feed and the shape of the tree.
+- The iPhone and the Mac (`HushOSKit`) build their catalogue from its feed since step 4. Android carries it (`crates/hushos-native`) but doesn't use it yet. The first piece is the change feed and the shape of the tree.
 - `hushos-core`, below it, seals, opens and checks. This crate holds no keys and no names.
 - The web has its own version in `packages/drive`. Both run `fixtures/feed-scenarios.json`.
 - The repository's root `AGENTS.md` applies here too.
