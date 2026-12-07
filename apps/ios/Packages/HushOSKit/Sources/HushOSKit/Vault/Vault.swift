@@ -215,6 +215,11 @@ public actor Vault {
     var feedClientWorkspace: String?
     /* Where the crate's tree stands: the mirror's cursor as its last rows were read or batch kept. Nil before either. */
     var feedTreeCursor: UInt64?
+    /*
+     * The tree holds the whole workspace as of its cursor: false while it was opened from a mirror cut off mid-refill. A
+     * folder isn't listed from a tree that may lack some of it: a kept folder's walk would take what is missing for gone.
+     */
+    var catalogueWhole = false
     /* The build in flight, so a second caller waits for it rather than returning before it is done. */
     var catalogueBuilding: Task<Bool, Never>?
     /* Which workspace a node not opened yet lives in, when the caller knows (a kept folder in a share, after a relaunch). */

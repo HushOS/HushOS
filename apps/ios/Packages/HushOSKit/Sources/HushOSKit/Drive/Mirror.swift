@@ -206,14 +206,30 @@ final class Mirror {
         return (state, rows)
     }
 
-    /* A row as the server sent it, with the change it stands at; nil for a marker, one not held, or one that doesn't read. */
-    func row(_ workspaceId: String, _ id: String) -> (changeSeq: UInt64, node: NodeView)? {
-        query("SELECT change_seq, body FROM feed_rows WHERE workspace_id = ? AND id = ?", bind: [workspaceId, id]) {
-            (Self.unsigned($0, 0), sqlite3_column_type($0, 1) == SQLITE_NULL ? nil : blob($0, 1))
-        }.first.flatMap { seq, body in
-            guard let seq, let node = body.flatMap({ try? JSONDecoder().decode(NodeView.self, from: $0) }) else { return nil }
-            return (seq, node)
+    /*
+     * The rows named, each with the change it stands at and its body (nil where there is none), read with one statement in
+     * one transaction; a row not held is left out. Nil when the disk didn't answer.
+     */
+    func bodies(_ workspaceId: String, _ ids: [String]) -> [String: (changeSeq: UInt64, body: Data?)]? {
+        guard exec("BEGIN") else { return nil }
+        defer { exec("COMMIT") }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT change_seq, body FROM feed_rows WHERE workspace_id = ? AND id = ?", -1, &statement, nil) == SQLITE_OK,
+              let statement else { return nil }
+        defer { sqlite3_finalize(statement) }
+        var found: [String: (changeSeq: UInt64, body: Data?)] = [:]
+        for id in ids {
+            sqlite3_reset(statement)
+            bindAll(statement, [workspaceId, id])
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW:
+                guard let seq = Self.unsigned(statement, 0) else { return nil }
+                found[id] = (seq, sqlite3_column_type(statement, 1) == SQLITE_NULL ? nil : blob(statement, 1))
+            case SQLITE_DONE: continue
+            default: return nil
+            }
         }
+        return found
     }
 
     private static func number(_ kind: RowKind) -> Int {

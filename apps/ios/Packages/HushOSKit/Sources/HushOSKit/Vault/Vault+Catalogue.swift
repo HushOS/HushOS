@@ -84,6 +84,7 @@ extension Vault {
         feedClient = feed
         feedClientWorkspace = workspaceId
         feedTreeCursor = nil
+        catalogueWhole = false
         return feed
     }
 
@@ -115,11 +116,14 @@ extension Vault {
      * One session of the crate's feed, step by step, in the mirror's turn: its report, and the error that stopped a request
      * when one did. Nil when there is no mirror, or the crate refused an answer (a fault here, never the server's).
      */
-    private func runFeed(_ workspaceId: String, mark: OSSignpostID) async -> (report: SyncReport, error: Error?)? {
+    private func runFeed(_ workspaceId: String, mark: OSSignpostID) async -> (report: SyncReport, error: Error?, feed: HushOSClient.Feed)? {
         guard let mirror else { return nil }
         let feed = clientFeed(workspaceId)
+        // A build may make a new feed while this session waits on the server: only this feed's own steps say where it stands.
+        func standsAt(_ cursor: UInt64) { if feedClient === feed { feedTreeCursor = cursor } }
         return try? await withFeedTurn {
             var lastError: Error?
+            let decoder = JSONDecoder()
             do {
                 var step = try feed.begin()
                 while true {
@@ -139,10 +143,16 @@ extension Vault {
                         catalogueMarks.endInterval("Pull feed", pulling)
                         step = try feed.answer(answer: answer)
                     case .commit(let batch):
+                        // A body this app can't read is refused before it is kept, as the whole page was before the crate:
+                        // kept, it would stand at the cursor with nothing to open, and never come again.
+                        if batch.puts.contains(where: { put in put.body.map { (try? decoder.decode(NodeView.self, from: Data($0.utf8))) == nil } ?? false }) {
+                            step = try feed.answer(answer: .failed(.malformed))
+                            continue
+                        }
                         switch mirror.commit(workspaceId, batch) {
                         case .committed:
                             // The crate's tree follows what it kept: it stands where this batch left the mirror.
-                            feedTreeCursor = batch.next.cursor
+                            standsAt(batch.next.cursor)
                             step = try feed.answer(answer: .committed)
                         case .moved: step = try feed.answer(answer: .moved)
                         case .failed: step = try feed.answer(answer: .failed(.storage))
@@ -151,7 +161,7 @@ extension Vault {
                         let reading = catalogueMarks.beginInterval("Read mirror", id: mark)
                         let read = mirror.shapes(workspaceId)
                         catalogueMarks.endInterval("Read mirror", reading)
-                        if let read { feedTreeCursor = read.state.cursor }
+                        if let read { standsAt(read.state.cursor) }
                         step = try feed.answer(answer: read.map { .rows(state: $0.state, rows: $0.rows) } ?? .failed(.storage))
                     case .open(let rows):
                         let filing = catalogueMarks.beginInterval("File catalogue", id: mark, "\(rows.count) rows")
@@ -159,7 +169,7 @@ extension Vault {
                         catalogueMarks.endInterval("File catalogue", filing)
                         step = try feed.answer(answer: .opened(failed: failed))
                     case .finished(let report):
-                        return (report, lastError)
+                        return (report, lastError, feed)
                     }
                 }
             } catch {
@@ -179,18 +189,22 @@ extension Vault {
      */
     private func openRows(_ rows: [OpenRow], from mirror: Mirror, in workspaceId: String) -> [String] {
         var failed: [String] = []
+        // One read for them all: a build opens every row, and a query each was ten thousand of them.
+        guard let bodies = mirror.bodies(workspaceId, rows.map(\.id)) else { return rows.map(\.id) }
+        let decoder = JSONDecoder()
         for wanted in rows {
             let ref = NodeRef(workspaceId: workspaceId, nodeId: wanted.id)
             if let have = opened[ref]?.node.changeSeq, have >= 0, UInt64(have) > wanted.changeSeq {
                 if let parent = opened[ref]?.node.parentId { catalogueChildren[parent, default: []].insert(wanted.id) }
                 continue
             }
-            guard let held = mirror.row(workspaceId, wanted.id), held.changeSeq == wanted.changeSeq else {
+            guard let held = bodies[wanted.id], held.changeSeq == wanted.changeSeq,
+                  let node = held.body.flatMap({ try? decoder.decode(NodeView.self, from: $0) }) else {
                 opened[ref] = nil
                 failed.append(wanted.id)
                 continue
             }
-            if !file(held.node) { failed.append(wanted.id) }
+            if !file(node) { failed.append(wanted.id) }
         }
         return failed
     }
@@ -256,12 +270,15 @@ extension Vault {
      * not shown. One changed after the tree's cursor (a write landing meanwhile), or without a sequence, stays. Returns
      * what it touched, with the folders they were in.
      */
-    private func reconcile(through cursor: UInt64, in workspaceId: String, feed: HushOSClient.Feed) -> Set<String> {
-        let held = Set(feed.all(standing: .live) + feed.all(standing: .trashed) + feed.all(standing: .inTrash))
+    private func reconcile(through cursor: UInt64, in workspaceId: String, feed: HushOSClient.Feed, mark: OSSignpostID) -> Set<String> {
+        let reconciling = catalogueMarks.beginInterval("Reconcile", id: mark)
+        defer { catalogueMarks.endInterval("Reconcile", reconciling) }
+        // The vault's keys are lowercased; the crate's ids are as the server sent them, and it is asked by those.
+        let held = Set((feed.all(standing: .live) + feed.all(standing: .trashed) + feed.all(standing: .inTrash)).map { $0.lowercased() })
         var touched: Set<String> = []
-        for (id, item) in opened.values(in: workspaceId) where !held.contains(id) {
+        for (id, item) in opened.values(in: workspaceId) where !held.contains(id.lowercased()) {
             guard let seq = item.node.changeSeq, seq >= 0, UInt64(seq) <= cursor else { continue }
-            let place = feed.place(id: id)
+            let place = feed.place(id: item.node.id)
             // The tree has an older change of it than this device opened: never let go of the newer one for it.
             if let place, place.changeSeq < UInt64(seq) { continue }
             touched.insert(id)
@@ -321,8 +338,8 @@ extension Vault {
         for other in mirror.workspaces() where other != workspaceId { mirror.clear(other) }
         // What the screens had before, so a build over them owes the next sync what it changed (`takeOwed`).
         let before = filedRows(in: workspaceId)
-        let feed = clientFeed(workspaceId, fresh: true)
-        guard let (report, error) = await runFeed(workspaceId, mark: mark) else {
+        _ = clientFeed(workspaceId, fresh: true)
+        guard let (report, error, feed) = await runFeed(workspaceId, mark: mark) else {
             catalogueState = .failed(ErrorWords.generic)
             return false
         }
@@ -333,8 +350,10 @@ extension Vault {
             return false
         }
         var touched: Set<String> = []
+        let current = feedClient === feed
+        if current { catalogueWhole = !report.partial }
         // A tree opened from a mirror cut off mid-refill lacks rows that aren't gone: nothing is let go of from it.
-        if !report.partial, let cursor = feedTreeCursor { touched = reconcile(through: cursor, in: workspaceId, feed: feed) }
+        if current, !report.partial, let cursor = feedTreeCursor { touched = reconcile(through: cursor, in: workspaceId, feed: feed, mark: mark) }
         if !before.isEmpty {
             let after = filedRows(in: workspaceId)
             for (id, row) in before where after[id] != row {
@@ -363,12 +382,16 @@ extension Vault {
         }
         let workspaceId = try await loadWorkspace().workspaceId
         let mark = catalogueMarks.makeSignpostID()
-        guard let (report, error) = await runFeed(workspaceId, mark: mark) else {
+        guard let (report, error, feed) = await runFeed(workspaceId, mark: mark) else {
             throw DriveAPIError.transport("HushOS is catching up with a change. Try again.")
         }
         var touched = takeOwed().union(settle(report, in: workspaceId))
-        if report.reachedHead, !report.partial, let feed = feedClient, let cursor = feedTreeCursor {
-            touched.formUnion(reconcile(through: cursor, in: workspaceId, feed: feed))
+        // Only against the tree that made this report: a build that started meanwhile has a new one, still empty.
+        if feedClient === feed {
+            catalogueWhole = !report.partial
+            if report.reachedHead, !report.partial, let cursor = feedTreeCursor {
+                touched.formUnion(reconcile(through: cursor, in: workspaceId, feed: feed, mark: mark))
+            }
         }
         if report.failure != nil, !report.reachedHead {
             // Told with the next sync: this one says it didn't reach the server.
@@ -393,7 +416,7 @@ extension Vault {
     /* This folder's children from the catalogue, or nil when the catalogue cannot answer for it. */
     public func catalogueChildren(of folderId: String) -> [Opened]? {
         // An id a family row shared with the own drive's: the catalogue never answers for it (a family root would list the own folder).
-        guard catalogueState == .ready, !opened.isAmbiguous(folderId), let folder = own(folderId) else { return nil }
+        guard catalogueState == .ready, catalogueWhole, !opened.isAmbiguous(folderId), let folder = own(folderId) else { return nil }
         // Nor for one inside a folder confirmed gone, which keeps its rows until its own tombstones: the server says so.
         if case .removed = standing(of: folder.ref) { return nil }
         // Only what still lives here: an id filed under a folder it has since left is not listed in it.
