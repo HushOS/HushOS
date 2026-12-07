@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.15.0](https://github.com/HushOS/HushOS/compare/v1.14.0...v1.15.0) (2026-12-07)
+
+
+### Features
+
+* **macos:** put families' folders in Finder ([#598](https://github.com/HushOS/HushOS/issues/598)) ([4b259d9](https://github.com/HushOS/HushOS/commit/4b259d97786a879da0c2dd5d05b3d18d848e6587))
+* **mobile:** load Account's figures once the drive opens ([#609](https://github.com/HushOS/HushOS/issues/609)) ([8889165](https://github.com/HushOS/HushOS/commit/8889165e4ab5323ab375c9d5b1e80ce32f56a575))
+
+
+### Bug fixes
+
+* **client:** judge a cut-off first sync by the server, not the clock ([#606](https://github.com/HushOS/HushOS/issues/606)) ([ae57cab](https://github.com/HushOS/HushOS/commit/ae57cab8128581143a700f56772c8ad7e60dedc8))
+* **db:** refuse changes to a file whose upload has not finished ([#602](https://github.com/HushOS/HushOS/issues/602)) ([3e28d45](https://github.com/HushOS/HushOS/commit/3e28d45ca5211d6dfd13c4a03795cbbd9f0216c9))
+* **drive:** let a key change finish while a new file is uploading ([#604](https://github.com/HushOS/HushOS/issues/604)) ([f5f5182](https://github.com/HushOS/HushOS/commit/f5f518283535a26f78750388a584423f21e3e3dc))
+* **drive:** show a family's sharing choice as it saves ([#600](https://github.com/HushOS/HushOS/issues/600)) ([cc34fc4](https://github.com/HushOS/HushOS/commit/cc34fc4fa9bb270bd09cb8d32766240553dbca1a))
+* **ios:** stop Recent spinning a core on a large drive ([#608](https://github.com/HushOS/HushOS/issues/608)) ([71b764d](https://github.com/HushOS/HushOS/commit/71b764d3fd9aef8fce08f6290dca055705860467))
+* **macos:** call the personal Finder location "My files" ([#605](https://github.com/HushOS/HushOS/issues/605)) ([f5f0b00](https://github.com/HushOS/HushOS/commit/f5f0b000915e20c3ff4f8e09ca2599034a9d47d1))
+* **web:** show the Markdown preview beside the source from 768px ([#603](https://github.com/HushOS/HushOS/issues/603)) ([75bd0b8](https://github.com/HushOS/HushOS/commit/75bd0b87adadfe7d50499344e67fb5f4b7b01ec4))
+
+
+### Performance
+
+* **ios:** mark opening the drive and listing a folder for Instruments ([#607](https://github.com/HushOS/HushOS/issues/607)) ([0f4bb30](https://github.com/HushOS/HushOS/commit/0f4bb30fe34a503e0994e6dcb2d83c75fd195ede))
+
 ## [1.14.0](https://github.com/HushOS/HushOS/compare/v1.13.0...v1.14.0) (2026-12-04)
 
 
