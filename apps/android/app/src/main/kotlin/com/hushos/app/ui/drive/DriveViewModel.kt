@@ -190,6 +190,8 @@ data class DriveState(
     /* What Copy or Cut picked up, until Paste places it. */
     val clipboard: Pair<List<Opened>, Boolean>? = null,
     val billing: BillingSummary? = null,
+    /* Two-step sign-in, where this server offers it: null until it answers, and on a server that has it off. */
+    val twoStep: com.hushos.app.data.account.TwoStepStatus? = null,
     val transfers: List<TransferItem> = emptyList(),
     /* Uploads and keeps in the background queue (see TransferQueue), as the panel shows them. */
     val queued: List<TransferItem> = emptyList(),
@@ -302,6 +304,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     override fun lostSession() = sessionLost()
     /* Removed from a family: its queued uploads end, their reserved uploads aborted and their copies deleted. */
     override fun familyEnded(groupId: String) {
+        // Its pool and plan, if Account showed them, stop showing: asked afresh, never kept from before.
+        forgetPlan()
+        refreshAccount()
         // What was kept from it went with the wipe, whoever ran it: On this phone and the notice follow now.
         refreshOffline()
         sayRemovedKept()
@@ -327,7 +332,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     override fun walkSoon() = com.hushos.app.data.FamilyWalkWork.soon(context)
     override fun notice(text: String, untilRead: Boolean) = if (untilRead) notifyUntilRead(text) else notify(text)
     override fun noticeUntilRead(text: String, read: () -> Unit) = notifyUntilRead(text, read)
-    override fun accountChanged() { refreshAccount(); refreshStorage() }
+    override fun accountChanged() { forgetPlan(); refreshAccount(); refreshStorage() }
     override fun accountChangedFor(change: com.hushos.app.data.trust.AccountChange) { contactStep = ContactStep.Changed(change) }
     private val thumbnailTasks = HashSet<String>()
     /* Who can open what (`access`): one request at a time, and one more after it for anything asked meanwhile. */
@@ -462,7 +467,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         vault = Vault.fromShared(context)
         filesAppChanged()
         refreshOffline()
-        _state.update { it.copy(gate = Gate.SIGNED_IN, user = user, linkWaiting = false, step = null, stepNotice = null) }
+        // Account's figures were another account's when this is someone else: none of them carries over.
+        _state.update {
+            val same = it.user?.id == user.id
+            it.copy(
+                gate = Gate.SIGNED_IN, user = user, linkWaiting = false, step = null, stepNotice = null,
+                allowance = if (same) it.allowance else null, billing = if (same) it.billing else null,
+                twoStep = if (same) it.twoStep else null,
+            )
+        }
         // Words checked on this phone while no session was left to say so, when they were this account's on this
         // server: that phrase's version, never whatever the account holds now. Best effort: unrecorded, they are asked about again.
         if (checkedVersion != null) viewModelScope.launch(Dispatchers.IO) { runCatching { Auth.confirmRecovery(context, checkedVersion) } }
@@ -1275,6 +1288,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         trust.join()
         // The catalogue: the whole tree from the mirror on disk, then only the feed's changes.
         buildCatalogue()
+        // What Account shows, so it is there when Account first opens: behind everything the drive needed.
+        refreshAccount()
+        refreshTwoStep()
         // The account's families (none on a server without them): Account's section and any family folder on screen.
         // On their own, not as part of this job: Home's rows and its loading state never wait for every family's pass.
         viewModelScope.launch { families.refreshFamilies(); indexFamilies() }
@@ -2235,10 +2251,57 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         withContext(Dispatchers.IO) { runCatching { Auth.currentUser(context) }.getOrNull() }?.let { user -> _state.update { it.copy(user = user) } }
     }
 
+    /* Asks for Account's figures, numbered, and the newest that answered each one. */
+    private var accountAsks = 0
+    private val accountAnswered = HashMap<String, Int>()
+
+    /*
+     * Whether an answer to ask `ask`, made under `asked`, may show: only while that is still the vault (sign-out clears it at
+     * once, before its own request ends), and only over what an earlier ask found, as the startup prefetch and Account's own
+     * refresh can both be out. Read on the main thread, where every answer is shown.
+     */
+    private fun answered(field: String, ask: Int, asked: Vault): Boolean {
+        if (vault !== asked || ask < (accountAnswered[field] ?: 0)) return false
+        accountAnswered[field] = ask
+        return true
+    }
+
+    /*
+     * Account's plan figures, each shown as it comes, so a slow billing answer holds back nothing. Asked as the vault's own
+     * session, never whichever is stored by then (a sign-in from the file picker replaces it before this vault goes).
+     * A failed one keeps what was there.
+     */
     fun refreshAccount() = viewModelScope.launch {
-        val allowance = withContext(Dispatchers.IO) { runCatching { Auth.storage(context) }.getOrNull() }
-        val billing = withContext(Dispatchers.IO) { runCatching { Auth.billing(context) }.getOrNull() }
-        _state.update { it.copy(allowance = allowance, billing = billing) }
+        val asked = vault ?: return@launch
+        val session = asked.api.session
+        val ask = ++accountAsks
+        launch {
+            val allowance = withContext(Dispatchers.IO) { runCatching { Auth.storage(context, session) }.getOrNull() }
+            if (allowance != null && answered("allowance", ask, asked)) _state.update { it.copy(allowance = allowance) }
+        }
+        launch {
+            val billing = withContext(Dispatchers.IO) { runCatching { Auth.billing(context, session) }.getOrNull() }
+            if (billing != null && answered("billing", ask, asked)) _state.update { it.copy(billing = billing) }
+        }
+    }
+
+    /* Left a family: its pool and plan stop showing, even if the next ask fails, and no ask begun before this lands. */
+    private fun forgetPlan() {
+        val ask = ++accountAsks
+        accountAnswered["allowance"] = ask
+        accountAnswered["billing"] = ask
+        _state.update { it.copy(allowance = null, billing = null) }
+    }
+
+    /* Two-step's row: kept as it was when the server can't be asked, gone when it says it has two-step off. */
+    fun refreshTwoStep() = viewModelScope.launch {
+        val asked = vault ?: return@launch
+        val session = asked.api.session
+        val ask = ++accountAsks
+        val result = change { com.hushos.app.data.account.TwoStep.status(session) }
+        // As `twoStep` does: a 401 ends this session only while it is still the one signed in.
+        if (result.exceptionOrNull() is NotAuthenticated && com.hushos.app.data.account.Auth.stillSignedIn(Shared.session(context), session)) sessionLost()
+        result.onSuccess { status -> if (answered("twoStep", ask, asked)) _state.update { it.copy(twoStep = status) } }
     }
 
     /* Account actions run off the main thread and report a message back; a lost session sends the person to sign in. */

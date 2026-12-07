@@ -1327,9 +1327,11 @@ object Auth {
         call(context, "/api/auth/recovery-key/confirm", JSONObject().put("recoveryVersion", recoveryVersion))
     }
 
-    fun storage(context: Context): StorageAllowance = StorageAllowance.from(call(context, "/api/auth/storage").getJSONObject("storage"))
+    /* `as`: the session to ask as (a view model's own vault's), not whichever is stored by then. */
+    fun storage(context: Context, `as`: Shared.Session? = null): StorageAllowance =
+        StorageAllowance.from(call(context, "/api/auth/storage", `as` = `as`).getJSONObject("storage"))
 
-    fun billing(context: Context): BillingSummary = BillingSummary.from(call(context, "/api/billing"))
+    fun billing(context: Context, `as`: Shared.Session? = null): BillingSummary = BillingSummary.from(call(context, "/api/billing", `as` = `as`))
 
     /* A family's plan as this member may see it (FamilyPlan); `groupId` a lowercase UUID, checked by the caller. */
     fun familyBilling(context: Context, groupId: String, session: Shared.Session): JSONObject = call(context, "/api/billing/groups/$groupId", `as` = session)

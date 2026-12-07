@@ -1037,8 +1037,8 @@ public enum TwoStep {
     static var statusPath: String { "/api/auth/two-step?methods=" + stepMethodsShown().joined(separator: ",") }
 
     /* The account's two-step settings; nil on a server that has two-step off (501), where Account shows nothing of it. */
-    public static func status() async throws -> TwoStepStatus? {
-        let reply = try await Auth.request(statusPath)
+    public static func status(as owner: SharedKeychain.Session? = nil) async throws -> TwoStepStatus? {
+        let reply = try await Auth.request(statusPath, as: owner)
         if reply.status == 501 { return nil }
         if reply.status == 401 { throw AuthError.sessionEnded(session: reply.session.tag) }
         guard reply.status == 200, let status = TwoStepStatus(reply.body) else {

@@ -431,6 +431,19 @@ final class DriveStore {
     /* A family this person just left: every page of it, in Files and in Account, goes back to its tab's own. */
     var leftFamily: LeftFamily?
     /* Moved after a leave: Account reads its plan and storage again, so the family's pool and plan stop showing. */
+    /*
+     * What Account shows, kept here so its rows are there when it opens: loaded once the drive is open (loadRoot),
+     * behind everything the drive needed, and again whenever Account appears. Each keeps what it had when the server
+     * can't be asked. A different account gets a new store, so none of it is ever another account's.
+     */
+    var accountAllowance: StorageAllowance?
+    var accountBilling: BillingSummary?
+    var accountBreakdown: StorageBreakdown?
+    /* Two-step sign-in, where this server offers it: nil until it answers, and on a server that has it off. */
+    var accountTwoStep: TwoStepStatus?
+    /* Asks for them, numbered, and the newest that answered each one (`askAccount`). */
+    @ObservationIgnored private var accountAsks = 0
+    @ObservationIgnored private var accountAnswered: [String: Int] = [:]
     var accountGeneration = 0
     /* Each family's key-change walks on this phone: how many items were done, and why the last one stopped. */
     var familyWalks: [String: FamilyWalkShown] = [:]
@@ -715,6 +728,8 @@ final class DriveStore {
                 // A failed build is no fast open: told apart, so it is never counted as one.
                 let ready = await asked.catalogueState == .ready
                 openMarks.endInterval("Open drive", opening, "\(ready ? "ready" : "failed")")
+                // What Account shows, so it is there when Account first opens.
+                Task(priority: .utility) { await self.loadAccount() }
             }
             return id
         } catch {
@@ -818,6 +833,67 @@ final class DriveStore {
 
     /* Who can open what: asked on start, on a pull, after the share sheet closes, and by `sync` (above). */
     func refreshSharing() async { await sharingLoads.now() }
+
+    private enum AccountAnswer: Sendable {
+        case allowance(StorageAllowance), billing(BillingSummary), breakdown(StorageBreakdown), twoStep(TwoStepStatus?)
+        var field: String {
+            switch self {
+            case .allowance: "allowance"
+            case .billing: "billing"
+            case .breakdown: "breakdown"
+            case .twoStep: "twoStep"
+            }
+        }
+    }
+
+    /* Account's figures (`accountAllowance` and the rest). */
+    func loadAccount() async { await askAccount(twoStep: true, figures: true) }
+
+    /* Two-step's row alone, as after its settings closed. */
+    func loadTwoStep() async { await askAccount(twoStep: true, figures: false) }
+
+    /*
+     * Each asked as this store's own session, never whichever the keychain holds by then (a sign-in from the Files sheet
+     * changes it before the store's vault is replaced), and each shown as it comes, so a slow billing answer holds back
+     * nothing. Only while this is still the store's vault, and only over what an earlier ask found: the startup prefetch
+     * and Account's own refresh can both be out. A failed one keeps what was there (`forgetPlan` says when not to).
+     */
+    private func askAccount(twoStep: Bool, figures: Bool) async {
+        let asked = vault
+        let owner = asked.api.session
+        accountAsks += 1
+        let ask = accountAsks
+        await withTaskGroup(of: AccountAnswer?.self) { group in
+            if figures {
+                group.addTask { (try? await Auth.storage(as: owner)).map(AccountAnswer.allowance) }
+                group.addTask { (try? await Auth.billing(as: owner)).map(AccountAnswer.billing) }
+                group.addTask { (try? await asked.storageBreakdown()).map(AccountAnswer.breakdown) }
+            }
+            if twoStep {
+                // Nil from the server (two-step off there) is an answer; a failure is none.
+                group.addTask { do { return .twoStep(try await TwoStep.status(as: owner)) } catch { return nil } }
+            }
+            for await answer in group {
+                guard let answer, asked === vault, ask >= accountAnswered[answer.field, default: 0] else { continue }
+                accountAnswered[answer.field] = ask
+                switch answer {
+                case .allowance(let value): accountAllowance = value
+                case .billing(let value): accountBilling = value
+                case .breakdown(let value): accountBreakdown = value
+                case .twoStep(let value): accountTwoStep = value
+                }
+            }
+        }
+    }
+
+    /* Left a family: its pool and plan stop showing, even if the next ask fails, and no ask begun before this lands. */
+    func forgetPlan() {
+        accountAsks += 1
+        accountAnswered["allowance"] = accountAsks
+        accountAnswered["billing"] = accountAsks
+        accountAllowance = nil
+        accountBilling = nil
+    }
 
     private func loadSharing() async {
         // Kept only if the vault it was asked under is still this store's: a sign-in meanwhile drops it.
