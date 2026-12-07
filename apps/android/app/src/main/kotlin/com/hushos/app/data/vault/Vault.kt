@@ -229,6 +229,13 @@ data class Opened(
  * `items`; one it doesn't know ends the walk. Each row carries the newest change it stands for as
  * `recentMillis`, which Recent sorts by and shows.
  */
+/* Newest first; things changed in the same moment by name, then id, as the web orders them. Each date read once: a sort compares each item many times. */
+fun newestFirst(items: Collection<Opened>): List<Pair<Opened, Long?>> {
+    val collator = java.text.Collator.getInstance()
+    return items.map { it to it.changedMillis }
+        .sortedWith(compareByDescending<Pair<Opened, Long?>> { it.second ?: 0L }.thenBy(collator) { it.first.name }.thenBy { it.first.id })
+}
+
 fun collapseRecents(items: List<Opened>, limit: Int, parentOf: (String) -> String? = { null }): List<Opened> {
     val held = items.associateBy { it.id }
     fun parent(id: String): String? = held[id]?.node?.parentId ?: parentOf(id)
@@ -245,22 +252,22 @@ fun collapseRecents(items: List<Opened>, limit: Int, parentOf: (String) -> Strin
         return null
     }
     fun newest(a: Long?, b: Long?) = if (a == null) b else if (b == null) a else maxOf(a, b)
-    // Newest first; things changed in the same moment by name, then id, as the web orders them, so the list never reshuffles.
-    val collator = java.text.Collator.getInstance()
-    for (item in held.values.sortedWith(compareByDescending<Opened> { it.changedMillis ?: 0L }.thenBy(collator) { it.name }.thenBy { it.id })) {
+    // Newest first, so the list never reshuffles.
+    for ((item, changed) in newestFirst(held.values)) {
         if (kept.size >= limit) break
         val above = keptAbove(item.id)
         if (above != null) {
-            kept[above] = newest(kept[above], item.changedMillis)
+            kept[above] = newest(kept[above], changed)
             continue
         }
-        var at = item.changedMillis
+        var at = changed
         if (item.isFolder) {
             kept[item.id] = at
             for (id in kept.keys.toList()) if (id != item.id && keptAbove(id) == item.id) at = newest(at, kept.remove(id))
         }
         kept[item.id] = at
     }
+    val collator = java.text.Collator.getInstance()
     return kept.entries.map { held.getValue(it.key) to it.value }
         .sortedWith(compareByDescending<Pair<Opened, Long?>> { it.second ?: 0L }.thenBy(collator) { it.first.name }.thenBy { it.first.id })
         .map { (item, millis) -> item.copy(recentMillis = millis) }
@@ -271,7 +278,7 @@ class Recents(items: List<Opened>, limit: Int, keep: (Opened) -> Boolean, parent
     /* Home's rows: what `keep` lets through, a recent folder standing in for what it holds (`collapseRecents`). */
     val rows: List<Opened> = collapseRecents(items.filter(keep), limit, parentOf)
     /* The newest changes of every type with nothing folded in: what search falls back on before the catalogue. */
-    val latest: List<Opened> = items.sortedWith(compareByDescending<Opened> { it.changedMillis ?: 0L }.thenBy(java.text.Collator.getInstance()) { it.name }.thenBy { it.id }).take(limit)
+    val latest: List<Opened> = newestFirst(items).take(limit).map { it.first }
 }
 
 /*

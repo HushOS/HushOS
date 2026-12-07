@@ -310,10 +310,28 @@ public struct SharesResponse: Codable, Sendable { public let shares: [SharedWith
 /* The server writes ISO 8601 with fractional seconds; metadata dates may omit them. */
 public func parseDate(_ value: String?) -> Date? {
     guard let value else { return nil }
-    let fractional = ISO8601DateFormatter()
-    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return fractional.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+    return isoDates.date(value)
 }
+
+/*
+ * Two formatters, made once. A new one for each date cost a phone minutes of a whole core when Recent sorted
+ * a drive of 10,000 items, two dates for every comparison. One parse at a time, whatever the formatter's own
+ * rules for threads.
+ */
+private final class ISODates: @unchecked Sendable {
+    private let lock = NSLock()
+    private let fractional: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    private let whole = ISO8601DateFormatter()
+
+    func date(_ value: String) -> Date? {
+        lock.withLock { fractional.date(from: value) ?? whole.date(from: value) }
+    }
+}
+private let isoDates = ISODates()
 
 extension NodeView {
     /*
