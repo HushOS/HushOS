@@ -266,6 +266,25 @@ After step 4 we look at what it cost. We stop, and keep the crate for the deskto
 
 The numbers before the change are measured at the start of step 4, from the commit before it, on the devices the numbers after it will come from: an iPhone and a mid-range Android phone. They were meant for step 2, but a simulator's speed and memory say little about either.
 
+### The numbers before (iPhone, 2026-12-07)
+
+An iPhone 16 Pro on iOS 27.2.1, a Release build of `main` at #608, and a drive of 10,021 items: 20 folders of 500 small files under the top folder, on a test server reached over Tailscale. Recorded with `xctrace` (Activity Monitor and Points of Interest), the app launched by Instruments, from the marks #607 added: `Open drive`, `Build catalogue` with `Pull feed`, `Read mirror` and `File catalogue` inside it, and the Files extension's `List folder`.
+
+| What                                                                       | Before                    |
+| -------------------------------------------------------------------------- | ------------------------- |
+| `Build catalogue` on a reopen, nothing new to pull (5 runs)                | 412 ms median (360–474)   |
+| ↳ `Read mirror`                                                            | 131 ms (96–155)           |
+| ↳ `File catalogue`, 10,021 rows                                            | 187 ms (185–189)          |
+| `Open drive`, end to end (3 runs)                                          | 1.58 s median (1.55–1.79) |
+| Files extension, peak memory while listing four folders of 500             | 7.9 MB (4.4 MB before)    |
+| Files extension, `List folder` of 500 items                                | 1.8–1.9 s                 |
+| First open after sign-in: the whole feed's 22 pages, from the server's log | about 10 s                |
+
+- `Build catalogue` is what the crate replaces, so it is the 10% that counts for speed. The Files extension lists each folder from the server and keeps no catalogue, so its 7.9 MB is the baseline for the 10% on memory.
+- The first measurement of `Open drive` never ended: Recent sorted the whole drive, making two date formatters for each comparison. #608 fixed that before these numbers were taken.
+- The first open's recording was lost (`xctrace` hung on stop), so that line comes from the server's request log and includes the network.
+- Not measured yet: a mid-range Android phone.
+
 ### Not part of this
 
 - Rewriting a phone app in one go
