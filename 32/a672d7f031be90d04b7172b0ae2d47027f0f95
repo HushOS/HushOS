@@ -1,0 +1,31 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_fae533fd7639dd::t_5cb945675abf88 206-210,265,330-338
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Mirror.swift
+  s_fae533fd7639dd::t_4936d6d50cbc53 2,6-12,26-39,100-106,109-110,112-114,116,118-123,125-135,137-141,143-156,159-163,166-171,174,180-181,183-184,198,200
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Catalogue.swift
+  s_fae533fd7639dd::t_6ca6d886a96738 2,8-9,15-19,28-29,69-87,89-90,92-138,143-152,154-172,175-217,221-222,239,242,250-259,262-269,273-274,278-279,282-284,286-288,290,295
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_fae533fd7639dd::t_99cf3234fd6af7 2,201,207,209,213-215
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  s_fae533fd7639dd::t_ecc486d5d7726a 2,123-127,136,141-143,145,152-153,163-164,241-243,434,534-536,627-628,631-635,638-639,641-642
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyRotationStub.swift
+  s_fae533fd7639dd::t_3973bd96312624 29-30,73-76,301-303,306,308-313,317
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/FamilyIndexTests.swift
+  s_fae533fd7639dd::t_8e908caf5d4fd8 15-16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "32a672d7f031be90d04b7172b0ae2d47027f0f95",
+  "prompts": {},
+  "sessions": {
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
