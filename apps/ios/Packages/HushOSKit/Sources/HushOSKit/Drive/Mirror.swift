@@ -1,15 +1,15 @@
 import Foundation
+import HushOSClient
 import SQLite3
 
 /*
- * The tree mirror, as the web keeps one in IndexedDB: every node of a
- * workspace as the server serves it, in SQLite in the app group so the app
- * and the Files extension read the same rows. Rows are envelopes and ids, the
- * same bytes the server holds; no name or key ever lands here. A page of the
- * change feed and the cursor it advances to are written in one transaction,
- * so the cursor never claims a page that was not kept. Thumbnail trailers are
- * kept beside the rows, still sealed, so a list draws its pictures without a
- * round trip and nothing readable sits on disk.
+ * The tree mirror, as the web keeps one in IndexedDB: every row of a workspace as the server sends it, in SQLite in the app
+ * group so the app and the Files extension read the same file. Rows are envelopes and ids, the same bytes the server holds;
+ * no name or key ever lands here. It is the store the shared crate drives (crates/hushos-client, docs/client-design.md
+ * section 4): where a workspace stands (`state`), one batch at a time that is refused unless the mirror is where the batch
+ * expects (`commit`), and every row's shape with the state it stands at, read together (`shapes`). The shape is kept in
+ * columns beside the server's JSON, so building the tree reads no JSON back. Thumbnail trailers are kept beside the rows,
+ * still sealed, so a list draws its pictures without a round trip and nothing readable sits on disk.
  */
 final class Mirror {
     private var db: OpaquePointer?
@@ -23,11 +23,20 @@ final class Mirror {
         exec("PRAGMA journal_mode = WAL")
         // The Files extension writes here too (thumbnails, documents): a write waits its turn rather than failing at once.
         sqlite3_busy_timeout(db, 1000)
-        exec("CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, json BLOB NOT NULL)")
-        exec("CREATE INDEX IF NOT EXISTS nodes_workspace ON nodes (workspace_id)")
-        exec("CREATE TABLE IF NOT EXISTS cursors (workspace_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL)")
-        // Folders deleted for good whose contents may still be here (`purged`).
-        exec("CREATE TABLE IF NOT EXISTS purged (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL)")
+        // The mirror before the shared crate kept rows without their shape and folders deleted for good apart: gone, and the
+        // tree fetched again once (docs/client-design.md section 3). Its thumbnails and documents stay.
+        exec("DROP TABLE IF EXISTS nodes")
+        exec("DROP TABLE IF EXISTS cursors")
+        exec("DROP TABLE IF EXISTS purged")
+        exec("""
+            CREATE TABLE IF NOT EXISTS feed_rows (workspace_id TEXT NOT NULL, id TEXT NOT NULL, parent TEXT, kind INTEGER NOT NULL,
+                change_seq INTEGER NOT NULL, trashed INTEGER NOT NULL, key_epoch INTEGER NOT NULL, body BLOB,
+                PRIMARY KEY (workspace_id, id))
+            """)
+        exec("""
+            CREATE TABLE IF NOT EXISTS feed_states (workspace_id TEXT PRIMARY KEY, generation INTEGER NOT NULL,
+                cursor INTEGER NOT NULL, whole INTEGER NOT NULL, filling_from INTEGER)
+            """)
         exec("CREATE TABLE IF NOT EXISTS thumbnails (version_id TEXT PRIMARY KEY, bytes BLOB NOT NULL)")
         // Sealed documents the app needs before it can ask the server: the workspace view, the tags registry.
         exec("CREATE TABLE IF NOT EXISTS documents (key TEXT PRIMARY KEY, json BLOB NOT NULL)")
@@ -88,80 +97,91 @@ final class Mirror {
         return String(cString: bytes)
     }
 
-    /* The last change sequence applied for this workspace; 0 when nothing has been. */
-    func cursor(_ workspaceId: String) -> Int {
-        query("SELECT cursor FROM cursors WHERE workspace_id = ?", bind: [workspaceId]) { Int(sqlite3_column_int64($0, 0)) }.first ?? 0
+    /* Where a workspace's mirror stands; a mirror nobody has written yet is at the default. */
+    func state(_ workspaceId: String) -> MirrorState {
+        query("SELECT generation, cursor, whole, filling_from FROM feed_states WHERE workspace_id = ?", bind: [workspaceId]) {
+            MirrorState(generation: UInt64(sqlite3_column_int64($0, 0)), cursor: UInt64(sqlite3_column_int64($0, 1)),
+                        whole: sqlite3_column_int64($0, 2) != 0,
+                        fillingFrom: sqlite3_column_type($0, 3) == SQLITE_NULL ? nil : UInt64(sqlite3_column_int64($0, 3)))
+        }.first ?? MirrorState(generation: 0, cursor: 0, whole: false, fillingFrom: nil)
     }
 
+    enum Committed { case committed, moved, failed }
+
     /*
-     * Applies a page and advances the cursor to `nextCursor`, atomically. False when the disk refused it
-     * (another process held the database, no space): nothing of it is kept, and the page must be asked
-     * for again, since a later one would move the cursor past it.
+     * One batch in one transaction, only if the mirror stands where it expects: another process (the Files extension, a
+     * second session) may have written first, and its rows are never written over. `failed`: the disk refused it, and
+     * nothing of it is kept.
      */
-    func apply(_ workspaceId: String, changes: [NodeChange], nextCursor: Int) -> Bool {
+    func commit(_ workspaceId: String, _ batch: MirrorBatch) -> Committed {
         // The write lock from the start: a transaction that reads first can't become a writer once another process has written.
-        guard exec("BEGIN IMMEDIATE") else { return false }
-        // Nothing more is written once a write failed: a full disk ends the transaction there and then, and the next write,
-        // the cursor's above all, would be kept on its own.
-        var kept = true
-        let encoder = JSONEncoder()
-        for change in changes where kept {
-            if change.kind == "node", let node = change.node, let json = try? encoder.encode(node) {
-                kept = run("INSERT OR REPLACE INTO nodes (id, workspace_id, json) VALUES (?, ?, ?)", bind: [node.id, node.workspaceId, json])
-            } else if change.kind == "tombstone", let id = change.nodeId {
-                // A folder, or one never held here: what was inside keeps its rows until its own tombstones.
-                if !holdsFile(id) { kept = run("INSERT OR IGNORE INTO purged (id, workspace_id) VALUES (?, ?)", bind: [id, workspaceId]) }
-                kept = kept && run("DELETE FROM nodes WHERE id = ?", bind: [id])
-            }
+        guard exec("BEGIN IMMEDIATE") else { return .failed }
+        guard state(workspaceId) == batch.expect else {
+            exec("ROLLBACK")
+            return .moved
         }
-        let current = cursor(workspaceId)
-        kept = kept && run("INSERT OR REPLACE INTO cursors (workspace_id, cursor) VALUES (?, ?)", bind: [workspaceId, max(current, nextCursor)])
-        if kept, exec("COMMIT") { return true }
+        // Nothing more is written once a write failed: a full disk ends the transaction there and then.
+        var kept = true
+        if batch.clear { kept = run("DELETE FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId]) }
+        for row in batch.puts where kept {
+            let shape = row.shape
+            kept = run("""
+                INSERT OR REPLACE INTO feed_rows (workspace_id, id, parent, kind, change_seq, trashed, key_epoch, body)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, bind: [workspaceId, shape.id, shape.parent as Any, Self.number(shape.kind), Int(shape.changeSeq),
+                            shape.trashed ? 1 : 0, Int(shape.keyEpoch), row.body.map { Data($0.utf8) } as Any])
+        }
+        for id in batch.deletes where kept {
+            kept = run("DELETE FROM feed_rows WHERE workspace_id = ? AND id = ?", bind: [workspaceId, id])
+        }
+        let next = batch.next
+        kept = kept && run("""
+            INSERT OR REPLACE INTO feed_states (workspace_id, generation, cursor, whole, filling_from) VALUES (?, ?, ?, ?, ?)
+            """, bind: [workspaceId, Int(next.generation), Int(next.cursor), next.whole ? 1 : 0, next.fillingFrom.map { Int($0) } as Any])
+        if kept, exec("COMMIT") { return .committed }
         exec("ROLLBACK")
-        return false
+        return .failed
     }
 
-    private func holdsFile(_ id: String) -> Bool {
-        query("SELECT json FROM nodes WHERE id = ?", bind: [id]) { blob($0, 0) }.first
-            .flatMap { try? JSONDecoder().decode(NodeView.self, from: $0) }.map { !$0.isFolder } ?? false
+    /* Every row's shape with the state they stand at, read in one transaction. */
+    func shapes(_ workspaceId: String) -> (state: MirrorState, rows: [RowShape])? {
+        guard exec("BEGIN") else { return nil }
+        defer { exec("COMMIT") }
+        let state = state(workspaceId)
+        let rows = query("SELECT id, parent, kind, change_seq, trashed, key_epoch FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId]) {
+            RowShape(id: text($0, 0), parent: sqlite3_column_type($0, 1) == SQLITE_NULL ? nil : text($0, 1),
+                     kind: Self.kind(sqlite3_column_int64($0, 2)), changeSeq: UInt64(sqlite3_column_int64($0, 3)),
+                     trashed: sqlite3_column_int64($0, 4) != 0, keyEpoch: UInt64(sqlite3_column_int64($0, 5)))
+        }
+        return (state, rows)
     }
 
-    /*
-     * The folders the feed deleted for good. The server purges what was inside minutes later and
-     * tombstones it then, so rows below one of these are not a page this device missed. They are kept
-     * until then, never dropped with the folder: one may have been moved out first, which a later page
-     * says, and what is inside it would not come again.
-     */
-    func purged(_ workspaceId: String) -> Set<String> {
-        Set(query("SELECT id FROM purged WHERE workspace_id = ?", bind: [workspaceId]) { text($0, 0) })
+    /* A row as the server sent it, with the change it stands at; nil for a marker or one not held. */
+    func row(_ workspaceId: String, _ id: String) -> (changeSeq: UInt64, node: NodeView)? {
+        query("SELECT change_seq, body FROM feed_rows WHERE workspace_id = ? AND id = ?", bind: [workspaceId, id]) {
+            (UInt64(sqlite3_column_int64($0, 0)), sqlite3_column_type($0, 1) == SQLITE_NULL ? nil : blob($0, 1))
+        }.first.flatMap { seq, body in body.flatMap { try? JSONDecoder().decode(NodeView.self, from: $0) }.map { (seq, $0) } }
     }
 
-    /* Forgets the purged folders no row here is in any more: `rows`, all of the workspace's. */
-    func prunePurged(_ workspaceId: String, rows: [NodeView]) {
-        let parents = Set(rows.compactMap(\.parentId))
-        let empty = purged(workspaceId).subtracting(parents)
-        guard !empty.isEmpty, exec("BEGIN IMMEDIATE") else { return }
-        for id in empty { run("DELETE FROM purged WHERE id = ?", bind: [id]) }
-        exec("COMMIT")
+    private static func number(_ kind: RowKind) -> Int {
+        switch kind {
+        case .folder: 0
+        case .file: 1
+        case .gone: 2
+        }
     }
 
-    func rows(_ workspaceId: String) -> [NodeView] {
-        let decoder = JSONDecoder()
-        return query("SELECT json FROM nodes WHERE workspace_id = ?", bind: [workspaceId]) { blob($0, 0) }
-            .compactMap { try? decoder.decode(NodeView.self, from: $0) }
-    }
+    private static func kind(_ number: Int64) -> RowKind { number == 0 ? .folder : number == 1 ? .file : .gone }
 
     /* Forgets everything about `workspaceId`, or every workspace when none is named. */
     func clear(_ workspaceId: String? = nil) {
         exec("BEGIN")
         if let workspaceId {
-            run("DELETE FROM nodes WHERE workspace_id = ?", bind: [workspaceId])
-            run("DELETE FROM cursors WHERE workspace_id = ?", bind: [workspaceId])
-            run("DELETE FROM purged WHERE workspace_id = ?", bind: [workspaceId])
+            run("DELETE FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId])
+            run("DELETE FROM feed_states WHERE workspace_id = ?", bind: [workspaceId])
         } else {
-            exec("DELETE FROM nodes")
-            exec("DELETE FROM cursors")
-            exec("DELETE FROM purged")
+            exec("DELETE FROM feed_rows")
+            exec("DELETE FROM feed_states")
             exec("DELETE FROM thumbnails")
             exec("DELETE FROM documents")
         }
@@ -175,14 +195,9 @@ final class Mirror {
         exec("PRAGMA wal_checkpoint(TRUNCATE)")
     }
 
-    /* Whether any row of this workspace is kept, without reading them. */
-    func hasRows(_ workspaceId: String) -> Bool {
-        !query("SELECT 1 FROM nodes WHERE workspace_id = ? LIMIT 1", bind: [workspaceId]) { _ in true }.isEmpty
-    }
-
-    /* Every workspace with a cursor here. */
+    /* Every workspace with rows or a state here. */
     func workspaces() -> [String] {
-        query("SELECT workspace_id FROM cursors") { text($0, 0) }
+        query("SELECT workspace_id FROM feed_states UNION SELECT DISTINCT workspace_id FROM feed_rows") { text($0, 0) }
     }
 
     func thumbnail(_ versionId: String) -> Data? {

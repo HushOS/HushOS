@@ -1,4 +1,5 @@
 import Foundation
+import HushOSClient
 
 /* A node with its metadata opened: what every list, row and Files item is built from. */
 public struct Opened: Sendable, Identifiable, Hashable {
@@ -197,27 +198,21 @@ public actor Vault {
     /* The mirror's turn (`withFeedTurn`): whether a pull or a read of it holds it, and who waits, in order. */
     var feedBusy = false
     var feedWaiting: [CheckedContinuation<Void, Never>] = []
-    /* A catalogue was filed this session: building one again tells what differs from it (see `rebuildCatalogue`). */
-    var catalogueFiled = false
-    /* What builds over a filed catalogue found different, until a sync returns it (Vault+Catalogue `takeOwed`). */
+    /* What builds over a built catalogue found different, until a sync returns it (Vault+Catalogue `takeOwed`). */
     var catalogueOwed: Set<String> = []
     public var catalogueState: CatalogueState = .idle
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
     var rotationPartBytes = rotationRequestBytes
     var catalogueChildren: [String: Set<String>] = [:]
-    /* A sync's pull broke off after pages the mirror kept and the catalogue never filed: the next one files it again from the mirror. */
-    var catalogueBehind = false
-    /*
-     * Rows the mirror keeps that the catalogue couldn't place (what was inside a folder deleted for good,
-     * until its own tombstones; what waits for a folder on a later page), with the folders they wait for.
-     */
-    var catalogueHeldBack: Set<String> = []
-    /* What this catalogue knows was deleted for good: the mirror's `purged` as it was built, and every tombstone filed since. */
+    /* What this catalogue knows was deleted for good: every deletion a report named. */
     var cataloguePurged: Set<String> = []
-    /* Rows of the own drive that came and didn't open here: shown as such, and tried again at each pull that brings anything. */
+    /* Rows of the own drive that came and didn't open here: shown as such, and tried again when they or a key above changes. */
     var catalogueClosed: [NodeRef: NodeView] = [:]
     /* Where each row of the own drive was last seen, from its own rows alone (`parents` holds shares' too, whose ids their server picks). */
     var catalogueParents: [String: String] = [:]
+    /* The shared crate's feed for the own workspace (Vault+Catalogue `clientFeed`), and which workspace it is for. */
+    var feedClient: HushOSClient.Feed?
+    var feedClientWorkspace: String?
     /* The build in flight, so a second caller waits for it rather than returning before it is done. */
     var catalogueBuilding: Task<Bool, Never>?
     /* Which workspace a node not opened yet lives in, when the caller knows (a kept folder in a share, after a relaunch). */

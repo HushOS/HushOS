@@ -203,6 +203,11 @@ public final class DriveAPI: Sendable {
     }
 
     private func perform<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil) async throws -> T {
+        try JSONDecoder().decode(type, from: try await performData(request, kept: kept))
+    }
+
+    /* `perform` without the decoding: the body as it came, once the status said it is an answer. */
+    private func performData(_ request: URLRequest, kept: Dispatch? = nil) async throws -> Data {
         try await gate(request)
         let (data, response): (Data, URLResponse)
         if let kept {
@@ -257,7 +262,7 @@ public final class DriveAPI: Sendable {
             if status == 409, body?["code"] as? String == "stale" { throw DriveAPIError.stale(message ?? "This item changed since you last saw it. Refresh and try again.") }
             throw DriveAPIError.server(status, message ?? DriveAPIError.noReply)
         }
-        return try JSONDecoder().decode(type, from: data)
+        return data
     }
 
     /* DELETE of a share or link: done too when it has ended already (GrantEnded). */
@@ -320,6 +325,15 @@ public final class DriveAPI: Sendable {
 
     public func storage(workspaceId: String) async throws -> StorageBreakdown {
         try await perform(try request("/workspaces/\(workspaceId)/storage"), as: StorageBreakdown.self)
+    }
+
+    /* A page of the change feed as the server sent it, for the shared crate to read (it keeps each row byte for byte). */
+    func changesBody(workspaceId: String, since: UInt64, limit: UInt32) async throws -> String {
+        let data = try await performData(try request("/workspaces/\(workspaceId)/changes", query: [
+            URLQueryItem(name: "since", value: String(since)),
+            URLQueryItem(name: "limit", value: String(limit)),
+        ]))
+        return String(decoding: data, as: UTF8.self)
     }
 
     public func changes(workspaceId: String, since: Int, limit: Int = 500) async throws -> ChangeFeed {

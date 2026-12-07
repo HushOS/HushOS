@@ -1,4 +1,5 @@
 import Foundation
+import HushOSClient
 import HushOSCore
 import SQLite3
 import Testing
@@ -119,7 +120,11 @@ extension OnFakeDrive {
         #expect(touched.isSuperset(of: [server.f, server.a]))
     }
 
-    @Test func aFolderFoundByARebuildIsToldEvenAfterTheRebuildFailedOnce() async throws {
+    /*
+     * A page this device missed leaves G under a folder it never saw: the crate fills the mirror again in the same session,
+     * and that refill fails. Fails if the next sync doesn't say B came into the top folder: nothing else would.
+     */
+    @Test func aFolderFoundByARefillIsToldEvenAfterTheRefillFailedOnce() async throws {
         let feed = try FeedServer()
         let server = feed.drive
         // B and G are made later.
@@ -128,27 +133,24 @@ extension OnFakeDrive {
         #expect(await vault.buildCatalogue())
         #expect(await listed(vault) == [server.root, server.a, server.f])
 
-        // They are made, and this device misses the page with B: G arrives under a folder it never saw.
+        // They are made, and this device misses the page with B; the refill that follows fails at its first page.
         feed.show(server.b, at: 7)
         feed.show(server.g, at: 8)
         feed.hideOnce = [server.b]
-        let first = try #require(try await vault.sync())
-        #expect(first.contains(server.g))
-        #expect(await vault.catalogueState == .idle)
-
-        // The build that fills the gap starts over from nothing, and that pull fails.
         feed.failing = [feed.asked.count + 2]
-        #expect(try await vault.sync() == nil)
-        #expect(await vault.catalogueChildren(of: server.root) == nil)
+        await #expect(throws: DriveAPIError.self) { try await vault.sync() }
+        // Nothing half done is shown: G waits for its folder.
+        #expect(await listed(vault) == [server.root, server.a, server.f])
 
-        // The next one succeeds, and says B came into the top folder: nothing else would.
+        // The next one succeeds, and says B came into the top folder.
         let touched = try #require(try await vault.sync())
         #expect(touched.isSuperset(of: [server.b, server.g, server.root]))
         #expect(Set(await vault.catalogueChildren(of: server.root)?.map(\.id) ?? []) == [server.a, server.b])
         #expect(await vault.catalogueChildren(of: server.b)?.map(\.id) == [server.g])
     }
 
-    @Test func aBuildAnotherCallerRanIsToldByTheNextSync() async throws {
+    /* The same missed page, filled in the session that found it: told by that sync, and only once. */
+    @Test func aMissedPageIsFilledAndToldOnce() async throws {
         let feed = try FeedServer()
         let server = feed.drive
         feed.hide([server.b, server.g])
@@ -157,13 +159,9 @@ extension OnFakeDrive {
         feed.show(server.b, at: 7)
         feed.show(server.g, at: 8)
         feed.hideOnce = [server.b]
-        _ = try await vault.sync()
-
-        // The background queue builds the catalogue before the app's next sync does.
-        #expect(await vault.buildCatalogue())
-        #expect(await vault.catalogueState == .ready)
         let touched = try #require(try await vault.sync())
-        #expect(touched.isSuperset(of: [server.b, server.root]))
+        #expect(touched.isSuperset(of: [server.b, server.g, server.root]))
+        #expect(await vault.catalogueChildren(of: server.b)?.map(\.id) == [server.g])
         // Told once: the sync after has nothing to say.
         #expect(try await vault.sync() == [])
     }
@@ -240,7 +238,9 @@ extension OnFakeDrive {
         #expect(await cold.mirroredIds(server.workspace) == [server.root])
         // Nor the folders' ids, once nothing here is in them.
         #expect(try await self.vault(feed, at: file).buildCatalogue())
-        #expect(try #require(Mirror(url: file)).purged(server.workspace).isEmpty)
+        // Nor the markers where the folders were (the crate's `RowKind.gone`), once nothing here is in them.
+        let reopened = try #require(Mirror(url: file))
+        #expect(try #require(reopened.shapes(server.workspace)).rows.allSatisfy { $0.kind != .gone })
     }
 
     /*
@@ -431,7 +431,7 @@ extension OnFakeDrive {
         var other: OpaquePointer?
         #expect(sqlite3_open(file.path, &other) == SQLITE_OK)
         defer { sqlite3_close(other) }
-        let full = "CREATE TRIGGER full BEFORE INSERT ON nodes WHEN NEW.id = '\(server.f)' BEGIN SELECT RAISE(ROLLBACK, 'full'); END"
+        let full = "CREATE TRIGGER full BEFORE INSERT ON feed_rows WHEN NEW.id = '\(server.f)' BEGIN SELECT RAISE(ROLLBACK, 'full'); END"
         #expect(sqlite3_exec(other, full, nil, nil, nil) == SQLITE_OK)
         await #expect(throws: DriveAPIError.self) { try await vault.sync() }
         #expect(sqlite3_exec(other, "DROP TRIGGER full", nil, nil, nil) == SQLITE_OK)
@@ -531,7 +531,9 @@ extension Vault {
     }
 
     func lastSeen(_ id: String, in folder: String) { catalogueParents[id] = folder }
-    func mirroredIds(_ workspaceId: String) -> Set<String> { Set(mirror?.rows(workspaceId).map(\.id) ?? []) }
+    func mirroredIds(_ workspaceId: String) -> Set<String> {
+        Set(mirror?.shapes(workspaceId)?.rows.filter { $0.kind != .gone }.map(\.id) ?? [])
+    }
 }
 
 /*
@@ -622,13 +624,22 @@ final class FeedServer: @unchecked Sendable {
             }
             var node = try JSONSerialization.jsonObject(with: JSONEncoder().encode(drive.nodes[id]!)) as! [String: Any]
             node["changeSeq"] = seq
+            // As the server sends them: never left out, null when there is none (the crate refuses a row without them).
+            for key in ["parentId", "trashedAt"] where node[key] == nil { node[key] = NSNull() }
             changes.append(["kind": "node", "changeSeq": seq, "node": node])
         }
+        // The newest change there ever was, a deletion no longer in the feed too: where the last page ends.
+        // What isn't in the feed yet doesn't exist yet: no change of it counts.
+        let made = seqs.filter { !hidden.contains($0.key) }
+        let head = max(since, made.values.max() ?? 0, buried.values.max() ?? 0, dropped)
+        let more = after.count > limit
         let reply: [String: Any] = [
             "changes": changes,
-            "nextCursor": served.last?.value ?? since,
-            "hasMore": after.count > limit,
+            "nextCursor": more ? served.last!.value : head,
+            "hasMore": more,
             "resync": since > 0 && since < dropped,
+            "head": head,
+            "droppedThrough": dropped,
         ]
         let held = holding?.number == number ? holding?.gate : nil
         return (reply, held)
