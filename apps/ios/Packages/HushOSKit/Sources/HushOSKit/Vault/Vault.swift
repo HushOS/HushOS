@@ -213,6 +213,8 @@ public actor Vault {
     /* The shared crate's feed for the own workspace (Vault+Catalogue `clientFeed`), and which workspace it is for. */
     var feedClient: HushOSClient.Feed?
     var feedClientWorkspace: String?
+    /* Where the crate's tree stands: the mirror's cursor as its last rows were read or batch kept. Nil before either. */
+    var feedTreeCursor: UInt64?
     /* The build in flight, so a second caller waits for it rather than returning before it is done. */
     var catalogueBuilding: Task<Bool, Never>?
     /* Which workspace a node not opened yet lives in, when the caller knows (a kept folder in a share, after a relaunch). */

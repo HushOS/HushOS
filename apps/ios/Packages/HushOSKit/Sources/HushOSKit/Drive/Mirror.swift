@@ -65,6 +65,27 @@ final class Mirror {
         return out
     }
 
+    /*
+     * Every row, or nil when the statement didn't prepare, stopped before its end, or `row` refused one: never the rows read
+     * before an error, taken for all of them.
+     */
+    private func checkedQuery<T>(_ sql: String, bind: [Any] = [], row: (OpaquePointer) -> T?) -> [T]? {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return nil }
+        defer { sqlite3_finalize(statement) }
+        bindAll(statement, bind)
+        var out: [T] = []
+        while true {
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW:
+                guard let value = row(statement) else { return nil }
+                out.append(value)
+            case SQLITE_DONE: return out
+            default: return nil
+            }
+        }
+    }
+
     @discardableResult
     private func run(_ sql: String, bind: [Any] = []) -> Bool {
         var statement: OpaquePointer?
@@ -97,13 +118,26 @@ final class Mirror {
         return String(cString: bytes)
     }
 
-    /* Where a workspace's mirror stands; a mirror nobody has written yet is at the default. */
-    func state(_ workspaceId: String) -> MirrorState {
-        query("SELECT generation, cursor, whole, filling_from FROM feed_states WHERE workspace_id = ?", bind: [workspaceId]) {
-            MirrorState(generation: UInt64(sqlite3_column_int64($0, 0)), cursor: UInt64(sqlite3_column_int64($0, 1)),
-                        whole: sqlite3_column_int64($0, 2) != 0,
-                        fillingFrom: sqlite3_column_type($0, 3) == SQLITE_NULL ? nil : UInt64(sqlite3_column_int64($0, 3)))
-        }.first ?? MirrorState(generation: 0, cursor: 0, whole: false, fillingFrom: nil)
+    /*
+     * Where a workspace's mirror stands; a mirror nobody has written yet is at the default. Nil when the disk didn't answer,
+     * or holds what no feed can have written: never taken for a mirror at the start.
+     */
+    func state(_ workspaceId: String) -> MirrorState? {
+        let read = checkedQuery("SELECT generation, cursor, whole, filling_from FROM feed_states WHERE workspace_id = ?", bind: [workspaceId]) {
+            statement -> MirrorState? in
+            guard let generation = Self.unsigned(statement, 0), let cursor = Self.unsigned(statement, 1) else { return nil }
+            let filling = sqlite3_column_type(statement, 3) == SQLITE_NULL ? nil : Self.unsigned(statement, 3)
+            if sqlite3_column_type(statement, 3) != SQLITE_NULL, filling == nil { return nil }
+            return MirrorState(generation: generation, cursor: cursor, whole: sqlite3_column_int64(statement, 2) != 0, fillingFrom: filling)
+        }
+        guard let read else { return nil }
+        guard let first = read.first else { return MirrorState(generation: 0, cursor: 0, whole: false, fillingFrom: nil) }
+        return first
+    }
+
+    /* A column the crate wrote as an unsigned number; nil for one below zero, which it never writes. */
+    private static func unsigned(_ statement: OpaquePointer, _ column: Int32) -> UInt64? {
+        UInt64(exactly: sqlite3_column_int64(statement, column))
     }
 
     enum Committed { case committed, moved, failed }
@@ -116,11 +150,22 @@ final class Mirror {
     func commit(_ workspaceId: String, _ batch: MirrorBatch) -> Committed {
         // The write lock from the start: a transaction that reads first can't become a writer once another process has written.
         guard exec("BEGIN IMMEDIATE") else { return .failed }
-        guard state(workspaceId) == batch.expect else {
+        guard let held = state(workspaceId) else {
+            exec("ROLLBACK")
+            return .failed
+        }
+        guard held == batch.expect else {
             exec("ROLLBACK")
             return .moved
         }
         // Nothing more is written once a write failed: a full disk ends the transaction there and then.
+        // SQLite holds signed numbers: a change, key epoch or cursor past them is refused, not cut short (nor trapped on).
+        let next = batch.next
+        let numbers = batch.puts.flatMap { [$0.shape.changeSeq, $0.shape.keyEpoch] } + [next.generation, next.cursor] + (next.fillingFrom.map { [$0] } ?? [])
+        guard numbers.allSatisfy({ Int(exactly: $0) != nil }) else {
+            exec("ROLLBACK")
+            return .failed
+        }
         var kept = true
         if batch.clear { kept = run("DELETE FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId]) }
         for row in batch.puts where kept {
@@ -134,7 +179,6 @@ final class Mirror {
         for id in batch.deletes where kept {
             kept = run("DELETE FROM feed_rows WHERE workspace_id = ? AND id = ?", bind: [workspaceId, id])
         }
-        let next = batch.next
         kept = kept && run("""
             INSERT OR REPLACE INTO feed_states (workspace_id, generation, cursor, whole, filling_from) VALUES (?, ?, ?, ?, ?)
             """, bind: [workspaceId, Int(next.generation), Int(next.cursor), next.whole ? 1 : 0, next.fillingFrom.map { Int($0) } as Any])
@@ -143,24 +187,33 @@ final class Mirror {
         return .failed
     }
 
-    /* Every row's shape with the state they stand at, read in one transaction. */
+    /*
+     * Every row's shape with the state they stand at, read in one transaction. Nil unless every row was read: a tree missing
+     * some under a whole mirror's cursor would never ask for them again.
+     */
     func shapes(_ workspaceId: String) -> (state: MirrorState, rows: [RowShape])? {
         guard exec("BEGIN") else { return nil }
         defer { exec("COMMIT") }
-        let state = state(workspaceId)
-        let rows = query("SELECT id, parent, kind, change_seq, trashed, key_epoch FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId]) {
-            RowShape(id: text($0, 0), parent: sqlite3_column_type($0, 1) == SQLITE_NULL ? nil : text($0, 1),
-                     kind: Self.kind(sqlite3_column_int64($0, 2)), changeSeq: UInt64(sqlite3_column_int64($0, 3)),
-                     trashed: sqlite3_column_int64($0, 4) != 0, keyEpoch: UInt64(sqlite3_column_int64($0, 5)))
+        guard let state = state(workspaceId) else { return nil }
+        let read = checkedQuery("SELECT id, parent, kind, change_seq, trashed, key_epoch FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId]) {
+            statement -> RowShape? in
+            guard let changeSeq = Self.unsigned(statement, 3), let keyEpoch = Self.unsigned(statement, 5) else { return nil }
+            return RowShape(id: text(statement, 0), parent: sqlite3_column_type(statement, 1) == SQLITE_NULL ? nil : text(statement, 1),
+                            kind: Self.kind(sqlite3_column_int64(statement, 2)), changeSeq: changeSeq,
+                            trashed: sqlite3_column_int64(statement, 4) != 0, keyEpoch: keyEpoch)
         }
+        guard let rows = read else { return nil }
         return (state, rows)
     }
 
-    /* A row as the server sent it, with the change it stands at; nil for a marker or one not held. */
+    /* A row as the server sent it, with the change it stands at; nil for a marker, one not held, or one that doesn't read. */
     func row(_ workspaceId: String, _ id: String) -> (changeSeq: UInt64, node: NodeView)? {
         query("SELECT change_seq, body FROM feed_rows WHERE workspace_id = ? AND id = ?", bind: [workspaceId, id]) {
-            (UInt64(sqlite3_column_int64($0, 0)), sqlite3_column_type($0, 1) == SQLITE_NULL ? nil : blob($0, 1))
-        }.first.flatMap { seq, body in body.flatMap { try? JSONDecoder().decode(NodeView.self, from: $0) }.map { (seq, $0) } }
+            (Self.unsigned($0, 0), sqlite3_column_type($0, 1) == SQLITE_NULL ? nil : blob($0, 1))
+        }.first.flatMap { seq, body in
+            guard let seq, let node = body.flatMap({ try? JSONDecoder().decode(NodeView.self, from: $0) }) else { return nil }
+            return (seq, node)
+        }
     }
 
     private static func number(_ kind: RowKind) -> Int {

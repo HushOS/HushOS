@@ -18,6 +18,13 @@ let catalogueMarks = OSSignposter(subsystem: "com.hushos.app", category: .points
  * steps, opens the rows it names with this account's keys and trust checks, and files what opened where the screens read
  * it. Shared folders live in other workspaces and keep going to the network.
  */
+/* An own row as the screens have it, to tell what a build changed. */
+struct FiledRow: Equatable {
+    let parent: String?
+    let changeSeq: Int?
+    let trashed: Bool
+}
+
 public enum CatalogueState: Equatable, Sendable {
     case idle, building, ready
     case failed(String)
@@ -66,23 +73,42 @@ extension Vault {
         return opened[NodeRef(workspaceId: ws, nodeId: id)]
     }
 
-    /* The crate's feed for this account's workspace: one for this vault, made once the workspace is known. */
-    private func clientFeed(_ workspaceId: String) -> HushOSClient.Feed {
-        if let feed = feedClient, feedClientWorkspace == workspaceId { return feed }
+    /*
+     * The crate's feed for this account's workspace, made again by every build: what the catalogue has opened is the crate's
+     * to know, and a build follows something that dropped rows outside it (a key change, a sign-in), which a feed kept from
+     * before would never open again.
+     */
+    private func clientFeed(_ workspaceId: String, fresh: Bool = false) -> HushOSClient.Feed {
+        if !fresh, let feed = feedClient, feedClientWorkspace == workspaceId { return feed }
         let feed = HushOSClient.Feed(workspaceId: workspaceId)
         feedClient = feed
         feedClientWorkspace = workspaceId
+        feedTreeCursor = nil
         return feed
     }
 
-    /* What a request's failure is to the crate: whether to keep what this phone has, and say why. */
+    /*
+     * What a request's failure is to the crate: whether to keep what this phone has, and say why. By status as well as by
+     * the server's code: a refusal from something in front of the server carries none.
+     */
     private static func failure(_ error: Error) -> HushOSClient.Failure {
         switch error {
         case DriveAPIError.notAuthenticated: .signedOut
         case DriveAPIError.notFound, DriveAPIError.forbidden: .refused
+        case DriveAPIError.server(401, _): .signedOut
+        case DriveAPIError.server(403, _), DriveAPIError.server(404, _), DriveAPIError.server(410, _): .refused
         case is DecodingError: .malformed
         default: .unreachable
         }
+    }
+
+    /* What a session that failed without a request's error says: a server too old for this app is told as that. */
+    private static func error(of failure: HushOSClient.Failure?, thrown: Error?) -> Error {
+        if let thrown { return thrown }
+        if failure == .outdated {
+            return DriveAPIError.server(426, "This HushOS server needs an update before your files can sync. Ask whoever runs it to update it.")
+        }
+        return DriveAPIError.transport("HushOS is catching up with a change. Try again.")
     }
 
     /*
@@ -99,7 +125,7 @@ extension Vault {
                 while true {
                     switch step {
                     case .readState:
-                        step = try feed.answer(answer: .state(mirror.state(workspaceId)))
+                        step = try feed.answer(answer: mirror.state(workspaceId).map { .state($0) } ?? .failed(.storage))
                     case .ask(let since, let limit):
                         let pulling = catalogueMarks.beginInterval("Pull feed", id: mark, "from \(since)")
                         let answer: FeedAnswer
@@ -114,7 +140,10 @@ extension Vault {
                         step = try feed.answer(answer: answer)
                     case .commit(let batch):
                         switch mirror.commit(workspaceId, batch) {
-                        case .committed: step = try feed.answer(answer: .committed)
+                        case .committed:
+                            // The crate's tree follows what it kept: it stands where this batch left the mirror.
+                            feedTreeCursor = batch.next.cursor
+                            step = try feed.answer(answer: .committed)
                         case .moved: step = try feed.answer(answer: .moved)
                         case .failed: step = try feed.answer(answer: .failed(.storage))
                         }
@@ -122,6 +151,7 @@ extension Vault {
                         let reading = catalogueMarks.beginInterval("Read mirror", id: mark)
                         let read = mirror.shapes(workspaceId)
                         catalogueMarks.endInterval("Read mirror", reading)
+                        if let read { feedTreeCursor = read.state.cursor }
                         step = try feed.answer(answer: read.map { .rows(state: $0.state, rows: $0.rows) } ?? .failed(.storage))
                     case .open(let rows):
                         let filing = catalogueMarks.beginInterval("File catalogue", id: mark, "\(rows.count) rows")
@@ -141,16 +171,26 @@ extension Vault {
     }
 
     /*
-     * Opens the rows the crate names, parents first, each as the change it names: the mirror may hold a newer one by now,
-     * which is answered as not opened and comes again with the sync that brings it level. Returns what didn't open.
+     * Opens the rows the crate names, parents first, each as the change it names. Returns what didn't open.
+     * - One this vault already holds at a later change (a write of this device's, landed after the mirror's cursor) is kept
+     *   as it is: the feed brings that change, and the crate names it again then.
+     * - One that can't be read at that change (the mirror holds a newer one by now, or its body doesn't decode) doesn't
+     *   open, and an older copy of it stops answering for it: the row the crate has is newer than the screens'.
      */
     private func openRows(_ rows: [OpenRow], from mirror: Mirror, in workspaceId: String) -> [String] {
         var failed: [String] = []
         for wanted in rows {
-            guard let held = mirror.row(workspaceId, wanted.id), held.changeSeq == wanted.changeSeq, file(held.node) else {
+            let ref = NodeRef(workspaceId: workspaceId, nodeId: wanted.id)
+            if let have = opened[ref]?.node.changeSeq, have >= 0, UInt64(have) > wanted.changeSeq {
+                if let parent = opened[ref]?.node.parentId { catalogueChildren[parent, default: []].insert(wanted.id) }
+                continue
+            }
+            guard let held = mirror.row(workspaceId, wanted.id), held.changeSeq == wanted.changeSeq else {
+                opened[ref] = nil
                 failed.append(wanted.id)
                 continue
             }
+            if !file(held.node) { failed.append(wanted.id) }
         }
         return failed
     }
@@ -196,25 +236,55 @@ extension Vault {
                 cataloguePurged.insert(change.id)
                 continue
             }
+            let ref = NodeRef(workspaceId: workspaceId, nodeId: change.id)
             switch now.standing {
             case .gone: remove(change.id, in: workspaceId)
-            case .waiting: opened[NodeRef(workspaceId: workspaceId, nodeId: change.id)] = nil
-            case .live, .trashed, .inTrash: break
+            case .waiting: opened[ref] = nil
+            // One that didn't open as it is now: an older copy never answers for it (`openRows` dropped any it reached).
+            case .live, .trashed, .inTrash:
+                if !now.opened, let have = opened[ref]?.node.changeSeq, have < 0 || UInt64(have) <= now.changeSeq { opened[ref] = nil }
             }
         }
         return touched
     }
 
     /*
-     * Rows this process opened that the crate's tree doesn't hold, though the mirror has passed where they last changed, are
-     * gone: a tree built for the first time names no deletion (`SyncReport.built`). One changed after the cursor (a write
-     * landing meanwhile), or without a sequence, stays.
+     * Rows opened outside the feed (a write's reply, a folder's listing) that a whole tree doesn't hold where they could be
+     * shown, though it has passed where they last changed. A report names only what the crate itself held, so neither a
+     * first tree nor a deletion of something it never heard of (this device's new file, deleted for good elsewhere before
+     * the next sync) says anything of them. Gone: removed. Under a folder deleted for good: removed. Waiting for a folder:
+     * not shown. One changed after the tree's cursor (a write landing meanwhile), or without a sequence, stays. Returns
+     * what it touched, with the folders they were in.
      */
-    private func letGo(below cursor: UInt64, in workspaceId: String, feed: HushOSClient.Feed) {
-        for (id, item) in opened.values(in: workspaceId) {
-            guard let seq = item.node.changeSeq, seq >= 0, UInt64(seq) <= cursor, feed.place(id: id) == nil else { continue }
-            remove(id, in: workspaceId)
+    private func reconcile(through cursor: UInt64, in workspaceId: String, feed: HushOSClient.Feed) -> Set<String> {
+        let held = Set(feed.all(standing: .live) + feed.all(standing: .trashed) + feed.all(standing: .inTrash))
+        var touched: Set<String> = []
+        for (id, item) in opened.values(in: workspaceId) where !held.contains(id) {
+            guard let seq = item.node.changeSeq, seq >= 0, UInt64(seq) <= cursor else { continue }
+            let place = feed.place(id: id)
+            // The tree has an older change of it than this device opened: never let go of the newer one for it.
+            if let place, place.changeSeq < UInt64(seq) { continue }
+            touched.insert(id)
+            if let parent = recordedParent(id) { touched.insert(parent) }
+            switch place?.standing {
+            case nil:
+                if let parent = recordedParent(id) { catalogueChildren[parent]?.remove(id) }
+                remove(id, in: workspaceId)
+                cataloguePurged.insert(id)
+            case .waiting: opened[NodeRef(workspaceId: workspaceId, nodeId: id)] = nil
+            default: remove(id, in: workspaceId)
+            }
         }
+        return touched
+    }
+
+    /* Own rows as the screens have them: where each is filed, at what change, and whether it is in the trash. */
+    private func filedRows(in workspaceId: String) -> [String: FiledRow] {
+        var rows: [String: FiledRow] = [:]
+        for (id, item) in opened.values(in: workspaceId) {
+            rows[id] = FiledRow(parent: item.node.parentId, changeSeq: item.node.changeSeq, trashed: item.node.trashedAt != nil)
+        }
+        return rows
     }
 
     /*
@@ -249,21 +319,34 @@ extension Vault {
         }
         // One workspace per device: another account's tree is not kept beside this one.
         for other in mirror.workspaces() where other != workspaceId { mirror.clear(other) }
+        // What the screens had before, so a build over them owes the next sync what it changed (`takeOwed`).
+        let before = filedRows(in: workspaceId)
+        let feed = clientFeed(workspaceId, fresh: true)
         guard let (report, error) = await runFeed(workspaceId, mark: mark) else {
             catalogueState = .failed(ErrorWords.generic)
             return false
         }
-        // Nothing on this phone yet and the server out of reach, or a session that ended: no tree to show.
-        if let failure = report.failure, !report.reachedHead,
-           failure == .signedOut || failure == .refused || mirror.state(workspaceId).cursor == 0 {
-            catalogueState = .failed(error.flatMap { ErrorWords.say($0) } ?? ErrorWords.generic)
+        // No tree (the disk refused it), a session that ended, or nothing on this phone and the server out of reach: nothing to show.
+        if !report.built || (report.failure != nil && !report.reachedHead
+            && (report.failure == .signedOut || report.failure == .refused || report.failure == .outdated || (feedTreeCursor ?? 0) == 0)) {
+            catalogueState = .failed(ErrorWords.say(Self.error(of: report.failure, thrown: error)) ?? ErrorWords.generic)
             return false
         }
-        if report.built {
-            letGo(below: mirror.state(workspaceId).cursor, in: workspaceId, feed: clientFeed(workspaceId))
-        } else {
-            // Over a catalogue already built, what differs is owed to the next sync (`takeOwed`).
-            catalogueOwed.formUnion(settle(report, in: workspaceId))
+        var touched: Set<String> = []
+        // A tree opened from a mirror cut off mid-refill lacks rows that aren't gone: nothing is let go of from it.
+        if !report.partial, let cursor = feedTreeCursor { touched = reconcile(through: cursor, in: workspaceId, feed: feed) }
+        if !before.isEmpty {
+            let after = filedRows(in: workspaceId)
+            for (id, row) in before where after[id] != row {
+                touched.insert(id)
+                if let parent = row.parent { touched.insert(parent) }
+                if let parent = after[id]?.parent { touched.insert(parent) }
+            }
+            for (id, row) in after where before[id] == nil {
+                touched.insert(id)
+                if let parent = row.parent { touched.insert(parent) }
+            }
+            catalogueOwed.formUnion(touched)
         }
         catalogueState = .ready
         return report.reachedHead
@@ -283,11 +366,14 @@ extension Vault {
         guard let (report, error) = await runFeed(workspaceId, mark: mark) else {
             throw DriveAPIError.transport("HushOS is catching up with a change. Try again.")
         }
-        let touched = takeOwed().union(settle(report, in: workspaceId))
+        var touched = takeOwed().union(settle(report, in: workspaceId))
+        if report.reachedHead, !report.partial, let feed = feedClient, let cursor = feedTreeCursor {
+            touched.formUnion(reconcile(through: cursor, in: workspaceId, feed: feed))
+        }
         if report.failure != nil, !report.reachedHead {
             // Told with the next sync: this one says it didn't reach the server.
             catalogueOwed.formUnion(touched)
-            throw error ?? DriveAPIError.transport("HushOS is catching up with a change. Try again.")
+            throw Self.error(of: report.failure, thrown: error)
         }
         return touched
     }

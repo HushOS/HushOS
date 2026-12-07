@@ -354,13 +354,16 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     - Opening a mirror from before the crate drops `nodes`, `cursors` and `purged`: the next build fetches the whole feed once.
     - `commit` compares the generation and cursor the crate expects inside one `BEGIN IMMEDIATE` and answers `moved` when another writer got there first, so the crate reads the state again. The Files extension writes the same database.
 
-- The driver (`runFeed`) answers the steps inside `withFeedTurn`: read the state, ask a page, commit, read the rows, open the rows it names, and the report.
+- Every build makes a new `Feed`, so it opens every row again: a build follows whatever dropped rows outside the crate (a key change, a sign-in), and a feed kept from before would never open those again.
+- The driver (`runFeed`) answers the steps inside `withFeedTurn`: read the state, ask a page, commit, read the rows, open the rows it names, and the report. It keeps where the crate's tree stands (`feedTreeCursor`) from the rows it read and the batches it kept: the crate doesn't say.
     - It asks the server for at most `feedPage` rows, never more than the crate asks for. A test sets a small page.
     - A thrown error cancels the feed and answers it with a `Failure` (`Vault.failure`): not signed in is `signedOut`, not found or forbidden is `refused`, a reply that doesn't decode is `malformed`, anything else `unreachable`.
-    - A row is opened only at the change the crate named. One the mirror now holds at another change is answered as failed: the newer change comes on its own page, and the crate names it then.
+    - A row is opened only at the change the crate named. One the mirror now holds at another change, or whose body doesn't decode, is answered as failed, and an older copy of it stops answering for it. One this vault holds at a later change (its own write) is kept.
+    - The mirror's reads are whole or nil: a read that stops early is a storage failure, never a tree missing rows under a whole cursor. A number past SQLite's signed range fails the commit.
 - `settle` turns the report's changes into the catalogue's: what is no longer held leaves it (an item gone for good is remembered in `cataloguePurged`), and what waits for its folder leaves the lists until it comes.
-- A build that reached a whole mirror lets go of opened rows the crate's tree doesn't hold, up to the cursor (`letGo`). Anything else it touched is owed to the next sync (`catalogueOwed`).
-- A build fails only where nothing can be shown: signed out, refused, or no cursor yet. One cut off past its first pages keeps what it has and goes on at the next sync.
+- After a build or a sync whose tree isn't partial, rows opened outside the feed (a write's reply, a listing) that the tree doesn't hold where they can be shown are let go of, up to the tree's cursor (`reconcile`). A report names only what the crate held, so this one pass is how this device's new file, deleted for good elsewhere before the next sync, leaves.
+- A build over a catalogue the screens already had owes what it changed to the next sync (`catalogueOwed`).
+- A build fails only where nothing can be shown: no tree (the disk refused it), signed out, refused (a 401, 403 or 404 by status too), a server too old for the crate (said as that), or no cursor yet. One cut off past its first pages keeps what it has and goes on at the next sync.
 - `children(of:)`, `recents()`, `trash()` and thumbnails answer from the catalogue first. Shared folders (other workspaces) still go to the network.
 - The store builds the catalogue after `loadRoot()` and calls `sync()` before every refresh. `catalogueVersion` bumps when lists change.
 - The family folders' index (`Vault+FamilyIndex`) still reads their feeds itself; the crate doesn't hold families yet.
