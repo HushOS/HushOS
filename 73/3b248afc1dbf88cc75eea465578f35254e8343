@@ -1,0 +1,25 @@
+apps/ios/AGENTS.md
+  s_fae533fd7639dd::t_6daeccdce11526 361-363,366
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Mirror.swift
+  s_fae533fd7639dd::t_e70d1fb70edce5 209-230,232
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Catalogue.swift
+  s_fae533fd7639dd::t_2a72eaef5f117b 87,119,122-123,126,146-151,155,164,172,192-194,201-202,207,273-277,279,281,341-342,353-354,356,385,389-394,419
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_fae533fd7639dd::t_19f06ff077145c 218-222
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "733b248afc1dbf88cc75eea465578f35254e8343",
+  "prompts": {},
+  "sessions": {
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
