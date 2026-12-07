@@ -514,6 +514,10 @@ extension DriveStore {
         // What was kept from it went with its keys.
         offlineVersion += 1
         sayFamilyRemovals()
+        // Its pool and plan, if Account showed them, stop showing: asked afresh, never kept from before.
+        forgetPlan()
+        accountGeneration += 1
+        Task { await loadAccount() }
     }
 
     /*
@@ -837,6 +841,7 @@ extension DriveStore {
             couldntRemove(groupId, words)
         }
         familyWalks[groupId] = nil
+        forgetPlan()
         accountGeneration += 1
         await refreshFamilies(force: true)
     }

@@ -330,14 +330,15 @@ extension Auth {
         return try JSONDecoder().decode(SessionUser.self, from: JSONSerialization.data(withJSONObject: user))
     }
 
-    public static func storage() async throws -> StorageAllowance {
-        let reply = try await call("/api/auth/storage")
+    /* `owner`: the session to ask as (a store's own), not whichever the keychain holds by then. */
+    public static func storage(as owner: SharedKeychain.Session? = nil) async throws -> StorageAllowance {
+        let reply = try await call("/api/auth/storage", as: owner)
         guard let storage = reply["storage"] as? [String: Any] else { throw AuthError.message("HushOS returned no storage allowance.") }
         return try JSONDecoder().decode(StorageAllowance.self, from: JSONSerialization.data(withJSONObject: storage))
     }
 
-    public static func billing() async throws -> BillingSummary {
-        let reply = try await call("/api/billing")
+    public static func billing(as owner: SharedKeychain.Session? = nil) async throws -> BillingSummary {
+        let reply = try await call("/api/billing", as: owner)
         return try JSONDecoder().decode(BillingSummary.self, from: JSONSerialization.data(withJSONObject: reply))
     }
 

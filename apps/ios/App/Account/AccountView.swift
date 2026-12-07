@@ -16,9 +16,10 @@ import UIKit
 struct AccountView: View {
     @Environment(AppModel.self) private var model
     @Environment(DriveStore.self) private var store
-    @State private var allowance: StorageAllowance?
-    @State private var billing: BillingSummary?
-    @State private var breakdown: StorageBreakdown?
+    /* Kept by the store, loaded once the drive opened, so these are there when Account first shows. */
+    private var allowance: StorageAllowance? { store.accountAllowance }
+    private var billing: BillingSummary? { store.accountBilling }
+    private var breakdown: StorageBreakdown? { store.accountBreakdown }
     @State private var changingPassword = false
     @State private var showingPhrase = false
     @State private var showingPeople = false
@@ -33,7 +34,7 @@ struct AccountView: View {
     @State private var showingDevices = false
     @State private var notifications = NotificationSettings()
     /* Two-step sign-in, where this server offers it: its row says On or Off. Nil until it answers, and on a server that has it off. */
-    @State private var twoStep: TwoStepStatus?
+    private var twoStep: TwoStepStatus? { store.accountTwoStep }
     @Environment(\.scenePhase) private var scenePhase
     /* Account has finished appearing: a link may push onto its stack. */
     @State private var onScreen = false
@@ -192,17 +193,9 @@ struct AccountView: View {
         }
     }
 
-    private func load() async {
-        allowance = try? await Auth.storage()
-        billing = try? await Auth.billing()
-        breakdown = try? await store.vault.storageBreakdown()
-        await loadTwoStep()
-    }
+    private func load() async { await store.loadAccount() }
 
-    /* Kept as it was when the server can't be asked; gone when the server says it has two-step off. */
-    private func loadTwoStep() async {
-        do { twoStep = try await TwoStep.status() } catch {}
-    }
+    private func loadTwoStep() async { await store.loadTwoStep() }
 
     /* Avatar, name and email, with the chevron that says the row opens something (the name). */
     private var profile: some View {

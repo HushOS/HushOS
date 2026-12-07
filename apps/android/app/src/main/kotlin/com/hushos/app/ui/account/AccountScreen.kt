@@ -180,7 +180,7 @@ fun AccountScreen(model: DriveViewModel, state: DriveState) {
             "devices" -> { page = Page.DEVICES; model.clearRequest() }
         }
     }
-    LaunchedEffect(Unit) { model.refreshStorage(); model.refreshAccount(); model.refreshUser() }
+    LaunchedEffect(Unit) { model.refreshStorage(); model.refreshAccount(); model.refreshUser(); model.refreshTwoStep() }
     // Requests from another device to confirm it's you: looked for every five seconds while Account (Devices included)
     // is on screen and the app is in front. Nothing looks in the background.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -189,16 +189,14 @@ fun AccountScreen(model: DriveViewModel, state: DriveState) {
             while (true) { model.approvals.loadNow(); kotlinx.coroutines.delay(5_000) }
         }
     }
-    // Two-step sign-in's row: kept as it was when the server can't be asked, gone when it says it has two-step off.
-    var twoStep by remember { mutableStateOf<com.hushos.app.data.account.TwoStepStatus?>(null) }
-    var twoStepLook by remember { mutableStateOf(0) }
-    LaunchedEffect(twoStepLook) { model.twoStep { com.hushos.app.data.account.TwoStep.status(it) }.onSuccess { twoStep = it } }
+    // Two-step sign-in's row, kept by the model (loaded once the drive opened) and asked again here.
+    val twoStep = state.twoStep
     BackHandler(enabled = page != Page.MAIN) { page = Page.MAIN }
     when (page) {
         Page.TRASH -> { TrashScreen(model, state) { page = Page.MAIN; model.refreshStorage() }; return }
         Page.PLAN -> { PlanScreen(model, state) { page = Page.MAIN }; return }
         Page.PASSWORD -> { PasswordScreen(model) { page = Page.MAIN }; return }
-        Page.TWO_STEP -> { TwoStepScreen(model, state) { page = Page.MAIN; twoStepLook++ }; return }
+        Page.TWO_STEP -> { TwoStepScreen(model, state) { page = Page.MAIN; model.refreshTwoStep() }; return }
         Page.PHRASE -> { PhraseScreen(model, fresh = false) { page = Page.MAIN }; return }
         Page.DEVICES -> { DevicesScreen(model) { page = Page.MAIN }; return }
         // Advanced's rows are on this page, folded under their row: its pages come back here, where it is still open.
