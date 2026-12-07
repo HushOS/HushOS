@@ -1,8 +1,12 @@
 import Foundation
+import os
 import UIKit
 import HushOSKit
 import Observation
 import UniformTypeIdentifiers
+
+/* Opening the drive, for Instruments' Points of Interest; the catalogue's own marks are inside it (Vault+Catalogue). */
+private let openMarks = OSSignposter(subsystem: "com.hushos.app", category: .pointsOfInterest)
 
 /*
  * What the screens read: folder listings, recents and the trash, refreshed
@@ -687,6 +691,8 @@ final class DriveStore {
     func loadRoot(quietly: Bool = false) async -> String? {
         if let rootId { return rootId }
         let asked = vault
+        // From here to the catalogue built and the lists drawn from it (docs/client-design.md, section 8, "When to stop").
+        let opening = openMarks.beginInterval("Open drive", id: openMarks.makeSignpostID())
         do {
             // The identity beside the workspace, one round trip instead of two: a version 1 identity is
             // upgraded here (docs/identity-pq-design.md 2), and the one signature the workspace read can
@@ -704,9 +710,15 @@ final class DriveStore {
             // Shares still in an older suite, a re-seal a succession left unfinished, grantees with new keys: sealed again now.
             Task { [vault] in _ = try? await vault.upgradeShares() }
             // The catalogue: the whole tree from the mirror on disk, then only the feed's changes.
-            Task { await buildCatalogue() }
+            Task {
+                await buildCatalogue()
+                // A failed build is no fast open: told apart, so it is never counted as one.
+                let ready = await asked.catalogueState == .ready
+                openMarks.endInterval("Open drive", opening, "\(ready ? "ready" : "failed")")
+            }
             return id
         } catch {
+            openMarks.endInterval("Open drive", opening, "failed")
             // A session replaced meanwhile, or a screen that went away: neither says anything of the top folder.
             guard asked === vault, !ErrorWords.isCancellation(error) else { return nil }
             rootMayLoad = FamilySync.transient(error) || endsThisSession(error)
