@@ -1,0 +1,23 @@
+apps/ios/AGENTS.md
+  s_fae533fd7639dd::t_be1a1df1e53397 345-364,366-368
+crates/hushos-client/AGENTS.md
+  s_fae533fd7639dd::t_74e8b60b96ddd6 5
+docs/client-design.md
+  s_fae533fd7639dd::t_8e8b35ed291001 247-248
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "941d99401527476cb1837a36e92778db6fd19ea3",
+  "prompts": {},
+  "sessions": {
+    "s_fae533fd7639dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e28ce455-f420-4b3d-8906-b521aadb212d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
