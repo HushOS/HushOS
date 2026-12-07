@@ -1319,7 +1319,7 @@ public struct Recents: Sendable {
 
     init(_ items: [Opened], limit: Int, parentOf: (String) -> String?) {
         rows = Opened.collapsedRecents(items, limit: limit, parentOf: parentOf)
-        latest = Array(items.sorted(by: Opened.byRecent).prefix(limit))
+        latest = Array(Opened.newestFirst(items).prefix(limit).map(\.item))
     }
 }
 
@@ -1335,6 +1335,11 @@ extension Opened {
      */
     public static func byRecent(_ a: Opened, _ b: Opened) -> Bool {
         newer(a, at: a.changed ?? .distantPast, than: b, at: b.changed ?? .distantPast)
+    }
+
+    /* The same order, each item's date read once: a sort compares each item many times. */
+    static func newestFirst<Items: Sequence<Opened>>(_ items: Items) -> [(item: Opened, when: Date)] {
+        items.map { ($0, $0.changed ?? .distantPast) }.sorted { newer($0.item, at: $0.when, than: $1.item, at: $1.when) }
     }
 
     private static func newer(_ a: Opened, at x: Date, than b: Opened, at y: Date) -> Bool {
@@ -1370,9 +1375,8 @@ extension Opened {
             }
             return nil
         }
-        for item in held.values.sorted(by: byRecent) {
+        for (item, when) in newestFirst(held.values) {
             if kept.count >= limit { break }
-            let when = item.changed ?? .distantPast
             if let above = keptAbove(item.id) {
                 kept[above] = max(kept[above] ?? .distantPast, when)
                 continue
