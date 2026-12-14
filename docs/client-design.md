@@ -244,6 +244,8 @@ Each step is one pull request or a few, and leaves every app working.
     - The core is now compiled with link-time optimisation, which the workspace's profile always asked for. Most likely Cargo left it out while the core was also built as a Rust library. The functions and the bindings are the same.
 3. **The Mac app's first run:** sign in, and a read-only Finder location on this Mac only. Built 2026-12-03 (`apps/macos`). It runs on today's Swift client. Then saving from Finder (built 2026-12-04), families' folders in Finder (read only, built 2026-12-04), and the Lean trial on the feed's rules (owner, 2026-12-04).
 4. **iPhone, Android and Mac move to the crate together**, and the Swift and Kotlin it replaces are deleted in the same pull request. The iPhone and the Mac move as one, because both use `HushOSKit`.
+    - The iPhone and the Mac moved first, on their own (owner, 2026-12-07): there was no Android phone to measure on. Android keeps its own code until its numbers before can be taken. The Swift the move replaced was deleted in the same pull request.
+    - The Files extension still reads the server's feed from its own anchor and keeps no catalogue. Whether it moves is a separate decision.
 5. **Stop and judge** (below).
 
 Then, if it goes on:
@@ -259,10 +261,14 @@ Then, if it goes on:
 
 After step 4 we look at what it cost. We stop, and keep the crate for the desktop only, if any of these is true:
 
-- The code added to join the apps to the crate is more than half of what was deleted.
+- An app keeps its own copy of something the crate decides: what is inside what, what is live, trashed or gone, what is opened. An app holds what only it can make (opened names and keys, thumbnails) by id, and asks the crate the rest.
+- A change to one of the crate's rules would touch an app's files. Only a change to the crate's interface may.
+- The join between an app and the crate has a fault of its own in the release after its review rounds settled.
 - Opening a drive of 10,000 items is more than 10% slower on a mid-range Android phone, or 100,000 items doesn't open at all where it did before.
 - The iPhone's Files extension uses more than 10% more memory at its peak.
 - More than one fault that the scenarios missed reaches a release.
+
+The first three replaced a count of lines (owner, 2026-12-14): code added to join an app was not to be more than half of what was deleted. The iPhone's first move failed it, 373 lines added against 277 deleted, but the count said nothing of why, and punished checks the old code never had. The cause was two copies of the tree, one in the crate and one in the app, kept in step by hand: all 19 findings of the two review rounds were in the app's side of that join, none in the crate. These three checks name that instead.
 
 The numbers before the change are measured at the start of step 4, from the commit before it, on the devices the numbers after it will come from: an iPhone and a mid-range Android phone. They were meant for step 2, but a simulator's speed and memory say little about either.
 
@@ -284,6 +290,40 @@ An iPhone 16 Pro on iOS 27.2.1, a Release build of `main` at #608, and a drive o
 - The first measurement of `Open drive` never ended: Recent sorted the whole drive, making two date formatters for each comparison. #608 fixed that before these numbers were taken.
 - The first open's recording was lost (`xctrace` hung on stop), so that line comes from the server's request log and includes the network.
 - Not measured yet: a mid-range Android phone.
+
+### The numbers after (iPhone, 2026-12-14)
+
+Recorded the same way, on the same phone, drive and server, from a Release build of the pull request that moved the iPhone and the Mac. The first reopen after the install is left out: it builds the new index, and its marks were cut short. Seven reopens:
+
+| What                                      | Before | After                   |
+| ----------------------------------------- | ------ | ----------------------- |
+| `Build catalogue` on a reopen             | 412 ms | 451 ms median (371–680) |
+| ↳ `Read mirror`, the tree's shape         | 131 ms | 2 ms                    |
+| ↳ `File catalogue`, 10,021 rows           | 187 ms | 278 ms (277–470)        |
+| ↳ the two together, all done on the phone | 318 ms | 280 ms                  |
+| `Open drive`, end to end                  | 1.58 s | 1.60 s median           |
+
+- `Build catalogue` is 9.5% slower, inside the 10%. It includes a round trip to the server for the workspace and the feed's pull, which vary by more than that from run to run. The part done on the phone alone is 12% faster.
+- The rows' bodies are now decoded from JSON in `File catalogue` (98 ms); before, `Read mirror` did it. The three slowest `File catalogue` runs read the table cold from the disk; the four fast ones found it cached.
+- The first measurement of this pull request was 58% slower: the table was read through its key's index, one jump on disk per row. The shape now has a covering index, and the bodies are read in the order they lie on disk.
+- Not measured again: the Files extension's memory, since its code did not change; a first open; Android, which did not move.
+
+### Judged (step 5, 2026-12-14)
+
+The iPhone and the Mac stay on the crate. The checks:
+
+- **An app keeps no copy of what the crate decides.** Passes. The vault keeps opened names and keys by id, the rows that don't open, and two sets of ids:
+    - the ids the screens were told are gone (`removedRows`), so Info closes and kept files are checked;
+    - the ids the feed named as deleted from this drive (`feedDeleted`), which only says whose a legacy offline entry is, and is never taken as proof.
+
+    Where things are and what is live, trashed or gone is asked of the crate.
+
+- **A change to a crate rule touches no app files.** Passes, for the changes made since the move. The refusal of a late answer and the trash that hides a folder's contents changed the crate's rules; the app's side changed only where the interface did (`note` returns the ids it refused).
+- **The join has no fault of its own in the release after its review rounds settled.** Not judged until that release has been out.
+- **Speed.** Passes, as above. The memory check on the Files extension doesn't apply: its code is unchanged.
+- **Faults the scenarios missed reaching a release.** None yet.
+
+Left open: six findings of the second review round, all races between a write made here and the feed, kept as follow-ups by the bounded review rule. Also, the Lean model and the random replay don't cover the writes made here yet.
 
 ### Not part of this
 

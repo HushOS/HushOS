@@ -12,6 +12,8 @@ extension OnFakeDrive {
     @Suite struct FamilyIndexTests {
         /* The member's phone with a mirror of its own, the family accepted, the own catalogue built and the family folder indexed. */
         func indexed(_ family: FamilyFixture, _ server: FamilyServer) async throws -> FamilyFixture.Phone {
+            // The own drive's catalogue is filled by the crate, which takes a cursor for a change sequence, as the server's is.
+            server.lock.withLock { server.rotations.feedBySequence = true }
             let phone = try await family.phone(server)
             let file = FileManager.default.temporaryDirectory.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
             await phone.vault.useMirror(try #require(Mirror(url: file)), page: 50)

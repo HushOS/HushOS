@@ -26,6 +26,8 @@ final class RotationStub: @unchecked Sendable {
     var feedFails = false
     /* The next page asked from a cursor says to start over (the server dropped the tombstones below it), and rows the feed leaves out. */
     var resync = false
+    /* How far the server has dropped deletions: a cursor below it is told to start over. */
+    var droppedThrough = 0
     var unlisted: Set<String> = []
     /* The family folder's area key by key version (1 the fixture's, 2 after replaceKeys). */
     var areaKeys: [UInt64: Data] = [:]
@@ -68,7 +70,10 @@ final class RotationStub: @unchecked Sendable {
 
 extension FamilyServer {
     func node(json node: NodeView) -> [String: Any] {
-        (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(node))) as? [String: Any] ?? [:]
+        var json = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(node))) as? [String: Any] ?? [:]
+        // As the server sends them: never left out, null when there is none (the crate refuses a row without them).
+        for key in ["parentId", "trashedAt"] where json[key] == nil { json[key] = NSNull() }
+        return json
     }
 
     /* `id`'s row changed through its JSON, at the server's next change order. Under the lock. */
@@ -293,17 +298,23 @@ extension FamilyServer {
                 let limit = min(asked, rotations.changesPage ?? Int.max)
                 if rotations.feedFails { return (503, ["message": "Drive is temporarily unavailable. Please try again."]) }
                 if rotations.feedBySequence {
+                    let listed = tree.values.filter { !rotations.unlisted.contains($0.id) && $0.workspaceId.lowercased() == rest[1].lowercased() }
+                    let newest = max(listed.compactMap(\.changeSeq).max() ?? 0, rotations.tombstones.map(\.changeSeq).max() ?? 0)
+                    // Asked to start over: the server dropped deletions up to the cursor, as the crate checks a resync says.
                     if since > 0, rotations.resync {
                         rotations.resync = false
-                        return (200, ["changes": [Any](), "resync": true, "nextCursor": since, "hasMore": false])
+                        rotations.droppedThrough = max(rotations.droppedThrough, since + 1)
                     }
-                    let rows = tree.values.filter { !rotations.unlisted.contains($0.id) && $0.workspaceId.lowercased() == rest[1].lowercased() && ($0.changeSeq ?? 0) > since }
-                        .sorted { ($0.changeSeq ?? 0, $0.id) < ($1.changeSeq ?? 0, $1.id) }
+                    let dropped = rotations.droppedThrough
+                    let head = max(since, newest, dropped)
+                    if since > 0, since < dropped {
+                        return (200, ["changes": [Any](), "resync": true, "nextCursor": head, "hasMore": false, "head": head, "droppedThrough": dropped])
+                    }
+                    let rows = listed.filter { ($0.changeSeq ?? 0) > since }.sorted { ($0.changeSeq ?? 0, $0.id) < ($1.changeSeq ?? 0, $1.id) }
                     let gone = rotations.tombstones.filter { $0.changeSeq > since }
-                    let head = max(since, rows.compactMap(\.changeSeq).max() ?? 0, gone.map(\.changeSeq).max() ?? 0)
                     return (200, ["changes": rows.map { ["kind": "node", "changeSeq": $0.changeSeq ?? 0, "node": node(json: $0)] as [String: Any] }
                                     + gone.map { ["kind": "tombstone", "changeSeq": $0.changeSeq, "nodeId": $0.id] },
-                                  "resync": false, "nextCursor": head, "hasMore": false])
+                                  "resync": false, "nextCursor": head, "hasMore": false, "head": head, "droppedThrough": dropped])
                 }
                 // State, not a log: every row of the folder in change order, a page from `since`.
                 let all = tree.values.filter { $0.workspaceId.lowercased() == rest[1].lowercased() }

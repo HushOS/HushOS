@@ -571,7 +571,7 @@ impl Feed {
             self.tree = Tree::from_rows(rows);
             self.built = true;
         } else {
-            let was = self.tree.replace(rows);
+            let was = self.tree.replace(rows, state.cursor);
             self.owe(was);
         }
         if !session.reached_head {
@@ -670,6 +670,54 @@ impl Feed {
     /// Everything that stands this way, the top folder included.
     pub fn all(&self, standing: Standing) -> Vec<String> {
         self.tree.all(standing)
+    }
+
+    /// Rows a write of this device's got back and the app opened: answered from at once, never
+    /// replaced by an older row of them the feed brings meanwhile. Not told in a report: the app
+    /// made them.
+    ///
+    /// Returns the ids refused: the tree has that change or a later one, or the feed has passed it and
+    /// the item is gone since. The app lets go of what it opened of those.
+    pub fn note(&mut self, rows: Vec<RowShape>) -> Vec<String> {
+        let cursor = self.stand.map_or(0, |(_, cursor)| cursor);
+        let mut refused = Vec::new();
+        for shape in rows {
+            let id = shape.id.clone();
+            if !self.tree.note(shape, cursor) && self.tree.place_of(&id).is_none() {
+                refused.push(id);
+            }
+        }
+        refused
+    }
+
+    /// Items a write of this device's took out of view (trashed, deleted for good, moved to another
+    /// workspace): gone, with what is below them, until the feed brings a later change of them or
+    /// their deletion.
+    pub fn hide(&mut self, ids: Vec<String>) {
+        for id in ids {
+            self.tree.hide(&id, false);
+        }
+    }
+
+    /// Items a write of this device's put in the trash: in it, with what is below them (a file
+    /// trashed by itself in one stays in the trash by itself), until the feed brings a later change
+    /// of them.
+    pub fn trash(&mut self, ids: Vec<String>) {
+        for id in ids {
+            self.tree.hide(&id, true);
+        }
+    }
+
+    /// Rows the app no longer holds opened (a key change dropped them): the next session opens them again.
+    pub fn reopen(&mut self, ids: Vec<String>) {
+        self.tree.reopen(&ids);
+    }
+
+    /// Takes back `hide` for these: what took them out of view was undone here first.
+    pub fn unhide(&mut self, ids: Vec<String>) {
+        for id in ids {
+            self.tree.unhide(&id);
+        }
     }
 }
 

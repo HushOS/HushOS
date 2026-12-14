@@ -1,15 +1,15 @@
 import Foundation
+import HushOSClient
 import SQLite3
 
 /*
- * The tree mirror, as the web keeps one in IndexedDB: every node of a
- * workspace as the server serves it, in SQLite in the app group so the app
- * and the Files extension read the same rows. Rows are envelopes and ids, the
- * same bytes the server holds; no name or key ever lands here. A page of the
- * change feed and the cursor it advances to are written in one transaction,
- * so the cursor never claims a page that was not kept. Thumbnail trailers are
- * kept beside the rows, still sealed, so a list draws its pictures without a
- * round trip and nothing readable sits on disk.
+ * The tree mirror, as the web keeps one in IndexedDB: every row of a workspace as the server sends it, in SQLite in the app
+ * group so the app and the Files extension read the same file. Rows are envelopes and ids, the same bytes the server holds;
+ * no name or key ever lands here. It is the store the shared crate drives (crates/hushos-client, docs/client-design.md
+ * section 4): where a workspace stands (`state`), one batch at a time that is refused unless the mirror is where the batch
+ * expects (`commit`), and every row's shape with the state it stands at, read together (`shapes`). The shape is kept in
+ * columns beside the server's JSON, so building the tree reads no JSON back. Thumbnail trailers are kept beside the rows,
+ * still sealed, so a list draws its pictures without a round trip and nothing readable sits on disk.
  */
 final class Mirror {
     private var db: OpaquePointer?
@@ -23,11 +23,23 @@ final class Mirror {
         exec("PRAGMA journal_mode = WAL")
         // The Files extension writes here too (thumbnails, documents): a write waits its turn rather than failing at once.
         sqlite3_busy_timeout(db, 1000)
-        exec("CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, json BLOB NOT NULL)")
-        exec("CREATE INDEX IF NOT EXISTS nodes_workspace ON nodes (workspace_id)")
-        exec("CREATE TABLE IF NOT EXISTS cursors (workspace_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL)")
-        // Folders deleted for good whose contents may still be here (`purged`).
-        exec("CREATE TABLE IF NOT EXISTS purged (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL)")
+        // The mirror before the shared crate kept rows without their shape and folders deleted for good apart: gone, and the
+        // tree fetched again once (docs/client-design.md section 3). Its thumbnails and documents stay.
+        exec("DROP TABLE IF EXISTS nodes")
+        exec("DROP TABLE IF EXISTS cursors")
+        exec("DROP TABLE IF EXISTS purged")
+        exec("""
+            CREATE TABLE IF NOT EXISTS feed_rows (workspace_id TEXT NOT NULL, id TEXT NOT NULL, parent TEXT, kind INTEGER NOT NULL,
+                change_seq INTEGER NOT NULL, trashed INTEGER NOT NULL, key_epoch INTEGER NOT NULL, body BLOB,
+                PRIMARY KEY (workspace_id, id))
+            """)
+        // A tree's shape read from this index alone: through the key's, each row was a jump to wherever it was written, and on a
+        // phone ten thousand of those were most of a build's read.
+        exec("CREATE INDEX IF NOT EXISTS feed_rows_shapes ON feed_rows (workspace_id, id, parent, kind, change_seq, trashed, key_epoch)")
+        exec("""
+            CREATE TABLE IF NOT EXISTS feed_states (workspace_id TEXT PRIMARY KEY, generation INTEGER NOT NULL,
+                cursor INTEGER NOT NULL, whole INTEGER NOT NULL, filling_from INTEGER)
+            """)
         exec("CREATE TABLE IF NOT EXISTS thumbnails (version_id TEXT PRIMARY KEY, bytes BLOB NOT NULL)")
         // Sealed documents the app needs before it can ask the server: the workspace view, the tags registry.
         exec("CREATE TABLE IF NOT EXISTS documents (key TEXT PRIMARY KEY, json BLOB NOT NULL)")
@@ -54,6 +66,27 @@ final class Mirror {
         var out: [T] = []
         while sqlite3_step(statement) == SQLITE_ROW { out.append(row(statement)) }
         return out
+    }
+
+    /*
+     * Every row, or nil when the statement didn't prepare, stopped before its end, or `row` refused one: never the rows read
+     * before an error, taken for all of them.
+     */
+    private func checkedQuery<T>(_ sql: String, bind: [Any] = [], row: (OpaquePointer) -> T?) -> [T]? {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return nil }
+        defer { sqlite3_finalize(statement) }
+        bindAll(statement, bind)
+        var out: [T] = []
+        while true {
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW:
+                guard let value = row(statement) else { return nil }
+                out.append(value)
+            case SQLITE_DONE: return out
+            default: return nil
+            }
+        }
     }
 
     @discardableResult
@@ -88,80 +121,153 @@ final class Mirror {
         return String(cString: bytes)
     }
 
-    /* The last change sequence applied for this workspace; 0 when nothing has been. */
-    func cursor(_ workspaceId: String) -> Int {
-        query("SELECT cursor FROM cursors WHERE workspace_id = ?", bind: [workspaceId]) { Int(sqlite3_column_int64($0, 0)) }.first ?? 0
+    /*
+     * Where a workspace's mirror stands; a mirror nobody has written yet is at the default. Nil when the disk didn't answer,
+     * or holds what no feed can have written: never taken for a mirror at the start.
+     */
+    func state(_ workspaceId: String) -> MirrorState? {
+        let read = checkedQuery("SELECT generation, cursor, whole, filling_from FROM feed_states WHERE workspace_id = ?", bind: [workspaceId]) {
+            statement -> MirrorState? in
+            guard let generation = Self.unsigned(statement, 0), let cursor = Self.unsigned(statement, 1) else { return nil }
+            let filling = sqlite3_column_type(statement, 3) == SQLITE_NULL ? nil : Self.unsigned(statement, 3)
+            if sqlite3_column_type(statement, 3) != SQLITE_NULL, filling == nil { return nil }
+            return MirrorState(generation: generation, cursor: cursor, whole: sqlite3_column_int64(statement, 2) != 0, fillingFrom: filling)
+        }
+        guard let read else { return nil }
+        guard let first = read.first else { return MirrorState(generation: 0, cursor: 0, whole: false, fillingFrom: nil) }
+        return first
+    }
+
+    /* A column the crate wrote as an unsigned number; nil for one below zero, which it never writes. */
+    private static func unsigned(_ statement: OpaquePointer, _ column: Int32) -> UInt64? {
+        UInt64(exactly: sqlite3_column_int64(statement, column))
+    }
+
+    enum Committed { case committed, moved, failed }
+
+    /*
+     * One batch in one transaction, only if the mirror stands where it expects: another process (the Files extension, a
+     * second session) may have written first, and its rows are never written over. `failed`: the disk refused it, and
+     * nothing of it is kept.
+     */
+    func commit(_ workspaceId: String, _ batch: MirrorBatch) -> Committed {
+        // The write lock from the start: a transaction that reads first can't become a writer once another process has written.
+        guard exec("BEGIN IMMEDIATE") else { return .failed }
+        guard let held = state(workspaceId) else {
+            exec("ROLLBACK")
+            return .failed
+        }
+        guard held == batch.expect else {
+            exec("ROLLBACK")
+            return .moved
+        }
+        // Nothing more is written once a write failed: a full disk ends the transaction there and then.
+        // SQLite holds signed numbers: a change, key epoch or cursor past them is refused, not cut short (nor trapped on).
+        let next = batch.next
+        let numbers = batch.puts.flatMap { [$0.shape.changeSeq, $0.shape.keyEpoch] } + [next.generation, next.cursor] + (next.fillingFrom.map { [$0] } ?? [])
+        guard numbers.allSatisfy({ Int(exactly: $0) != nil }) else {
+            exec("ROLLBACK")
+            return .failed
+        }
+        var kept = true
+        if batch.clear { kept = run("DELETE FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId]) }
+        for row in batch.puts where kept {
+            let shape = row.shape
+            kept = run("""
+                INSERT OR REPLACE INTO feed_rows (workspace_id, id, parent, kind, change_seq, trashed, key_epoch, body)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, bind: [workspaceId, shape.id, shape.parent as Any, Self.number(shape.kind), Int(shape.changeSeq),
+                            shape.trashed ? 1 : 0, Int(shape.keyEpoch), row.body.map { Data($0.utf8) } as Any])
+        }
+        for id in batch.deletes where kept {
+            kept = run("DELETE FROM feed_rows WHERE workspace_id = ? AND id = ?", bind: [workspaceId, id])
+        }
+        kept = kept && run("""
+            INSERT OR REPLACE INTO feed_states (workspace_id, generation, cursor, whole, filling_from) VALUES (?, ?, ?, ?, ?)
+            """, bind: [workspaceId, Int(next.generation), Int(next.cursor), next.whole ? 1 : 0, next.fillingFrom.map { Int($0) } as Any])
+        if kept, exec("COMMIT") { return .committed }
+        exec("ROLLBACK")
+        return .failed
     }
 
     /*
-     * Applies a page and advances the cursor to `nextCursor`, atomically. False when the disk refused it
-     * (another process held the database, no space): nothing of it is kept, and the page must be asked
-     * for again, since a later one would move the cursor past it.
+     * Every row's shape with the state they stand at, read in one transaction. Nil unless every row was read: a tree missing
+     * some under a whole mirror's cursor would never ask for them again.
      */
-    func apply(_ workspaceId: String, changes: [NodeChange], nextCursor: Int) -> Bool {
-        // The write lock from the start: a transaction that reads first can't become a writer once another process has written.
-        guard exec("BEGIN IMMEDIATE") else { return false }
-        // Nothing more is written once a write failed: a full disk ends the transaction there and then, and the next write,
-        // the cursor's above all, would be kept on its own.
-        var kept = true
-        let encoder = JSONEncoder()
-        for change in changes where kept {
-            if change.kind == "node", let node = change.node, let json = try? encoder.encode(node) {
-                kept = run("INSERT OR REPLACE INTO nodes (id, workspace_id, json) VALUES (?, ?, ?)", bind: [node.id, node.workspaceId, json])
-            } else if change.kind == "tombstone", let id = change.nodeId {
-                // A folder, or one never held here: what was inside keeps its rows until its own tombstones.
-                if !holdsFile(id) { kept = run("INSERT OR IGNORE INTO purged (id, workspace_id) VALUES (?, ?)", bind: [id, workspaceId]) }
-                kept = kept && run("DELETE FROM nodes WHERE id = ?", bind: [id])
+    func shapes(_ workspaceId: String) -> (state: MirrorState, rows: [RowShape])? {
+        guard exec("BEGIN") else { return nil }
+        defer { exec("COMMIT") }
+        guard let state = state(workspaceId) else { return nil }
+        let read = checkedQuery("SELECT id, parent, kind, change_seq, trashed, key_epoch FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId]) {
+            statement -> RowShape? in
+            guard let changeSeq = Self.unsigned(statement, 3), let keyEpoch = Self.unsigned(statement, 5) else { return nil }
+            return RowShape(id: text(statement, 0), parent: sqlite3_column_type(statement, 1) == SQLITE_NULL ? nil : text(statement, 1),
+                            kind: Self.kind(sqlite3_column_int64(statement, 2)), changeSeq: changeSeq,
+                            trashed: sqlite3_column_int64(statement, 4) != 0, keyEpoch: keyEpoch)
+        }
+        guard let rows = read else { return nil }
+        return (state, rows)
+    }
+
+    /*
+     * The rows named, each with the change it stands at and its body (nil where there is none), read with one statement in
+     * one transaction; a row not held is left out. Nil when the disk didn't answer.
+     */
+    func bodies(_ workspaceId: String, _ ids: [String]) -> [String: (changeSeq: UInt64, body: Data?)]? {
+        guard exec("BEGIN") else { return nil }
+        defer { exec("COMMIT") }
+        // Many rows (a build opens them all): one pass over the table in the order it lies on disk, cheaper than a lookup each.
+        if ids.count > 256 {
+            let wanted = Set(ids)
+            var found: [String: (changeSeq: UInt64, body: Data?)] = [:]
+            found.reserveCapacity(ids.count)
+            let read = checkedQuery("SELECT id, change_seq, body FROM feed_rows NOT INDEXED WHERE workspace_id = ?", bind: [workspaceId]) { statement -> Bool? in
+                let id = text(statement, 0)
+                guard wanted.contains(id) else { return true }
+                guard let seq = Self.unsigned(statement, 1) else { return nil }
+                found[id] = (seq, sqlite3_column_type(statement, 2) == SQLITE_NULL ? nil : blob(statement, 2))
+                return true
+            }
+            return read == nil ? nil : found
+        }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT change_seq, body FROM feed_rows WHERE workspace_id = ? AND id = ?", -1, &statement, nil) == SQLITE_OK,
+              let statement else { return nil }
+        defer { sqlite3_finalize(statement) }
+        var found: [String: (changeSeq: UInt64, body: Data?)] = [:]
+        for id in ids {
+            sqlite3_reset(statement)
+            bindAll(statement, [workspaceId, id])
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW:
+                guard let seq = Self.unsigned(statement, 0) else { return nil }
+                found[id] = (seq, sqlite3_column_type(statement, 1) == SQLITE_NULL ? nil : blob(statement, 1))
+            case SQLITE_DONE: continue
+            default: return nil
             }
         }
-        let current = cursor(workspaceId)
-        kept = kept && run("INSERT OR REPLACE INTO cursors (workspace_id, cursor) VALUES (?, ?)", bind: [workspaceId, max(current, nextCursor)])
-        if kept, exec("COMMIT") { return true }
-        exec("ROLLBACK")
-        return false
+        return found
     }
 
-    private func holdsFile(_ id: String) -> Bool {
-        query("SELECT json FROM nodes WHERE id = ?", bind: [id]) { blob($0, 0) }.first
-            .flatMap { try? JSONDecoder().decode(NodeView.self, from: $0) }.map { !$0.isFolder } ?? false
+    private static func number(_ kind: RowKind) -> Int {
+        switch kind {
+        case .folder: 0
+        case .file: 1
+        case .gone: 2
+        }
     }
 
-    /*
-     * The folders the feed deleted for good. The server purges what was inside minutes later and
-     * tombstones it then, so rows below one of these are not a page this device missed. They are kept
-     * until then, never dropped with the folder: one may have been moved out first, which a later page
-     * says, and what is inside it would not come again.
-     */
-    func purged(_ workspaceId: String) -> Set<String> {
-        Set(query("SELECT id FROM purged WHERE workspace_id = ?", bind: [workspaceId]) { text($0, 0) })
-    }
-
-    /* Forgets the purged folders no row here is in any more: `rows`, all of the workspace's. */
-    func prunePurged(_ workspaceId: String, rows: [NodeView]) {
-        let parents = Set(rows.compactMap(\.parentId))
-        let empty = purged(workspaceId).subtracting(parents)
-        guard !empty.isEmpty, exec("BEGIN IMMEDIATE") else { return }
-        for id in empty { run("DELETE FROM purged WHERE id = ?", bind: [id]) }
-        exec("COMMIT")
-    }
-
-    func rows(_ workspaceId: String) -> [NodeView] {
-        let decoder = JSONDecoder()
-        return query("SELECT json FROM nodes WHERE workspace_id = ?", bind: [workspaceId]) { blob($0, 0) }
-            .compactMap { try? decoder.decode(NodeView.self, from: $0) }
-    }
+    private static func kind(_ number: Int64) -> RowKind { number == 0 ? .folder : number == 1 ? .file : .gone }
 
     /* Forgets everything about `workspaceId`, or every workspace when none is named. */
     func clear(_ workspaceId: String? = nil) {
         exec("BEGIN")
         if let workspaceId {
-            run("DELETE FROM nodes WHERE workspace_id = ?", bind: [workspaceId])
-            run("DELETE FROM cursors WHERE workspace_id = ?", bind: [workspaceId])
-            run("DELETE FROM purged WHERE workspace_id = ?", bind: [workspaceId])
+            run("DELETE FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId])
+            run("DELETE FROM feed_states WHERE workspace_id = ?", bind: [workspaceId])
         } else {
-            exec("DELETE FROM nodes")
-            exec("DELETE FROM cursors")
-            exec("DELETE FROM purged")
+            exec("DELETE FROM feed_rows")
+            exec("DELETE FROM feed_states")
             exec("DELETE FROM thumbnails")
             exec("DELETE FROM documents")
         }
@@ -175,14 +281,9 @@ final class Mirror {
         exec("PRAGMA wal_checkpoint(TRUNCATE)")
     }
 
-    /* Whether any row of this workspace is kept, without reading them. */
-    func hasRows(_ workspaceId: String) -> Bool {
-        !query("SELECT 1 FROM nodes WHERE workspace_id = ? LIMIT 1", bind: [workspaceId]) { _ in true }.isEmpty
-    }
-
-    /* Every workspace with a cursor here. */
+    /* Every workspace with rows or a state here. */
     func workspaces() -> [String] {
-        query("SELECT workspace_id FROM cursors") { text($0, 0) }
+        query("SELECT workspace_id FROM feed_states UNION SELECT DISTINCT workspace_id FROM feed_rows") { text($0, 0) }
     }
 
     func thumbnail(_ versionId: String) -> Data? {

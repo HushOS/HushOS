@@ -3,7 +3,7 @@
 
 use std::sync::{Mutex, MutexGuard};
 
-use crate::{FeedAnswer, FeedError, FeedStep, Place, Standing};
+use crate::{FeedAnswer, FeedError, FeedStep, Place, RowShape, Standing};
 
 /// One workspace of one account on this device, as far as this process knows
 /// it. Nothing is shared between two of these but the mirror on disk.
@@ -53,5 +53,31 @@ impl Feed {
     /// Everything that stands this way, the top folder included.
     pub fn all(&self, standing: Standing) -> Vec<String> {
         self.held().all(standing)
+    }
+
+    /// Rows a write of this device's got back and the app opened: answered from at once. Returns the
+    /// ids of the ones the feed has since deleted: the app lets go of them.
+    pub fn note(&self, rows: Vec<RowShape>) -> Vec<String> {
+        self.held().note(rows)
+    }
+
+    /// Items a write of this device's took out of view, until the feed says otherwise.
+    pub fn hide(&self, ids: Vec<String>) {
+        self.held().hide(ids);
+    }
+
+    /// Items a write of this device's put in the trash, until the feed says otherwise.
+    pub fn trash(&self, ids: Vec<String>) {
+        self.held().trash(ids);
+    }
+
+    /// Rows the app no longer holds opened: the next session opens them again.
+    pub fn reopen(&self, ids: Vec<String>) {
+        self.held().reopen(ids);
+    }
+
+    /// Takes back `hide` for these.
+    pub fn unhide(&self, ids: Vec<String>) {
+        self.held().unhide(ids);
     }
 }

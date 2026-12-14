@@ -342,39 +342,40 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 
 ## Mirror and catalogue
 
-- `Mirror.swift` is the web's IndexedDB tree mirror in SQLite (raw SQLite3, no dependency) in the app group.
+- The crate's feed (`crates/hushos-client`, through `HushOSClient.Feed`) decides what to ask the server, what to keep and what to open, as on the Mac, which shares `HushOSKit`. `Vault+Catalogue.swift` only answers its steps; the rules are in the crate and `docs/client-design.md`, and live there, not here.
+- `Mirror.swift` is the crate's store in SQLite (raw SQLite3, no dependency) in the app group.
 
-    | Table        | Holds                            |
-    | ------------ | -------------------------------- |
-    | `nodes`      | id, workspace, the row as served |
-    | `cursors`    | feed cursor per workspace        |
-    | `thumbnails` | sealed trailers by version id    |
+    | Table         | Holds                                                                        |
+    | ------------- | ---------------------------------------------------------------------------- |
+    | `feed_rows`   | each row's shape (parent, kind, change, trashed, key epoch) and its body     |
+    | `feed_states` | per workspace: generation, cursor, whether it is whole, where a refill began |
+    | `thumbnails`  | sealed trailers by version id                                                |
+    | `documents`   | sealed workspace documents                                                   |
+    - Opening a mirror from before the crate drops `nodes`, `cursors` and `purged`: the next build fetches the whole feed once.
+    - `commit` compares the generation and cursor the crate expects inside one `BEGIN IMMEDIATE` and answers `moved` when another writer got there first, so the crate reads the state again. The Files extension writes the same database.
 
-- `Vault+Catalogue.swift` builds the catalogue the way `packages/drive/src/client.ts` does:
-    - pull the whole feed once (a feed is state, not a log);
-    - open rows parents first;
-    - then `sync()` pulls only what changed since the cursor.
-- `children(of:)`, `recents()`, `trash()` and thumbnails answer from it first. Shared folders (other workspaces) still go to the network.
+- The tree is the crate's alone: what is inside what, what is live, trashed or gone, and what is opened. The vault keeps what only it can make, by id: opened rows (`opened`) and rows that didn't open (`catalogueClosed`). Folder lists, Recent, search, the Trash and Info's standing for the own drive ask the crate (`children`, `all`, `place`). Never keep a copy of the tree here: the first move kept one, and every one of the 19 review findings it drew was in keeping the two in step (`docs/client-design.md`, "When to stop").
+- This device's writes tell the crate at once, so lists move before the feed brings the change:
+    - `adopt` notes the row a write got back (`noteWrite`, the crate's `note`). An older row of it the feed brings meanwhile doesn't replace it. A late answer for something the feed has deleted since is refused, and the vault lets go of it too. A write owes its item and folders to the next sync, since the feed bringing the same change later says nothing new.
+    - `remove` hides the row: `trashed` for a trash (in the Trash with what is under it; a file trashed by itself inside stays restorable there), otherwise deleted for good or moved to another drive (gone, with what is under it). The feed's next change of it, or its deletion, ends that.
+    - A restore of a row that doesn't open takes the trash back (`unhideWrite`); every other restore notes the row it got back.
+- The feed lives as long as the vault. A build over a tree already built (after a key change dropped rows from `opened`) asks the crate to open those rows again (`reopen`), and owes them to the next sync (`catalogueOwed`).
+- The driver (`runFeed`) answers the steps inside `withFeedTurn`: read the state, ask a page, commit, read the rows, open the rows it names, and the report.
+    - It asks the server for at most `feedPage` rows, never more than the crate asks for. A test sets a small page.
+    - A thrown error cancels the feed and answers it with a `Failure` (`Vault.failure`): not signed in is `signedOut`, not found or forbidden is `refused` (a 401, 403 or 404 by status too), a reply that doesn't decode is `malformed`, anything else `unreachable`.
+    - A batch with a body that doesn't decode as a `NodeView` is refused before it is kept (`malformed`), as a whole page was before the crate: kept, it would stand under the cursor with nothing to open, and never come again.
+    - A row is opened only at the change the crate named, every body read in one pass (`Mirror.bodies`). One the mirror now holds at another change is answered as failed, and an older copy of it stops answering for it. One this vault holds at a later change (its own write) is kept.
+    - The mirror's reads are whole or nil: a read that stops early is a storage failure, never a tree missing rows under a whole cursor. A number past SQLite's signed range fails the commit.
+- `settle` lets go of what a report says no longer stands where it can be shown (deleted, under a folder deleted for good, waiting for its folder), and returns what the screens should list again.
+- A partial tree (opened from a mirror cut off mid-refill) answers Recent and search, but no folder listing (`catalogueWhole`): a kept folder's walk would take what it lacks for gone and delete its copies. The server lists folders until a sync makes the tree whole.
+- A build fails only where nothing can be shown: no tree (the disk refused it), signed out, refused, a server too old for the crate (said as that), or no cursor yet. One cut off past its first pages keeps what it has and goes on at the next sync.
+- Offline copies ask the server whether a file is gone (`isGone`): a row the tree no longer holds may only have been left out by a refill. `feedDeleted` only says an old copy's id was this drive's.
+- The Trash and Empty Trash answer only from a whole tree: Empty Trash asks about what it counted, and the server deletes everything it holds.
+- `children(of:)`, `recents()`, `trash()` and thumbnails answer from the catalogue first. Shared folders (other workspaces) still go to the network.
 - The store builds the catalogue after `loadRoot()` and calls `sync()` before every refresh. `catalogueVersion` bumps when lists change.
-
-### Feed rules
-
-- The feed's `resync` is heeded only on a pull's first page (the web client's rule).
-    - The server answers it for any cursor above zero below the tombstones it dropped, so every later page of a refill carries it.
-    - Heeding it there started the refill over for ever.
-- Pulls and the build's read of the mirror take turns (`withFeedTurn`). Pulls interleave on the actor at every request, and a page applied after another pull's clear moved the cursor past rows the refill never brought back.
-- A pull that cleared the mirror or started from nothing names no deletion. So the sync files the catalogue again from the mirror and lets go of rows it no longer holds up to its cursor (`letGo`).
-- A folder deleted for good hides what was inside until the server purges it, minutes later, and tombstones each item. The feed names only the folder until then.
-    - Why: an item whose folder was gone counted as live, so the files came back to Recent and search, one trashed by itself stayed in the Trash, and a launch meanwhile found rows without a parent and pulled the whole feed again.
-    - Live means no folder above is trashed or confirmed gone (`removedRows`, which a trash or purge here marks before the next sync). A folder only dropped to be read again is climbed past through `catalogueParents`, which the own drive's rows alone fill: `parents` holds shares' too, and their server picks those ids.
-    - Info (`standing`) and the lists share that walk (`nearest`).
-    - The mirror remembers those folders (`Mirror.purged`) while a row here is still in one, so their contents are not taken for a missed page. The catalogue keeps its own copy (`cataloguePurged`, with every tombstone filed since). The Trash leaves out what is inside one of these, and only these: a folder only trashed here can come back, and so can an item trashed by itself in it.
-    - Never drop the contents with the folder. One may have been moved out first, its row on a later page, and what is inside it never comes again. Rows that can't be placed stay in the mirror and leave memory (`holdBack`), so an older row doesn't answer for one. When a folder those rows are or wait for arrives, the catalogue is filed again from the mirror.
-- A page the disk refused is asked for again (`Mirror.apply` answers false). It takes the write lock from the start, since the Files extension writes the same database.
-- A sync's pull that breaks off after pages landed leaves the catalogue behind the mirror (`catalogueBehind`). The next sync files it again from the mirror, since no pull brings those pages again.
-- Any build over a filed catalogue owes what differs to the next sync (`catalogueOwed`), whoever ran it and whether a build failed first.
-- The Files extension never pulls the mirror. It reads the server's feed from its own anchor (`changes(since:)`), where `resync` on any page is right: it answers `syncAnchorExpired`, and the anchor after re-enumerating is the head.
-- Tests: `CatalogueFeedTests`.
+- The family folders' index (`Vault+FamilyIndex`) still reads their feeds itself; the crate doesn't hold families yet.
+- The Files extension never reads the mirror's feed. It reads the server's from its own anchor (`changes(since:)`), where `resync` on any page is right: it answers `syncAnchorExpired`, and the anchor after re-enumerating is the head. Whether it moves to the crate is still to be decided.
+- Tests: `CatalogueFeedTests`. The family stub's sequence mode (`feedBySequence`) serves pages the crate accepts; its default mode, which pages by row index, does not.
 
 ## Sync, sharing state and Info
 

@@ -94,6 +94,19 @@ pub(crate) struct Tree {
     children: HashMap<String, BTreeSet<String>>,
     unopened: BTreeSet<String>,
     gone: BTreeSet<String>,
+    /// Rows a write of this device's put here before the feed brought them. The feed's older rows of
+    /// them don't replace them: a page read before the write can land after it.
+    noted: HashMap<String, RowShape>,
+    /// Rows a write of this device's took out of view, with the change each stood at then, until the
+    /// feed brings a later change of them or their deletion. Trashed here: in the trash, with what is
+    /// below. Deleted for good or moved to another workspace: gone, with what is below.
+    hidden: HashMap<String, Hidden>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Hidden {
+    at: u64,
+    trashed: bool,
 }
 
 impl Tree {
@@ -160,6 +173,9 @@ impl Tree {
             let Some(node) = self.nodes.get(at) else {
                 break top(Ground::Missing);
             };
+            if self.hidden.get(at).is_some_and(|hidden| !hidden.trashed) {
+                break top(Ground::Gone);
+            }
             // A file holds nothing: what names one as its folder is missing its own.
             if node.shape.kind == RowKind::File && !path.is_empty() {
                 break top(Ground::Missing);
@@ -182,7 +198,7 @@ impl Tree {
         for (id, node) in path.into_iter().rev() {
             above = Verdict {
                 ground: above.ground,
-                trashed: node.shape.trashed,
+                trashed: node.shape.trashed || self.hidden.get(id).is_some_and(|hidden| hidden.trashed),
                 trashed_above: above.trashed || above.trashed_above,
                 depth: above.depth + 1,
             };
@@ -234,6 +250,18 @@ impl Tree {
         let was = self.places(&reach);
         let mut rekeyed = Vec::new();
         for (id, edit) in edits {
+            // An older row of what a write here put in: the write's stays until the feed catches up with it.
+            if let Some(noted) = self.noted.get(&id) {
+                if edit.as_ref().is_some_and(|shape| shape.change_seq < noted.change_seq) {
+                    continue;
+                }
+                self.noted.remove(&id);
+            }
+            if let Some(&Hidden { at, .. }) = self.hidden.get(&id) {
+                if edit.as_ref().is_none_or(|shape| shape.change_seq > at) {
+                    self.hidden.remove(&id);
+                }
+            }
             let Some(shape) = edit else {
                 self.remove(&id);
                 continue;
@@ -256,10 +284,28 @@ impl Tree {
 
     /// Takes this tree's place with one read whole from the mirror; returns
     /// everything either holds, as it was. What didn't change stays open.
-    pub(crate) fn replace(&mut self, rows: Vec<RowShape>) -> BTreeMap<String, Option<Place>> {
+    /// `cursor`: where the mirror read stands. A write noted here that it lacks stays only while the
+    /// write is past it; one it has passed was deleted since.
+    pub(crate) fn replace(&mut self, rows: Vec<RowShape>, cursor: u64) -> BTreeMap<String, Option<Place>> {
         let old = std::mem::replace(self, Tree::from_rows(rows));
         let all: BTreeSet<String> = old.nodes.keys().chain(self.nodes.keys()).cloned().collect();
         let was = old.places(&all);
+        // What writes here put in or took out stands until the mirror has caught up with it.
+        for (id, shape) in &old.noted {
+            let ahead = match self.nodes.get(id) {
+                Some(node) => node.shape.change_seq < shape.change_seq,
+                None => shape.change_seq > cursor,
+            };
+            if ahead {
+                self.noted.insert(id.clone(), shape.clone());
+                self.put(shape.clone(), Opened::Yes);
+            }
+        }
+        for (id, hidden) in &old.hidden {
+            if self.nodes.get(id).is_some_and(|node| node.shape.change_seq <= hidden.at) {
+                self.hidden.insert(id.clone(), *hidden);
+            }
+        }
         // Parents come first in this order, so each one's answer is here for its children.
         let mut keys_kept: HashSet<String> = HashSet::new();
         for id in self.ordered() {
@@ -271,7 +317,9 @@ impl Tree {
             if held.opened != Opened::Yes || held.shape.key_epoch != shape.key_epoch || !above_kept {
                 continue;
             }
-            if held.shape == *shape {
+            // A row noted from a write's answer is opened again from the feed's body once the mirror has it:
+            // the answer may lack what the feed's row carries (a restore's has no current version).
+            if held.shape == *shape && !old.noted.contains_key(&id) {
                 self.settle(&id, Opened::Yes);
             }
             keys_kept.insert(id);
@@ -349,7 +397,48 @@ impl Tree {
             return None;
         }
         let inside = self.children.get(folder).into_iter().flatten();
-        Some(inside.filter(|id| !self.nodes[*id].shape.trashed).cloned().collect())
+        Some(
+            inside
+                .filter(|id| !self.nodes[*id].shape.trashed && !self.hidden.contains_key(*id))
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// A row a write of this device's got back, opened by the app: in the tree at once, over any older
+    /// one. Refused (false) when the tree holds it at that change or a later one, or doesn't hold it
+    /// though the feed is past that change (`cursor`): it was deleted since, and a late answer must not
+    /// bring it back.
+    pub(crate) fn note(&mut self, shape: RowShape, cursor: u64) -> bool {
+        match self.nodes.get(&shape.id) {
+            Some(held) if held.shape.change_seq >= shape.change_seq => return false,
+            None if shape.change_seq <= cursor => return false,
+            _ => {}
+        }
+        self.hidden.remove(&shape.id);
+        self.noted.insert(shape.id.clone(), shape.clone());
+        self.put(shape, Opened::Yes);
+        true
+    }
+
+    /// Out of view, until the feed brings a later change of it or its deletion. `trashed`: in the trash,
+    /// with what is below it. Otherwise gone, with what is below it.
+    pub(crate) fn hide(&mut self, id: &str, trashed: bool) {
+        let at = self.nodes.get(id).map_or(0, |node| node.shape.change_seq);
+        self.noted.remove(id);
+        self.hidden.insert(id.to_owned(), Hidden { at, trashed });
+    }
+
+    /// The app no longer holds these opened (a key change dropped them): opened again in the next session.
+    pub(crate) fn reopen(&mut self, ids: &[String]) {
+        for id in ids {
+            self.close(id);
+        }
+    }
+
+    /// A write that took it out of view was undone here (a restore) before the feed said anything.
+    pub(crate) fn unhide(&mut self, id: &str) {
+        self.hidden.remove(id);
     }
 
     pub(crate) fn all(&self, standing: Standing) -> Vec<String> {
@@ -362,5 +451,204 @@ impl Tree {
             .collect();
         found.sort();
         found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! What a write of this device's tells the tree before the feed does. Each test fails on what a
+    //! person would see go wrong: a moved file back where it was, a trashed folder still listed.
+
+    use std::collections::BTreeMap;
+
+    use super::{Standing, Tree};
+    use crate::mirror::{RowKind, RowShape};
+
+    fn row(id: &str, parent: Option<&str>, folder: bool, change_seq: u64) -> RowShape {
+        RowShape {
+            id: id.to_owned(),
+            parent: parent.map(str::to_owned),
+            kind: if folder { RowKind::Folder } else { RowKind::File },
+            change_seq,
+            trashed: false,
+            key_epoch: 1,
+        }
+    }
+
+    fn drive() -> Tree {
+        let mut tree = Tree::from_rows(vec![
+            row("root", None, true, 1),
+            row("docs", Some("root"), true, 2),
+            row("photos", Some("root"), true, 3),
+            row("letter", Some("docs"), false, 4),
+        ]);
+        let ids: Vec<String> = tree.to_open().into_iter().map(|row| row.id).collect();
+        tree.opened(&ids, &[]);
+        tree
+    }
+
+    fn edit(shape: RowShape) -> BTreeMap<String, Option<RowShape>> {
+        BTreeMap::from([(shape.id.clone(), Some(shape))])
+    }
+
+    #[test]
+    fn a_move_made_here_shows_at_once_and_an_older_page_never_takes_it_back() {
+        let mut tree = drive();
+        tree.note(row("letter", Some("photos"), false, 6), 0);
+        assert_eq!(tree.children("photos"), Some(vec!["letter".to_owned()]));
+        assert_eq!(tree.children("docs"), Some(vec![]));
+        // A page read before the move lands after it.
+        tree.apply(edit(row("letter", Some("docs"), false, 5)));
+        assert_eq!(tree.children("photos"), Some(vec!["letter".to_owned()]));
+        assert!(tree.place_of("letter").unwrap().opened, "the write's row was taken for unopened");
+        // The feed's own later change wins, and the note is done with.
+        tree.apply(edit(row("letter", Some("docs"), false, 7)));
+        assert_eq!(tree.children("docs"), Some(vec!["letter".to_owned()]));
+        assert!(tree.noted.is_empty());
+    }
+
+    #[test]
+    fn a_row_the_tree_holds_newer_is_never_noted_over() {
+        let mut tree = drive();
+        tree.note(row("letter", Some("photos"), false, 3), 0);
+        assert_eq!(tree.children("docs"), Some(vec!["letter".to_owned()]));
+        assert!(tree.noted.is_empty());
+    }
+
+    #[test]
+    fn a_new_file_made_here_is_listed_before_the_feed_brings_it() {
+        let mut tree = drive();
+        tree.note(row("scan", Some("photos"), false, 6), 0);
+        assert_eq!(tree.children("photos"), Some(vec!["scan".to_owned()]));
+        assert_eq!(tree.place_of("scan").map(|place| place.standing), Some(Standing::Live));
+        assert!(tree.to_open().iter().all(|row| row.id != "scan"), "asked to open what the app opened");
+    }
+
+    #[test]
+    fn a_folder_deleted_here_takes_what_is_inside_out_of_view_until_the_feed_says_more() {
+        let mut tree = drive();
+        tree.hide("docs", false);
+        assert_eq!(tree.children("root"), Some(vec!["photos".to_owned()]));
+        assert_eq!(tree.children("docs"), None);
+        assert!(!tree.all(Standing::Live).contains(&"letter".to_owned()));
+        // The same change again (a page from before the trash) keeps it hidden.
+        tree.apply(edit(row("docs", Some("root"), true, 2)));
+        assert_eq!(tree.place_of("docs").map(|place| place.standing), Some(Standing::Gone));
+        // The trash itself arrives: in the Trash, and what is inside with it.
+        let mut trashed = row("docs", Some("root"), true, 5);
+        trashed.trashed = true;
+        tree.apply(edit(trashed));
+        assert_eq!(tree.place_of("docs").map(|place| place.standing), Some(Standing::Trashed));
+        assert_eq!(tree.place_of("letter").map(|place| place.standing), Some(Standing::InTrash));
+    }
+
+    #[test]
+    fn a_folder_trashed_here_is_in_the_trash_and_a_file_trashed_by_itself_in_it_stays_there() {
+        let mut tree = drive();
+        let mut alone = row("scan", Some("docs"), false, 5);
+        alone.trashed = true;
+        tree.apply(edit(alone));
+        tree.opened(&["scan".to_owned()], &[]);
+        tree.hide("docs", true);
+        assert_eq!(tree.children("root"), Some(vec!["photos".to_owned()]));
+        assert_eq!(tree.all(Standing::Trashed), ["docs", "scan"]);
+        assert_eq!(tree.place_of("letter").map(|place| place.standing), Some(Standing::InTrash));
+    }
+
+    #[test]
+    fn a_deletion_ends_what_was_hidden_and_a_restore_here_brings_it_back() {
+        let mut tree = drive();
+        tree.hide("letter", false);
+        tree.apply(BTreeMap::from([("letter".to_owned(), None)]));
+        assert!(tree.hidden.is_empty());
+        assert_eq!(tree.place_of("letter"), None);
+
+        let mut tree = drive();
+        tree.hide("docs", false);
+        tree.unhide("docs");
+        assert_eq!(tree.children("docs"), Some(vec!["letter".to_owned()]));
+    }
+
+    #[test]
+    fn a_file_renamed_here_and_deleted_elsewhere_is_not_brought_back_by_a_refill() {
+        let mut tree = drive();
+        tree.note(row("letter", Some("docs"), false, 6), 0);
+        // The mirror filled again past the rename: the file was deleted for good since, and its deletion dropped.
+        tree.replace(
+            vec![
+                row("root", None, true, 1),
+                row("docs", Some("root"), true, 2),
+                row("photos", Some("root"), true, 3),
+            ],
+            9,
+        );
+        assert_eq!(tree.place_of("letter"), None);
+        assert_eq!(tree.children("docs"), Some(vec![]));
+    }
+
+    #[test]
+    fn a_noted_row_is_opened_again_from_the_feeds_body_once_the_mirror_has_it() {
+        let mut tree = drive();
+        tree.note(row("letter", Some("docs"), false, 6), 0);
+        tree.replace(
+            vec![
+                row("root", None, true, 1),
+                row("docs", Some("root"), true, 2),
+                row("photos", Some("root"), true, 3),
+                row("letter", Some("docs"), false, 6),
+            ],
+            6,
+        );
+        assert_eq!(tree.to_open().into_iter().map(|row| row.id).collect::<Vec<_>>(), ["letter"]);
+    }
+
+    #[test]
+    fn a_late_answer_for_a_file_the_feed_has_since_deleted_never_brings_it_back() {
+        let mut tree = drive();
+        tree.apply(BTreeMap::from([("letter".to_owned(), None)]));
+        assert!(!tree.note(row("letter", Some("docs"), false, 5), 6));
+        assert_eq!(tree.children("docs"), Some(vec![]));
+        // A new file made here, past where the feed is: listed at once.
+        assert!(tree.note(row("scan", Some("docs"), false, 7), 6));
+    }
+
+    #[test]
+    fn a_row_the_app_dropped_is_asked_for_again() {
+        let mut tree = drive();
+        assert!(tree.to_open().is_empty());
+        tree.reopen(&["letter".to_owned()]);
+        assert_eq!(tree.to_open().into_iter().map(|row| row.id).collect::<Vec<_>>(), ["letter"]);
+        assert!(!tree.place_of("letter").unwrap().opened);
+    }
+
+    #[test]
+    fn a_rebuild_from_the_mirror_keeps_what_was_written_here_until_the_mirror_has_it() {
+        let mut tree = drive();
+        tree.note(row("letter", Some("photos"), false, 6), 0);
+        tree.hide("photos", false);
+        // The mirror read again, from before either write.
+        let before = vec![
+            row("root", None, true, 1),
+            row("docs", Some("root"), true, 2),
+            row("photos", Some("root"), true, 3),
+            row("letter", Some("docs"), false, 4),
+        ];
+        tree.replace(before, 4);
+        assert_eq!(tree.children("root"), Some(vec!["docs".to_owned()]));
+        assert_eq!(tree.place_of("letter").map(|place| place.parent), Some(Some("photos".to_owned())));
+        // Read again once it has both: the feed's rows answer, and nothing is held over them.
+        let mut gone = row("photos", Some("root"), true, 7);
+        gone.trashed = true;
+        tree.replace(
+            vec![
+                row("root", None, true, 1),
+                row("docs", Some("root"), true, 2),
+                gone,
+                row("letter", Some("photos"), false, 6),
+            ],
+            7,
+        );
+        assert!(tree.noted.is_empty() && tree.hidden.is_empty());
+        assert_eq!(tree.place_of("photos").map(|place| place.standing), Some(Standing::Trashed));
     }
 }

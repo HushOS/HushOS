@@ -1,4 +1,5 @@
 import Foundation
+import HushOSClient
 
 /* A node with its metadata opened: what every list, row and Files item is built from. */
 public struct Opened: Sendable, Identifiable, Hashable {
@@ -197,27 +198,30 @@ public actor Vault {
     /* The mirror's turn (`withFeedTurn`): whether a pull or a read of it holds it, and who waits, in order. */
     var feedBusy = false
     var feedWaiting: [CheckedContinuation<Void, Never>] = []
-    /* A catalogue was filed this session: building one again tells what differs from it (see `rebuildCatalogue`). */
-    var catalogueFiled = false
-    /* What builds over a filed catalogue found different, until a sync returns it (Vault+Catalogue `takeOwed`). */
+    /* What builds over a built catalogue found different, until a sync returns it (Vault+Catalogue `takeOwed`). */
     var catalogueOwed: Set<String> = []
     public var catalogueState: CatalogueState = .idle
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
     var rotationPartBytes = rotationRequestBytes
-    var catalogueChildren: [String: Set<String>] = [:]
-    /* A sync's pull broke off after pages the mirror kept and the catalogue never filed: the next one files it again from the mirror. */
-    var catalogueBehind = false
-    /*
-     * Rows the mirror keeps that the catalogue couldn't place (what was inside a folder deleted for good,
-     * until its own tombstones; what waits for a folder on a later page), with the folders they wait for.
-     */
-    var catalogueHeldBack: Set<String> = []
-    /* What this catalogue knows was deleted for good: the mirror's `purged` as it was built, and every tombstone filed since. */
-    var cataloguePurged: Set<String> = []
-    /* Rows of the own drive that came and didn't open here: shown as such, and tried again at each pull that brings anything. */
+    /* Rows of the own drive that came and didn't open here: shown as such, and tried again when they or a key above changes. */
     var catalogueClosed: [NodeRef: NodeView] = [:]
-    /* Where each row of the own drive was last seen, from its own rows alone (`parents` holds shares' too, whose ids their server picks). */
-    var catalogueParents: [String: String] = [:]
+    /* The shared crate's feed for the own workspace (Vault+Catalogue `clientFeed`), and which workspace it is for. */
+    var feedClient: HushOSClient.Feed?
+    var feedClientWorkspace: String?
+    /* The crate's feed has built its tree: it answers for the own workspace from then on. */
+    var feedHasTree = false
+    /* Why the catalogue can't be built that no retry mends (a server too old for this app): the screens say it once. */
+    public internal(set) var catalogueBlocked: String?
+    /*
+     * Ids this drive's tree held and no longer does (deleted, or left out by a refill): a kept copy from before copies named
+     * their drive is this drive's (`Offline.refreshOffline`). Never proof it is gone: the server is asked that.
+     */
+    var feedDeleted: Set<String> = []
+    /*
+     * The tree holds the whole workspace as of its cursor: false while it was opened from a mirror cut off mid-refill. A
+     * folder isn't listed from a tree that may lack some of it: a kept folder's walk would take what is missing for gone.
+     */
+    var catalogueWhole = false
     /* The build in flight, so a second caller waits for it rather than returning before it is done. */
     var catalogueBuilding: Task<Bool, Never>?
     /* Which workspace a node not opened yet lives in, when the caller knows (a kept folder in a share, after a relaunch). */
@@ -704,7 +708,6 @@ public actor Vault {
         let result = Opened(node: node, metadata: metadata, nodeKey: key)
         opened[node.ref] = result
         if family { ledgerOpened.insert(node.ref) } else { ledgerOpened.remove(node.ref) }
-        if node.workspaceId == workspace?.workspaceId { catalogueParents[node.id] = node.parentId }
         catalogueClosed[node.ref] = nil
         removedRows.remove(node.ref)
         return result
@@ -875,7 +878,6 @@ public actor Vault {
         } else {
             ledgerOpened.remove(node.ref)
         }
-        let previous = opened[node.ref]?.node.parentId
         nodeKeys[node.ref] = key
         let result = Opened(node: node, metadata: metadata, nodeKey: key)
         opened[node.ref] = result
@@ -883,16 +885,10 @@ public actor Vault {
         removedRows.remove(node.ref)
         if let parent = node.parentId { rememberParent(node.id, parent: parent) }
         /*
-         * A write the server answered (a move, a copy, a new folder) is filed in the catalogue
-         * now, under its new parent and out of its old one. Waiting for the feed was not enough:
-         * by then `opened` already held the new parent, so the sync never saw a move and the
-         * item stayed listed in the folder it left.
+         * A write the server answered (a move, a copy, a new folder) is in the catalogue's lists now, under its new parent and
+         * out of its old one: waiting for the feed left a moved item listed in the folder it left.
          */
-        if let previous, previous != node.parentId { catalogueChildren[previous]?.remove(node.id) }
-        if let parent = node.parentId, node.workspaceId == workspace?.workspaceId, catalogueState == .ready {
-            catalogueChildren[parent, default: []].insert(node.id)
-        }
-        if node.workspaceId == workspace?.workspaceId { catalogueParents[node.id] = node.parentId }
+        noteWrite(node)
         return result
     }
 
@@ -905,17 +901,24 @@ public actor Vault {
      * Drops a row the server confirmed gone, and marks it so (`removedRows`): exactly that workspace's row,
      * never another workspace's row under the same id (a share's node id is the server's to pick).
      */
-    func remove(_ ref: NodeRef) {
+    /*
+     * How a write took a row out of the catalogue's lists, until the feed says more: in the trash with what is under it, gone
+     * with what is under it, or carried into the trash inside a folder trashed with it (which stands for it).
+     */
+    enum Hiding { case trashed, gone, withFolder }
+
+    func remove(_ ref: NodeRef, as hiding: Hiding = .gone) {
         removedRows.insert(ref)
         opened[ref] = nil
         catalogueClosed[ref] = nil
+        hideWrite(ref, as: hiding)
     }
 
     /* `remove` by id: in `workspaceId` when known, else the workspace this process holds the id in (its own first). */
-    func remove(_ id: String, in workspaceId: String? = nil) {
+    func remove(_ id: String, in workspaceId: String? = nil, as hiding: Hiding = .gone) {
         guard let ref = workspaceId.map({ NodeRef(workspaceId: $0, nodeId: id) }) ?? opened.ref(for: id)
                 ?? workspace.map({ NodeRef(workspaceId: $0.workspaceId, nodeId: id) }) else { return }
-        remove(ref)
+        remove(ref, as: hiding)
     }
 
     /*
@@ -924,6 +927,8 @@ public actor Vault {
      * a folder above it, confirmed gone); or absent (dropped to be read again, or never opened here).
      */
     public func standing(of ref: NodeRef) -> RowStanding {
+        // The own drive's, once its catalogue is built: the crate's tree says, never a walk of rows held here.
+        if let answer = catalogueStanding(of: ref) { return answer }
         if removedRows.contains(ref) { return .removed }
         guard let row = opened[ref] else { return .absent }
         var cursor = row
@@ -942,12 +947,11 @@ public actor Vault {
     enum NearestFolder { case held(Opened), trashed, gone, unknown }
 
     /*
-     * This folder, or the nearest one above it, that this process holds; `gone` when one is confirmed
-     * gone on the way, `trashed` when one that doesn't open here is in the trash. One of the own drive that
-     * was dropped to be read again, or doesn't open, is climbed past, by where it was last seen. `unknown` is no verdict: past the top, or above a share's root.
+     * This folder, or the nearest one above it, that this process holds; `gone` when one is confirmed gone on the way,
+     * `trashed` when one that doesn't open here is in the trash. `unknown` is no verdict: past the top, above a share's root,
+     * or a folder not held here (the own drive's are the catalogue's to answer, `catalogueStanding`).
      */
     func nearest(_ folder: String?, in workspaceId: String) -> NearestFolder {
-        let isOwn = workspaceId.lowercased() == workspace?.workspaceId.lowercased()
         var above = folder
         for _ in 0 ..< 256 {
             guard let id = above else { return .unknown }
@@ -955,7 +959,7 @@ public actor Vault {
             if removedRows.contains(ref) { return .gone }
             if let held = opened[ref] { return .held(held) }
             if catalogueClosed[ref]?.trashedAt != nil { return .trashed }
-            above = isOwn ? catalogueParents[id] : nil
+            above = nil
         }
         return .unknown
     }
