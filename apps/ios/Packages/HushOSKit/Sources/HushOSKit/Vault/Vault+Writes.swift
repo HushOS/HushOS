@@ -567,8 +567,11 @@ extension Vault {
      */
     public func trashMany(_ ids: [String], moved: @escaping @Sendable ([String]) async -> Void = { _ in }) async -> [Result<TrashBatch.Move, Error>] {
         // Refused before anything is prepared (`CatchingUp`): every item says so, and none was sent.
-        do { try await catchUpBeforeWriting() } catch { return ids.map { _ in .failure(error) } }
-        return await WriteIntent.$entry.withValue(WriteEntry()) {
+        do { return try await inWriteTurn { await trashManyInTurn(ids, moved: moved) } } catch { return ids.map { _ in .failure(error) } }
+    }
+
+    private func trashManyInTurn(_ ids: [String], moved: @escaping @Sendable ([String]) async -> Void) async -> [Result<TrashBatch.Move, Error>] {
+        await WriteIntent.$entry.withValue(WriteEntry()) {
             var items: [(id: String, workspace: String)] = []
             for id in ids {
                 let workspace: String
@@ -624,8 +627,11 @@ extension Vault {
      * server without it. One outcome per item in order, the restored row on success.
      */
     public func restoreMany(_ items: [Opened]) async -> [Result<Opened, Error>] {
-        do { try await catchUpBeforeWriting() } catch { return items.map { _ in .failure(error) } }
-        return await WriteIntent.$entry.withValue(WriteEntry()) {
+        do { return try await inWriteTurn { await restoreManyInTurn(items) } } catch { return items.map { _ in .failure(error) } }
+    }
+
+    private func restoreManyInTurn(_ items: [Opened]) async -> [Result<Opened, Error>] {
+        await WriteIntent.$entry.withValue(WriteEntry()) {
             let given = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             let depths = Dictionary(items.map { item in (item.id, ancestorIds(of: item).filter { given[$0] != nil }.count) }, uniquingKeysWith: { a, _ in a })
             let outcomes = await TrashBatch.restoreInBatches(

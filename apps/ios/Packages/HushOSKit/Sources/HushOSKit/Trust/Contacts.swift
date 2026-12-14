@@ -371,6 +371,11 @@ extension Vault {
     @discardableResult
     public func share(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String? = nil) async throws -> SharedWith {
         if isFamilyWorkspace(item.node.workspaceId) { return try await shareInFamily(item, to: grantee, role: role, expectedVersionId: expectedVersionId) }
+        // The own drive's key, taken in the write's turn: never from rows half opened, or from this device's copy alone.
+        return try await inWriteTurn { try await shareOwn(item, to: grantee, role: role, expectedVersionId: expectedVersionId) }
+    }
+
+    private func shareOwn(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String? = nil) async throws -> SharedWith {
         try refuseFamilyWrite(item.node.workspaceId)
         guard let nodeKey = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
         let contact = grantee.contact

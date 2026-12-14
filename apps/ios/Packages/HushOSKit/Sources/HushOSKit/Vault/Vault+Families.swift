@@ -388,8 +388,22 @@ extension Vault {
 
     /* A write's body, with its own record of what it decided at entry (WriteIntent), for the final gate. */
     func writing<T>(_ body: () async throws -> T) async throws -> T {
-        try await catchUpBeforeWriting()
-        return try await WriteIntent.$entry.withValue(WriteEntry(), operation: body)
+        try await inWriteTurn {
+            try await WriteIntent.$entry.withValue(WriteEntry(), operation: body)
+        }
+    }
+
+    /*
+     * A write's turn: once the catalogue's build is done, the feed's turn (`withFeedTurn`), the server's workspace, and the
+     * own drive's rows at the server's head (`catchUpBeforeWriting`), held from preparing to the answer. Nested writes are in it.
+     */
+    func inWriteTurn<T>(_ body: () async throws -> T) async throws -> T {
+        // Waited for outside the turn: its sessions take it.
+        if !holdsFeedTurn, let running = catalogueBuilding { _ = await running.value }
+        return try await withFeedTurn {
+            try await catchUpBeforeWriting()
+            return try await body()
+        }
     }
 
     /*

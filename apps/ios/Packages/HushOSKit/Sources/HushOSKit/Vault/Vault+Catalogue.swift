@@ -32,13 +32,22 @@ public enum CatalogueState: Equatable, Sendable {
 extension Vault {
     /*
      * The mirror one session (or read of it) at a time in this process (docs/client-design.md section 2): a crate session
-     * holds it from its first step to its report, and the family index's pulls wait their turn too.
+     * holds it from its first step to its report, and the family index's pulls wait their turn too. So does every write,
+     * from preparing to its answer (`writing`): no write takes a key while a session's rows are half opened, and no session
+     * opens rows while a write holds keys it took. A write's own pull, inside it, holds the same turn.
      */
     func withFeedTurn<T>(_ body: () async throws -> T) async throws -> T {
+        if Self.feedTurns.contains(serial) { return try await body() }
         if feedBusy { await withCheckedContinuation { feedWaiting.append($0) } } else { feedBusy = true }
         defer { if feedWaiting.isEmpty { feedBusy = false } else { feedWaiting.removeFirst().resume() } }
-        return try await body()
+        return try await Self.$feedTurns.withValue(Self.feedTurns.union([serial])) { try await body() }
     }
+
+    /* The vaults whose feed turn this task holds (`withFeedTurn`). */
+    @TaskLocal static var feedTurns: Set<UInt64> = []
+
+    /* Whether this task holds this vault's feed turn. */
+    var holdsFeedTurn: Bool { Self.feedTurns.contains(serial) }
 
     /* Rows in an order every parent precedes its children; rows whose parent is missing come back separately. */
     func parentsFirst(_ rows: [NodeView], known: (String) -> Bool = { _ in false }) -> (ordered: [NodeView], orphans: [NodeView]) {
@@ -132,7 +141,8 @@ extension Vault {
      */
     func catchUpBeforeWriting() async throws {
         _ = try await loadWorkspace()
-        if let running = catalogueBuilding { _ = await running.value }
+        // Only the server's answer: a copy kept here (out of reach) may hold a grant the server has replaced.
+        guard workspace != nil else { throw CatchingUp() }
         if rowsAheadOfServer, catalogueState == .ready, mirror != nil, let workspaceId = workspace?.workspaceId,
            let (report, _, feed) = await runFeed(workspaceId, mark: catalogueMarks.makeSignpostID()) {
             catalogueOwed.formUnion(settle(report, in: workspaceId))
@@ -249,6 +259,8 @@ extension Vault {
                             catalogueWhole = true
                         }
                     case .open(let rows):
+                        // Signed out here, or a 401 anywhere, since the last batch: nothing more opens under it.
+                        guard copySession.stands, !SessionVerdicts.isOut(session) else { throw DriveAPIError.notAuthenticated(session: session.tag) }
                         catalogueOpening = true
                         let filing = catalogueMarks.beginInterval("File catalogue", id: mark, "\(rows.count) rows")
                         let failed = openRows(rows, from: mirror, in: workspaceId)

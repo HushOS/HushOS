@@ -474,20 +474,20 @@ public actor Vault {
         // Kept sealed in the mirror, so a start without network still opens the drive.
         let key = "workspace:\(session.userId)"
         let view: WorkspaceView
-        var served = false
         do {
             view = try await api.workspace()
-            served = true
         } catch DriveAPIError.transport(let message) {
-            guard let data = mirror?.document(key), let cached = try? JSONDecoder().decode(WorkspaceView.self, from: data) else { throw DriveAPIError.transport(message) }
-            view = cached
+            // Out of reach: the copy kept here answers for reading, as it did before, but isn't taken for the server's. Asked
+            // again at the next read and sync (`confirmWorkspace`); writes wait for the server's (`catchUpBeforeWriting`).
+            if let shown = savedWorkspace ?? savedCopy() { return shown }
+            throw DriveAPIError.transport(message)
         }
         // An answer that lands after this account's session ended (signed out here, or suspended by a 401 anywhere) is nobody's.
         guard copySession.stands, !SessionVerdicts.isOut(session) else { throw DriveAPIError.notAuthenticated(session: session.tag) }
         guard let grant = view.grant else { throw DriveAPIError.server(404, "No workspace grant") }
         // Opened before anything is kept: a grant that doesn't open never replaces the copy that does.
         let opened = try workspaceOpen(userId: session.userId, accountKey: try unlockAccount(), grant: grant.grant)
-        if served { keepWorkspace(view, as: key) }
+        keepWorkspace(view, as: key)
         workspaceKey = opened
         // An account that never opened Drive has no top folder yet: made here, once, for the app,
         // the Files app and background transfers alike, as the web makes it on first open.
@@ -512,20 +512,22 @@ public actor Vault {
      */
     func displayWorkspace() async throws -> WorkspaceView {
         if let workspace { return workspace }
-        if let savedWorkspace {
+        if let shown = savedWorkspace ?? savedCopy() {
             _ = confirmWorkspace()
-            return savedWorkspace
-        }
-        let key = "workspace:\(session.userId)"
-        if !SessionVerdicts.isOut(session), let data = mirror?.document(key), let kept = try? JSONDecoder().decode(WorkspaceView.self, from: data),
-           kept.root != nil, let grant = kept.grant,
-           let opened = try? workspaceOpen(userId: session.userId, accountKey: try unlockAccount(), grant: grant.grant) {
-            savedWorkspaceKey = opened
-            savedWorkspace = kept
-            _ = confirmWorkspace()
-            return kept
+            return shown
         }
         return try await loadWorkspace()
+    }
+
+    /* The copy kept here, opened for reading (`savedWorkspace`); nil without one, under a suspended session, or when it doesn't open. */
+    private func savedCopy() -> WorkspaceView? {
+        let key = "workspace:\(session.userId)"
+        guard !SessionVerdicts.isOut(session), let data = mirror?.document(key), let kept = try? JSONDecoder().decode(WorkspaceView.self, from: data),
+              kept.root != nil, let grant = kept.grant,
+              let opened = try? workspaceOpen(userId: session.userId, accountKey: try unlockAccount(), grant: grant.grant) else { return nil }
+        savedWorkspaceKey = opened
+        savedWorkspace = kept
+        return kept
     }
 
     /* The top folder's id for the screens, from `displayWorkspace`. */
@@ -620,6 +622,9 @@ public actor Vault {
     public func workspaceId() async throws -> String { try await loadWorkspace().workspaceId }
 
     func workspaceKeyData() -> Data? { workspaceKey }
+
+    /* The key the screens read with: the server's, or the copy kept here until the server answers. Never for sealing. */
+    func displayKeyData() -> Data? { workspace == nil ? savedWorkspaceKey : workspaceKey }
 
     /* Tests: a workspace already opened, without the account key from this device's keychain. */
     func adopt(workspace view: WorkspaceView, key: Data) {

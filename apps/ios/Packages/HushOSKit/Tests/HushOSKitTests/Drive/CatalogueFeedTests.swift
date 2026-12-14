@@ -940,6 +940,140 @@ extension OnFakeDrive {
         #expect(json.contains("Recipes"))
     }
 
+    /*
+     * A sync after the launch's: folder B changed (opened in the first batch, with what the screens want) and folder D, inside
+     * A, got a new key on another device (opened in a later batch). A move of D asked for between the two batches would take
+     * D's old key, which the tree already knows is replaced: it waits for the session, and wraps the key D has now. Fails if a
+     * write goes out while a session's rows are half opened.
+     */
+    @Test func aWriteWaitsForASyncsRowsToFinishOpening() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let file = Self.newMirror()
+        let other = try await vault(feed, at: file)
+        #expect(await other.buildCatalogue())
+        let deep = try await other.createFolder(in: server.a, name: "Deep")
+        feed.show(deep.id, at: 7)
+        let vault = try await vault(feed, at: file)
+        await vault.pickRecent(0)
+        #expect(await vault.buildCatalogue())
+        #expect(await vault.catalogueChildren(of: server.a)?.map(\.id).contains(deep.id) == true)
+
+        try server.locked { try server.rekeyHeld(deep.id) }
+        feed.show(deep.id, at: 8)
+        feed.show(server.b, at: 9)
+        let moves = HookLog<Bool>()
+        server.intercept = { method, parts, _ in
+            if method == "POST", parts.last == "parent" { moves.add(true) }
+            return nil
+        }
+        let moving = HookLog<Task<Opened, Error>>()
+        let midSession = HookLog<Int>()
+        await vault.setAfterOpenBatch {
+            guard moving.all.isEmpty else { return }
+            // From a screen, as a write is asked for: not from inside the session.
+            moving.add(Task.detached { try await vault.move(deep.id, to: server.b) })
+            // The session stays between its batches a while: long enough for a move that doesn't wait to reach the server.
+            for _ in 0 ..< 50 where moves.all.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+            midSession.add(moves.all.count)
+        }
+        _ = try await vault.sync()
+        #expect(midSession.all == [0], "a write went out while the sync's rows were half opened")
+        _ = try await try #require(moving.all.first).value
+
+        // Another device lists B from the server and opens D: its name is sealed under the key D has now.
+        let fresh = try await self.vault(feed)
+        #expect(try await fresh.children(of: server.b).map(\.id).contains(deep.id))
+    }
+
+    /*
+     * A 401 anywhere (the identity read beside the launch, the Files extension) suspends the session between two batches of
+     * the launch's rows: nothing more opens. Fails if rows of a suspended session are decrypted and held, reachable by id.
+     */
+    @Test func aSessionSuspendedBetweenBatchesOpensNothingMore() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("sessions-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try await SessionVerdicts.$home.withValue(home) {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let file = Self.newMirror()
+            #expect(try await vault(feed, at: file).buildCatalogue())
+            let vault = try await vault(feed, at: file)
+            await vault.pickRecent(0)
+            await vault.setAfterOpenBatch { SessionVerdicts.suspend(server.session) }
+            #expect(await !vault.buildCatalogue())
+            // The first batch: the top folder and what it holds. The second, the files, never opened.
+            #expect(await vault.item(server.f) == nil)
+            #expect(await vault.item(server.g) == nil)
+            guard case .failed = await vault.catalogueState else {
+                Issue.record("the catalogue answers under a suspended session")
+                return
+            }
+        }
+    }
+
+    /*
+     * The server is out of reach when the workspace is first read: the copy kept here answers for reading, but not as the
+     * server's. A tag can't be sealed under its key meanwhile, and once the server answers its grant is the one used.
+     * Fails if a read out of reach is taken for the server's answer and never asked again.
+     */
+    @Test func aWorkspaceReadOutOfReachStaysUnconfirmed() async throws {
+        let drive = try await granted()
+        let server = drive.feed.drive
+        let offline = HookLog<Bool>()
+        offline.add(true)
+        let sealed = HookLog<String>()
+        server.intercept = { method, parts, body in
+            if method == "GET", parts.last == "workspace" {
+                if offline.all.last == true { throw URLError(.notConnectedToInternet) }
+                return (200, try JSONSerialization.jsonObject(with: JSONEncoder().encode(drive.current)))
+            }
+            guard parts.suffix(2) == ["documents", "tags"] else { return nil }
+            if method == "GET" { return (200, ["document": NSNull()]) }
+            let envelope = body["envelope"] as? String ?? ""
+            sealed.add(envelope)
+            return (200, ["document": ["kind": "tags", "version": 1, "envelope": envelope, "updatedAt": ""]])
+        }
+        let vault = try await launched(drive)
+        #expect(try await vault.loadWorkspace() == drive.saved)
+        await #expect(throws: CatchingUp.self) { _ = try await vault.saveTags { registry in _ = try registry.add(name: "Recipes") } }
+        #expect(sealed.all.isEmpty)
+
+        offline.add(false)
+        #expect(try await vault.loadWorkspace() == drive.current)
+        #expect(await vault.workspaceKeyData() == server.workspaceKey)
+    }
+
+    /*
+     * A tag made while the launch's pull is still out waits for it, rather than failing at the last gate after sealing.
+     * Fails if a personal document write prepares before the own drive is caught up.
+     */
+    @Test func aTagSavedWhileThePullIsOutWaitsForIt() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let file = Self.newMirror()
+        #expect(try await vault(feed, at: file).buildCatalogue())
+        let sealed = HookLog<String>()
+        server.intercept = { method, parts, body in
+            guard parts.suffix(2) == ["documents", "tags"] else { return nil }
+            if method == "GET" { return (200, ["document": NSNull()]) }
+            let envelope = body["envelope"] as? String ?? ""
+            sealed.add(envelope)
+            return (200, ["document": ["kind": "tags", "version": 1, "envelope": envelope, "updatedAt": ""]])
+        }
+        let vault = try await vault(feed, at: file)
+        let held = feed.hold(request: feed.asked.count + 1)
+        let build = Task { await vault.buildCatalogue() }
+        await held.arrived()
+        let saving = Task { try await vault.saveTags { registry in _ = try registry.add(name: "Recipes") } }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(sealed.all.isEmpty, "sealed before the pull came back")
+        held.release()
+        #expect(await build.value)
+        _ = try await saving.value
+        #expect(sealed.all.count == 1)
+    }
+
     static func view(_ server: FakeDrive, _ grant: WorkspaceGrant) -> WorkspaceView {
         WorkspaceView(workspaceId: server.workspace, changeSeq: 6,
                       grant: GrantView(version: grant.version, workspaceId: grant.workspaceId, keyVersion: grant.keyVersion,

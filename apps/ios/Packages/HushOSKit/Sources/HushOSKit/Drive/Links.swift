@@ -182,6 +182,11 @@ extension Vault {
         if isFamilyWorkspace(item.node.workspaceId) {
             return try await createFamilyLink(for: item, password: password, expiresAt: expiresAt, expectedVersionId: expectedVersionId)
         }
+        // The own drive's key, taken in the write's turn: never from rows half opened, or from this device's copy alone.
+        return try await inWriteTurn { try await createOwnLink(for: item, password: password, expiresAt: expiresAt, expectedVersionId: expectedVersionId) }
+    }
+
+    private func createOwnLink(for item: Opened, password: String?, expiresAt: Date?, expectedVersionId: String? = nil) async throws -> (link: LinkView, url: URL) {
         try refuseFamilyWrite(item.node.workspaceId)
         guard let nodeKey = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
         let made = try mint(.link, in: item.node.workspaceId)
