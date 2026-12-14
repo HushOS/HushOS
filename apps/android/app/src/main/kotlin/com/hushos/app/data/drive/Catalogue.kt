@@ -287,6 +287,20 @@ private fun Vault.openEarly(rows: Collection<NodeView>, workspaceId: String) {
     rememberParents(found)
 }
 
+/*
+ * Of the rows chosen to be replaced in `folderId` (a same-name upload's Replace, chosen from the rows on screen, which may be
+ * the device's own from before the feed was read), the ids no longer there as chosen once the feed is read to its head
+ * (requireAtHead): moved, renamed, trashed or gone. A replacement goes by id, so it would follow the file wherever it went.
+ */
+fun Vault.notReplaceableIn(folderId: String, chosen: List<Opened>): Set<String> {
+    requireAtHead()
+    val ws = workspaceId
+    return chosen.filter { row ->
+        val now = nodes.row(ws, row.id)
+        now == null || now.node.trashedAt != null || !now.node.parentId.equals(folderId, ignoreCase = true) || now.name != row.name
+    }.mapTo(HashSet()) { it.id }
+}
+
 /* A folder as this device holds it, its chain and children opened first while the tree isn't whole; null when the catalogue can't answer for it. */
 fun Vault.listFromDevice(folderId: String): Listed? {
     if (catalogueState != CatalogueState.READY) wantFolder(folderId)

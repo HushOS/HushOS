@@ -35,7 +35,12 @@ class TaggedTest {
         var answer = CompletableDeferred(listOf(row("a"), row("b")))
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         activity.setContent { shown = rememberTagged("|tax", carrying) { answer.await() }?.map { it.id } }
-        val main = { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100)) }
+        // The test's writes are made outside any composition: their apply notification is sent here, as Compose's own test
+        // rule does, rather than left to the process-wide snapshot observer an earlier test's activity may have started.
+        val main = {
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+        }
         main()
         assertEquals("its list isn't here yet", null, shown)
         carrying = setOf("a", "b"); main()
