@@ -613,16 +613,24 @@ async function recorded<T>(granted: T, note: () => Promise<void> | undefined) {
     }
 }
 
-/* Whether `row` is an earlier state of the node than `than`, by the server's change numbers. */
-function isOlder(row: NodeView, than: NodeView) {
-    return row.changeSeq !== null && than.changeSeq !== null && row.changeSeq < than.changeSeq;
+/* What a refusal of the feed says: this account can't reach the workspace (any more), or is signed out. */
+function accessRefused(error: unknown) {
+    return error instanceof DriveApiError && [401, 403, 404, 410].includes(error.status);
 }
 
 export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientOptions = {}) {
     let workspace: WorkspaceView | undefined;
     let opening: Promise<{ workspaceId: string; root: NodeView; changeSeq: number }> | undefined;
-    /* Nodes whose keys the worker holds since the workspace was last opened. */
-    const openedNodes = new Set<string>();
+    /*
+     * Nodes whose keys the worker holds since the workspace was last opened, at the epoch each was
+     * opened at and, mid-rotation, the previous one: a key from the device's copy may be older
+     * than the one an operation needs (`holdsKey`).
+     */
+    const openedNodes = new Map<string, { epoch: number; previous: number | null }>();
+    function holdsKey(nodeId: string, epoch: number) {
+        const held = openedNodes.get(nodeId);
+        return held !== undefined && (held.epoch === epoch || held.previous === epoch);
+    }
     /* Which workspace each node seen so far belongs to: one's own, or a share's owner's. */
     const workspaceOf = new Map<string, string>();
     let mounts: Promise<ShareMount[]> | undefined;
@@ -652,29 +660,31 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     }
 
     /*
-     * The newest row of each node sent to the worker to open, by change number. The worker keeps
-     * one key per node and replaces it with whatever epoch a row opens at, so a row older than one
-     * already sent (the device's copy, while the server's listing opens the node as re-keyed
-     * since) must not be sent after it: it would put back the key the rotation replaced, and the
-     * rows wrapped under the new one would stop opening (`freshest`).
+     * The newest key epoch of each node sent to the worker, to open or to commit (a rotation's).
+     * The worker keeps one key per node and replaces it with whatever epoch a row opens at, so a
+     * row of the device's copy at an older epoch (re-keyed since) must not be sent after it: it
+     * would put back the key the rotation replaced, and what is wrapped under the new one would
+     * stop opening (`isCurrent`).
      */
-    const newestSent = new Map<string, NodeView>();
-    /* Rows as the newest the worker was sent of each, so no older one replaces its key. */
-    function freshest(rows: NodeView[]) {
-        return rows.map((row) => {
-            const newest = newestSent.get(row.id);
-            return newest && isOlder(row, newest) ? newest : row;
-        });
+    const newestEpoch = new Map<string, number>();
+    function sentEpoch(nodeId: string, epoch: number) {
+        if ((newestEpoch.get(nodeId) ?? -Infinity) < epoch) newestEpoch.set(nodeId, epoch);
+    }
+    /*
+     * Whether a row of the device's copy may be opened: none newer of its key went to the worker.
+     * One that may not is left out, not swapped for the newer row: that row's place in the tree
+     * is another moment's, and taken alone it could make a folder its own ancestor. The feed
+     * brings its row as it now is.
+     */
+    function isCurrent(row: NodeView) {
+        return row.keyEpoch >= (newestEpoch.get(row.id) ?? -Infinity);
     }
 
     /* Opens node keys and metadata in the worker. Callers pass parents before children. */
     async function decorate(nodes: NodeView[]): Promise<DriveNode[]> {
         if (!nodes.length) return [];
         remember(nodes);
-        for (const node of nodes) {
-            const newest = newestSent.get(node.id);
-            if (!newest || isOlder(newest, node)) newestSent.set(node.id, node);
-        }
+        for (const node of nodes) sentEpoch(node.id, node.keyEpoch);
         // A suite this client does not know never reaches the worker: the node stays shut.
         // Rows the device mirrored before nodes carried a suite are suite 1.
         const known = nodes.filter(
@@ -704,7 +714,11 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             const result = results.get(node) ?? {
                 error: 'Made by a newer version of HushOS. Update to open it.',
             };
-            if (!result.error) openedNodes.add(node.id);
+            if (!result.error)
+                openedNodes.set(node.id, {
+                    epoch: node.keyEpoch,
+                    previous: node.prevKeyEnvelope ? (node.prevKeyEpoch ?? null) : null,
+                });
             const metadata = 'metadata' in result ? (result.metadata ?? null) : null;
             return {
                 ...node,
@@ -989,7 +1003,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     /* Opens rows in batches, parents first, and files them; keys stay in the worker. */
     async function fileRows(rows: NodeView[], startedIn: number) {
         for (let index = 0; index < rows.length; index += OPEN_BATCH) {
-            const opened = await decorate(freshest(rows.slice(index, index + OPEN_BATCH)));
+            const opened = await decorate(rows.slice(index, index + OPEN_BATCH).filter(isCurrent));
             if (generation !== startedIn) return;
             for (const node of opened) catalogue.upsert(node);
             setCatalogueState({ opened: catalogueState.opened + opened.length });
@@ -1156,6 +1170,9 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 feed.outcome = null;
                 feed.settled = null;
                 if ('error' in done) {
+                    // Refused (no longer a member, the folder retired, signed out): nothing more
+                    // of the device's copy is shown (the build's failure withdraws it).
+                    if (accessRefused(done.error)) throw done.error;
                     // The pages it committed before it broke off are in the mirror, deletions and
                     // all: what the device shows stands where the mirror does.
                     failure = done;
@@ -1167,8 +1184,8 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 }
                 continue;
             }
-            const current = plan!;
-            const batch = nextBatch(current);
+            const ongoing = plan!;
+            const batch = nextBatch(ongoing);
             if (!batch.length) {
                 if (feed.settled) {
                     await feed.settled;
@@ -1177,16 +1194,16 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 if (failure) throw failure.error;
                 return;
             }
-            const opened = await decorate(freshest(batch));
+            const opening = batch.filter(isCurrent);
+            const opened = await decorate(opening);
             if (generation !== startedIn) return;
-            for (const [index, node] of opened.entries()) {
-                catalogue.upsert(node);
-                // Counted where the plan has it, which a newer row sent instead may not say.
-                const parentId = batch[index]!.parentId;
-                if (!current.todo.delete(node.id) || parentId === null) continue;
-                const left = current.todoIn.get(parentId)! - 1;
-                if (left) current.todoIn.set(parentId, left);
-                else current.todoIn.delete(parentId);
+            for (const node of opened) catalogue.upsert(node);
+            // What was left out is done with too: the feed files it as it now is.
+            for (const row of batch) {
+                if (!ongoing.todo.delete(row.id) || row.parentId === null) continue;
+                const left = ongoing.todoIn.get(row.parentId)! - 1;
+                if (left) ongoing.todoIn.set(row.parentId, left);
+                else ongoing.todoIn.delete(row.parentId);
             }
             setCatalogueState({ opened: catalogueState.opened + opened.length });
         }
@@ -1240,6 +1257,15 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
      * (docs/fast-open-design.md, rule 1). A first open, with nothing held, pulls the tree and then
      * opens it.
      */
+    /* Every answer the catalogue gives from what it holds, taken back. */
+    function withdraw() {
+        catalogue.clearNodes();
+        plan = null;
+        standing = false;
+        answered.clear();
+        recentAnswered = 0;
+    }
+
     function buildCatalogue(workspaceId: string): Promise<void> {
         const mirror = options.mirror;
         if (!mirror) return Promise.resolve();
@@ -1311,8 +1337,11 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                     performance.mark?.('open:catalogue-ready');
             } catch (error) {
                 // Every row the device held opened, the pull after it failed: the feed can bring
-                // it up to date from where it stands (`ingest`).
-                if (generation === startedIn) standing = plan !== null && plan.todo.size === 0;
+                // it up to date from where it stands (`ingest`). Unless the server refused this
+                // account the workspace: then what the device held is withdrawn until a build is
+                // let through again.
+                if (generation === startedIn && accessRefused(error)) withdraw();
+                else if (generation === startedIn) standing = plan !== null && plan.todo.size === 0;
                 if (generation === startedIn)
                     setCatalogueState({
                         phase: 'failed',
@@ -2237,7 +2266,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             }
             try {
                 const node = share.node;
-                if (node.parentId && !openedNodes.has(node.parentId))
+                if (node.parentId && !holdsKey(node.parentId, node.parentKeyEpoch))
                     await listFolder(node.parentId);
                 await decorate([node]);
                 const { shareEnvelope } = await rpc('driveSealShare', {
@@ -2867,14 +2896,19 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             remember(work.nodes);
             if (group && options.familyShares) family = await familyCarryInput(ws, mark);
             const ready = deferChildren(work.nodes);
-            // Parents not opened on this device (a resumed rotation, a deep subtree, one another
-            // device re-keyed first): listing a parent opens it under the key the server holds
-            // and, mid-rotation, its previous key too.
-            const parents = new Set(
-                ready.map((n) => n.parentId).filter((id): id is string => id !== null),
-            );
-            for (const parentId of parents)
-                if (!openedNodes.has(parentId)) await listFolder(parentId);
+            // Parents not opened on this device at the epochs their children need (a resumed
+            // rotation, a deep subtree, one another device re-keyed first, one opened from the
+            // device's older copy): listing a parent opens it under the key the server holds and,
+            // mid-rotation, its previous key too. A child opens under the epoch it is wrapped
+            // under and is wrapped again under the target.
+            const parents = new Set<string>();
+            for (const n of ready) {
+                if (n.parentId === null) continue;
+                const needs =
+                    n.id === rootId ? [n.parentKeyEpoch] : [n.parentKeyEpoch, targetEpoch];
+                if (!needs.every((epoch) => holdsKey(n.parentId!, epoch))) parents.add(n.parentId);
+            }
+            for (const parentId of parents) await listFolder(parentId);
             // A family folder's walk refuses any share or link the server lists on a node, the
             // walker's own included (design 3.4): none is made there, so none is sealed again or
             // filtered down to the ledger's and the rest left to close. The worker and the core
@@ -3072,6 +3106,9 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                     if (confirmed) carriedReport.fromRemoved += fromRemoved;
                 }
                 const ids = work.nodes.map((n) => n.id);
+                // The worker holds the target key of each node kept from now on: nothing older from
+                // the device's copy is opened over it (`isCurrent`).
+                for (const n of work.nodes) if (kept.has(n.id)) sentEpoch(n.id, targetEpoch);
                 try {
                     await rpc('driveRotateCommit', {
                         workspaceId: ws,
@@ -3087,6 +3124,13 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 // What the server refused may be another device's now, under a key this worker
                 // never held: opened again from the server before anything is wrapped under it.
                 for (const n of sending) if (!kept.has(n.id)) openedNodes.delete(n.id);
+                for (const n of work.nodes)
+                    if (kept.has(n.id))
+                        openedNodes.set(n.id, {
+                            epoch: targetEpoch,
+                            previous:
+                                n.keyEpoch !== targetEpoch ? n.keyEpoch : (n.prevKeyEpoch ?? null),
+                        });
             }
             // The mark moves after every batch the server took; an empty list is put back once only.
             if (listAfter && kept.size > 0)
@@ -3290,7 +3334,8 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
 
     /* An item this person shares out, opened through its folder chain: its name and what it is. */
     async function openShared(node: NodeView) {
-        if (node.parentId && !openedNodes.has(node.parentId)) await listFolder(node.parentId);
+        if (node.parentId && !holdsKey(node.parentId, node.parentKeyEpoch))
+            await listFolder(node.parentId);
         const [opened] = await decorate([node]);
         return opened!;
     }
@@ -3601,7 +3646,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         workspace = undefined;
         opening = undefined;
         openedNodes.clear();
-        newestSent.clear();
+        newestEpoch.clear();
         workspaceOf.clear();
         mounts = undefined;
         // A Shared by me request still out belongs to the account that locked: never joined by the next one's pass.
@@ -3625,7 +3670,8 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         open,
         close,
         /* Whether the worker holds this node's key, so a caller can skip re-listing its folder. */
-        isOpen: (nodeId: string) => openedNodes.has(nodeId),
+        isOpen: (nodeId: string, keyEpoch?: number) =>
+            keyEpoch === undefined ? openedNodes.has(nodeId) : holdsKey(nodeId, keyEpoch),
         /* Whether this client has seen the node listed (which workspace holds it is known). */
         knows: (nodeId: string) => workspaceOf.has(nodeId),
         /* The node as this client's catalogue holds it, opened; null when it has not seen it. */

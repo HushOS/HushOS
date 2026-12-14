@@ -1,7 +1,13 @@
 import 'fake-indexeddb/auto';
 import { openDB } from 'idb';
 import { afterEach, describe, expect, test } from 'vitest';
-import type { ChangeFeed, DriveApi, NodeChange, NodeView } from './api';
+import {
+    DriveApiError,
+    type ChangeFeed,
+    type DriveApi,
+    type NodeChange,
+    type NodeView,
+} from './api';
 import { createDriveClient, type Rpc } from './client';
 import { createIndexedDbMirror, createMemoryMirror, type TreeMirror } from './mirror';
 
@@ -1041,5 +1047,96 @@ describe('a first sync that broke off before a folder’s row came', () => {
         expect(asked).not.toContain(0);
         expect(client.catalogueState.phase).toBe('ready');
         expect(childIds(client, 'trip')).toEqual(['ticket.pdf']);
+    });
+});
+
+/* The server's listing of a folder, as `children` serves it, from the test server's rows. */
+function listing(s: ReturnType<typeof server>) {
+    const row = (id: string) => s.rows.get(id)!.node;
+    return async (_ws: string, folderId: string) => {
+        const ancestors: NodeView[] = [];
+        for (let at = row(folderId).parentId; at; at = row(at).parentId) ancestors.unshift(row(at));
+        return {
+            folder: row(folderId),
+            ancestors,
+            children: [...s.rows.values()]
+                .filter(({ node, purged }) => !purged && node.parentId === folderId)
+                .map(({ node }) => node),
+            nextCursor: null,
+        };
+    };
+}
+
+describe('a feed page that arrives after a listing saw later moves', () => {
+    test('files the page as it was, never a folder inside its own child', async () => {
+        // My files ─ A ─ B
+        const s = server();
+        s.folder('root', null);
+        s.folder('a', 'root');
+        s.folder('b', 'a');
+        const api = { ...s.api, children: listing(s) } as DriveApi;
+        const client = tab(api, createMemoryMirror(), worker());
+        await client.buildCatalogue(WS);
+
+        // A is renamed, and the feed's answer saying so is held on the way.
+        s.rename('a', 'A2');
+        const changes = s.api.changes.bind(s.api);
+        const delivered = gated<void>();
+        let asked = false;
+        api.changes = async (ws, since, limit) => {
+            const page = await changes(ws, since, limit);
+            asked = true;
+            await delivered.held;
+            return page;
+        };
+        const caughtUp = client.catchUp();
+        await expect.poll(() => asked).toBe(true);
+        // Meanwhile B goes to the top and A into B, and this tab lists B.
+        s.move('b', 'root');
+        s.move('a', 'b');
+        await client.listFolder('b');
+        delivered.release();
+        await caughtUp;
+
+        // Every folder reaches the top; Recent answers.
+        for (const id of ['a', 'b']) {
+            const seen = new Set<string>();
+            for (let at: string | null | undefined = id; at; at = client.parentOf(at)) {
+                expect(seen.has(at), `${id} is below itself`).toBe(false);
+                seen.add(at);
+            }
+        }
+        expect(() => client.recent(50)).not.toThrow();
+    });
+});
+
+describe('a reload whose feed refuses this account the workspace', () => {
+    test('withdraws everything it opened from the device', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        // No longer a member: the feed answers that the workspace isn't there.
+        const feed = slowFeed({
+            ...s.api,
+            changes: async () => {
+                throw new DriveApiError('Not found.', 'not_found' as never, 404);
+            },
+        } as DriveApi);
+        const opener = pausedAfterFirst(worker());
+        const client = tab(feed.api, mirror, opener.rpc);
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.catalogueState.opened).toBeGreaterThan(0);
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
+
+        feed.release();
+        opener.release();
+        await building;
+        expect(client.catalogueState.phase).toBe('failed');
+        expect(client.localListing('docs')).toBeNull();
+        expect(client.localListing('root')).toBeNull();
+        expect(client.recent(50)).toEqual([]);
+        expect(client.search('a.md')).toEqual([]);
     });
 });

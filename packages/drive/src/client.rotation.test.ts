@@ -785,3 +785,126 @@ describe('a reload after a folder was re-keyed', () => {
         await building;
     });
 });
+
+/*
+ * The same reload, with this device's own work on the folder: the device's copy opens while a
+ * rotation commits, and an operation that needs a folder's key as the server holds it now finds
+ * only the older one from the device's copy in the worker. Real crypto sessions.
+ */
+describe('the device’s copy beside a rotation', () => {
+    type Harness = Awaited<ReturnType<typeof setup>>;
+    /* The rows as the server holds them now, kept as the device's copy. */
+    const copyOf = (h: Harness) => [...h.rows.values()].map((row) => ({ ...row }));
+    async function mirrorOf(rows: NodeView[]) {
+        const mirror = createMemoryMirror();
+        await mirror.apply(
+            WS,
+            0,
+            rows.map((node) => ({ kind: 'node' as const, changeSeq: node.changeSeq!, node })),
+            Math.max(...rows.map((node) => node.changeSeq!)),
+        );
+        return mirror;
+    }
+    /* A reloaded tab of this account: its own session, the device's copy, a feed with nothing new. */
+    async function reload(
+        h: Harness,
+        mirror: Awaited<ReturnType<typeof mirrorOf>>,
+        wrap: (call: Rpc) => Rpc = (call) => call,
+    ) {
+        const call = (await h.open('reload-device')) as unknown as Rpc;
+        const client = createDriveClient(
+            wrap(call),
+            {
+                ...h.api,
+                changes: async (_ws: string, since: number) => ({
+                    changes: [],
+                    nextCursor: since,
+                    hasMore: false,
+                }),
+            } as never,
+            { mirror, signers: async () => ({}) },
+        );
+        await client.open(USER);
+        return client;
+    }
+    /* Every folder of the tree, as a device that never saw any of it opens it from the server. */
+    async function readable(h: Harness) {
+        const fresh = await h.open('fresh-device');
+        const { nodes } = await fresh('driveOpenNodes', {
+            workspaceId: WS,
+            nodes: [ROOT, S, P, Q, C, D].map((id) => envelopesOf(h.row(id))),
+        });
+        return nodes.map((n) => n.error ?? n.metadata?.name);
+    }
+
+    test('a key the rotation committed is never put back by the device’s copy opened after it', async () => {
+        const h = await setup();
+        const mirror = await mirrorOf(copyOf(h));
+        // The device's copy is read once S's new key is committed, and opened before the walk
+        // goes on to S's children.
+        let readCopy!: () => void;
+        const copyRead = new Promise<void>((resolve) => (readCopy = resolve));
+        let opened: Promise<void> | null = null;
+        let openedNow!: () => void;
+        const client = await reload(
+            h,
+            { ...mirror, snapshot: async (ws) => (await copyRead, mirror.snapshot(ws)) },
+            (call) =>
+                (async (operation: string, input: { nodeIds?: string[] }) => {
+                    const catalogue = opened && operation === 'driveOpenNodes';
+                    if (opened && !catalogue && operation !== 'driveVerify') await opened;
+                    const result = await (call as (o: string, i: unknown) => Promise<unknown>)(
+                        operation,
+                        input,
+                    );
+                    if (catalogue) openedNow();
+                    if (
+                        operation === 'driveRotateCommit' &&
+                        input.nodeIds?.includes(S) &&
+                        !opened
+                    ) {
+                        opened = new Promise((resolve) => (openedNow = resolve));
+                        readCopy();
+                    }
+                    return result;
+                }) as Rpc,
+        );
+        const building = client.buildCatalogue(WS);
+
+        await client.rotate(h.row(S) as never);
+        await building;
+        for (const id of [S, P, Q, C, D]) expect(h.row(id).keyEpoch).toBe(TARGET);
+        expect(await readable(h)).toEqual(['Files', 'S', 'P', 'Q', 'C', 'D']);
+    });
+
+    test('a rotation that stopped partway resumes past the older key the device’s copy opened', async () => {
+        const h = await setup();
+        const mirror = await mirrorOf(copyOf(h));
+        // A rotation of S, from this account's other tab, that stopped before D: C, below what
+        // the walk lists itself (S and its children), is D's parent.
+        h.setBeforeNode(async (id) => {
+            if (id === D) throw new Error('Failed to fetch');
+        });
+        await expect(h.client.rotate(h.row(S) as never)).rejects.toThrow();
+        h.setBeforeNode(async () => {});
+        for (const id of [S, P, Q, C]) expect(h.row(id).keyEpoch).toBe(TARGET);
+        expect(h.row(D).keyEpoch).not.toBe(TARGET);
+        const client = await reload(h, mirror);
+        await client.buildCatalogue(WS);
+
+        await client.rotate(h.row(S) as never);
+        for (const id of [S, P, Q, C, D]) expect(h.row(id).keyEpoch).toBe(TARGET);
+        expect(await readable(h)).toEqual(['Files', 'S', 'P', 'Q', 'C', 'D']);
+    });
+
+    test('an item shared out opens under its folder’s key as it is now, not the device’s older one', async () => {
+        const h = await setup();
+        const mirror = await mirrorOf(copyOf(h));
+        await h.client.rotate(h.row(S) as never);
+        const client = await reload(h, mirror);
+        await client.buildCatalogue(WS);
+
+        const opened = await client.openShared(h.row(C));
+        expect([opened.name, opened.openError]).toEqual(['C', null]);
+    });
+});

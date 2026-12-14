@@ -24,7 +24,7 @@ async function ensureOpen(node: DriveNode) {
     // A node that came from a listing is already open in the worker; only after a
     // lock, which drops every key, does its folder need listing again.
     const client = clientFor(node.workspaceId);
-    if (client.isOpen(node.id) || !node.parentId) return;
+    if (client.isOpen(node.id, node.keyEpoch) || !node.parentId) return;
     await client.listFolder(node.parentId);
 }
 
