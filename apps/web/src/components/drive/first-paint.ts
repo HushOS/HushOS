@@ -26,6 +26,9 @@ export function useHoldFirstPaint() {
 export function useMarkFirstRows(count: number) {
     const shown = useContext(FirstPaintContext) === null;
     useEffect(() => {
-        if (shown && count > 0) markOpen('open:first-rows');
+        if (!shown || count === 0) return;
+        // At the frame that draws them, not the commit before it.
+        const frame = requestAnimationFrame(() => markOpen('open:first-rows'));
+        return () => cancelAnimationFrame(frame);
     }, [shown, count]);
 }

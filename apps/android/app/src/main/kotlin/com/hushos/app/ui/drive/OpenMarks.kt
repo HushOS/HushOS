@@ -22,6 +22,8 @@ object OpenMarks {
         if (opened) return false
         opened = true
         Trace.beginAsyncSection(OPEN, 0)
+        // Ended by the first rows on screen (`firstRows`), so its length is the time to them.
+        Trace.beginAsyncSection(FIRST, 0)
         Log.i(TAG, "$OPEN began ${sinceStart()} ms after start")
         return true
     }
@@ -36,8 +38,7 @@ object OpenMarks {
     @Synchronized fun firstRows(where: String) {
         if (shown) return
         shown = true
-        Trace.beginAsyncSection(FIRST, 0)
-        Trace.endAsyncSection(FIRST, 0)
+        if (opened) Trace.endAsyncSection(FIRST, 0)
         Log.i(TAG, "$FIRST ($where) ${sinceStart()} ms after start")
     }
 
