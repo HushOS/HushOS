@@ -49,6 +49,8 @@ theorem Feed.start_ok {feed : Feed} {session} (ok : feed.Ok server) (disk : mirr
   unfold Feed.start
   dsimp only
   split
+  · exact ⟨⟨ok.tree, ok.held, ok.unbuilt⟩, from_, last, rfl, nofun⟩
+  split
   · rename_i follows
     have ⟨gen, c, own, some_, within⟩ : ∃ gen c, feed.own = some (gen, c) ∧ 0 < c ∧ c ≤ mirrored.disk.state.cursor := by
       unfold Feed.follows at follows
@@ -98,6 +100,8 @@ theorem Feed.rows_ok {feed : Feed} {session} (ok : feed.Ok server) (disk : mirro
     Fine server mirrored began asked (feed.rows ids session mirrored.disk.state mirrored.disk.rows) := by
   unfold Feed.rows
   dsimp only
+  split
+  · exact Feed.start_ok ok disk from_ last
   split
   · split
     · exact Feed.failed_ok (session := { session with reachedHead := false, rereads := session.rereads + 1 }) ok from_ last _

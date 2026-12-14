@@ -388,6 +388,8 @@ export const driveApi = new Elysia()
                         parentId: uuidSchema,
                         parentKeyEpoch: epochSchema,
                         keyEnvelope: keyEnvelopeSchema,
+                        // The node key epoch the envelope wraps; older clients send none.
+                        keyEpoch: t.Optional(epochSchema),
                     }),
                     response: { 200: nodeResponse },
                 },

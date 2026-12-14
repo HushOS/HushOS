@@ -1140,6 +1140,13 @@ export async function moveNode(input: {
     parentId: string;
     parentKeyEpoch: number;
     keyEnvelope: Buffer;
+    /*
+     * The node key epoch `keyEnvelope` wraps. A key from before a rotation, wrapped under the new
+     * parent, would replace the envelope of the node's current key, and the node and everything
+     * below it would never open again: refused as stale, naming the node as it is. Older clients
+     * send none.
+     */
+    keyEpoch?: number;
 }) {
     return db.transaction(async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
@@ -1147,6 +1154,10 @@ export async function moveNode(input: {
         if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
         if (chain.node.parent_id === null) return { status: 'root' as const };
         if (chain.trashed) return { status: 'trashed' as const };
+        if (input.keyEpoch !== undefined && input.keyEpoch !== chain.node.key_epoch) {
+            const [current] = await selectNodes(tx, [input.nodeId]);
+            return { status: 'stale' as const, node: current! };
+        }
         const destination = await walk(tx, input.parentId);
         if (
             !destination ||

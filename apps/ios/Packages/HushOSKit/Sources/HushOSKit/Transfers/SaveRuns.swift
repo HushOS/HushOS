@@ -1072,6 +1072,8 @@ public enum SaveRuns {
 
     static func noAnswer(_ error: Error) -> Bool {
         switch error {
+        // Refused before anything was sent (Vault.catchUpBeforeWriting): it can't have landed.
+        case is CatchingUp: return false
         case DriveAPIError.server(let status, _): return status == 0 || status >= 500 || status == 409
         case DriveAPIError.notAuthenticated, DriveAPIError.notFound, DriveAPIError.trashed, DriveAPIError.rotating, DriveAPIError.stale,
              DriveAPIError.conflicted, DriveAPIError.forbidden, DriveAPIError.held: return false
@@ -2012,6 +2014,9 @@ extension Vault: SaveRunWriter {
                         fates[id] = .denied
                     } catch DriveAPIError.transport(let why) {
                         throw DriveAPIError.transport(why)
+                    } catch let error as CatchingUp {
+                        // Not sent: the clean-up is left for later, as one out of reach is.
+                        throw error
                     } catch {
                         fates[id] = .refused
                     }
@@ -2067,6 +2072,8 @@ extension Vault: SaveRunWriter {
                 fates[id] = .denied
             } catch DriveAPIError.transport(let why) {
                 throw DriveAPIError.transport(why)
+            } catch let error as CatchingUp {
+                throw error
             } catch {
                 fates[id] = .refused
             }

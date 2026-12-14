@@ -13,6 +13,11 @@ const world = vi.hoisted(() => ({
     /* The app-wide pass: how often it ran, and what it does with the families it lists. */
     passes: 0,
     pass: async (): Promise<unknown> => ({}),
+    /* Where My files' catalogue is, and what the list's actions were asked to do. */
+    phase: 'ready',
+    /* Whether My files' pull is at the server's head and taken in (DriveClient.rowSettled). */
+    settled: true,
+    acted: [] as string[],
 }));
 vi.mock('@/lib/drive/drive-api', () => ({
     driveApi: { capabilities: async () => ({ groups: world.groups }) },
@@ -21,17 +26,24 @@ vi.mock('@/lib/groups/api', () => ({
     groupsApi: { listGroups: async () => ({ groups: world.families }) },
 }));
 vi.mock('@/lib/drive/drive', () => ({
-    clientFor: () => ({ ancestorsOf: () => [] }),
+    clientFor: (workspaceId: string) => ({
+        ancestorsOf: () => [],
+        catalogueState: { phase: world.phase },
+        // A family folder's catalogue whose pull failed never settles.
+        rowSettled: () => (workspaceId === 'family' ? false : world.settled),
+    }),
     driveClient: { ancestorsOf: () => [] },
     folderQueryOptions: () =>
         queryOptions({
             queryKey: ['top'],
             queryFn: async () => ({ folder: { id: 'root' }, ancestors: [], children: [] }),
         }),
+    formatWhen: () => 'today',
     groupOfSpace: () => null,
     recentEverywhere: () => world.rows,
-    useCatalogueState: () => ({ phase: 'ready' }),
+    useCatalogueState: () => ({ phase: world.phase }),
     useCataloguesVersion: () => 0,
+    wantRecent: () => {},
 }));
 vi.mock('@/lib/drive/tags', () => ({
     tagsQueryOptions: { queryKey: ['tags'], queryFn: async () => ({ tags: [] }) },
@@ -40,7 +52,20 @@ vi.mock('@/components/drive/drive-shell', () => ({
     useDrive: () => ({ rootId: 'root', userId: 'me' }),
 }));
 vi.mock('@/components/drive/list-actions', () => ({
-    useListActions: () => ({ capsOf: () => ({}), dialogs: null }),
+    useListActions: () => ({
+        capsOf: () => ({ trash: true, change: true }),
+        dialogs: null,
+        entriesFor: () => [],
+        tagPlaceOf: () => null,
+        barFor: () => ({}),
+        location: () => null,
+        // What an action was given: nothing selected is nothing done.
+        trash: async (nodes: { id: string }[]) =>
+            nodes.length && world.acted.push(`trash ${nodes.map((node) => node.id).join(',')}`),
+        rename: () => world.acted.push('rename'),
+        move: (nodes: { id: string }[]) =>
+            nodes.length && world.acted.push(`move ${nodes.map((node) => node.id).join(',')}`),
+    }),
 }));
 vi.mock('@/components/drive/sharing/access', () => ({
     AccessCell: () => null,
@@ -48,6 +73,9 @@ vi.mock('@/components/drive/sharing/access', () => ({
     useAccessIndex: () => new Map(),
 }));
 vi.mock('@/components/drive/node-actions', () => ({
+    NodeContextMenu: () => null,
+    NodeMoreMenu: () => null,
+    SizeText: () => null,
     NodeSelectionBar: () => null,
     useWideScreen: () => false,
 }));
@@ -118,7 +146,16 @@ const accepts = async () => {
     return { results: new Map(listed.map((id) => [id, { status: 'accepted' }])) };
 };
 beforeEach(() => {
-    Object.assign(world, { groups: true, families: [FAMILY], rows: [], passes: 0, pass: accepts });
+    Object.assign(world, {
+        groups: true,
+        families: [FAMILY],
+        rows: [],
+        passes: 0,
+        pass: accepts,
+        phase: 'ready',
+        settled: true,
+        acted: [],
+    });
     forgetFamilyIndex();
 });
 
@@ -190,4 +227,77 @@ test('a family found since the last pass has one of its own, and isn’t waited 
     await act(() => client.invalidateQueries({ queryKey: ['families', 'me', 'list'] }));
     await settled();
     expect(world.passes).toBe(2);
+});
+
+/*
+ * Recent drawn from the device's copy while a catalogue is still catching up with the server
+ * (docs/fast-open-design.md): each row is for showing only until it is settled (its pull at the
+ * head and taken in), on its own. The tree may still be opening; another catalogue's state never
+ * holds up the rest.
+ */
+const recentRow = (id: string, workspaceId: string) => ({
+    id,
+    name: `${id}.md`,
+    kind: 'file',
+    parentId: 'deep',
+    workspaceId,
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    recentAt: '2026-12-01T00:00:00.000Z',
+});
+const press = async (key: string, options: KeyboardEventInit = {}) => {
+    await act(async () => {
+        document.body.dispatchEvent(
+            new KeyboardEvent('keydown', { key, bubbles: true, ...options }),
+        );
+    });
+};
+const rowOf = (id: string) => [...document.querySelectorAll(`tr[data-node-id="${id}"]`)].at(-1)!;
+/* Every row picked (each name clicked, the rest added with the platform's key), then every key. */
+const tryEverything = async (ids: string[]) => {
+    for (const [index, id] of ids.entries()) {
+        const name = rowOf(id).querySelector<HTMLElement>('[data-row-name]')!;
+        await act(async () => {
+            name.dispatchEvent(
+                new MouseEvent('click', {
+                    bubbles: true,
+                    metaKey: index > 0,
+                    ctrlKey: index > 0,
+                }),
+            );
+        });
+    }
+    for (const key of ['Delete', 'Backspace', 'F2', 'm']) await press(key);
+};
+
+test('rows from the device’s copy act once the pull is in, not before, and not only once the tree is open', async () => {
+    world.families = [];
+    world.rows = [recentRow('notes', 'mine')];
+    // The tree is still opening throughout: the catalogue is not ready.
+    world.phase = 'opening';
+    world.settled = false;
+    await show();
+    expect(rowOf('notes')).toHaveAttribute('inert');
+    await tryEverything(['notes']);
+    expect(world.acted).toEqual([]);
+
+    // The pull is at the head and taken in; the rest of the tree still opens.
+    world.settled = true;
+    await show();
+    expect(rowOf('notes')).not.toHaveAttribute('inert');
+    await tryEverything(['notes']);
+    expect(world.acted).toContain('trash notes');
+});
+
+test('a family folder whose catalogue failed holds up only its own rows', async () => {
+    world.families = [];
+    world.rows = [recentRow('mine', 'mine'), recentRow('theirs', 'family')];
+    world.phase = 'ready';
+    world.settled = true;
+    await show();
+    expect(rowOf('mine')).not.toHaveAttribute('inert');
+    expect(rowOf('theirs')).toHaveAttribute('inert');
+    await tryEverything(['mine', 'theirs']);
+    // Both picked: only the settled row is in the selection, and so in the trash.
+    expect(world.acted).toContain('trash mine');
+    expect(world.acted.join(' ')).not.toContain('theirs');
 });

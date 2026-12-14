@@ -99,9 +99,9 @@ export function recentAcrossSpaces(
 ): RecentNode[] {
     return recentAcross(
         [
-            { nodes: own.recentNodes(keep, fresher), parentOf: (id) => own.parentOf(id) },
+            { nodes: own.recentNodes(keep, fresher, limit), parentOf: (id) => own.parentOf(id) },
             ...reachable(spaces).map(({ client }) => ({
-                nodes: client.recentNodes(keep),
+                nodes: client.recentNodes(keep, [], limit),
                 parentOf: (id: string) => client.parentOf(id),
             })),
         ],

@@ -8,8 +8,9 @@ import SQLite3
  * no name or key ever lands here. It is the store the shared crate drives (crates/hushos-client, docs/client-design.md
  * section 4): where a workspace stands (`state`), one batch at a time that is refused unless the mirror is where the batch
  * expects (`commit`), and every row's shape with the state it stands at, read together (`shapes`). The shape is kept in
- * columns beside the server's JSON, so building the tree reads no JSON back. Thumbnail trailers are kept beside the rows,
- * still sealed, so a list draws its pictures without a round trip and nothing readable sits on disk.
+ * columns beside the server's JSON, so building the tree reads no JSON back, and so is the server's plain `updatedAt`, so
+ * Recent's rows are found without opening any (`recentIds`). Thumbnail trailers are kept beside the rows, still sealed,
+ * so a list draws its pictures without a round trip and nothing readable sits on disk.
  */
 final class Mirror {
     private var db: OpaquePointer?
@@ -33,6 +34,12 @@ final class Mirror {
                 change_seq INTEGER NOT NULL, trashed INTEGER NOT NULL, key_epoch INTEGER NOT NULL, body BLOB,
                 PRIMARY KEY (workspace_id, id))
             """)
+        // When the server last changed each row, as its body says: Recent's order. A mirror from before it fills the
+        // column once from the bodies; a table made just now already has it, and the ALTER fails.
+        if exec("ALTER TABLE feed_rows ADD COLUMN updated_at TEXT") {
+            exec("UPDATE feed_rows SET updated_at = json_extract(body, '$.updatedAt') WHERE body IS NOT NULL")
+        }
+        exec("CREATE INDEX IF NOT EXISTS feed_rows_updated ON feed_rows (workspace_id, updated_at)")
         // A tree's shape read from this index alone: through the key's, each row was a jump to wherever it was written, and on a
         // phone ten thousand of those were most of a build's read.
         exec("CREATE INDEX IF NOT EXISTS feed_rows_shapes ON feed_rows (workspace_id, id, parent, kind, change_seq, trashed, key_epoch)")
@@ -171,13 +178,16 @@ final class Mirror {
         }
         var kept = true
         if batch.clear { kept = run("DELETE FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId]) }
+        let decoder = JSONDecoder()
         for row in batch.puts where kept {
             let shape = row.shape
+            let body = row.body.map { Data($0.utf8) }
+            let updated = body.flatMap { try? decoder.decode(Stamp.self, from: $0) }?.updatedAt
             kept = run("""
-                INSERT OR REPLACE INTO feed_rows (workspace_id, id, parent, kind, change_seq, trashed, key_epoch, body)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO feed_rows (workspace_id, id, parent, kind, change_seq, trashed, key_epoch, body, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, bind: [workspaceId, shape.id, shape.parent as Any, Self.number(shape.kind), Int(shape.changeSeq),
-                            shape.trashed ? 1 : 0, Int(shape.keyEpoch), row.body.map { Data($0.utf8) } as Any])
+                            shape.trashed ? 1 : 0, Int(shape.keyEpoch), body as Any, updated as Any])
         }
         for id in batch.deletes where kept {
             kept = run("DELETE FROM feed_rows WHERE workspace_id = ? AND id = ?", bind: [workspaceId, id])
@@ -194,10 +204,12 @@ final class Mirror {
      * Every row's shape with the state they stand at, read in one transaction. Nil unless every row was read: a tree missing
      * some under a whole mirror's cursor would never ask for them again.
      */
-    func shapes(_ workspaceId: String) -> (state: MirrorState, rows: [RowShape])? {
+    func shapes(_ workspaceId: String, recent: Int = 0) -> (state: MirrorState, rows: [RowShape], recent: (ids: [String], all: Bool)?)? {
         guard exec("BEGIN") else { return nil }
         defer { exec("COMMIT") }
         guard let state = state(workspaceId) else { return nil }
+        // Recent's rows from the same read as the tree (`recentIds`), so they are never from before a page this read has.
+        let picked = recent > 0 ? recentIds(workspaceId, limit: recent, within: true) : nil
         let read = checkedQuery("SELECT id, parent, kind, change_seq, trashed, key_epoch FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId]) {
             statement -> RowShape? in
             guard let changeSeq = Self.unsigned(statement, 3), let keyEpoch = Self.unsigned(statement, 5) else { return nil }
@@ -206,7 +218,7 @@ final class Mirror {
                             trashed: sqlite3_column_int64(statement, 4) != 0, keyEpoch: keyEpoch)
         }
         guard let rows = read else { return nil }
-        return (state, rows)
+        return (state, rows, picked)
     }
 
     /*
@@ -216,8 +228,9 @@ final class Mirror {
     func bodies(_ workspaceId: String, _ ids: [String]) -> [String: (changeSeq: UInt64, body: Data?)]? {
         guard exec("BEGIN") else { return nil }
         defer { exec("COMMIT") }
-        // Many rows (a build opens them all): one pass over the table in the order it lies on disk, cheaper than a lookup each.
-        if ids.count > 256 {
+        // Many rows (a folder of thousands wanted at once): one pass over the table in the order it lies on disk, cheaper than
+        // a lookup each. The crate's batches (2,000 at most) are read by the key: a pass each would read the whole drive per batch.
+        if ids.count > 4_096 {
             let wanted = Set(ids)
             var found: [String: (changeSeq: UInt64, body: Data?)] = [:]
             found.reserveCapacity(ids.count)
@@ -247,6 +260,35 @@ final class Mirror {
             }
         }
         return found
+    }
+
+    /* The one field of a body the mirror reads: when the server last changed the item. */
+    private struct Stamp: Decodable { let updatedAt: String? }
+
+    /*
+     * The rows the server changed last, newest first, by the plain time each body carries (ISO 8601, which sorts as text):
+     * at least `limit`, with every row changed at the same moment as the last of them, so an order that breaks ties by name
+     * finds them all. `all`: every row is among them, and every one with a body has a time (a mirror filled before the column
+     * may lack some). Nil when the disk didn't answer. Nothing is opened.
+     */
+    func recentIds(_ workspaceId: String, limit: Int, within: Bool = false) -> (ids: [String], all: Bool)? {
+        guard limit > 0 else { return ([], false) }
+        if !within { guard exec("BEGIN") else { return nil } }
+        defer { if !within { exec("COMMIT") } }
+        guard let newest = checkedQuery("""
+            SELECT id, updated_at FROM feed_rows WHERE workspace_id = ? AND updated_at IS NOT NULL ORDER BY updated_at DESC LIMIT ?
+            """, bind: [workspaceId, limit], row: { (text($0, 0), text($0, 1)) }) else { return nil }
+        guard newest.count == limit, let last = newest.last?.1 else {
+            guard let untimed = checkedQuery("SELECT COUNT(*) FROM feed_rows WHERE workspace_id = ? AND body IS NOT NULL AND updated_at IS NULL",
+                                             bind: [workspaceId], row: { sqlite3_column_int64($0, 0) }) else { return nil }
+            return (newest.map(\.0), untimed.first == 0)
+        }
+        guard let tied = checkedQuery("SELECT id FROM feed_rows WHERE workspace_id = ? AND updated_at = ?", bind: [workspaceId, last], row: { text($0, 0) })
+        else { return nil }
+        var ids = newest.map(\.0)
+        let held = Set(ids)
+        ids += tied.filter { !held.contains($0) }
+        return (ids, false)
     }
 
     private static func number(_ kind: RowKind) -> Int {

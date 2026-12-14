@@ -157,7 +157,10 @@ struct HomeView: View {
                 if gone == true { tagFilter = nil; tagged = [] }
             }
             .task(id: store.sessionKey) {
-                if let root = await store.loadRoot(), store.folders[root] == nil { await store.refresh(folder: root) }
+                let root = await store.loadRoot()
+                // Recent from this phone's copy first, before the top folder's listing and the server.
+                await store.showRecentsFromDevice()
+                if let root, store.folders[root] == nil { await store.refresh(folder: root) }
                 await store.refreshRecents()
                 await store.refreshTags()
                 loaded = true

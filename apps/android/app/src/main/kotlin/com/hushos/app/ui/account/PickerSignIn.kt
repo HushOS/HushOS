@@ -46,8 +46,9 @@ val LocalSignUpInApp = compositionLocalOf<(() -> Unit)?> { null }
 object PickerReturn {
     enum class Words { CHECKING, UNSAVED, SAVED, UNKNOWN }
 
-    fun ready(gate: Gate, recovery: DriveViewModel.RecoveryStep?, words: Words, localUnsaved: Boolean): Boolean =
-        gate == Gate.SIGNED_IN && recovery == null && (!localUnsaved || words == Words.SAVED)
+    /* `pending`: the drive opened from the session stored on the phone and the server hasn't answered for it yet (it may be dead). */
+    fun ready(gate: Gate, recovery: DriveViewModel.RecoveryStep?, words: Words, localUnsaved: Boolean, pending: Boolean = false): Boolean =
+        gate == Gate.SIGNED_IN && !pending && recovery == null && (!localUnsaved || words == Words.SAVED)
 
     /* "Save your recovery words" rather than the app: signed in after this phone's recovery, its words not confirmed. */
     fun holding(gate: Gate, words: Words, localUnsaved: Boolean): Boolean =
@@ -90,7 +91,7 @@ fun PickerSignIn(model: DriveViewModel, recoverInApp: () -> Unit, signUpInApp: (
         }
     }
     when {
-        PickerReturn.ready(state.gate, model.recovery?.step, words, localUnsaved) -> {
+        PickerReturn.ready(state.gate, model.recovery?.step, words, localUnsaved, state.sessionPending) -> {
             LaunchedEffect(Unit) { done() }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() }
         }

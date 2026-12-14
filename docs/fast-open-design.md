@@ -77,9 +77,16 @@ Traced through the code on 2026-12-14, and timed on an iPhone. No client draws f
     - The folder on screen gets the fast cores. The background batches run on the efficiency cores, so a launch doesn't cost battery and heat.
     - On the web, a pool of two to four workers. Each worker holds its own copy of the keys, which stays inside the page.
 
-7. **A row shown from the device can disappear.** An item deleted elsewhere may show for the moment until the feed arrives, then go. Every sync app does this. An action on such an item fails as it does today, with the same words, and the row goes.
+7. **A row shown from the device can disappear.** An item deleted elsewhere may show for the moment until the feed arrives, then go. Every sync app does this.
 
 8. **Recent draws from the device's copy without the whole tree.** Every client already orders Recent by the server's updated time (set by a rename, a move or a new version, and not by a key rotation) and keeps 60 rows, a folder standing in for what changed inside it: `collapseRecent` on the web, `Opened.changed` on the iPhone, `changedMillis` on Android. That stays. What changes is when it can answer: the updated times and parents are plain fields of the device's copy, so the 60 are picked there without decrypting anything, and only they open, with the folders above them. Recent then draws about as fast as one folder.
+
+9. **Rows from the device are for showing, never for writing** (found in step 2's review, 2026-12-15). The device's copy can be days old: another device may have re-keyed a folder (when access was taken away), moved or renamed an item, or the server may have refused this account since. A write that wrapped an old key would make a folder and everything below it unreadable for good. So:
+    - The saved workspace and the device's rows serve only the first draw of the app's own lists. Writes, tags and settings documents, the Files and Finder extensions, rotations and shares use the server's confirmed workspace, as before step 2.
+    - The web shows device rows as placeholders. A row takes no action (menus, drag and drop, shortcuts, the palette, uploads into its folder) until this session's feed has reached the server's head and taken it in. Only the folder list and Home's Recent receive device rows; the Move dialog, search, tags and the palette see only rows the feed has confirmed.
+    - The iPhone, the Mac and Android let a write wait until this session's pull has reached the head, and take writes and feed sessions in turn, so no write is prepared while rows are being reopened. A write that can't catch up is refused before anything is sent, with its own error, so a share or link revoke puts its ledger back, and queued uploads try again later instead of failing.
+    - A refusal (401, 403, 404, 410) or a sign-out heard anywhere withdraws everything drawn from the device: the lists, search and Recent, and the device's copy of a refused workspace.
+    - The server also refuses a move whose envelope wraps a key from another epoch than the item's, when the move names the epoch (`keyEpoch`): the web sends it now, the phones are to follow.
 
 ## 3. Where each rule lives
 

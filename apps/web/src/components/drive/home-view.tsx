@@ -4,7 +4,7 @@ import { useHotkey } from '@tanstack/react-hotkeys';
 import { Link, useNavigate, useRouter, useSearch } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { CheckIcon, FileUpIcon, FolderPlusIcon } from 'lucide-react';
-import { useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { AccessCell, FamilyAccess, useAccessIndex } from '@/components/drive/sharing/access';
 import { AddMenu } from '@/components/drive/add-menu';
 import { CreateFolderDialog } from '@/components/drive/dialogs/create-folder-dialog';
@@ -55,6 +55,7 @@ import {
     recentEverywhere,
     useCatalogueState,
     useCataloguesVersion,
+    wantRecent,
 } from '@/lib/drive/drive';
 import { nodeTarget } from '@/lib/drive/everywhere';
 import { usePaletteOpen } from '@/lib/drive/palette';
@@ -99,6 +100,8 @@ export function HomeView() {
     // Family folders' catalogues too: their rows merge in as each is built.
     const catalogues = useCataloguesVersion();
     const familyIndex = useFamilyIndex(userId);
+    // Recent's rows open first in every catalogue, family folders' as they come.
+    useEffect(() => wantRecent(LIMIT), [catalogues]);
     const top = useQuery(folderQueryOptions(rootId));
     const registry = useQuery(tagsQueryOptions).data ?? null;
     const tags = registry?.tags ?? [];
@@ -125,7 +128,30 @@ export function HomeView() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [catalogue, catalogues, top.data, tag, registry, gone, back]);
     useMarkFirstRows(rows.length);
-    const ids = useMemo(() => rows.map((row) => row.id), [rows]);
+    // Rows drawn from the device's copy are for showing: none is acted on until it is settled
+    // (DriveClient.rowSettled: its catalogue's pull at the server's head and taken in, the row
+    // not waiting to open again), or is the server's own (the top folder's listing, one put back
+    // here). Each on its own: the others, tags and uploads go on working, whatever another
+    // catalogue's state. An item may have changed elsewhere since the copy was made.
+    const unsettled = useMemo(() => {
+        const fresh = new Set([...back.keys(), ...(top.data?.children ?? []).map((c) => c.id)]);
+        const settled = (node: DriveNode) => {
+            if (fresh.has(node.id)) return true;
+            try {
+                return clientFor(node.workspaceId).rowSettled(node.id);
+            } catch {
+                return false;
+            }
+        };
+        return new Set(rows.filter((row) => !settled(row)).map((row) => row.id));
+        // The catalogue states stand in for the catalogues' contents, which they follow.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [rows, top.data, back, catalogue, catalogues]);
+    // Only settled rows can be selected, so no key, menu or bar acts on the others.
+    const ids = useMemo(
+        () => rows.filter((row) => !unsettled.has(row.id)).map((row) => row.id),
+        [rows, unsettled],
+    );
     const dropRef = useRef<HTMLDivElement>(null);
     const mobile = useIsMobile();
     const {
@@ -148,17 +174,17 @@ export function HomeView() {
     const search = useSearch({ strict: false }) as { preview?: string };
     const pushedPreview = useRef(false);
 
-    const selection = rows.filter((row) => selected.has(row.id));
+    const selection = rows.filter((row) => selected.has(row.id) && !unsettled.has(row.id));
     const single = selection.length === 1 ? selection[0]! : null;
     const allSelected = rows.length > 0 && selection.length === rows.length;
     const previewing = useMemo(
         () =>
-            search.preview
+            search.preview && !unsettled.has(search.preview)
                 ? (rows.find(
                       (row) => row.id === search.preview && row.kind === 'file' && !inFamily(row),
                   ) ?? null)
                 : null,
-        [rows, search.preview],
+        [rows, search.preview, unsettled],
     );
     const access = useAccessIndex(true);
     const inherited = (node: DriveNode) =>
@@ -419,6 +445,12 @@ export function HomeView() {
                                                         render={
                                                             <tr
                                                                 aria-selected={isSelected}
+                                                                // Shown, not yet the server's: nothing acts on it.
+                                                                inert={unsettled.has(node.id)}
+                                                                aria-busy={
+                                                                    unsettled.has(node.id) ||
+                                                                    undefined
+                                                                }
                                                                 data-node-id={node.id}
                                                                 {...reveal(index)}
                                                                 onDoubleClick={() => open(node)}

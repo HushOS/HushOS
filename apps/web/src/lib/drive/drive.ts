@@ -9,7 +9,7 @@ import {
 } from '@hushos/drive/client';
 import { ROOT_LABEL } from '@hushos/drive/protocol';
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import {
     openIdentity,
@@ -166,17 +166,83 @@ export const driveOpenQueryOptions = (userId: string) =>
 
 /*
  * The catalogue answers first when it can, so a folder draws before the server
- * is asked. `workspaceId` names a family folder's workspace, whose client
- * lists it; without it, this account's own Drive does (shares included).
+ * is asked: as the server has it as of this session (DriveClient.settledListing),
+ * never a copy on the device the feed has yet to confirm. `workspaceId` names a
+ * family folder's workspace, whose client lists it; without it, this account's
+ * own Drive does (shares included).
  */
 export const folderQueryOptions = (folderId: string, workspaceId?: string | null) =>
     queryOptions({
         queryKey: driveKeys.folder(folderId),
         queryFn: () => clientFor(workspaceId).listFolder(folderId),
-        placeholderData: () => clientFor(workspaceId).localListing(folderId) ?? undefined,
+        placeholderData: () => clientFor(workspaceId).settledListing(folderId) ?? undefined,
         staleTime: 15_000,
         retry: 1,
     });
+/*
+ * The folder page's own list, and only it: drawn from the device's copy even before the feed
+ * confirms it (DriveClient.localListing), which the page shows and takes no action on until it
+ * is settled (useFolderFirst).
+ */
+export const deviceFolderQueryOptions = (folderId: string, workspaceId?: string | null) =>
+    queryOptions({
+        ...folderQueryOptions(folderId, workspaceId),
+        placeholderData: () => clientFor(workspaceId).localListing(folderId) ?? undefined,
+    });
+
+/* A number for each object seen, so a listing's revision says which rows it holds as they are. */
+const objectNumbers = new WeakMap<object, number>();
+let objectsNumbered = 0;
+function numberOf(value: object) {
+    let number = objectNumbers.get(value);
+    if (number === undefined) objectNumbers.set(value, (number = ++objectsNumbered));
+    return number;
+}
+/*
+ * What the device lists for a folder, as a value that changes whenever any row of it does: the
+ * catalogue files a new object for every change (a row opened again, renamed, moved, checked).
+ */
+function listingRevision(client: DriveClient, folderId: string) {
+    const listing = client.localListing(folderId);
+    if (!listing) return null;
+    return [listing.folder, ...listing.ancestors, ...listing.children].map(numberOf).join(',');
+}
+
+/*
+ * The folder a page shows, opened first by its client's catalogue build, and what the device
+ * lists for it (docs/fast-open-design.md): the page renders again as that changes, so the
+ * placeholder above draws the device's rows, as they now are, while the server's listing is on
+ * its way. Answers whether the rows it lists are settled (DriveClient.rowSettled): this
+ * session's pull at the server's head and taken in, and none of them waiting to open again for
+ * a change it brought. Until then they are only the device's.
+ */
+export function useFolderFirst(folderId: string, workspaceId?: string | null) {
+    let client: DriveClient;
+    try {
+        client = clientFor(workspaceId);
+    } catch {
+        // A family folder forgotten here: its page says so, and nothing is opened for it.
+        client = driveClient;
+    }
+    useEffect(() => {
+        client.want({ folder: folderId });
+    }, [client, folderId]);
+    useSyncExternalStore(
+        client.subscribeCatalogue,
+        () => listingRevision(client, folderId),
+        () => null,
+    );
+    return useSyncExternalStore(
+        client.subscribeCatalogue,
+        () => client.settledListing(folderId) !== null,
+        () => false,
+    );
+}
+
+/* Home's Recent, opened first by every catalogue it reads: one's own and each family folder's. */
+export function wantRecent(limit: number) {
+    for (const client of [driveClient, ...spaces.clients()]) client.want({ recent: limit });
+}
 
 /* What others shared with this person, keys opened; refreshed on every visit. */
 export const sharedQueryOptions = queryOptions({

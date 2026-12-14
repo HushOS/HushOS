@@ -672,7 +672,13 @@ export interface DriveApi {
     move(
         workspaceId: string,
         nodeId: string,
-        input: { parentId: string; parentKeyEpoch: number; keyEnvelope: string },
+        input: {
+            parentId: string;
+            parentKeyEpoch: number;
+            keyEnvelope: string;
+            /* The node key epoch the envelope wraps: refused as stale when the node is at another. */
+            keyEpoch?: number;
+        },
     ): Promise<{ node: NodeView }>;
     trash(workspaceId: string, nodeId: string): Promise<{ node: NodeView }>;
     restore(

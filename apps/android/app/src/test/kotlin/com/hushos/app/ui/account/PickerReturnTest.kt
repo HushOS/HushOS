@@ -18,6 +18,17 @@ class PickerReturnTest {
 
     private fun held(server: Boolean?, recoveredHere: Boolean) = PickerReturn.holding(Gate.SIGNED_IN, PickerReturn.words(server), recoveredHere)
 
+    /*
+     * The documents provider met a 401 and sent the person here with that dead session still stored: the drive opens from
+     * it at once, but the picker is answered only once the server's check of it is in. Fails if a session nobody checked
+     * yet sends the picker back to retry with the same dead token.
+     */
+    @Test
+    fun aStoredSessionStillBeingCheckedDoesNotReturn() {
+        assertFalse(PickerReturn.ready(Gate.SIGNED_IN, recovery = null, words = PickerReturn.words(false), localUnsaved = false, pending = true))
+        assertTrue(PickerReturn.ready(Gate.SIGNED_IN, recovery = null, words = PickerReturn.words(false), localUnsaved = false, pending = false))
+    }
+
     /* A sign-in done in the app's own screen never let the picker's screen go back. */
     @Test
     fun aSignInInTheAppReturnsOnTheNextResume() {

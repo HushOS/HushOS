@@ -1154,6 +1154,39 @@ extension OnFakeDrive {
          * "Trips" under the new top folder key, wrapped under the folder's new key. Fails if the
          * upload seals under the key reached through the previous root, or fails instead of waiting.
          */
+        /*
+         * The same wait, with a sync asked for during it: the wait (up to half an hour) holds nothing a sync, another
+         * write or the walk that finishes the key change needs. Fails if a family upload waits for a key change inside
+         * the write's turn.
+         */
+        @Test func anUploadWaitingForAKeyChangeLetsSyncsAndWritesGoOn() async throws {
+            let family = try FamilyFixture()
+            let rotation = try FamilyRotation(family)
+            let server = family.server(chain: [family.r1, family.r2, rotation.r3], pin: try family.pin(through: [family.r1, family.r2]))
+            server.areaVersion = 2
+            server.areaGrant = (3, rosterDigest(statement: rotation.r3.statement), rotation.grant)
+            server.put(rotation.root, rotation.trips)
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let vault = phone.vault
+            #expect(try await vault.children(of: family.rootId).map(\.name).contains("Trips"))
+            let free = HookLog<Bool>()
+            _ = try await vault.sealUpload(
+                fileURL: try temporaryFile("beach.jpg", Data(repeating: 7, count: 5000)), name: "beach.jpg", mime: "image/jpeg",
+                in: rotation.tripsId, replacing: nil, thumbnail: nil, into: temporaryFolder(),
+                waiting: KeyChangeWait.Policy(pause: { _ in
+                    // From elsewhere, as a sync or a screen's write comes: the turn is to be had while this waits.
+                    let taken = HookLog<Bool>()
+                    Task.detached { try? await vault.withFeedTurn { taken.add(true) } }
+                    for _ in 0 ..< 100 where taken.all.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+                    free.add(!taken.all.isEmpty)
+                    server.put(rotation.walked)
+                })
+            )
+            #expect(free.all == [true], "the wait for the key change held the feed's turn")
+        }
+
         @Test func anUploadIntoAFolderReachedThroughThePreviousRootWaitsAndGoesOnceTheWalkReKeyedIt() async throws {
             let family = try FamilyFixture()
             let rotation = try FamilyRotation(family)

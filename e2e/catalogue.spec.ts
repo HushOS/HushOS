@@ -7,6 +7,7 @@ import {
     registerAccount,
     rotationsDone,
     sampleFiles,
+    shortcutModifier,
     shareWith,
     waitForRotation,
     openFolder,
@@ -96,6 +97,64 @@ test('the mirror fills from the feed, grows with changes, and resumes from its c
     await expect.poll(() => pulls.length, { timeout: 20_000 }).toBeGreaterThan(0);
     expect(pulls.every((s) => s.includes(`since=${grown.cursor}`))).toBe(true);
     expect((await mirror(owner)).count).toBe(3);
+});
+
+test('a folder drawn from the device acts once the feed is in, before the server’s listing', async () => {
+    // The feed and the server's listing of the folder are held on the next load: the page draws
+    // the device's copy, which is only for showing (an item may have changed elsewhere since).
+    const gate = () => {
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        return { held, release };
+    };
+    const feed = gate();
+    const listing = gate();
+    const isFeed = (url: URL) => /^\/api\/drive\/workspaces\/[^/]+\/changes$/.test(url.pathname);
+    const isListing = (url: URL) => /^\/api\/drive\/nodes\/[^/]+\/children$/.test(url.pathname);
+    await owner.route(isFeed, async (route) => {
+        await feed.held;
+        await route.continue().catch(() => {});
+    });
+    await owner.route(isListing, async (route) => {
+        await listing.held;
+        await route.continue().catch(() => {});
+    });
+    await owner.reload();
+    const project = row(owner, 'Project');
+    await expect(project).toBeVisible({ timeout: 30_000 });
+    await expect(owner.locator('[inert][aria-busy=true]')).toHaveCount(1);
+    // A click goes through to nothing, and Rename's key opens nothing.
+    await project.click({ ...grip, force: true });
+    await owner.keyboard.press('F2');
+    await expect(dialog(owner)).toHaveCount(0);
+    // Nor does the command palette offer to select or act on them.
+    const selectAll = owner.getByRole('option', { name: /^Select all/ });
+    await owner.keyboard.press(`${await shortcutModifier(owner)}+k`);
+    await expect(palette(owner)).toBeVisible();
+    await expect(owner.getByRole('option').first()).toBeVisible();
+    await expect(selectAll).toHaveCount(0);
+    await owner.keyboard.press('Escape');
+    await expect(palette(owner)).toHaveCount(0);
+
+    // The feed is in: the rows the device showed are current, and act, though the server's
+    // listing of the folder is still on its way.
+    feed.release();
+    await expect(owner.locator('[aria-busy=true]')).toHaveCount(0);
+    await owner.keyboard.press(`${await shortcutModifier(owner)}+k`);
+    await expect(selectAll).toBeVisible();
+    await owner.keyboard.press('Escape');
+    await expect(palette(owner)).toHaveCount(0);
+    await project.click(grip);
+    await owner.keyboard.press('F2');
+    await expect(dialog(owner)).toBeVisible();
+    await owner.keyboard.press('Escape');
+    await expect(dialog(owner)).toHaveCount(0);
+    // Left as it was found, nothing selected.
+    await owner.keyboard.press('Escape');
+    await expect(project).toHaveAttribute('aria-selected', 'false');
+    listing.release();
+    await owner.unroute(isFeed);
+    await owner.unroute(isListing);
 });
 
 test('a tag applied to a folder is found by name and by tag, and a rename reaches every row at once', async () => {

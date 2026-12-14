@@ -966,6 +966,7 @@ public actor FamilySync: FamilyJudge {
         if ErrorWords.isCancellation(error) { return true }
         if let error = error as? GroupsAPIError { return error.status == 0 }
         if case DriveAPIError.transport = error { return true }
+        if error is CatchingUp { return true }
         if case AuthError.message(let text) = error, text == AuthError.unreachable { return true }
         if let error = error as? URLError, error.code != .cancelled { return true }
         return false

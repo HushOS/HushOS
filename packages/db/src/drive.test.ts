@@ -396,6 +396,44 @@ describe('move', () => {
         }
     });
 
+    test('refuses an envelope of a key the node no longer has, and takes one of the key it has', async () => {
+        const root = await node(rootId);
+        const a = await folder(rootId, root.keyEpoch);
+        const b = await folder(rootId, root.keyEpoch);
+        const before = await node(a.id);
+        const move = (keyEpoch: number | undefined) =>
+            drive.moveNode({
+                workspaceId: account.workspaceId,
+                nodeId: a.id,
+                parentId: b.id,
+                parentKeyEpoch: b.keyEpoch,
+                keyEnvelope: keyEnvelope(),
+                keyEpoch,
+            });
+        // A key from before a rotation (another epoch): stale, naming the node, and nothing changed.
+        const old = await move(a.keyEpoch - 1);
+        expect(old.status).toBe('stale');
+        if (old.status === 'stale') {
+            expect(old.node.id).toBe(a.id);
+            expect(old.node.keyEpoch).toBe(a.keyEpoch);
+        }
+        const after = await node(a.id);
+        expect(after.parentId).toBe(rootId);
+        expect(after.keyEnvelope).toEqual(before.keyEnvelope);
+        expect(after.changeSeq).toBe(before.changeSeq);
+        // The node's own epoch, and none named (an older client): moved.
+        expect((await move(a.keyEpoch)).status).toBe('ok');
+        expect((await node(a.id)).parentId).toBe(b.id);
+        const back = await drive.moveNode({
+            workspaceId: account.workspaceId,
+            nodeId: a.id,
+            parentId: rootId,
+            parentKeyEpoch: root.keyEpoch,
+            keyEnvelope: keyEnvelope(),
+        });
+        expect(back.status).toBe('ok');
+    });
+
     test('depth is a hard ceiling: a subtree cannot be moved where its height overflows', async () => {
         const root = await node(rootId);
         // A chain of 40 under `deep`, and a 30-deep landing spot: 30 + 1 + 40 > 64.

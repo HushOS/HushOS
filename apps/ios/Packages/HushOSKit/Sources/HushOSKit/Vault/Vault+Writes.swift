@@ -380,7 +380,8 @@ extension Vault {
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent(source.name)
         // The bytes of the version named in `moveOf`, never a newer one a listing learned meanwhile.
-        try await download(source.id, ref: source.ref, expectedVersionId: current.id, to: file) { progress($0 / 2) }
+        // Read only (a key that doesn't open fails the read; nothing is wrapped): outside the write's turn, as an upload's parts are.
+        try await outsideWriteTurn { try await download(source.id, ref: source.ref, expectedVersionId: current.id, to: file) { progress($0 / 2) } }
         let thumbnail = try? await self.thumbnail(source.id)
         let from = MoveSource(workspaceId: source.node.workspaceId, nodeId: source.id, versionId: current.id, changeSeq: source.node.changeSeq)
         func send() async throws -> Opened {
@@ -566,7 +567,12 @@ extension Vault {
      * server without it. A family folder takes it only while this device may write there.
      */
     public func trashMany(_ ids: [String], moved: @escaping @Sendable ([String]) async -> Void = { _ in }) async -> [Result<TrashBatch.Move, Error>] {
-        return await writing {
+        // Refused before anything is prepared (`CatchingUp`): every item says so, and none was sent.
+        do { return try await inWriteTurn { await trashManyInTurn(ids, moved: moved) } } catch { return ids.map { _ in .failure(error) } }
+    }
+
+    private func trashManyInTurn(_ ids: [String], moved: @escaping @Sendable ([String]) async -> Void) async -> [Result<TrashBatch.Move, Error>] {
+        await WriteIntent.$entry.withValue(WriteEntry()) {
             var items: [(id: String, workspace: String)] = []
             for id in ids {
                 let workspace: String
@@ -622,7 +628,11 @@ extension Vault {
      * server without it. One outcome per item in order, the restored row on success.
      */
     public func restoreMany(_ items: [Opened]) async -> [Result<Opened, Error>] {
-        return await writing {
+        do { return try await inWriteTurn { await restoreManyInTurn(items) } } catch { return items.map { _ in .failure(error) } }
+    }
+
+    private func restoreManyInTurn(_ items: [Opened]) async -> [Result<Opened, Error>] {
+        await WriteIntent.$entry.withValue(WriteEntry()) {
             let given = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             let depths = Dictionary(items.map { item in (item.id, ancestorIds(of: item).filter { given[$0] != nil }.count) }, uniquingKeysWith: { a, _ in a })
             let outcomes = await TrashBatch.restoreInBatches(
@@ -1181,6 +1191,8 @@ extension Vault {
             defer { handle.close() }
             var etags: [Int: String] = [:]
             do {
+                // The parts, under the upload's own content key, outside the write's turn: a sync goes ahead meanwhile.
+                try await outsideWriteTurn {
                 for index in 0 ..< begun.chunkCount {
                     try Task.checkCancellation()
                     let partNumber = Int(index) + 1
@@ -1203,6 +1215,7 @@ extension Vault {
                     }
                     etags[partNumber] = etag
                     progress(FileProgress.fraction(size: begun.plaintextSize, through: index + 1))
+                }
                 }
             } catch {
                 await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
@@ -1401,10 +1414,14 @@ extension Vault {
                     waiting.waiting(start)
                     if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, KeyChangeWait.gaveUp) }
                     attempt += 1
-                    try await waiting.pause(attempt)
-                    if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, KeyChangeWait.gaveUp) }
-                    // The family checked again: a walk's roster (the folder's next key) is accepted before the next look.
-                    await familyJudge?.recheck(target)
+                    // The wait and the family's check without the write's turn: syncs, other writes and the walk that finishes
+                    // the key change go on meanwhile. The next attempt takes it again, and looks the folder up afresh.
+                    try await outsideWriteTurn {
+                        try await waiting.pause(attempt)
+                        if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, KeyChangeWait.gaveUp) }
+                        // The family checked again: a walk's roster (the folder's next key) is accepted before the next look.
+                        await familyJudge?.recheck(target)
+                    }
                 }
             }
         }
@@ -1418,18 +1435,21 @@ extension Vault {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let handle = try PlainReader(.file(fileURL))
             defer { handle.close() }
-            for index in 0 ..< begun.chunkCount {
-                try Task.checkCancellation()
-                let sealed = try await sealPart(begun, index: index, from: handle, thumbnail: thumbnail)
-                try sealed.write(to: directory.appendingPathComponent("part-\(index + 1)"), options: .atomic)
-            }
+            // Sealed to disk under the upload's own content key, with the parts' addresses, outside the write's turn.
             var urls = begun.urls
-            if urls.count < Int(begun.chunkCount) {
-                var from = urls.count + 1
-                while from <= Int(begun.chunkCount) {
-                    let more = try await api.partUrls(uploadId: begun.uploadId, workspaceId: begun.workspaceId, from: from, count: 64)
-                    for part in more.parts { urls[part.partNumber] = part }
-                    from += max(more.parts.count, 1)
+            try await outsideWriteTurn {
+                for index in 0 ..< begun.chunkCount {
+                    try Task.checkCancellation()
+                    let sealed = try await sealPart(begun, index: index, from: handle, thumbnail: thumbnail)
+                    try sealed.write(to: directory.appendingPathComponent("part-\(index + 1)"), options: .atomic)
+                }
+                if urls.count < Int(begun.chunkCount) {
+                    var from = urls.count + 1
+                    while from <= Int(begun.chunkCount) {
+                        let more = try await api.partUrls(uploadId: begun.uploadId, workspaceId: begun.workspaceId, from: from, count: 64)
+                        for part in more.parts { urls[part.partNumber] = part }
+                        from += max(more.parts.count, 1)
+                    }
                 }
             }
             return SealedUpload(
@@ -1793,7 +1813,8 @@ extension Vault {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: directory) }
             let file = directory.appendingPathComponent(source.name)
-            try await download(source.id, to: file) { progress($0 / 2) }
+            // Read only: outside the write's turn, as an upload's parts are.
+            try await outsideWriteTurn { try await download(source.id, to: file) { progress($0 / 2) } }
             let thumbnail = try? await thumbnail(source.id)
             try copyStillBound()
             return try await upload(fileURL: file, name: name ?? source.name, mime: source.metadata.mime, in: parentId, replacing: nil, thumbnail: thumbnail,

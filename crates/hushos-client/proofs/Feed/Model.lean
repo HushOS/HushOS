@@ -1,8 +1,8 @@
 /-
 The change feed of `src/feed.rs`, function for function, as code that runs.
 
-What is left out: the bodies of rows, which rows to open and in what order, and the list of changes in a
-report. A session that would open rows goes on to its end at once. `Replay.lean` runs this beside the Rust.
+What is left out: the bodies of rows, which rows to open and in what order (what the app wants first, and the
+batches), and the list of changes in a report. A session that would open rows goes on to its end at once. `Replay.lean` runs this beside the Rust.
 -/
 namespace Feed
 
@@ -114,6 +114,8 @@ structure Session where
   furthest : Nat := 0
   rereads : Nat := 0
   refilled : Bool := false
+  /-- This session read the device's rows before asking the server. -/
+  early : Bool := false
   reachedHead : Bool := false
   failure : Option Failure := none
 
@@ -194,7 +196,10 @@ def Feed.follows (feed : Feed) (state : Mirror) : Bool :=
 
 def Feed.start (feed : Feed) (session : Session) (state : Mirror) : Feed × Step :=
   let session := { session with mirror := state }
-  if feed.follows state then
+  -- The device first: nothing built yet, and a whole mirror to read.
+  if feed.stand.isNone ∧ !session.early ∧ state.whole ∧ 0 < state.cursor then
+    ({ feed with session := some { session with «at» := .rows, early := true, reachedHead := false } }, .readRows)
+  else if feed.follows state then
     feed.ask { session with follows := true, since := (feed.own.map (·.2)).getD 0, filling := false }
   else
     let filling := state.cursor = 0 || state.filling.isSome
@@ -296,7 +301,8 @@ def Feed.moved (feed : Feed) (session : Session) : Feed × Step :=
   else ({ feed with session := some { session with «at» := .state } }, .readState)
 
 def Feed.rows (feed : Feed) (session : Session) (state : Mirror) (rows : Rows) : Feed × Step :=
-  if session.reachedHead ∧ !state.whole then
+  if session.early ∧ !session.reachedHead ∧ session.failure = none ∧ !state.whole then feed.start session state
+  else if session.reachedHead ∧ !state.whole then
     let session := { session with reachedHead := false, rereads := session.rereads + 1 }
     if crowded < session.rereads then feed.failed session .crowded else feed.start session state
   else if !session.reachedHead ∧ !state.whole ∧ session.failure ≠ some .unreachable then feed.finish session

@@ -784,14 +784,15 @@ object Auth {
      * (docs/two-step-design.md 12): that one is registered, so the key that was approved is the key
      * the phone has. Without one, a new key.
      */
-    fun registerDevice(context: Context, device: SessionDevice, userId: String, email: String, made: com.hushos.core.DeviceSigningKey? = null) =
+    /* `session`: the one the answer naming `device` came under; the request goes under it, and nothing is kept once another replaced it. */
+    fun registerDevice(context: Context, device: SessionDevice, userId: String, email: String, made: com.hushos.core.DeviceSigningKey? = null, session: Shared.Session? = null) =
         registerDevice(
             device, userId, email, made,
             register = { signingPublicKey ->
-                call(context, "/api/auth/devices", JSONObject().put("kind", "android").put("name", deviceName(context)).put("signingPublicKey", signingPublicKey))
+                call(context, "/api/auth/devices", JSONObject().put("kind", "android").put("name", deviceName(context)).put("signingPublicKey", signingPublicKey), `as` = session)
                     .getJSONObject("device").getString("id")
             },
-            store = { Shared.writeDeviceIdentity(context, it) },
+            store = { if (session == null || stillSignedIn(Shared.session(context), session)) Shared.writeDeviceIdentity(context, it) },
         )
 
     /* `register` sends the public key and answers the device's id; `store` keeps the identity. Nothing is kept unless the server took the key. */

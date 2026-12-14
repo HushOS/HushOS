@@ -56,6 +56,8 @@ import com.hushos.app.data.drive.catalogueRecents
 import com.hushos.app.data.drive.catalogueTrash
 import com.hushos.app.data.drive.catalogueUnread
 import com.hushos.app.data.drive.catalogueUnreadTrash
+import com.hushos.app.data.drive.requireAtHead
+import com.hushos.app.data.drive.NotCaughtUp
 import com.hushos.app.data.drive.checkShare
 import com.hushos.app.data.drive.checkSuite
 import com.hushos.app.data.drive.checkWritten
@@ -408,6 +410,31 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val cataloguePurged: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /* Where each row of the own drive was last seen, from its own rows alone (`parents` holds shares' too, whose ids their server picks). */
     internal val catalogueParents = ConcurrentHashMap<String, String>()
+    /*
+     * The device's own copy of the tree, read before the feed is pulled, until the build puts the whole tree in place
+     * (Catalogue.kt, openFromDevice): the folders whose chain and children opened from it, which list meanwhile; the rows
+     * opened from it, which the build doesn't open again when the feed left them as they were; and Recent's rows picked from it.
+     * Held while rows open from it and while the build puts the whole tree in their place.
+     */
+    @Volatile internal var catalogueDevice: com.hushos.app.data.drive.DeviceTree? = null
+    internal val catalogueAnswers: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    internal val catalogueEarly: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    @Volatile internal var catalogueRecent: com.hushos.app.data.drive.RecentCut? = null
+    internal val earlyLock = Any()
+    /* Rows were opened from the device's copy, and whether this vault's feed has been read to its head and filed since (requireAtHead). */
+    @Volatile internal var earlyOpened = false
+    @Volatile internal var earlyAtHead = false
+    /* Tests: runs as a build is about to put the whole tree in place of what opened early (an early open landing there). */
+    internal var beforeHandoff: (() -> Unit)? = null
+
+    /*
+     * Every write of this vault: the top-level `writing` (VaultFamilies.kt), after `requireAtHead` for the outermost one, so
+     * no write takes a key or a place from a row opened from the device's copy before the feed was read to its head.
+     */
+    internal fun <T> writing(body: () -> T): T {
+        if (WriteIntent.current.get() == null) requireAtHead()
+        return com.hushos.app.data.vault.writing(body)
+    }
     /* Each family folder's index for search and Recent, by lowercase workspace (AreaIndex.kt); one build or pull at a time. */
     internal val areaIndexes = ConcurrentHashMap<String, com.hushos.app.data.drive.AreaIndex>()
     internal val areaIndexLock = Any()
@@ -566,13 +593,23 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return deviceRestore(device.bundle, device.deviceKey).also { accountKey = it }
     }
 
+    /*
+     * The app's own vault opens the drive from the workspace saved on the phone (loadSavedWorkspace) and asks the server
+     * after (refreshWorkspace), so nothing read at its start waits on that request. The Files app's and the jobs' ask first.
+     */
+    @Volatile var savedWorkspaceFirst = false
+    /* Whether `workspace` is the server's as asked in this vault's life, not only the copy saved on the phone. */
+    @Volatile internal var workspaceConfirmed = false
+
     @Synchronized
     fun loadWorkspace(): WorkspaceView {
         workspace?.let { return it }
+        if (savedWorkspaceFirst) loadSavedWorkspace()?.let { return it }
         // Kept sealed in the mirror, so a start without network still opens the drive.
         val key = "workspace:${api.session.userId}"
+        var served = false
         val json = try {
-            api.workspaceJson().also { mirror.putDocument(key, it.toString()) }
+            api.workspaceJson().also { mirror.putDocument(key, it.toString()); served = true }
         } catch (error: Unreachable) {
             mirror.document(key)?.let { JSONObject(it) } ?: throw error
         }
@@ -593,7 +630,53 @@ class Vault(internal val context: Context, val api: DriveApi) {
             runCatching { mirror.putDocument(key, api.workspaceJson().toString()) }
         }
         workspace = view
+        workspaceConfirmed = served
         return view
+    }
+
+    /* The server's workspace in place of a copy saved on the phone (requireAtHead); throws when it can't be had. */
+    internal fun confirmWorkspace() {
+        if (workspace == null) loadWorkspace()
+        if (!workspaceConfirmed) refreshWorkspace()
+        if (!workspaceConfirmed) throw IllegalStateException("HushOS sent a workspace this phone couldn’t open.")
+    }
+
+    /*
+     * The workspace as this phone saved it, opened without asking the server, so the drive's first rows wait on nothing from
+     * the network (docs/fast-open-design.md, rule 1); `refreshWorkspace` asks the server after. Null when none is saved, it
+     * has no top folder yet, or it doesn't open (the account's key changed since): then `loadWorkspace` asks the server first.
+     */
+    @Synchronized
+    fun loadSavedWorkspace(): WorkspaceView? {
+        workspace?.let { return it }
+        val json = mirror.document("workspace:${api.session.userId}") ?: return null
+        val view = runCatching { api.workspace(JSONObject(json)) }.getOrNull() ?: return null
+        if (view.root == null) return null
+        val grant = view.grant ?: return null
+        workspaceKey = runCatching { workspaceOpen(api.session.userId, unlockAccount(), grant.grant) }.getOrNull() ?: return null
+        workspace = view
+        return view
+    }
+
+    /*
+     * The server's workspace after the saved one opened the drive: kept for the next start, and taken in here (a key the
+     * account's own change re-wrapped, the newest change number). Kept as it was if the server's has no top folder or its
+     * key doesn't open. Throws as the request does.
+     */
+    fun refreshWorkspace() {
+        val json = api.workspaceJson()
+        synchronized(this) {
+            val view = api.workspace(json)
+            if (view.root == null) return
+            val grant = view.grant ?: return
+            val key = runCatching { workspaceOpen(api.session.userId, unlockAccount(), grant.grant) }.getOrNull() ?: return
+            mirror.putDocument("workspace:${api.session.userId}", json.toString())
+            // Another workspace than the one this drive opened from is the next start's: the tree on screen is this one's.
+            if (workspace?.workspaceId?.equals(view.workspaceId, ignoreCase = true) == false) return
+            workspaceKey = key
+            workspace = view
+            workspaceConfirmed = true
+        }
     }
 
     val rootId: String get() = loadWorkspace().root?.id ?: throw NotFound("This drive has no root yet.")
@@ -2093,7 +2176,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         if (node.workspaceId != workspace?.workspaceId) return
         val parent = node.parentId ?: return
         catalogueParents[node.id] = parent
-        if (catalogueState != CatalogueState.READY) return
+        // Before the whole tree is built, only into a folder already listing from the device's copy.
+        if (catalogueState != CatalogueState.READY && parent !in catalogueAnswers && (previous == null || previous !in catalogueAnswers)) return
         if (previous != null && previous != parent) catalogueChildren[previous]?.remove(node.id)
         catalogueChildren.getOrPut(parent) { ConcurrentHashMap.newKeySet() }.add(node.id)
     }
@@ -2703,7 +2787,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * request and a request per workspace (TrashBatches.kt); one request an item on a server
      * without it. What moved leaves this device's rows at once.
      */
-    suspend fun trashMany(ids: List<String>, moved: (List<String>) -> Unit = {}): List<Result<TrashMove>> = writingSuspend {
+    suspend fun trashMany(ids: List<String>, moved: (List<String>) -> Unit = {}): List<Result<TrashMove>> = caughtUp(ids.size) { writingSuspend {
         val all = ids.map { id -> id to (nodes.find(id)?.node?.workspaceId ?: runCatching { resolve(id).node.workspaceId }.getOrDefault(workspaceId)) }
         // A family folder takes it only while this device may write there: a refusal (a guard owed, keys changed) is each
         // of its items' failure, said as any batch's, and the rest go on.
@@ -2726,6 +2810,21 @@ class Vault(internal val context: Context, val api: DriveApi) {
             moved = { landed -> moved(landed.map { it.first }) },
         ).also { outcomes -> foldersChanged(items.filterIndexed { index, _ -> outcomes[index].isSuccess }.map { parentsOf[it.first] }.distinct()) }
             .let { outcomes -> mergeRefused(all.map { it.second }, refused, outcomes) }
+    } }
+
+    /*
+     * A batch behind the write precondition (requireAtHead), checked before anything of it is sent: refused, or the session
+     * found ended on the way, each item fails with that, as any batch says a failure (an ended session is then signed out
+     * by the batch's caller, as for any item's 401). Nothing is thrown out of the batch for it.
+     */
+    private inline fun <T> caughtUp(count: Int, batch: () -> List<Result<T>>): List<Result<T>> {
+        try {
+            requireAtHead()
+        } catch (error: Exception) {
+            if (error !is NotCaughtUp && error !is NotAuthenticated) throw error
+            return List(count) { Result.failure(error) }
+        }
+        return batch()
     }
 
     /* The workspaces of a batch whose family folders may not be written now, each with its refusal (an ended session ends the batch). */
@@ -2752,7 +2851,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * server without it. One outcome per item in order, the restored row on success; `back` hears
      * each row as it lands.
      */
-    suspend fun restoreMany(asked: List<Opened>, back: (Opened) -> Unit = {}): List<Result<Opened>> = writingSuspend {
+    suspend fun restoreMany(asked: List<Opened>, back: (Opened) -> Unit = {}): List<Result<Opened>> = caughtUp(asked.size) { writingSuspend {
         // Back in place (a trash's Undo), in a family folder only while this device may write there: a refusal is each of
         // its items' failure, said as any Undo's, and the rest come back.
         val refused = refusedWorkspaces(asked.map { it.node.workspaceId })
@@ -2770,7 +2869,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         )
         foldersChanged(rows.values.map { it.node.parentId }.distinct())
         mergeRefused(asked.map { it.node.workspaceId }, refused, items.mapIndexed { index, item -> outcomes[index].map { rows.getValue(item.id) } })
-    }
+    } }
 
     /* The folders above an item, nearest first, as far as this device knows them. */
     private fun ancestorIds(item: Opened): List<String> {

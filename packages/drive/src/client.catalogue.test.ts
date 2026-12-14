@@ -1,7 +1,13 @@
 import 'fake-indexeddb/auto';
 import { openDB } from 'idb';
 import { afterEach, describe, expect, test } from 'vitest';
-import type { ChangeFeed, DriveApi, NodeChange, NodeView } from './api';
+import {
+    DriveApiError,
+    type ChangeFeed,
+    type DriveApi,
+    type NodeChange,
+    type NodeView,
+} from './api';
 import { createDriveClient, type Rpc } from './client';
 import { createIndexedDbMirror, createMemoryMirror, type TreeMirror } from './mirror';
 
@@ -90,6 +96,9 @@ function server() {
         move: (id: string, parentId: string) => write(id, parentId, { parentId }),
         rename: (id: string, name: string) =>
             write(id, rows.get(id)!.node.parentId, { metadataEnvelope: name }),
+        /* A key change: the node's key moves to a later epoch. */
+        rekey: (id: string) =>
+            write(id, rows.get(id)!.node.parentId, { keyEpoch: rows.get(id)!.node.keyEpoch + 1 }),
         /* Delete forever: the node alone, as purgeNode does; its contents wait for the fan-out. */
         purge: (id: string) => {
             write(id, rows.get(id)!.node.parentId);
@@ -509,9 +518,9 @@ describe('a tab that loads while another tab’s pull is only partway', () => {
         const base = createMemoryMirror();
         await tab(s.api, base).buildCatalogue(WS);
 
-        // Between this tab's pull and its read of the disk, the deletion and a long backlog happen,
-        // and the other tab puts down the first page of them: the folder is gone, and Receipts,
-        // moved out of it, comes a page later.
+        // Just before this tab reads the disk, the deletion and a long backlog happen, and the
+        // other tab puts down the first page of them: the folder is gone, and Receipts, moved out
+        // of it, comes a page later.
         let late = true;
         const { mirror, cleared } = counted({
             ...base,
@@ -530,13 +539,18 @@ describe('a tab that loads while another tab’s pull is only partway', () => {
                 return base.snapshot(ws);
             },
         });
+        // The device's copy opens first, as the other tab left it; the build's own pull then
+        // brings Receipts' row, and what is inside it is found before the build is done.
         const client = tab(s.api, mirror, worker());
         await client.buildCatalogue(WS);
-        expect(client.search('scan')).toEqual([]);
-        await client.catchUp();
-
-        expect(client.search('scan').map((hit) => hit.node.id)).toEqual(['scan.pdf']);
-        expect(client.search('return')).toEqual([]);
+        for (const when of ['built', 'caught up']) {
+            expect(
+                client.search('scan').map((hit) => hit.node.id),
+                when,
+            ).toEqual(['scan.pdf']);
+            expect(client.search('return'), when).toEqual([]);
+            await client.catchUp();
+        }
         expect(cleared.count).toBe(0);
     });
 });
@@ -710,5 +724,818 @@ describe('a node that changes again between two pages of one pull', () => {
         expect(recent).toHaveLength(600);
         expect(recent).not.toContain('f0');
         expect(client.search('f0')).toEqual([]);
+    });
+});
+
+/*
+ * A load on a device that holds the tree (docs/fast-open-design.md, rules 1, 2 and 8): what the
+ * screen shows opens from the device's copy first, before the feed is heard and before the rest of
+ * the tree, and what the feed then says wins as soon as it lands.
+ */
+function gated<T>() {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    return { held, release, after: (work: () => Promise<T>) => held.then(work) };
+}
+/*
+ * A worker whose calls after the first wait for `release`; `calls` records what each was asked to
+ * open, and `each` runs as each is asked.
+ */
+function pausedAfterFirst(inner: Rpc, each: () => void = () => {}) {
+    const gate = gated<void>();
+    const calls: string[][] = [];
+    const rpc = (async (operation: string, input: { nodes: { id: string }[] }) => {
+        calls.push(input.nodes.map((node) => node.id));
+        each();
+        if (calls.length > 1) await gate.held;
+        return inner(operation as never, input as never);
+    }) as unknown as Rpc;
+    return { rpc, calls, release: gate.release };
+}
+/* The server's feed, held until `release`: a reload whose pull is still on its way. */
+function slowFeed(api: DriveApi) {
+    const gate = gated<ChangeFeed>();
+    const changes = api.changes.bind(api);
+    return {
+        api: {
+            ...api,
+            changes: (...args: Parameters<DriveApi['changes']>) =>
+                gate.after(() => changes(...args)),
+        } as DriveApi,
+        release: gate.release,
+    };
+}
+const childIds = (client: ReturnType<typeof tab>, folderId: string) =>
+    client
+        .localListing(folderId)
+        ?.children.map((node) => node.id)
+        .sort() ?? null;
+
+/* My files ─ Docs ─ a.md, b.md; My files ─ Photos ─ p0…p4; My files ─ notes.md */
+function shelves() {
+    const s = server();
+    s.folder('root', null);
+    s.folder('docs', 'root');
+    s.file('a.md', 'docs');
+    s.file('b.md', 'docs');
+    s.folder('photos', 'root');
+    for (let index = 0; index < 5; index++) s.file(`p${index}`, 'photos');
+    s.file('notes.md', 'root');
+    return s;
+}
+
+describe('a reload on a device that holds the tree', () => {
+    test('lists the folder on screen from the device first, checked, before the feed or the rest of the tree', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        const feed = slowFeed(s.api);
+        const opener = pausedAfterFirst(worker());
+        const client = createDriveClient(opener.rpc, feed.api, {
+            mirror,
+            // b.md's writer is no one this person trusts.
+            verify: async (_ws, nodes) =>
+                nodes.map((n) => ({
+                    id: n.id,
+                    metadata: n.id === 'b.md' ? ('unknown-signer' as const) : ('verified' as const),
+                    via: null,
+                    metadataRekey: null,
+                    versions: [],
+                })),
+        });
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.catalogueState.opened).toBeGreaterThan(0);
+
+        // Only the folders down to Docs, and Docs' own children, opened.
+        expect(opener.calls).toHaveLength(2);
+        expect(opener.calls[0]).toEqual(['root', 'docs', 'a.md', 'b.md']);
+        expect(client.catalogueState.phase).toBe('opening');
+        expect(client.catalogueState.pulled).toBe(0);
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
+        expect(client.localListing('docs')!.ancestors.map((node) => node.id)).toEqual(['root']);
+        // Marked as the catalogue would mark them: the unknown writer says so.
+        expect(
+            client
+                .localListing('docs')!
+                .children.map((node) => [node.id, node.integrity?.metadata])
+                .sort(([a], [b]) => (a! < b! ? -1 : 1)),
+        ).toEqual([
+            ['a.md', 'verified'],
+            ['b.md', 'unknown-signer'],
+        ]);
+        // What hasn't opened is not answered from a part of the tree.
+        expect(client.localListing('photos')).toBeNull();
+        expect(client.localListing('root')).toBeNull();
+        expect(client.search('p1')).toEqual([]);
+
+        opener.release();
+        feed.release();
+        await building;
+        expect(client.catalogueState.phase).toBe('ready');
+        expect(childIds(client, 'photos')).toEqual(['p0', 'p1', 'p2', 'p3', 'p4']);
+    });
+
+    test('drops what the feed deleted or moved away from a folder it answered, as soon as the feed lands', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+        // While the device was away: b.md deleted forever, a.md moved to Photos, c.md added to Docs.
+        s.trash('b.md');
+        s.purge('b.md');
+        s.move('a.md', 'photos');
+        s.file('c.md', 'docs');
+
+        const feed = slowFeed(s.api);
+        // What Docs lists as each batch is asked for once the feed has landed.
+        let client!: ReturnType<typeof tab>;
+        const seen: (string[] | null)[] = [];
+        const opener = pausedAfterFirst(worker(), () => {
+            if (client.catalogueState.pulled > 0) seen.push(childIds(client, 'docs'));
+        });
+        client = tab(feed.api, mirror, opener.rpc);
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.catalogueState.opened).toBeGreaterThan(0);
+        // The device's copy, as it was.
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
+
+        // The feed lands while the rest of the tree is still opening.
+        feed.release();
+        await expect.poll(() => client.catalogueState.pulled).toBeGreaterThan(0);
+        opener.release();
+        await building;
+
+        // At the first batch asked for after it landed, neither the deleted nor the moved one is
+        // in Docs, and the new one is that batch, opening.
+        expect(seen.length).toBeGreaterThan(0);
+        expect(seen[0]).toEqual([]);
+        expect(opener.calls[2]).toEqual(['c.md']);
+        expect(childIds(client, 'docs')).toEqual(['c.md']);
+        expect(childIds(client, 'photos')).toEqual(['a.md', 'p0', 'p1', 'p2', 'p3', 'p4']);
+        expect(client.search('b.md')).toEqual([]);
+    });
+
+    /* A small pseudo-random generator (mulberry32), so a failing tree can be found again. */
+    function random(seed: number) {
+        let state = seed >>> 0;
+        return (below: number) => {
+            state = (state + 0x6d2b79f5) >>> 0;
+            let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+            mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+            return Math.floor((((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32) * below);
+        };
+    }
+
+    test('answers Recent from the rows it could reach, opened first, as the whole tree would', async () => {
+        // How many of the rows Recent showed were files and folders, over every tree.
+        const shown = { file: 0, folder: 0 };
+        for (let seed = 1; seed <= 40; seed++) {
+            const pick = random(seed);
+            const s = server();
+            s.folder('root', null);
+            const folders = ['root'];
+            for (let index = 0; index < 120; index++) {
+                const parent = folders[pick(folders.length)]!;
+                if (pick(4) === 0) {
+                    s.folder(`d${index}`, parent);
+                    folders.push(`d${index}`);
+                } else s.file(`f${index}`, parent);
+            }
+            for (let index = 0; index < 6; index++) s.trash(folders[1 + pick(folders.length - 1)]!);
+            // Few distinct moments, so many rows change at once and only their names order them.
+            for (const { node } of s.rows.values())
+                node.updatedAt = `2026-10-20T00:00:${String(pick(20)).padStart(2, '0')}.000Z`;
+            const mirror = createMemoryMirror();
+            const whole = tab(s.api, mirror);
+            await whole.buildCatalogue(WS);
+            const limit = 1 + pick(12);
+            const expected = whole.recent(limit).map((node) => [node.id, node.recentAt]);
+            for (const node of whole.recent(limit)) shown[node.kind]++;
+
+            const feed = slowFeed(s.api);
+            const opener = pausedAfterFirst(worker());
+            const client = tab(feed.api, mirror, opener.rpc);
+            client.want({ recent: limit });
+            const building = client.buildCatalogue(WS);
+            await expect.poll(() => client.catalogueState.opened).toBeGreaterThan(0);
+
+            expect(client.catalogueState.phase, `seed ${seed}`).toBe('opening');
+            expect(
+                client.recent(limit).map((node) => [node.id, node.recentAt]),
+                `seed ${seed}`,
+            ).toEqual(expected);
+            if (seed === 1) expect(opener.calls[0]!.length).toBeLessThan(s.rows.size / 2);
+            opener.release();
+            feed.release();
+            await building;
+        }
+        // The trees mix both, so the comparison is over files and folders alike.
+        expect(shown.file).toBeGreaterThan(40);
+        expect(shown.folder).toBeGreaterThan(10);
+    });
+
+    test('Recent waits for the rows it could reach rather than show what happened to open first', async () => {
+        const s = shelves();
+        // More than a batch beside it, and the newest change below them all, opened last in order.
+        s.folder('bulk', 'root');
+        for (let index = 0; index < 800; index++) s.file(`bulk${index}`, 'bulk');
+        s.folder('deep', 'photos');
+        s.file('late.jpg', 'deep');
+        s.rows.get('late.jpg')!.node.updatedAt = '2026-10-21T00:00:00.000Z';
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        const feed = slowFeed(s.api);
+        const opener = pausedAfterFirst(worker());
+        const client = tab(feed.api, mirror, opener.rpc);
+        // Docs on screen first; then Home, while the next batch in order is already on its way.
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => opener.calls.length).toBe(2);
+        // Docs is open and late.jpg isn't: Recent says nothing rather than a.md or b.md, asked
+        // before Home has said it wants Recent as much as after.
+        expect(client.recent(1)).toEqual([]);
+        expect(client.recentNodes(undefined, [], 1)).toEqual([]);
+        client.want({ recent: 1 });
+        expect(client.recent(1)).toEqual([]);
+
+        opener.release();
+        feed.release();
+        await building;
+        // Recent jumped the queue: the batch after the one on its way was its row (Deep, above
+        // it, was in that one).
+        expect(opener.calls[1]).toContain('deep');
+        expect(opener.calls[2]).toEqual(['late.jpg']);
+        expect(client.recent(1).map((node) => node.id)).toEqual(['late.jpg']);
+    });
+});
+
+describe('a reload into a folder in the trash', () => {
+    test('never lists it from the device, whether it was trashed before the load or by the feed during it', async () => {
+        for (const when of ['before', 'during'] as const) {
+            const s = shelves();
+            if (when === 'before') s.trash('docs');
+            const mirror = createMemoryMirror();
+            await tab(s.api, mirror).buildCatalogue(WS);
+            if (when === 'during') s.trash('docs');
+
+            const feed = slowFeed(s.api);
+            const opener = pausedAfterFirst(worker());
+            const client = tab(feed.api, mirror, opener.rpc);
+            client.want({ folder: 'docs' });
+            const building = client.buildCatalogue(WS);
+            await expect.poll(() => client.catalogueState.opened).toBeGreaterThan(0);
+            expect(childIds(client, 'docs'), when).toEqual(
+                when === 'before' ? null : ['a.md', 'b.md'],
+            );
+
+            opener.release();
+            feed.release();
+            await building;
+            expect(client.localListing('docs'), when).toBeNull();
+        }
+    });
+});
+
+describe('a reload whose pull breaks off after a page', () => {
+    test('takes in what that page deleted, and catches up once the feed answers again', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+        // b.md deleted forever, then more than a page of changes after it.
+        s.trash('b.md');
+        s.purge('b.md');
+        for (let index = 0; index < 600; index++) s.file(`f${index}`, 'root');
+        breakAfterOnePage(s.api);
+
+        const client = tab(s.api, mirror);
+        client.want({ recent: 50 });
+        await client.buildCatalogue(WS);
+        expect(client.catalogueState.phase).toBe('failed');
+        expect(childIds(client, 'docs')).toEqual(['a.md']);
+        expect(client.recent(50).map((node) => node.id)).not.toContain('b.md');
+
+        await client.catchUp();
+        expect(client.catalogueState.phase).toBe('ready');
+        expect(childIds(client, 'root')).toContain('f599');
+        expect(client.search('b.md')).toEqual([]);
+    });
+});
+
+describe('a first sync that broke off before a folder’s row came', () => {
+    test('resumes where it stopped at the next load rather than pull the tree again', async () => {
+        const s = server();
+        s.folder('root', null);
+        s.folder('trip', 'root');
+        s.file('ticket.pdf', 'trip');
+        for (let index = 0; index < 600; index++) s.file(`f${index}`, 'root');
+        // Renamed since: its row is past the first page, which holds what is inside it.
+        s.rename('trip', 'Trip 2026');
+        const { mirror, cleared } = counted(createMemoryMirror());
+        breakAfterOnePage(s.api);
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        const asked: number[] = [];
+        const changes = s.api.changes.bind(s.api);
+        s.api.changes = async (ws, since, limit) => {
+            asked.push(since);
+            return changes(ws, since, limit);
+        };
+        const client = tab(s.api, mirror, worker());
+        await client.buildCatalogue(WS);
+
+        expect(cleared.count).toBe(0);
+        expect(asked).not.toContain(0);
+        expect(client.catalogueState.phase).toBe('ready');
+        expect(childIds(client, 'trip')).toEqual(['ticket.pdf']);
+    });
+});
+
+/* The server's listing of a folder, as `children` serves it, from the test server's rows. */
+function listing(s: ReturnType<typeof server>) {
+    const row = (id: string) => s.rows.get(id)!.node;
+    return async (_ws: string, folderId: string) => {
+        const ancestors: NodeView[] = [];
+        for (let at = row(folderId).parentId; at; at = row(at).parentId) ancestors.unshift(row(at));
+        return {
+            folder: row(folderId),
+            ancestors,
+            children: [...s.rows.values()]
+                .filter(({ node, purged }) => !purged && node.parentId === folderId)
+                .map(({ node }) => node),
+            nextCursor: null,
+        };
+    };
+}
+
+describe('a feed page that arrives after a listing saw later moves', () => {
+    test('files the page as it was, never a folder inside its own child', async () => {
+        // My files ─ A ─ B
+        const s = server();
+        s.folder('root', null);
+        s.folder('a', 'root');
+        s.folder('b', 'a');
+        const api = { ...s.api, children: listing(s) } as DriveApi;
+        const client = tab(api, createMemoryMirror(), worker());
+        await client.buildCatalogue(WS);
+
+        // A is renamed, and the feed's answer saying so is held on the way.
+        s.rename('a', 'A2');
+        const changes = s.api.changes.bind(s.api);
+        const delivered = gated<void>();
+        let asked = false;
+        api.changes = async (ws, since, limit) => {
+            const page = await changes(ws, since, limit);
+            asked = true;
+            await delivered.held;
+            return page;
+        };
+        const caughtUp = client.catchUp();
+        await expect.poll(() => asked).toBe(true);
+        // Meanwhile B goes to the top and A into B, and this tab lists B.
+        s.move('b', 'root');
+        s.move('a', 'b');
+        await client.listFolder('b');
+        delivered.release();
+        await caughtUp;
+
+        // Every folder reaches the top; Recent answers.
+        for (const id of ['a', 'b']) {
+            const seen = new Set<string>();
+            for (let at: string | null | undefined = id; at; at = client.parentOf(at)) {
+                expect(seen.has(at), `${id} is below itself`).toBe(false);
+                seen.add(at);
+            }
+        }
+        expect(() => client.recent(50)).not.toThrow();
+    });
+});
+
+describe('a reload whose feed refuses this account the workspace', () => {
+    test('withdraws everything it opened from the device', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        // No longer a member: the feed answers that the workspace isn't there.
+        const feed = slowFeed({
+            ...s.api,
+            changes: async () => {
+                throw new DriveApiError('Not found.', 'not_found' as never, 404);
+            },
+        } as DriveApi);
+        const opener = pausedAfterFirst(worker());
+        const client = tab(feed.api, mirror, opener.rpc);
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.catalogueState.opened).toBeGreaterThan(0);
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
+
+        feed.release();
+        opener.release();
+        await building;
+        expect(client.catalogueState.phase).toBe('failed');
+        expect(client.localListing('docs')).toBeNull();
+        expect(client.localListing('root')).toBeNull();
+        expect(client.recent(50)).toEqual([]);
+        expect(client.search('a.md')).toEqual([]);
+    });
+});
+
+describe('a feed page older than a key a listing opened since', () => {
+    test('files every row of the page where it says, so no folder ends up inside its own child', async () => {
+        // My files ─ A ─ B
+        const s = server();
+        s.folder('root', null);
+        s.folder('a', 'root');
+        s.folder('b', 'a');
+        const api = { ...s.api, children: listing(s) } as DriveApi;
+        const client = tab(api, createMemoryMirror(), worker());
+        await client.buildCatalogue(WS);
+
+        // B goes to the top and A into B; the feed's answer saying so is held on the way.
+        s.move('b', 'root');
+        s.move('a', 'b');
+        const changes = s.api.changes.bind(s.api);
+        const delivered = gated<void>();
+        let asked = false;
+        api.changes = async (ws, since, limit) => {
+            const page = await changes(ws, since, limit);
+            asked = true;
+            await delivered.held;
+            return page;
+        };
+        const caughtUp = client.catchUp();
+        await expect.poll(() => asked).toBe(true);
+        // Then B's key changes, and this tab lists the top folder: B opens at its new epoch.
+        s.rekey('b');
+        await client.listFolder('root');
+        delivered.release();
+        await caughtUp;
+
+        for (const id of ['a', 'b']) {
+            const seen = new Set<string>();
+            for (let at: string | null | undefined = id; at; at = client.parentOf(at)) {
+                expect(seen.has(at), `${id} is below itself`).toBe(false);
+                seen.add(at);
+            }
+        }
+        expect(client.parentOf('b')).toBe('root');
+        expect(client.parentOf('a')).toBe('b');
+        expect(() => client.recent(50)).not.toThrow();
+        // B's row is older than the key the listing opened: placed, but not shown, neither as
+        // unreadable nor under a name from another row. The server lists the top folder.
+        expect(client.localListing('root')).toBeNull();
+        expect(client.recent(50).map((node) => node.id)).not.toContain('b');
+        expect(client.search('b')).toEqual([]);
+    });
+});
+
+describe('a workspace refused, then asked again while offline', () => {
+    test('shows nothing of what it held: the refusal took the device’s copy too', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        let answer: 'refuse' | 'offline' = 'refuse';
+        const api = {
+            ...s.api,
+            changes: async () => {
+                throw answer === 'refuse'
+                    ? new DriveApiError('Not found.', 'not_found' as never, 403)
+                    : new Error('Failed to fetch');
+            },
+        } as DriveApi;
+        const client = tab(api, mirror);
+        client.want({ folder: 'docs' });
+        await client.buildCatalogue(WS);
+        expect(client.localListing('docs')).toBeNull();
+
+        answer = 'offline';
+        await client.buildCatalogue(WS);
+        await expect(client.catchUp()).resolves.toBeUndefined();
+        expect(client.localListing('docs')).toBeNull();
+        expect(client.recent(50)).toEqual([]);
+        // Nor does another tab, or the next load, find it on the device.
+        const reloaded = tab(api, mirror);
+        await reloaded.buildCatalogue(WS);
+        expect(reloaded.localListing('docs')).toBeNull();
+        expect(reloaded.recent(50)).toEqual([]);
+    });
+
+    test('a refusal heard by a built catalogue withdraws it too', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        const client = tab(s.api, mirror);
+        await client.buildCatalogue(WS);
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
+
+        s.file('c.md', 'docs');
+        s.api.changes = async () => {
+            throw new DriveApiError('Not found.', 'not_found' as never, 404);
+        };
+        await expect(client.catchUp()).rejects.toThrow('Not found.');
+        expect(client.localListing('docs')).toBeNull();
+        expect(await mirror.cursor(WS)).toBe(0);
+    });
+});
+
+describe('a refusal that comes while the device’s rows are opening', () => {
+    test('shows nothing of the batch that was opening when it came', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        // The worker's first answer waits until the feed has refused.
+        let refused!: () => void;
+        const refusal = new Promise<void>((resolve) => (refused = resolve));
+        const inner = worker();
+        const rpc = (async (operation: string, input: never) => {
+            await refusal;
+            return (inner as (o: string, i: never) => Promise<unknown>)(operation, input);
+        }) as unknown as Rpc;
+        const api = {
+            ...s.api,
+            changes: async () => {
+                setTimeout(refused, 0);
+                throw new DriveApiError('Not found.', 'not_found' as never, 404);
+            },
+        } as DriveApi;
+        const client = tab(api, mirror, rpc);
+        client.want({ folder: 'docs' });
+        const shown: (string[] | null)[] = [];
+        client.subscribeCatalogue(() => shown.push(childIds(client, 'docs')));
+        await client.buildCatalogue(WS);
+
+        expect(client.catalogueState.phase).toBe('failed');
+        expect(shown.filter((ids) => ids !== null)).toEqual([]);
+        expect(client.catalogueState.opened).toBe(0);
+    });
+});
+
+describe('an ordinary poll of the feed that is refused', () => {
+    test('withdraws the catalogue and the device’s copy, even after a build that failed', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        // A reload whose pull fails in passing: the device's rows stay, as they should.
+        let answer: 'offline' | 'refuse' = 'offline';
+        const api = {
+            ...s.api,
+            changes: async () => {
+                throw answer === 'offline'
+                    ? new Error('Failed to fetch')
+                    : new DriveApiError('Not found.', 'not_found' as never, 404);
+            },
+        } as DriveApi;
+        const client = tab(api, mirror);
+        await client.buildCatalogue(WS);
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
+
+        // Then the app's poll hears the folder is no longer this account's.
+        answer = 'refuse';
+        await expect(client.changesSince(WS, 0)).rejects.toThrow('Not found.');
+        expect(client.localListing('docs')).toBeNull();
+        expect(client.recent(50)).toEqual([]);
+        expect(await mirror.cursor(WS)).toBe(0);
+    });
+});
+
+describe('work under way when access is withdrawn or Drive locks', () => {
+    test('a pull answered after a poll was refused writes nothing back and shows nothing', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+        s.file('c.md', 'docs');
+
+        // The build's pull is answered late, with the change; the app's poll (which names no
+        // page size) meanwhile is refused. Every pull of the build itself is answered.
+        const changes = s.api.changes.bind(s.api);
+        let answer!: () => void;
+        const late = new Promise<void>((resolve) => (answer = resolve));
+        let calls = 0;
+        const api = {
+            ...s.api,
+            changes: async (ws: string, since: number, limit?: number) => {
+                if (limit === undefined)
+                    throw new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+                const page = await changes(ws, since, limit);
+                if (calls++ === 0) await late;
+                return page;
+            },
+        } as DriveApi;
+        const client = tab(api, mirror);
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => calls).toBe(1);
+        const polling = client.changesSince(WS, 0);
+        answer();
+        await expect(polling).rejects.toThrow('Forbidden.');
+        await building;
+
+        expect(client.catalogueState.phase).toBe('failed');
+        expect(client.localListing('docs')).toBeNull();
+        expect(client.recent(50)).toEqual([]);
+        expect(await mirror.cursor(WS)).toBe(0);
+        expect(await mirror.rows(WS)).toEqual([]);
+    });
+});
+
+describe('a build asked for again while a refusal is withdrawing the copy', () => {
+    test('starts from nothing once the copy is gone, never from the refused one', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        // The build's pull is held; the app's poll (no page size) is refused meanwhile; the
+        // retry that follows (Search's Try again) finds the network gone.
+        const changes = s.api.changes.bind(s.api);
+        let answer!: () => void;
+        const late = new Promise<void>((resolve) => (answer = resolve));
+        let offline = false;
+        const api = {
+            ...s.api,
+            changes: async (ws: string, since: number, limit?: number) => {
+                if (limit === undefined)
+                    throw new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+                if (offline) throw new Error('Failed to fetch');
+                await late;
+                return changes(ws, since, limit);
+            },
+        } as DriveApi;
+        const client = tab(api, mirror);
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.catalogueState.opened).toBeGreaterThan(0);
+        const polling = client.changesSince(WS, 0).catch(() => {});
+        await expect.poll(() => client.catalogueState.phase).toBe('failed');
+        offline = true;
+        const retry = client.buildCatalogue(WS);
+        answer();
+        await Promise.all([polling, building, retry]);
+
+        expect(client.localListing('docs')).toBeNull();
+        expect(client.recent(50)).toEqual([]);
+        expect(client.search('a.md')).toEqual([]);
+        expect(await mirror.rows(WS)).toEqual([]);
+    });
+});
+
+describe('news a poll brings while the tree opens', () => {
+    test('is taken in before the catalogue says it is ready', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        const opener = pausedAfterFirst(worker());
+        const client = tab(s.api, mirror, opener.rpc);
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        // The build's own pull has found nothing new; then a.md is renamed, and the poll hears it.
+        await expect.poll(() => opener.calls.length).toBe(2);
+        await expect.poll(() => client.catalogueState.pulled).toBe(0);
+        s.rename('a.md', 'a-renamed.md');
+        await client.changesSince(WS, 0);
+        opener.release();
+        await building;
+
+        expect(client.catalogueState.phase).toBe('ready');
+        expect(client.search('renamed').map((hit) => hit.node.id)).toEqual(['a.md']);
+    });
+});
+
+describe('a first build that failed before it held anything', () => {
+    test('is built when the feed answers again', async () => {
+        const s = shelves();
+        let offline = true;
+        const changes = s.api.changes.bind(s.api);
+        const api = {
+            ...s.api,
+            changes: async (ws: string, since: number, limit?: number) => {
+                if (offline) throw new Error('Failed to fetch');
+                return changes(ws, since, limit);
+            },
+        } as DriveApi;
+        const client = tab(api, createMemoryMirror());
+        await client.buildCatalogue(WS);
+        expect(client.catalogueState.phase).toBe('failed');
+
+        offline = false;
+        await client.changesSince(WS, 0);
+        await expect.poll(() => client.catalogueState.phase).toBe('ready');
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
+    });
+});
+
+describe('rows the device showed, once the pull is in', () => {
+    test('act before the rest of the tree is open, all but one the pull changed, until it opens again', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+        // While the device was away, a.md was renamed.
+        s.rename('a.md', 'a-renamed.md');
+
+        const feed = slowFeed(s.api);
+        // The worker's second batch waits for the feed; every one after it waits for `rest`.
+        const rest = gated<void>();
+        const inner = worker();
+        let calls = 0;
+        const rpc = (async (operation: string, input: never) => {
+            const call = ++calls;
+            if (call === 2) await feedHeard.held;
+            if (call >= 3) await rest.held;
+            return (inner as (o: string, i: never) => Promise<unknown>)(operation, input);
+        }) as unknown as Rpc;
+        const feedHeard = gated<void>();
+        const client = tab(feed.api, mirror, rpc);
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.catalogueState.opened).toBeGreaterThan(0);
+        // Shown from the device, the feed not yet heard: nothing settled.
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
+        expect(client.rowSettled('b.md')).toBe(false);
+
+        feed.release();
+        feedHeard.release();
+        await expect.poll(() => client.rowSettled('b.md')).toBe(true);
+        // The tree is still opening; b.md and its folder act, a.md waits to open again.
+        expect(client.catalogueState.phase).toBe('opening');
+        expect(client.rowSettled('docs')).toBe(true);
+        expect(client.rowSettled('a.md')).toBe(false);
+
+        rest.release();
+        await building;
+        expect(client.rowSettled('a.md')).toBe(true);
+        expect(client.search('renamed').map((hit) => hit.node.id)).toEqual(['a.md']);
+    });
+});
+
+describe('what readers other than the folder page get before the pull is in', () => {
+    test('no listing to move into and no search hit to act on, until the rows are settled', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        const feed = slowFeed(s.api);
+        const client = tab(feed.api, mirror);
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.localListing('docs')).not.toBeNull();
+        // The folder page's own list draws from the device; a move's destination, search and
+        // the rest get nothing yet.
+        expect(client.settledListing('docs')).toBeNull();
+        expect(client.settledListing('root')).toBeNull();
+        expect(client.search('a.md')).toEqual([]);
+
+        feed.release();
+        await building;
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
+        expect(
+            client
+                .settledListing('docs')!
+                .children.map((node) => node.id)
+                .sort(),
+        ).toEqual(['a.md', 'b.md']);
+        expect(client.search('a.md').map((hit) => hit.node.id)).toContain('a.md');
+    });
+});
+
+describe('news a poll heard while the build’s pull was on its way', () => {
+    test('keeps the rows unsettled until the pull that brings it is in', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        const changes = s.api.changes.bind(s.api);
+        const first = gated<void>();
+        const second = gated<void>();
+        let pulls = 0;
+        const api = {
+            ...s.api,
+            changes: async (ws: string, since: number, limit?: number) => {
+                // The app's poll names no page size, and is answered at once.
+                if (limit === undefined) return changes(ws, since, limit);
+                const pull = ++pulls;
+                const page = await changes(ws, since, limit);
+                await (pull === 1 ? first : second).held;
+                return pull === 1 ? page : changes(ws, since, limit);
+            },
+        } as DriveApi;
+        const client = tab(api, mirror);
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => pulls).toBe(1);
+        // The build's pull was answered before a.md was renamed; a poll hears of it meanwhile.
+        s.rename('a.md', 'a-renamed.md');
+        await client.changesSince(WS, 0);
+        first.release();
+        await expect.poll(() => pulls).toBe(2);
+        expect(client.rowSettled('b.md')).toBe(false);
+        expect(client.settledListing('docs')).toBeNull();
+
+        second.release();
+        await building;
+        expect(client.rowSettled('b.md')).toBe(true);
+        expect(client.search('renamed').map((hit) => hit.node.id)).toEqual(['a.md']);
     });
 });
