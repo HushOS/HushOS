@@ -98,6 +98,7 @@ import {
     driveError,
     driveKeys,
     folderQueryOptions,
+    useFolderFirst,
     formatWhen,
     invalidateFolders,
     refreshFolders,
@@ -538,6 +539,8 @@ export function FolderView({ folderId }: { folderId: string }) {
     const here: Here = { rootId, groupId: area?.groupId ?? null };
     const navigate = useNavigate();
     const queryClient = useQueryClient();
+    // Drawn from the device as soon as it holds the folder; the server's listing follows.
+    useFolderFirst(folderId, area?.workspaceId);
     const listing = useQuery(folderQueryOptions(folderId, area?.workspaceId));
     const [order, setOrder] = useSortOrder();
     const [sortMenuOpen, setSortMenuOpen] = useState(false);

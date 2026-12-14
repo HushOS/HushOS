@@ -9,7 +9,7 @@ import {
 } from '@hushos/drive/client';
 import { ROOT_LABEL } from '@hushos/drive/protocol';
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import {
     openIdentity,
@@ -177,6 +177,34 @@ export const folderQueryOptions = (folderId: string, workspaceId?: string | null
         staleTime: 15_000,
         retry: 1,
     });
+
+/*
+ * The folder a page shows, opened first by its client's catalogue build, and whether the device
+ * can list it yet (docs/fast-open-design.md): the page renders again once it can, so the
+ * placeholder above draws the device's rows while the server's listing is on its way.
+ */
+export function useFolderFirst(folderId: string, workspaceId?: string | null) {
+    let client: DriveClient;
+    try {
+        client = clientFor(workspaceId);
+    } catch {
+        // A family folder forgotten here: its page says so, and nothing is opened for it.
+        client = driveClient;
+    }
+    useEffect(() => {
+        client.want({ folder: folderId });
+    }, [client, folderId]);
+    return useSyncExternalStore(
+        client.subscribeCatalogue,
+        () => client.localListing(folderId) !== null,
+        () => false,
+    );
+}
+
+/* Home's Recent, opened first by every catalogue it reads: one's own and each family folder's. */
+export function wantRecent(limit: number) {
+    for (const client of [driveClient, ...spaces.clients()]) client.want({ recent: limit });
+}
 
 /* What others shared with this person, keys opened; refreshed on every visit. */
 export const sharedQueryOptions = queryOptions({

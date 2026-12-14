@@ -29,7 +29,14 @@ import {
     NOT_CARRIED,
     SHARED_IN_FAMILY,
 } from '@hushos/crypto/protocol';
-import { Catalogue, collapseRecent, parentsBefore, parentsFirst, type NodeKind } from './catalogue';
+import {
+    Catalogue,
+    collapseRecent,
+    parentsBefore,
+    parentsFirst,
+    recentWanted,
+    type NodeKind,
+} from './catalogue';
 import { COLOUR_ATTRIBUTE, toColour } from './colour';
 import type { TreeMirror } from './mirror';
 import {
@@ -964,6 +971,224 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         }
     }
 
+    /*
+     * What the screen shows, so a build opens it ahead of the rest (docs/fast-open-design.md, rules
+     * 2 and 8): a folder (the folders above it, then its children), or Home's Recent (`limit` rows).
+     * The latest call wins; a folder this device doesn't hold changes nothing.
+     */
+    type Want = { folder: string } | { recent: number } | null;
+    let wanted: Want = null;
+    function want(target: Want) {
+        wanted = target;
+    }
+    /*
+     * The rows of the device's copy a build has still to open: parents first, the background
+     * pass's order, with `todo` what is left and, per folder, how many of its children are.
+     * Null outside a build.
+     */
+    type Plan = {
+        rows: NodeView[];
+        byId: Map<string, NodeView>;
+        children: Map<string, NodeView[]>;
+        todo: Set<string>;
+        todoIn: Map<string, number>;
+        next: number;
+        /* What Recent needs opened (`recentWanted`), parents first, once asked for. */
+        recent: { limit: number; rows: NodeView[] } | null;
+    };
+    let plan: Plan | null = null;
+    /*
+     * Folders whose listing the device has answered during this build, and whether Recent has:
+     * they go on answering while a refile reopens what the feed changed, rather than drop back
+     * to the server's answer for a moment.
+     */
+    const answered = new Set<string>();
+    let recentAnswered = false;
+
+    function planFrom(rows: NodeView[], open: (row: NodeView) => boolean): Plan {
+        const byId = new Map<string, NodeView>();
+        const children = new Map<string, NodeView[]>();
+        const todo = new Set<string>();
+        const todoIn = new Map<string, number>();
+        for (const row of rows) {
+            byId.set(row.id, row);
+            if (row.parentId !== null) {
+                const siblings = children.get(row.parentId) ?? [];
+                siblings.push(row);
+                children.set(row.parentId, siblings);
+            }
+            if (!open(row)) continue;
+            todo.add(row.id);
+            if (row.parentId !== null)
+                todoIn.set(row.parentId, (todoIn.get(row.parentId) ?? 0) + 1);
+        }
+        return { rows, byId, children, todo, todoIn, next: 0, recent: null };
+    }
+    function recentRows(current: Plan, limit: number) {
+        if (current.recent?.limit !== limit) {
+            const ids = recentWanted(current.rows, limit);
+            current.recent = { limit, rows: current.rows.filter((row) => ids.has(row.id)) };
+        }
+        return current.recent.rows;
+    }
+    /* What the screen wants of the plan, parents first: those of it still to open go first. */
+    function wantedRows(current: Plan): NodeView[] {
+        if (!wanted) return [];
+        if ('recent' in wanted) return recentRows(current, wanted.recent);
+        const chain: NodeView[] = [];
+        for (
+            let row = current.byId.get(wanted.folder);
+            row && !chain.includes(row);
+            row = row.parentId === null ? undefined : current.byId.get(row.parentId)
+        )
+            chain.unshift(row);
+        return [...chain, ...(current.children.get(wanted.folder) ?? [])];
+    }
+    /* The next rows to open: what is wanted, alone, while any of it is left; else the next in order. */
+    function nextBatch(current: Plan) {
+        const batch: NodeView[] = [];
+        for (const row of wantedRows(current)) {
+            if (batch.length >= OPEN_BATCH) break;
+            if (current.todo.has(row.id)) batch.push(row);
+        }
+        if (batch.length) return batch;
+        const taken = new Set<string>();
+        while (batch.length < OPEN_BATCH && current.next < current.rows.length) {
+            const row = current.rows[current.next++]!;
+            if (current.todo.has(row.id) && !taken.has(row.id)) {
+                taken.add(row.id);
+                batch.push(row);
+            }
+        }
+        return batch;
+    }
+    /* Whether the device holds a folder's listing: the folder, every folder above it and its children open. */
+    function answers(folderId: string) {
+        if (answered.has(folderId)) return catalogue.has(folderId);
+        if (!plan || !catalogue.has(folderId) || plan.todoIn.has(folderId)) return false;
+        for (let node = catalogue.get(folderId)!; node.parentId !== null;) {
+            const parent = catalogue.get(node.parentId);
+            if (!parent) return false;
+            node = parent;
+        }
+        answered.add(folderId);
+        return true;
+    }
+    /* Whether Recent, wanted, can answer from what is open: every row it could reach is. */
+    function recentAnswers() {
+        if (recentAnswered) return true;
+        if (!plan || !wanted || !('recent' in wanted)) return false;
+        recentAnswered = recentRows(plan, wanted.recent).every((row) => !plan!.todo.has(row.id));
+        return recentAnswered;
+    }
+
+    /*
+     * Opens the plan's rows a batch at a time, what is wanted first, while the feed is pulled
+     * (`pull`): when the pull lands, what it brought is taken in from the mirror (`refileFrom`)
+     * before the next batch. Throws the pull's failure once every row the device held is open.
+     */
+    async function openPlanned(
+        workspaceId: string,
+        startedIn: number,
+        pull?: ReturnType<typeof pullFeed>,
+    ) {
+        type Pulled = Awaited<ReturnType<typeof pullFeed>>;
+        // The pull on its way, and how it ended once it has.
+        const feed: {
+            settled: Promise<void> | null;
+            outcome: { pulled: Pulled } | { error: unknown } | null;
+        } = { settled: null, outcome: null };
+        let failure: { error: unknown } | null = null;
+        const follow = (work: Promise<Pulled>) => {
+            feed.settled = work.then(
+                (pulled) => void (feed.outcome = { pulled }),
+                (error: unknown) => void (feed.outcome = { error }),
+            );
+        };
+        if (pull) follow(pull);
+        for (let attempt = 0; ;) {
+            if (generation !== startedIn) return;
+            const done = feed.outcome;
+            if (done) {
+                feed.outcome = null;
+                feed.settled = null;
+                if ('error' in done) failure = done;
+                else if (await refileFrom(workspaceId, done.pulled, startedIn, attempt < 2)) {
+                    attempt++;
+                    follow(pullFeed(workspaceId, catalogueCursor));
+                }
+                continue;
+            }
+            const current = plan!;
+            const batch = nextBatch(current);
+            if (!batch.length) {
+                if (feed.settled) {
+                    await feed.settled;
+                    continue;
+                }
+                if (failure) throw failure.error;
+                return;
+            }
+            const opened = await decorate(batch);
+            if (generation !== startedIn) return;
+            for (const node of opened) {
+                catalogue.upsert(node);
+                if (!current.todo.delete(node.id) || node.parentId === null) continue;
+                const left = current.todoIn.get(node.parentId)! - 1;
+                if (left) current.todoIn.set(node.parentId, left);
+                else current.todoIn.delete(node.parentId);
+            }
+            setCatalogueState({ opened: catalogueState.opened + opened.length });
+        }
+    }
+
+    /*
+     * What a pull during the build brought, taken in from the mirror, as `ingestNow` refiles: what
+     * is gone leaves at once, and so does a row moved or trashed since (it comes back where it
+     * now stands when it opens); what changed or is new joins the plan. Answers true when the
+     * mirror was found cleared by another tab meanwhile and should be pulled again.
+     */
+    async function refileFrom(
+        workspaceId: string,
+        { arrived, cursor, refile }: Awaited<ReturnType<typeof pullFeed>>,
+        startedIn: number,
+        again: boolean,
+    ) {
+        if (!arrived.length && !refile) {
+            catalogueCursor = Math.max(catalogueCursor, cursor);
+            return false;
+        }
+        const snapshot = await options.mirror!.snapshot(workspaceId);
+        if (generation !== startedIn) return false;
+        // A part of the tree: what is missing from it is not gone.
+        if (snapshot.cursor < cursor) return again;
+        const { ordered, hidden, orphans } = parentsFirst(snapshot.rows, snapshot.purged);
+        const now = new Map(ordered.map((row) => [row.id, row]));
+        let removed = false;
+        for (const node of catalogue.values()) {
+            const row = now.get(node.id);
+            const left =
+                !row ||
+                (row.changeSeq !== node.changeSeq &&
+                    (row.parentId !== node.parentId || Boolean(row.trashedAt)));
+            if (left) removed = catalogue.remove(node.id) || removed;
+        }
+        plan = planFrom(ordered, (row) => {
+            const held = catalogue.get(row.id);
+            return !held || held.changeSeq !== row.changeSeq || held.openError !== null;
+        });
+        catalogueCursor = snapshot.cursor;
+        holdBack([...hidden, ...orphans]);
+        if (removed) setCatalogueState({});
+        return false;
+    }
+
+    /*
+     * Builds the catalogue. A device that holds the tree opens it first, what the screen wants
+     * ahead of the rest, while the feed is pulled; what the pull brings is taken in as it lands
+     * (docs/fast-open-design.md, rule 1). A first open, with nothing held, pulls the tree and then
+     * opens it.
+     */
     function buildCatalogue(workspaceId: string): Promise<void> {
         const mirror = options.mirror;
         if (!mirror) return Promise.resolve();
@@ -982,11 +1207,18 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 if (generation !== startedIn) return;
                 if (catalogueWorkspace !== workspaceId) catalogue.clearNodes();
                 catalogueWorkspace = workspaceId;
-                setCatalogueState({ phase: 'pulling', pulled: 0, opened: 0, error: null });
-                await pullFeed(workspaceId);
+                const held = (await mirror.cursor(workspaceId)) > 0;
                 if (generation !== startedIn) return;
-                setCatalogueState({ phase: 'opening' });
+                if (held)
+                    setCatalogueState({ phase: 'opening', pulled: 0, opened: 0, error: null });
+                else {
+                    setCatalogueState({ phase: 'pulling', pulled: 0, opened: 0, error: null });
+                    await pullFeed(workspaceId);
+                    if (generation !== startedIn) return;
+                    setCatalogueState({ phase: 'opening' });
+                }
                 const snapshot = await mirror.snapshot(workspaceId);
+                if (generation !== startedIn) return;
                 catalogueCursor = snapshot.cursor;
                 const { ordered, hidden, orphans } = parentsFirst(snapshot.rows, snapshot.purged);
                 if (orphans.length && !rebuiltOnce) {
@@ -998,9 +1230,17 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                     return buildCatalogue(workspaceId);
                 }
                 catalogue.clearNodes();
+                answered.clear();
+                recentAnswered = false;
                 holdBack([...hidden, ...orphans]);
-                await fileRows(ordered, startedIn);
+                plan = planFrom(ordered, () => true);
+                await openPlanned(
+                    workspaceId,
+                    startedIn,
+                    held ? pullFeed(workspaceId, snapshot.cursor) : undefined,
+                );
                 if (generation !== startedIn) return;
+                plan = null;
                 setCatalogueState({ phase: 'ready' });
                 // The own drive's whole tree open (docs/fast-open-design.md): a User Timing mark, first build of the page
                 // only. A family folder's client (`view`) builds a catalogue of its own, which is not this.
@@ -1113,9 +1353,13 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         return catalogueWorkspace ? ingest(catalogueWorkspace) : Promise.resolve();
     }
 
-    /* The catalogue's answers: instant, or null while it is not ready. */
+    /*
+     * The catalogue's answers: instant, or null while it can't give them. A folder's listing
+     * answers during the build once the folder, those above it and its children are open
+     * (`answers`); the rest wait for the whole tree.
+     */
     function localListing(folderId: string): FolderListing | null {
-        if (catalogueState.phase !== 'ready') return null;
+        if (catalogueState.phase !== 'ready' && !answers(folderId)) return null;
         return catalogue.listing(folderId);
     }
     function byTags(tagIds: string[]) {
@@ -1138,7 +1382,8 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     }
     /*
      * Home's Recent: answers while rows are still opening, like search, and from `fresher` (rows
-     * ahead of the catalogue) alone before that.
+     * ahead of the catalogue) alone before that. Wanted (`want`), it waits instead for the rows it
+     * could reach, which open first, so it never shows a window of what happened to open.
      */
     function recent(
         limit: number,
@@ -1152,7 +1397,10 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         keep: (node: DriveNode) => boolean = () => true,
         fresher: DriveNode[] = [],
     ) {
-        return catalogueState.phase === 'ready' || catalogueState.phase === 'opening'
+        const answering =
+            catalogueState.phase === 'ready' ||
+            (wanted && 'recent' in wanted ? recentAnswers() : catalogueState.phase === 'opening');
+        return answering
             ? catalogue.recentNodes(keep, fresher)
             : fresher.filter((node) => node.parentId && !node.trashedAt && keep(node));
     }
@@ -3287,6 +3535,9 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         generation++;
         building = undefined;
         catalogue.clear();
+        plan = null;
+        answered.clear();
+        recentAnswered = false;
         heldBack.clear();
         catalogueWorkspace = null;
         catalogueCursor = 0;
@@ -3360,6 +3611,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         changesSince,
         shareChangesSince,
         buildCatalogue,
+        want,
         recentNodes,
         parentOf,
         recheckIntegrity,

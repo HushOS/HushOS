@@ -32,6 +32,7 @@ vi.mock('@/lib/drive/drive', () => ({
     recentEverywhere: () => world.rows,
     useCatalogueState: () => ({ phase: 'ready' }),
     useCataloguesVersion: () => 0,
+    wantRecent: () => {},
 }));
 vi.mock('@/lib/drive/tags', () => ({
     tagsQueryOptions: { queryKey: ['tags'], queryFn: async () => ({ tags: [] }) },

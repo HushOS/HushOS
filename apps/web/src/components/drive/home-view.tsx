@@ -4,7 +4,7 @@ import { useHotkey } from '@tanstack/react-hotkeys';
 import { Link, useNavigate, useRouter, useSearch } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { CheckIcon, FileUpIcon, FolderPlusIcon } from 'lucide-react';
-import { useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { AccessCell, FamilyAccess, useAccessIndex } from '@/components/drive/sharing/access';
 import { AddMenu } from '@/components/drive/add-menu';
 import { CreateFolderDialog } from '@/components/drive/dialogs/create-folder-dialog';
@@ -55,6 +55,7 @@ import {
     recentEverywhere,
     useCatalogueState,
     useCataloguesVersion,
+    wantRecent,
 } from '@/lib/drive/drive';
 import { nodeTarget } from '@/lib/drive/everywhere';
 import { usePaletteOpen } from '@/lib/drive/palette';
@@ -99,6 +100,8 @@ export function HomeView() {
     // Family folders' catalogues too: their rows merge in as each is built.
     const catalogues = useCataloguesVersion();
     const familyIndex = useFamilyIndex(userId);
+    // Recent's rows open first in every catalogue, family folders' as they come.
+    useEffect(() => wantRecent(LIMIT), [catalogues]);
     const top = useQuery(folderQueryOptions(rootId));
     const registry = useQuery(tagsQueryOptions).data ?? null;
     const tags = registry?.tags ?? [];

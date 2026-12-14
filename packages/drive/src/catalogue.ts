@@ -150,6 +150,65 @@ export function collapseRecent(
     return [...kept.values()].sort(newer).map((row) => ({ ...row.node, recentAt: row.iso }));
 }
 
+/*
+ * What Recent must have opened to answer as `collapseRecent` would over the whole tree
+ * (docs/fast-open-design.md, rule 8), picked from the device's rows without opening any: their
+ * times, parents and kinds are plain. Rows are taken newest first a whole moment at a time,
+ * since names (sealed here) break ties, until the rows taken stand for at least `limit` (a row
+ * with a taken folder above it counts for none, whatever the order). Every live row from then
+ * on is older than all of them, so `collapseRecent` never reaches it. Returns those rows' ids
+ * and the folders above each, whose keys they open under. Rows not reached from the top
+ * folder are left out, as Recent leaves them out.
+ */
+export function recentWanted(rows: Iterable<NodeView>, limit: number) {
+    const byId = new Map<string, NodeView>();
+    for (const row of rows) byId.set(row.id, row);
+    const live = new Map<string, boolean>();
+    const isLive = (row: NodeView): boolean => {
+        const known = live.get(row.id);
+        if (known !== undefined) return known;
+        live.set(row.id, false);
+        const parent = row.parentId === null ? undefined : byId.get(row.parentId);
+        const value = !row.trashedAt && (row.parentId === null || (!!parent && isLive(parent)));
+        live.set(row.id, value);
+        return value;
+    };
+    const order = [...byId.values()]
+        .filter((row) => row.parentId !== null && isLive(row))
+        .map((row) => ({ row, at: Date.parse(row.updatedAt) || 0 }))
+        .sort((a, b) => b.at - a.at);
+    const taken = new Set<string>();
+    // The taken rows with no taken folder above them: what Recent's rows stand for.
+    const tops = new Set<string>();
+    // The folders above `id`, its parent first.
+    function* up(id: string) {
+        for (
+            let at = byId.get(id)?.parentId ?? null;
+            at !== null;
+            at = byId.get(at)?.parentId ?? null
+        )
+            yield at;
+    }
+    const below = (id: string, folder: string) => {
+        for (const at of up(id)) if (at === folder) return true;
+        return false;
+    };
+    for (let index = 0; index < order.length && tops.size < limit;) {
+        const at = order[index]!.at;
+        for (; index < order.length && order[index]!.at === at; index++) {
+            const { row } = order[index]!;
+            taken.add(row.id);
+            if ([...up(row.id)].some((folder) => taken.has(folder))) continue;
+            if (row.kind === 'folder')
+                for (const top of tops) if (below(top, row.id)) tops.delete(top);
+            tops.add(row.id);
+        }
+    }
+    const wanted = new Set(taken);
+    for (const id of taken) for (const folder of up(id)) wanted.add(folder);
+    return wanted;
+}
+
 /* A row of Recent: the node, and when Recent says it changed (`collapseRecent`). */
 export type RecentNode = DriveNode & { recentAt: string };
 

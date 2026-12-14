@@ -509,9 +509,9 @@ describe('a tab that loads while another tab’s pull is only partway', () => {
         const base = createMemoryMirror();
         await tab(s.api, base).buildCatalogue(WS);
 
-        // Between this tab's pull and its read of the disk, the deletion and a long backlog happen,
-        // and the other tab puts down the first page of them: the folder is gone, and Receipts,
-        // moved out of it, comes a page later.
+        // Just before this tab reads the disk, the deletion and a long backlog happen, and the
+        // other tab puts down the first page of them: the folder is gone, and Receipts, moved out
+        // of it, comes a page later.
         let late = true;
         const { mirror, cleared } = counted({
             ...base,
@@ -530,13 +530,18 @@ describe('a tab that loads while another tab’s pull is only partway', () => {
                 return base.snapshot(ws);
             },
         });
+        // The device's copy opens first, as the other tab left it; the build's own pull then
+        // brings Receipts' row, and what is inside it is found before the build is done.
         const client = tab(s.api, mirror, worker());
         await client.buildCatalogue(WS);
-        expect(client.search('scan')).toEqual([]);
-        await client.catchUp();
-
-        expect(client.search('scan').map((hit) => hit.node.id)).toEqual(['scan.pdf']);
-        expect(client.search('return')).toEqual([]);
+        for (const when of ['built', 'caught up']) {
+            expect(
+                client.search('scan').map((hit) => hit.node.id),
+                when,
+            ).toEqual(['scan.pdf']);
+            expect(client.search('return'), when).toEqual([]);
+            await client.catchUp();
+        }
         expect(cleared.count).toBe(0);
     });
 });
@@ -710,5 +715,239 @@ describe('a node that changes again between two pages of one pull', () => {
         expect(recent).toHaveLength(600);
         expect(recent).not.toContain('f0');
         expect(client.search('f0')).toEqual([]);
+    });
+});
+
+/*
+ * A load on a device that holds the tree (docs/fast-open-design.md, rules 1, 2 and 8): what the
+ * screen shows opens from the device's copy first, before the feed is heard and before the rest of
+ * the tree, and what the feed then says wins as soon as it lands.
+ */
+function gated<T>() {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    return { held, release, after: (work: () => Promise<T>) => held.then(work) };
+}
+/*
+ * A worker whose calls after the first wait for `release`; `calls` records what each was asked to
+ * open, and `each` runs as each is asked.
+ */
+function pausedAfterFirst(inner: Rpc, each: () => void = () => {}) {
+    const gate = gated<void>();
+    const calls: string[][] = [];
+    const rpc = (async (operation: string, input: { nodes: { id: string }[] }) => {
+        calls.push(input.nodes.map((node) => node.id));
+        each();
+        if (calls.length > 1) await gate.held;
+        return inner(operation as never, input as never);
+    }) as unknown as Rpc;
+    return { rpc, calls, release: gate.release };
+}
+/* The server's feed, held until `release`: a reload whose pull is still on its way. */
+function slowFeed(api: DriveApi) {
+    const gate = gated<ChangeFeed>();
+    const changes = api.changes.bind(api);
+    return {
+        api: {
+            ...api,
+            changes: (...args: Parameters<DriveApi['changes']>) =>
+                gate.after(() => changes(...args)),
+        } as DriveApi,
+        release: gate.release,
+    };
+}
+const childIds = (client: ReturnType<typeof tab>, folderId: string) =>
+    client
+        .localListing(folderId)
+        ?.children.map((node) => node.id)
+        .sort() ?? null;
+
+/* My files ─ Docs ─ a.md, b.md; My files ─ Photos ─ p0…p4; My files ─ notes.md */
+function shelves() {
+    const s = server();
+    s.folder('root', null);
+    s.folder('docs', 'root');
+    s.file('a.md', 'docs');
+    s.file('b.md', 'docs');
+    s.folder('photos', 'root');
+    for (let index = 0; index < 5; index++) s.file(`p${index}`, 'photos');
+    s.file('notes.md', 'root');
+    return s;
+}
+
+describe('a reload on a device that holds the tree', () => {
+    test('lists the folder on screen from the device first, checked, before the feed or the rest of the tree', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        const feed = slowFeed(s.api);
+        const opener = pausedAfterFirst(worker());
+        const client = createDriveClient(opener.rpc, feed.api, {
+            mirror,
+            // b.md's writer is no one this person trusts.
+            verify: async (_ws, nodes) =>
+                nodes.map((n) => ({
+                    id: n.id,
+                    metadata: n.id === 'b.md' ? ('unknown-signer' as const) : ('verified' as const),
+                    via: null,
+                    metadataRekey: null,
+                    versions: [],
+                })),
+        });
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.catalogueState.opened).toBeGreaterThan(0);
+
+        // Only the folders down to Docs, and Docs' own children, opened.
+        expect(opener.calls).toHaveLength(2);
+        expect(opener.calls[0]).toEqual(['root', 'docs', 'a.md', 'b.md']);
+        expect(client.catalogueState.phase).toBe('opening');
+        expect(client.catalogueState.pulled).toBe(0);
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
+        expect(client.localListing('docs')!.ancestors.map((node) => node.id)).toEqual(['root']);
+        // Marked as the catalogue would mark them: the unknown writer says so.
+        expect(
+            client
+                .localListing('docs')!
+                .children.map((node) => [node.id, node.integrity?.metadata])
+                .sort(([a], [b]) => (a! < b! ? -1 : 1)),
+        ).toEqual([
+            ['a.md', 'verified'],
+            ['b.md', 'unknown-signer'],
+        ]);
+        // What hasn't opened is not answered from a part of the tree.
+        expect(client.localListing('photos')).toBeNull();
+        expect(client.localListing('root')).toBeNull();
+        expect(client.search('p1')).toEqual([]);
+
+        opener.release();
+        feed.release();
+        await building;
+        expect(client.catalogueState.phase).toBe('ready');
+        expect(childIds(client, 'photos')).toEqual(['p0', 'p1', 'p2', 'p3', 'p4']);
+    });
+
+    test('drops what the feed deleted or moved away from a folder it answered, as soon as the feed lands', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+        // While the device was away: b.md deleted forever, a.md moved to Photos, c.md added to Docs.
+        s.trash('b.md');
+        s.purge('b.md');
+        s.move('a.md', 'photos');
+        s.file('c.md', 'docs');
+
+        const feed = slowFeed(s.api);
+        // What Docs lists as each batch is asked for once the feed has landed.
+        let client!: ReturnType<typeof tab>;
+        const seen: (string[] | null)[] = [];
+        const opener = pausedAfterFirst(worker(), () => {
+            if (client.catalogueState.pulled > 0) seen.push(childIds(client, 'docs'));
+        });
+        client = tab(feed.api, mirror, opener.rpc);
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.catalogueState.opened).toBeGreaterThan(0);
+        // The device's copy, as it was.
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
+
+        // The feed lands while the rest of the tree is still opening.
+        feed.release();
+        await expect.poll(() => client.catalogueState.pulled).toBeGreaterThan(0);
+        opener.release();
+        await building;
+
+        // At the first batch asked for after it landed, neither the deleted nor the moved one is
+        // in Docs, and the new one is that batch, opening.
+        expect(seen.length).toBeGreaterThan(0);
+        expect(seen[0]).toEqual([]);
+        expect(opener.calls[2]).toEqual(['c.md']);
+        expect(childIds(client, 'docs')).toEqual(['c.md']);
+        expect(childIds(client, 'photos')).toEqual(['a.md', 'p0', 'p1', 'p2', 'p3', 'p4']);
+        expect(client.search('b.md')).toEqual([]);
+    });
+
+    /* A small pseudo-random generator, so a failing tree can be found again. */
+    function random(seed: number) {
+        let state = seed;
+        return (below: number) => {
+            state = (state * 1103515245 + 12345) % 2 ** 31;
+            return state % below;
+        };
+    }
+
+    test('answers Recent from the rows it could reach, opened first, as the whole tree would', async () => {
+        for (let seed = 1; seed <= 40; seed++) {
+            const pick = random(seed);
+            const s = server();
+            s.folder('root', null);
+            const folders = ['root'];
+            for (let index = 0; index < 120; index++) {
+                const parent = folders[pick(folders.length)]!;
+                if (pick(4) === 0) {
+                    s.folder(`d${index}`, parent);
+                    folders.push(`d${index}`);
+                } else s.file(`f${index}`, parent);
+            }
+            for (let index = 0; index < 6; index++) s.trash(folders[1 + pick(folders.length - 1)]!);
+            // Few distinct moments, so many rows change at once and only their names order them.
+            for (const { node } of s.rows.values())
+                node.updatedAt = `2026-10-20T00:00:${String(pick(20)).padStart(2, '0')}.000Z`;
+            const mirror = createMemoryMirror();
+            const whole = tab(s.api, mirror);
+            await whole.buildCatalogue(WS);
+            const limit = 1 + pick(12);
+            const expected = whole.recent(limit).map((node) => [node.id, node.recentAt]);
+
+            const feed = slowFeed(s.api);
+            const opener = pausedAfterFirst(worker());
+            const client = tab(feed.api, mirror, opener.rpc);
+            client.want({ recent: limit });
+            const building = client.buildCatalogue(WS);
+            await expect.poll(() => client.catalogueState.opened).toBeGreaterThan(0);
+
+            expect(client.catalogueState.phase, `seed ${seed}`).toBe('opening');
+            expect(
+                client.recent(limit).map((node) => [node.id, node.recentAt]),
+                `seed ${seed}`,
+            ).toEqual(expected);
+            if (seed === 1) expect(opener.calls[0]!.length).toBeLessThan(s.rows.size / 2);
+            opener.release();
+            feed.release();
+            await building;
+        }
+    });
+
+    test('Recent waits for the rows it could reach rather than show what happened to open first', async () => {
+        const s = shelves();
+        // More than a batch beside it, and the newest change below them all, opened last in order.
+        s.folder('bulk', 'root');
+        for (let index = 0; index < 800; index++) s.file(`bulk${index}`, 'bulk');
+        s.folder('deep', 'photos');
+        s.file('late.jpg', 'deep');
+        s.rows.get('late.jpg')!.node.updatedAt = '2026-10-21T00:00:00.000Z';
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        const feed = slowFeed(s.api);
+        const opener = pausedAfterFirst(worker());
+        const client = tab(feed.api, mirror, opener.rpc);
+        // Docs on screen first; then Home, while the next batch in order is already on its way.
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => opener.calls.length).toBe(2);
+        client.want({ recent: 1 });
+        // Docs is open and late.jpg isn't: Recent says nothing rather than a.md or b.md.
+        expect(client.recent(1)).toEqual([]);
+
+        opener.release();
+        feed.release();
+        await building;
+        // Recent jumped the queue: the batch after the one on its way was its row (Deep, above
+        // it, was in that one).
+        expect(opener.calls[1]).toContain('deep');
+        expect(opener.calls[2]).toEqual(['late.jpg']);
+        expect(client.recent(1).map((node) => node.id)).toEqual(['late.jpg']);
     });
 });
