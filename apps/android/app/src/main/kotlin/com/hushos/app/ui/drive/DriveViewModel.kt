@@ -419,7 +419,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 val current = vault?.api?.session?.let { Auth.stillSignedIn(it, stored!!) } == true
                 when (val answer = check.getOrNull()) {
                     // This phone was removed from the account: signed out, and what it kept wiped on this answer alone.
-                    com.hushos.app.data.account.SessionCheck.Removed -> if (current) sessionRemoved(stored)
+                    // Already signed out by another request's 401 meanwhile: the wipe still follows this answer, under the
+                    // same guards (no sign-in since this check began, no other session stored).
+                    com.hushos.app.data.account.SessionCheck.Removed -> if (current) sessionRemoved(stored) else forgetRemoved(stored!!, seen)
                     // Ended: signed out as any request's 401 does.
                     com.hushos.app.data.account.SessionCheck.Ended -> sessionEnded(stored)
                     is com.hushos.app.data.account.SessionCheck.SignedIn -> {
@@ -1193,20 +1195,28 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val seen = com.hushos.app.data.account.SessionGuard.seen()
             val gone = removed || withContext(Dispatchers.IO) { runCatching { Auth.sessionCheck(context, ended) }.getOrNull() } is com.hushos.app.data.account.SessionCheck.Removed
             if (!gone) return@launch
-            // Process-wide: a sign-in begun since (here or in a picker's sign-in screen) drops the wipe, and one
-            // beginning while it runs waits for it.
-            val wiped = withContext(Dispatchers.IO) {
-                com.hushos.app.data.account.SessionGuard.wipeUnlessSignedInSince(seen) {
-                    if (!Auth.mayForgetRemoved(ended, Shared.session(context), com.hushos.app.data.account.AccountStore.of(context).owner())) return@wipeUnlessSignedInSince false
-                    stopTransfers()
-                    Auth.forgetRemoved(context)
-                    true
-                }
-            }
-            if (wiped != true) return@launch
-            filesAppChanged()
-            _state.update { if (it.gate == Gate.SIGNED_OUT) it.copy(signedOutNotice = true, removed = true) else it }
+            forgetRemoved(ended, seen)
         }
+    }
+
+    /*
+     * This phone was removed from the account under `ended`, as the server said: everything of the account goes, unless
+     * someone has signed in since `seen` (the generation moved) or a session other than none is stored (Auth.mayForgetRemoved).
+     * Process-wide: a sign-in begun since (here or in a picker's sign-in screen) drops the wipe, and one beginning while it
+     * runs waits for it. Also for an answer that lands after another request's 401 already signed this session out.
+     */
+    private suspend fun forgetRemoved(ended: Shared.Session, seen: Long) {
+        val wiped = withContext(Dispatchers.IO) {
+            com.hushos.app.data.account.SessionGuard.wipeUnlessSignedInSince(seen) {
+                if (!Auth.mayForgetRemoved(ended, Shared.session(context), com.hushos.app.data.account.AccountStore.of(context).owner())) return@wipeUnlessSignedInSince false
+                stopTransfers()
+                Auth.forgetRemoved(context)
+                true
+            }
+        }
+        if (wiped != true) return
+        filesAppChanged()
+        _state.update { if (it.gate == Gate.SIGNED_OUT) it.copy(signedOutNotice = true, removed = true) else it }
     }
 
     /*

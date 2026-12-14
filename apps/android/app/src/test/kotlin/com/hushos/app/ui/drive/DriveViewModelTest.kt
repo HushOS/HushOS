@@ -228,6 +228,52 @@ class DriveViewModelTest {
         eventually("its rows went") { model.state.value.folders[trips] == null }
     }
 
+    /*
+     * The next start opens the stored session, and another request's 401 signs it out before the session check answers
+     * that this phone was removed from the account (the check signing-out asks again fails). The removal still wipes what
+     * the phone kept: its keys go. Fails if a removal the server confirmed is dropped because the session already went.
+     */
+    @Test
+    fun aRemovalConfirmedAfterA401SignedOutStillWipes() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val first = ThreadLocal<Boolean>()
+        val asks = java.util.concurrent.atomic.AtomicInteger()
+        server.beforeAnswer = { _, path ->
+            val held = path == "auth/session" && asks.incrementAndGet() == 1
+            first.set(held)
+            if (held) release.await(15, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments == listOf("auth", "session")) {
+                if (first.get() == true) 200 to org.json.JSONObject().put("removed", true) else 500 to org.json.JSONObject().put("message", "Down")
+            } else 401 to org.json.JSONObject().put("message", "Sign in")
+        }
+        val next = DriveViewModel(app)
+        try {
+            fun until(what: String, check: () -> Boolean) {
+                val until = System.currentTimeMillis() + 15_000
+                while (!check()) {
+                    main()
+                    if (System.currentTimeMillis() > until) throw AssertionError(what)
+                    Thread.sleep(20)
+                }
+            }
+            until("opened from the stored session") { next.state.value.gate == Gate.SIGNED_IN }
+            next.loadRoot()
+            until("a 401 signed it out") { next.state.value.gate == Gate.SIGNED_OUT && asks.get() >= 2 }
+            assertTrue("the device's keys are still here", Shared.device(app) != null)
+            release.countDown()
+            until("the confirmed removal wiped the device's keys") { Shared.device(app) == null }
+        } finally {
+            release.countDown()
+            server.beforeAnswer = null
+            server.extraRoutes = null
+            next.viewModelScope.cancel()
+        }
+    }
+
     /* The folders the app's FileProvider serves, which it reads from a resource these tests run without. */
     private fun servesFiles() {
         val app = RuntimeEnvironment.getApplication()

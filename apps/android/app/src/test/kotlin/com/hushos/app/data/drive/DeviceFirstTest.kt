@@ -247,4 +247,73 @@ class DeviceFirstTest {
         fresh.buildCatalogue()
         assertEquals("the moved folder still opens, and what is in it", listOf("inner.txt"), fresh.listChildren(a).map { it.name })
     }
+
+    /*
+     * An early open lands as the build hands the whole tree over: a folder asked for then, from a device's copy read before
+     * the pull (an SQLite without JSON functions keeps the rows it read), opens a file the feed has just deleted. It must
+     * not outlive the handoff. Fails if the eviction of deleted early rows runs outside the lock early opens take.
+     */
+    @Test
+    fun aRowOpenedEarlyAsTheBuildHandsOverIsStillEvicted() {
+        val folder = server.folder(server.root, "Folder")
+        val gone = server.file(folder, "gone.txt", "1".toByteArray())
+        server.file(folder, "other.txt", "2".toByteArray())
+        lastStart()
+        server.bury(gone)
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.openFromDevice(server.root)
+        val before = Mirror.shared(context).rows(server.workspace).associateBy { it.id }
+        vault.catalogueDevice = DeviceTree(before.values.map(Mirror.Shape::of)) { ids -> ids.mapNotNull(before::get) }
+        vault.beforeHandoff = { vault.beforeHandoff = null; vault.wantFolder(folder) }
+        vault.buildCatalogue()
+        assertNull("the deleted file isn't held", vault.item(gone))
+        assertTrue(vault.catalogueAll().none { it.id == gone })
+    }
+
+    /*
+     * Move to Trash and its Undo go as batches: from rows drawn from the device, with the feed out of reach, nothing is
+     * sent, and each item fails as refused before sending. Fails if a batch acts on the device's rows before the feed.
+     */
+    @Test
+    fun aBatchFromDeviceRowsWaitsForTheFeed() {
+        val folder = server.folder(server.root, "Folder")
+        val file = server.file(folder, "f.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.workspaceConfirmed = true
+        vault.openFromDevice(server.root)
+        names(vault, folder)
+        server.dropReply = { _, path -> path.contains("changes") }
+        val asked = server.requests.size
+        val outcomes = kotlinx.coroutines.runBlocking { vault.trashMany(listOf(file)) }
+        server.dropReply = null
+        assertTrue(outcomes.single().exceptionOrNull() is NotCaughtUp)
+        assertTrue("nothing trashed", server.requests.drop(asked).none { it.startsWith("POST") || it.startsWith("DELETE") })
+        assertNull(server.node(file).trashedAt)
+    }
+
+    /*
+     * The workspace saved on the phone draws the drive, but a write needs the server's: its grant may be one a key change
+     * replaced. With the server out of reach, a new folder is refused before anything is sent, as refused, not as a
+     * request that may have landed. Fails if a write goes out under the saved workspace alone.
+     */
+    @Test
+    fun aWriteNeedsTheServersWorkspaceNotTheSavedOne() {
+        lastStart()
+        val vault = vault().also { it.savedWorkspaceFirst = true }
+        assertNotNull(vault.loadSavedWorkspace())
+        vault.earlyAtHead = true
+        server.dropReply = { _, path -> path == "drive/workspace" }
+        val asked = server.requests.size
+        val refused = runCatching { vault.createFolder(server.root, "New") }.exceptionOrNull()
+        server.dropReply = null
+        assertTrue("refused before sending: $refused", refused is NotCaughtUp)
+        // Only the workspace asked for (the connection retries a dropped GET once), and nothing written.
+        val sent = server.requests.drop(asked)
+        assertTrue("$sent", sent.isNotEmpty() && sent.all { it == "GET /api/drive/workspace" })
+        vault.createFolder(server.root, "New")
+        assertTrue(server.children(server.root).any { server.record(it.id).name == "New" })
+    }
 }

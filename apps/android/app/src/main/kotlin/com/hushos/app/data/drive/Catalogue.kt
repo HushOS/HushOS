@@ -197,16 +197,34 @@ fun Vault.openFromDevice(folderId: String): Boolean = synchronized(earlyLock) {
 }
 
 /*
- * A write's precondition once rows were opened from the device's copy: such a row may carry a key another device has
- * replaced since (a folder re-keyed while this phone was away), and a move, share, link or upload wrapped under it would
- * leave what it touches unreadable for good; the server checks only where a move lands. So the first write of the session
- * waits until this vault's feed has been read to its head and filed (a sync, which waits for a build under way), and is
- * refused as offline when the server can't be reached. Rows drawn from the device are for showing until then.
+ * A write refused before anything was sent: what it needed first, the workspace as the server has it now or this drive's
+ * feed read to its head, couldn't be had. A ledger or an upload record may take it as definite: nothing reached the server.
+ */
+class NotCaughtUp(cause: Exception) : Exception(
+    if (cause is Unreachable) cause.message else "HushOS couldn’t check this drive was up to date, so nothing was changed. Try again.", cause,
+)
+
+/*
+ * A write's precondition (every outermost write: Vault.writing, and the batches). The workspace the server confirmed, never
+ * only the copy saved on the phone (its grant may be one a key change replaced). And once rows were opened from the
+ * device's copy: such a row may carry a key another device has replaced since (a folder re-keyed while this phone was
+ * away), and a move, share, link or upload wrapped under it would leave what it touches unreadable for good; the server
+ * checks only where a move lands. So the first write waits until this vault's feed has been read to its head and filed (a
+ * sync, which waits for a build under way). Rows drawn from the device are for showing until then. Anything short of that
+ * is refused as NotCaughtUp, an ended session aside.
  */
 internal fun Vault.requireAtHead() {
-    if (!earlyOpened || earlyAtHead) return
-    if (sync() == null) throw Unreachable()
-    earlyAtHead = true
+    if (workspaceConfirmed && (!earlyOpened || earlyAtHead)) return
+    try {
+        if (!workspaceConfirmed) confirmWorkspace()
+        if (earlyOpened && !earlyAtHead) {
+            if (sync() == null) throw Unreachable()
+            earlyAtHead = true
+        }
+    } catch (error: Exception) {
+        if (error is NotAuthenticated || error is NotCaughtUp) throw error
+        throw NotCaughtUp(error)
+    }
 }
 
 /* The most of Recent's candidates opened from the device's copy before Recent waits for the whole tree instead. */
@@ -328,14 +346,16 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
             val mirrored = held.mapTo(HashSet()) { it.id }
             for (row in nodes.rowsIn(workspaceId)) if (row.id !in mirrored && row.node.changeSeq?.let { it <= at.cursor } == true) remove(workspaceId, row.id)
         }
-        // Opened early from the device's copy and gone from the mirror since: a tombstone this pull applied, the head
-        // reached or not (a pull cut off after a page). Nothing that answers (Recent, search, a folder) keeps it.
-        if (catalogueEarly.isNotEmpty()) {
-            val kept = held.mapTo(HashSet()) { it.id }
-            for (id in catalogueEarly) if (id !in kept) { if (at.refilling) forget(workspaceId, id) else remove(workspaceId, id) }
-        }
+        beforeHandoff?.invoke()
         // The whole tree in place of what opened early, each folder in one step, so none lists half its rows.
         synchronized(earlyLock) {
+            // Opened early from the device's copy and gone from the mirror since: a tombstone this pull applied, the head
+            // reached or not (a pull cut off after a page). Nothing that answers (Recent, search, a folder) keeps it. Under
+            // the lock every early open takes, so none lands between this and the handoff.
+            if (catalogueEarly.isNotEmpty()) {
+                val kept = held.mapTo(HashSet()) { it.id }
+                for (id in catalogueEarly) if (id !in kept) { if (at.refilling) forget(workspaceId, id) else remove(workspaceId, id) }
+            }
             for ((parent, children) in filed) catalogueChildren[parent] = children
             catalogueChildren.keys.retainAll(filed.keys)
             catalogueState = CatalogueState.READY
