@@ -98,16 +98,24 @@ test('the mirror fills from the feed, grows with changes, and resumes from its c
     expect((await mirror(owner)).count).toBe(3);
 });
 
-test('a folder drawn from the device takes no action until the server’s listing is in', async () => {
-    // The server's listing of the folder and the feed are held on the next load: the page draws
+test('a folder drawn from the device acts once the feed is in, before the server’s listing', async () => {
+    // The feed and the server's listing of the folder are held on the next load: the page draws
     // the device's copy, which is only for showing (an item may have changed elsewhere since).
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
-    const server = (url: URL) =>
-        /^\/api\/drive\/nodes\/[^/]+\/children$/.test(url.pathname) ||
-        /^\/api\/drive\/workspaces\/[^/]+\/changes$/.test(url.pathname);
-    await owner.route(server, async (route) => {
-        await held;
+    const gate = () => {
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        return { held, release };
+    };
+    const feed = gate();
+    const listing = gate();
+    const isFeed = (url: URL) => /^\/api\/drive\/workspaces\/[^/]+\/changes$/.test(url.pathname);
+    const isListing = (url: URL) => /^\/api\/drive\/nodes\/[^/]+\/children$/.test(url.pathname);
+    await owner.route(isFeed, async (route) => {
+        await feed.held;
+        await route.continue().catch(() => {});
+    });
+    await owner.route(isListing, async (route) => {
+        await listing.held;
         await route.continue().catch(() => {});
     });
     await owner.reload();
@@ -119,9 +127,10 @@ test('a folder drawn from the device takes no action until the server’s listin
     await owner.keyboard.press('F2');
     await expect(dialog(owner)).toHaveCount(0);
 
-    release();
+    // The feed is in: the rows the device showed are current, and act, though the server's
+    // listing of the folder is still on its way.
+    feed.release();
     await expect(owner.locator('[aria-busy=true]')).toHaveCount(0);
-    await owner.unroute(server);
     await project.click(grip);
     await owner.keyboard.press('F2');
     await expect(dialog(owner)).toBeVisible();
@@ -130,6 +139,9 @@ test('a folder drawn from the device takes no action until the server’s listin
     // Left as it was found, nothing selected.
     await owner.keyboard.press('Escape');
     await expect(project).toHaveAttribute('aria-selected', 'false');
+    listing.release();
+    await owner.unroute(isFeed);
+    await owner.unroute(isListing);
 });
 
 test('a tag applied to a folder is found by name and by tag, and a rename reaches every row at once', async () => {

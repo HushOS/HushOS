@@ -1189,6 +1189,11 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         if (pull) follow(pull);
         for (let attempt = 0; ;) {
             if (generation !== startedIn) return;
+            // News a poll heard meanwhile: pulled now, and the rows shown wait for it.
+            if (heardDuringBuild && !feed.settled && !feed.outcome) {
+                heardDuringBuild = false;
+                follow(pullFeed(workspaceId, catalogueCursor));
+            }
             const done = feed.outcome;
             if (done) {
                 feed.outcome = null;
@@ -1205,7 +1210,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 } else if (await refileFrom(workspaceId, done.pulled, startedIn, attempt < 2)) {
                     attempt++;
                     follow(pullFeed(workspaceId, catalogueCursor));
-                }
+                } else if (generation === startedIn) reachHead();
                 continue;
             }
             const ongoing = plan!;
@@ -1302,6 +1307,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     async function withdrawNow(workspaceId: string, error: unknown) {
         // Every pull, batch and poll under way stops where it is, as a lock stops them.
         generation++;
+        atHead = false;
         building = undefined;
         const pulling = feedChain;
         catalogue.clearNodes();
@@ -1322,6 +1328,25 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     let withdrawing: Promise<void> | null = null;
     /* A poll's news that came while a build ran: taken in before the build says it is ready. */
     let heardDuringBuild = false;
+    /*
+     * Whether this session's pull has reached the server's head and been taken in, in this
+     * generation: the rows shown are then the server's (`rowSettled`), while the rest of the
+     * tree may still be opening. False from a build's start until then, after a refusal or a
+     * lock, and while news a poll heard during the build waits to be taken in.
+     */
+    let atHead = false;
+    function reachHead() {
+        atHead = true;
+        setCatalogueState({});
+    }
+    /*
+     * Whether a row the catalogue shows may be acted on: the pull is at the head and taken in,
+     * and the row isn't waiting to open again for a change the pull brought (its old record
+     * still shown).
+     */
+    function rowSettled(nodeId: string) {
+        return atHead && !plan?.todo.has(nodeId);
+    }
 
     function buildCatalogue(workspaceId: string): Promise<void> {
         const mirror = options.mirror;
@@ -1348,6 +1373,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 plan = null;
                 standing = false;
                 heardDuringBuild = false;
+                atHead = false;
                 const held = (await mirror.cursor(workspaceId)) > 0;
                 if (generation !== startedIn) return;
                 if (held)
@@ -1356,6 +1382,8 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                     setCatalogueState({ phase: 'pulling', pulled: 0, opened: 0, error: null });
                     await pullFeed(workspaceId);
                     if (generation !== startedIn) return;
+                    // What opens from here is the server's as of this pull.
+                    atHead = true;
                     setCatalogueState({ phase: 'opening' });
                 }
                 const snapshot = await mirror.snapshot(workspaceId);
@@ -1393,6 +1421,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                     heardDuringBuild = false;
                     await ingest(workspaceId);
                     if (generation !== startedIn) return;
+                    atHead = true;
                 }
                 setCatalogueState({ phase: 'ready' });
                 // The own drive's whole tree open (docs/fast-open-design.md): a User Timing mark, first build of the page
@@ -1442,6 +1471,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                     )
                         return;
                     plan = null;
+                    atHead = true;
                     setCatalogueState({ phase: 'ready', error: null });
                 },
                 async (error: unknown) => {
@@ -1460,8 +1490,14 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         return work;
     }
     async function ingestNow(workspaceId: string) {
-        if (options.mirror && !standing && building && catalogueWorkspace === workspaceId)
+        if (options.mirror && !standing && building && catalogueWorkspace === workspaceId) {
             heardDuringBuild = true;
+            // The rows shown may be behind that news until the build takes it in.
+            if (atHead) {
+                atHead = false;
+                setCatalogueState({});
+            }
+        }
         if (!options.mirror || !standing || catalogueWorkspace !== workspaceId) return;
         const startedIn = generation;
         // A refile that met a mirror another tab cleared meanwhile pulls again at once, a few
@@ -3775,6 +3811,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         answered.clear();
         recentAnswered = 0;
         standing = false;
+        atHead = false;
         heldBack.clear();
         catalogueWorkspace = null;
         catalogueCursor = 0;
@@ -3850,6 +3887,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         shareChangesSince,
         buildCatalogue,
         want,
+        rowSettled,
         recentNodes,
         parentOf,
         recheckIntegrity,

@@ -128,20 +128,25 @@ export function HomeView() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [catalogue, catalogues, top.data, tag, registry, gone, back]);
     useMarkFirstRows(rows.length);
-    // Rows drawn from the device's copy are for showing: nothing acts on them until they are the
-    // server's, the top folder's listing in, and each catalogue a row comes from caught up
-    // (ready). An item may have changed elsewhere since the copy was made.
+    // Rows drawn from the device's copy are for showing: nothing acts on them until each is
+    // settled (DriveClient.rowSettled: its catalogue's pull at the server's head and taken in,
+    // the row not waiting to open again), or is the server's own listing. The rest of the tree
+    // may still be opening. An item may have changed elsewhere since the copy was made.
     const fromDevice = useMemo(() => {
-        if (top.isPlaceholderData) return true;
-        const listed = new Set([...back.keys(), ...(top.data?.children ?? []).map((c) => c.id)]);
-        return rows.some((row) => {
-            if (listed.has(row.id)) return false;
+        const settled = (node: DriveNode) => {
             try {
-                return clientFor(row.workspaceId).catalogueState.phase !== 'ready';
+                return clientFor(node.workspaceId).rowSettled(node.id);
             } catch {
-                return true;
+                return false;
             }
-        });
+        };
+        const listed = top.isPlaceholderData ? [] : (top.data?.children ?? []);
+        const fresh = new Set([...back.keys(), ...listed.map((child) => child.id)]);
+        const shown = [
+            ...rows,
+            ...(top.isPlaceholderData && top.data ? [top.data.folder, ...top.data.children] : []),
+        ];
+        return shown.some((node) => !fresh.has(node.id) && !settled(node));
         // The catalogue states stand in for the catalogues' contents, which they follow.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [rows, top.isPlaceholderData, top.data, back, catalogue, catalogues]);

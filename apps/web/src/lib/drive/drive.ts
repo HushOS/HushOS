@@ -200,8 +200,9 @@ function listingRevision(client: DriveClient, folderId: string) {
  * The folder a page shows, opened first by its client's catalogue build, and what the device
  * lists for it (docs/fast-open-design.md): the page renders again as that changes, so the
  * placeholder above draws the device's rows, as they now are, while the server's listing is on
- * its way. Answers whether that catalogue is ready: caught up with the server in this session,
- * so its rows are the server's as of then, as on any page; until then they are only the device's.
+ * its way. Answers whether the rows it lists are settled (DriveClient.rowSettled): this
+ * session's pull at the server's head and taken in, and none of them waiting to open again for
+ * a change it brought. Until then they are only the device's.
  */
 export function useFolderFirst(folderId: string, workspaceId?: string | null) {
     let client: DriveClient;
@@ -221,7 +222,13 @@ export function useFolderFirst(folderId: string, workspaceId?: string | null) {
     );
     return useSyncExternalStore(
         client.subscribeCatalogue,
-        () => client.catalogueState.phase === 'ready',
+        () => {
+            const listing = client.localListing(folderId);
+            return (
+                listing !== null &&
+                [listing.folder, ...listing.children].every((node) => client.rowSettled(node.id))
+            );
+        },
         () => false,
     );
 }

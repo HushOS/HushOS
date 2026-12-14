@@ -15,6 +15,8 @@ const world = vi.hoisted(() => ({
     pass: async (): Promise<unknown> => ({}),
     /* Where My files' catalogue is, and what the list's actions were asked to do. */
     phase: 'ready',
+    /* Whether My files' pull is at the server's head and taken in (DriveClient.rowSettled). */
+    settled: true,
     acted: [] as string[],
 }));
 vi.mock('@/lib/drive/drive-api', () => ({
@@ -24,7 +26,11 @@ vi.mock('@/lib/groups/api', () => ({
     groupsApi: { listGroups: async () => ({ groups: world.families }) },
 }));
 vi.mock('@/lib/drive/drive', () => ({
-    clientFor: () => ({ ancestorsOf: () => [], catalogueState: { phase: world.phase } }),
+    clientFor: () => ({
+        ancestorsOf: () => [],
+        catalogueState: { phase: world.phase },
+        rowSettled: () => world.settled,
+    }),
     driveClient: { ancestorsOf: () => [] },
     folderQueryOptions: () =>
         queryOptions({
@@ -141,6 +147,7 @@ beforeEach(() => {
         passes: 0,
         pass: accepts,
         phase: 'ready',
+        settled: true,
         acted: [],
     });
     forgetFamilyIndex();
@@ -218,10 +225,10 @@ test('a family found since the last pass has one of its own, and isn’t waited 
 
 /*
  * Recent drawn from the device's copy while My files' catalogue is still catching up with the
- * server (docs/fast-open-design.md): for showing only. Nothing acts on a row until the catalogue
- * is ready: an item may have changed elsewhere since the copy was made.
+ * server (docs/fast-open-design.md): for showing only until the pull has reached the head and
+ * been taken in. From then on its rows act, though the rest of the tree is still opening.
  */
-test('rows from the device’s copy take no action until the catalogue has caught up', async () => {
+test('rows from the device’s copy act once the pull is in, not before, and not only once the tree is open', async () => {
     world.families = [];
     world.rows = [
         {
@@ -234,7 +241,9 @@ test('rows from the device’s copy take no action until the catalogue has caugh
             recentAt: '2026-12-01T00:00:00.000Z',
         },
     ];
+    // The tree is still opening throughout: the catalogue is not ready.
     world.phase = 'opening';
+    world.settled = false;
     await show();
     const press = async (key: string, options: KeyboardEventInit = {}) => {
         await act(async () => {
@@ -251,8 +260,8 @@ test('rows from the device’s copy take no action until the catalogue has caugh
     await tryEverything();
     expect(world.acted).toEqual([]);
 
-    // Caught up: the same row, the same keys, act.
-    world.phase = 'ready';
+    // The pull is at the head and taken in; the rest of the tree still opens.
+    world.settled = true;
     await show();
     const tables = screen.getAllByRole('table');
     expect(tables.at(-1)!.closest('[inert]')).toBeNull();

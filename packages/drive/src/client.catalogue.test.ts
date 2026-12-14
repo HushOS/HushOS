@@ -1427,3 +1427,46 @@ describe('a first build that failed before it held anything', () => {
         expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
     });
 });
+
+describe('rows the device showed, once the pull is in', () => {
+    test('act before the rest of the tree is open, all but one the pull changed, until it opens again', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+        // While the device was away, a.md was renamed.
+        s.rename('a.md', 'a-renamed.md');
+
+        const feed = slowFeed(s.api);
+        // The worker's second batch waits for the feed; every one after it waits for `rest`.
+        const rest = gated<void>();
+        const inner = worker();
+        let calls = 0;
+        const rpc = (async (operation: string, input: never) => {
+            const call = ++calls;
+            if (call === 2) await feedHeard.held;
+            if (call >= 3) await rest.held;
+            return (inner as (o: string, i: never) => Promise<unknown>)(operation, input);
+        }) as unknown as Rpc;
+        const feedHeard = gated<void>();
+        const client = tab(feed.api, mirror, rpc);
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.catalogueState.opened).toBeGreaterThan(0);
+        // Shown from the device, the feed not yet heard: nothing settled.
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
+        expect(client.rowSettled('b.md')).toBe(false);
+
+        feed.release();
+        feedHeard.release();
+        await expect.poll(() => client.rowSettled('b.md')).toBe(true);
+        // The tree is still opening; b.md and its folder act, a.md waits to open again.
+        expect(client.catalogueState.phase).toBe('opening');
+        expect(client.rowSettled('docs')).toBe(true);
+        expect(client.rowSettled('a.md')).toBe(false);
+
+        rest.release();
+        await building;
+        expect(client.rowSettled('a.md')).toBe(true);
+        expect(client.search('renamed').map((hit) => hit.node.id)).toEqual(['a.md']);
+    });
+});

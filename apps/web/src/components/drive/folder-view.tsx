@@ -542,10 +542,10 @@ export function FolderView({ folderId }: { folderId: string }) {
     // Drawn from the device as soon as it holds the folder; the server's listing follows.
     const caughtUp = useFolderFirst(folderId, area?.workspaceId);
     const listing = useQuery(folderQueryOptions(folderId, area?.workspaceId));
-    // Rows drawn from the device's copy before Drive has caught up with the server in this
-    // session are for showing: nothing acts on them (no selection, menu, key, drag, drop or
-    // upload into the folder) until the server's listing replaces them, or Drive catches up, a
-    // moment after it opens. An item may have changed elsewhere since that copy was made.
+    // Rows drawn from the device's copy before this session's pull has reached the server's head
+    // and been taken in are for showing: nothing acts on them (no selection, menu, key, drag,
+    // drop or upload into the folder) until then, or until the server's listing replaces them, a
+    // moment after the page opens. The rest of the tree may still be opening by then.
     const fromDevice = listing.isPlaceholderData && !caughtUp;
     const [order, setOrder] = useSortOrder();
     const [sortMenuOpen, setSortMenuOpen] = useState(false);
