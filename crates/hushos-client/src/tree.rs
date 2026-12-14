@@ -406,14 +406,19 @@ impl Tree {
     }
 
     /// A row a write of this device's got back, opened by the app: in the tree at once, over any older
-    /// one. One the tree holds at its change or a later one is left as it is.
-    pub(crate) fn note(&mut self, shape: RowShape) {
-        if self.nodes.get(&shape.id).is_some_and(|held| held.shape.change_seq >= shape.change_seq) {
-            return;
+    /// one. Refused (false) when the tree holds it at that change or a later one, or doesn't hold it
+    /// though the feed is past that change (`cursor`): it was deleted since, and a late answer must not
+    /// bring it back.
+    pub(crate) fn note(&mut self, shape: RowShape, cursor: u64) -> bool {
+        match self.nodes.get(&shape.id) {
+            Some(held) if held.shape.change_seq >= shape.change_seq => return false,
+            None if shape.change_seq <= cursor => return false,
+            _ => {}
         }
         self.hidden.remove(&shape.id);
         self.noted.insert(shape.id.clone(), shape.clone());
         self.put(shape, Opened::Yes);
+        true
     }
 
     /// Out of view, until the feed brings a later change of it or its deletion. `trashed`: in the trash,
@@ -489,7 +494,7 @@ mod tests {
     #[test]
     fn a_move_made_here_shows_at_once_and_an_older_page_never_takes_it_back() {
         let mut tree = drive();
-        tree.note(row("letter", Some("photos"), false, 6));
+        tree.note(row("letter", Some("photos"), false, 6), 0);
         assert_eq!(tree.children("photos"), Some(vec!["letter".to_owned()]));
         assert_eq!(tree.children("docs"), Some(vec![]));
         // A page read before the move lands after it.
@@ -505,7 +510,7 @@ mod tests {
     #[test]
     fn a_row_the_tree_holds_newer_is_never_noted_over() {
         let mut tree = drive();
-        tree.note(row("letter", Some("photos"), false, 3));
+        tree.note(row("letter", Some("photos"), false, 3), 0);
         assert_eq!(tree.children("docs"), Some(vec!["letter".to_owned()]));
         assert!(tree.noted.is_empty());
     }
@@ -513,7 +518,7 @@ mod tests {
     #[test]
     fn a_new_file_made_here_is_listed_before_the_feed_brings_it() {
         let mut tree = drive();
-        tree.note(row("scan", Some("photos"), false, 6));
+        tree.note(row("scan", Some("photos"), false, 6), 0);
         assert_eq!(tree.children("photos"), Some(vec!["scan".to_owned()]));
         assert_eq!(tree.place_of("scan").map(|place| place.standing), Some(Standing::Live));
         assert!(tree.to_open().iter().all(|row| row.id != "scan"), "asked to open what the app opened");
@@ -567,7 +572,7 @@ mod tests {
     #[test]
     fn a_file_renamed_here_and_deleted_elsewhere_is_not_brought_back_by_a_refill() {
         let mut tree = drive();
-        tree.note(row("letter", Some("docs"), false, 6));
+        tree.note(row("letter", Some("docs"), false, 6), 0);
         // The mirror filled again past the rename: the file was deleted for good since, and its deletion dropped.
         tree.replace(
             vec![
@@ -584,7 +589,7 @@ mod tests {
     #[test]
     fn a_noted_row_is_opened_again_from_the_feeds_body_once_the_mirror_has_it() {
         let mut tree = drive();
-        tree.note(row("letter", Some("docs"), false, 6));
+        tree.note(row("letter", Some("docs"), false, 6), 0);
         tree.replace(
             vec![
                 row("root", None, true, 1),
@@ -595,6 +600,16 @@ mod tests {
             6,
         );
         assert_eq!(tree.to_open().into_iter().map(|row| row.id).collect::<Vec<_>>(), ["letter"]);
+    }
+
+    #[test]
+    fn a_late_answer_for_a_file_the_feed_has_since_deleted_never_brings_it_back() {
+        let mut tree = drive();
+        tree.apply(BTreeMap::from([("letter".to_owned(), None)]));
+        assert!(!tree.note(row("letter", Some("docs"), false, 5), 6));
+        assert_eq!(tree.children("docs"), Some(vec![]));
+        // A new file made here, past where the feed is: listed at once.
+        assert!(tree.note(row("scan", Some("docs"), false, 7), 6));
     }
 
     #[test]
@@ -609,7 +624,7 @@ mod tests {
     #[test]
     fn a_rebuild_from_the_mirror_keeps_what_was_written_here_until_the_mirror_has_it() {
         let mut tree = drive();
-        tree.note(row("letter", Some("photos"), false, 6));
+        tree.note(row("letter", Some("photos"), false, 6), 0);
         tree.hide("photos", false);
         // The mirror read again, from before either write.
         let before = vec![

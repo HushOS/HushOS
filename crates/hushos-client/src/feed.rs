@@ -675,10 +675,19 @@ impl Feed {
     /// Rows a write of this device's got back and the app opened: answered from at once, never
     /// replaced by an older row of them the feed brings meanwhile. Not told in a report: the app
     /// made them.
-    pub fn note(&mut self, rows: Vec<RowShape>) {
+    ///
+    /// Returns the ids refused: the tree has that change or a later one, or the feed has passed it and
+    /// the item is gone since. The app lets go of what it opened of those.
+    pub fn note(&mut self, rows: Vec<RowShape>) -> Vec<String> {
+        let cursor = self.stand.map_or(0, |(_, cursor)| cursor);
+        let mut refused = Vec::new();
         for shape in rows {
-            self.tree.note(shape);
+            let id = shape.id.clone();
+            if !self.tree.note(shape, cursor) && self.tree.place_of(&id).is_none() {
+                refused.push(id);
+            }
         }
+        refused
     }
 
     /// Items a write of this device's took out of view (trashed, deleted for good, moved to another

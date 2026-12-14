@@ -610,7 +610,6 @@ extension Vault {
             // This drive's rows follow its feed; a share's are only as it was last listed, so its server is asked.
             if own { return false }
         }
-        if own, feedDeleted.contains(ref.nodeId) { return true }
         do { _ = try await api.versions(of: ref.nodeId, workspaceId: ref.workspaceId) } catch DriveAPIError.notFound, DriveAPIError.trashed { return true } catch {}
         return false
     }

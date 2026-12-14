@@ -709,7 +709,7 @@ extension Vault {
         markCatalogueReady()
         catalogueClosed[node.ref] = node
         // The crate's tree holds its row, as the feed brought it: only the opening failed here.
-        feedClient?.note(rows: [Self.shape(node)])
+        _ = feedClient?.note(rows: [Self.shape(node)])
     }
 
     /* As a vault that has no row of it at all, opened or not. */

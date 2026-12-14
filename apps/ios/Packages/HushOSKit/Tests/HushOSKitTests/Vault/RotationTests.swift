@@ -290,7 +290,7 @@ extension Vault {
         feedClient = feed
         feedClientWorkspace = ws
         feedHasTree = true
-        feed.note(rows: opened.values(in: ws).map { Self.shape($0.1.node) })
+        _ = feed.note(rows: opened.values(in: ws).map { Self.shape($0.1.node) })
         catalogueState = .ready
         // As a build that reached the server's head leaves it: whole, so folders are listed from it.
         catalogueWhole = true

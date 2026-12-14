@@ -356,7 +356,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 
 - The tree is the crate's alone: what is inside what, what is live, trashed or gone, and what is opened. The vault keeps what only it can make, by id: opened rows (`opened`) and rows that didn't open (`catalogueClosed`). Folder lists, Recent, search, the Trash and Info's standing for the own drive ask the crate (`children`, `all`, `place`). Never keep a copy of the tree here: the first move kept one, and every one of the 19 review findings it drew was in keeping the two in step (`docs/client-design.md`, "When to stop").
 - This device's writes tell the crate at once, so lists move before the feed brings the change:
-    - `adopt` notes the row a write got back (`noteWrite`, the crate's `note`). An older row of it the feed brings meanwhile doesn't replace it.
+    - `adopt` notes the row a write got back (`noteWrite`, the crate's `note`). An older row of it the feed brings meanwhile doesn't replace it. A late answer for something the feed has deleted since is refused, and the vault lets go of it too. A write owes its item and folders to the next sync, since the feed bringing the same change later says nothing new.
     - `remove` hides the row: `trashed` for a trash (in the Trash with what is under it; a file trashed by itself inside stays restorable there), otherwise deleted for good or moved to another drive (gone, with what is under it). The feed's next change of it, or its deletion, ends that.
     - A restore of a row that doesn't open takes the trash back (`unhideWrite`); every other restore notes the row it got back.
 - The feed lives as long as the vault. A build over a tree already built (after a key change dropped rows from `opened`) asks the crate to open those rows again (`reopen`), and owes them to the next sync (`catalogueOwed`).
@@ -369,7 +369,8 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - `settle` lets go of what a report says no longer stands where it can be shown (deleted, under a folder deleted for good, waiting for its folder), and returns what the screens should list again.
 - A partial tree (opened from a mirror cut off mid-refill) answers Recent and search, but no folder listing (`catalogueWhole`): a kept folder's walk would take what it lacks for gone and delete its copies. The server lists folders until a sync makes the tree whole.
 - A build fails only where nothing can be shown: no tree (the disk refused it), signed out, refused, a server too old for the crate (said as that), or no cursor yet. One cut off past its first pages keeps what it has and goes on at the next sync.
-- Offline copies ask the server whether a file is gone (`isGone`): the crate keeps no list of deletions once it has dropped their rows.
+- Offline copies ask the server whether a file is gone (`isGone`): a row the tree no longer holds may only have been left out by a refill. `feedDeleted` only says an old copy's id was this drive's.
+- The Trash and Empty Trash answer only from a whole tree: Empty Trash asks about what it counted, and the server deletes everything it holds.
 - `children(of:)`, `recents()`, `trash()` and thumbnails answer from the catalogue first. Shared folders (other workspaces) still go to the network.
 - The store builds the catalogue after `loadRoot()` and calls `sync()` before every refresh. `catalogueVersion` bumps when lists change.
 - The family folders' index (`Vault+FamilyIndex`) still reads their feeds itself; the crate doesn't hold families yet.

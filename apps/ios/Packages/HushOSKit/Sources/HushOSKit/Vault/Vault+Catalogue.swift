@@ -233,7 +233,7 @@ extension Vault {
                 catalogueClosed[ref] = nil
                 // Deleted, or under a folder deleted for good: Info closes on it (`removedRows`). One only waiting may come back.
                 if change.now?.standing != .waiting { removedRows.insert(ref) }
-                // The feed's own word that it was deleted, for a kept copy from before copies named their drive (`Offline`).
+                // No longer held: deleted, or left out by a refill. Only says the id was this drive's (`Offline`), never that it is gone.
                 if change.now == nil { feedDeleted.insert(ref.nodeId) }
                 continue
             }
@@ -253,8 +253,14 @@ extension Vault {
         catalogueOwed.insert(node.id)
         if let was = feed.place(id: node.id)?.parent { catalogueOwed.insert(was) }
         if let parent = node.parentId { catalogueOwed.insert(parent) }
-        feed.note(rows: [RowShape(id: node.id, parent: node.parentId, kind: node.isFolder ? .folder : .file, changeSeq: UInt64(seq),
-                                  trashed: node.trashedAt != nil, keyEpoch: node.keyEpoch)])
+        let refused = feed.note(rows: [RowShape(id: node.id, parent: node.parentId, kind: node.isFolder ? .folder : .file,
+                                                changeSeq: UInt64(seq), trashed: node.trashedAt != nil, keyEpoch: node.keyEpoch)])
+        // A late answer for something the feed has deleted since: never kept here either.
+        for id in refused {
+            let ref = NodeRef(workspaceId: node.workspaceId, nodeId: id)
+            opened[ref] = nil
+            removedRows.insert(ref)
+        }
     }
 
     /*

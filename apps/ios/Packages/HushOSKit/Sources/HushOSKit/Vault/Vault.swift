@@ -212,7 +212,10 @@ public actor Vault {
     var feedHasTree = false
     /* Why the catalogue can't be built that no retry mends (a server too old for this app): the screens say it once. */
     public internal(set) var catalogueBlocked: String?
-    /* Ids the feed said were deleted, for kept copies from before copies named their drive (`Offline.refreshOffline`). */
+    /*
+     * Ids this drive's tree held and no longer does (deleted, or left out by a refill): a kept copy from before copies named
+     * their drive is this drive's (`Offline.refreshOffline`). Never proof it is gone: the server is asked that.
+     */
     var feedDeleted: Set<String> = []
     /*
      * The tree holds the whole workspace as of its cursor: false while it was opened from a mirror cut off mid-refill. A

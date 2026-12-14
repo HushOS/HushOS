@@ -55,9 +55,10 @@ impl Feed {
         self.held().all(standing)
     }
 
-    /// Rows a write of this device's got back and the app opened: answered from at once.
-    pub fn note(&self, rows: Vec<RowShape>) {
-        self.held().note(rows);
+    /// Rows a write of this device's got back and the app opened: answered from at once. Returns the
+    /// ids of the ones the feed has since deleted: the app lets go of them.
+    pub fn note(&self, rows: Vec<RowShape>) -> Vec<String> {
+        self.held().note(rows)
     }
 
     /// Items a write of this device's took out of view, until the feed says otherwise.
