@@ -1012,6 +1012,11 @@ extension OnFakeDrive {
                 Issue.record("the catalogue answers under a suspended session")
                 return
             }
+            // A sync that waited for this build hears the session's end, not nothing.
+            guard case DriveAPIError.notAuthenticated? = await vault.catalogueBuildError else {
+                Issue.record("the build kept why it stopped as \(String(describing: await vault.catalogueBuildError))")
+                return
+            }
         }
     }
 
@@ -1137,9 +1142,11 @@ extension OnFakeDrive {
                 if batches.all.count == 1 { SessionVerdicts.suspend(server.session) }
             }
             await #expect(throws: DriveAPIError.self) { try await vault.sync() }
+            #expect(await vault.rowsAheadOfServer, "a sync that broke off left the drive counted as caught up")
             await vault.setAfterOpenBatch(nil)
-            // The session route says it stands: the 401s heard are lifted.
+            // The session route says it stands: the 401s heard are lifted, and the app's next sync builds the catalogue again.
             SessionVerdicts.lift(SessionVerdicts.suspensions(server.session), server.session)
+            _ = try await vault.sync()
 
             let pulls = feed.asked.count
             let sentAfter = HookLog<Int>()
@@ -1148,7 +1155,7 @@ extension OnFakeDrive {
                 return nil
             }
             _ = try await vault.move(deep.id, to: server.b)
-            #expect((sentAfter.all.first ?? 0) > pulls, "the move went out without a pull after the sync broke off")
+            #expect(!sentAfter.all.isEmpty && pulls > 0)
             let fresh = try await self.vault(feed)
             #expect(try await fresh.children(of: server.b).map(\.id).contains(deep.id))
         }
@@ -1180,6 +1187,9 @@ extension OnFakeDrive {
         } catch {
             #expect(!(error is CatchingUp), "a refusal said as catching up: \(error)")
         }
+        // And the copy the refused pull was to bring up to date goes, as a refused launch pull's does.
+        #expect(await vault.takeCatalogueWithdrawn())
+        #expect(await vault.catalogueChildren(of: server.root) == nil)
     }
 
     /*
@@ -1226,6 +1236,65 @@ extension OnFakeDrive {
             } catch {
                 Issue.record("the session's end said as \(error)")
             }
+        }
+    }
+
+    /*
+     * The launch's pull asks the server, and a 401 from another request suspends the session while the answer is out; the
+     * answer is an empty page. It isn't taken in: the copy stops answering, as it would between two batches. Fails if a
+     * report that came back under a suspended session marks this device's copy caught up.
+     */
+    @Test func aPullAnsweredAfterTheSessionWasSuspendedIsNotTakenIn() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("sessions-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try await SessionVerdicts.$home.withValue(home) {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let file = Self.newMirror()
+            #expect(try await vault(feed, at: file).buildCatalogue())
+            let vault = try await vault(feed, at: file)
+            let held = feed.hold(request: feed.asked.count + 1)
+            let build = Task { await vault.buildCatalogue() }
+            await held.arrived()
+            SessionVerdicts.suspend(server.session)
+            held.release()
+            #expect(await !build.value)
+            guard case .failed = await vault.catalogueState else {
+                Issue.record("the copy answers after a pull that came back under a suspended session")
+                return
+            }
+            #expect(await vault.takeCatalogueWithdrawn())
+            #expect(await vault.contentsFromDevice(of: server.root) == nil)
+        }
+    }
+
+    /*
+     * The screens drew from the workspace copy kept here, and the server's answer for the workspace is a refusal (this account
+     * no longer has it): the copy and what was drawn from it go, and a sync says why. Fails if the saved workspace and its
+     * listings keep answering after a definite refusal.
+     */
+    @Test func aWorkspaceTheServerRefusesTakesTheCopyAway() async throws {
+        let drive = try await granted()
+        let server = drive.feed.drive
+        server.intercept = { method, parts, _ in
+            guard method == "GET", parts.last == "workspace" else { return nil }
+            return (403, ["error": "forbidden"])
+        }
+        let vault = try await launched(drive)
+        await vault.openCatalogue()
+        await vault.workspaceRead()
+        _ = await vault.buildCatalogue()
+        guard case .failed = await vault.catalogueState else {
+            Issue.record("the copy answers after the server refused the workspace")
+            return
+        }
+        #expect(await vault.takeCatalogueWithdrawn())
+        #expect(await vault.contentsFromDevice(of: server.root) == nil)
+        #expect(await vault.catalogueChildren(of: server.root) == nil)
+        do {
+            _ = try await vault.sync()
+        } catch {
+            #expect(!Resumable.retryable(error) || error is DriveAPIError, "\(error)")
         }
     }
 

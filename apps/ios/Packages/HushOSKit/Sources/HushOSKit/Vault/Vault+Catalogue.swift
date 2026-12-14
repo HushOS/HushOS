@@ -170,15 +170,18 @@ extension Vault {
         // Only the server's answer: a copy kept here (out of reach) may hold a grant the server has replaced.
         guard workspace != nil else { throw CatchingUp() }
         if rowsAheadOfServer, catalogueState == .ready, mirror != nil, let workspaceId = workspace?.workspaceId,
-           let (report, error, feed) = try await runFeed(workspaceId, mark: catalogueMarks.makeSignpostID()) {
+           let (report, error, feed) = try await withdrawingIfEnded({ try await runFeed(workspaceId, mark: catalogueMarks.makeSignpostID()) }) {
             catalogueOwed.formUnion(settle(report, in: workspaceId))
             if feedClient === feed {
                 catalogueWhole = !report.partial
                 if report.failure == nil, report.reachedHead { catalogueCaughtUp = true }
             }
-            // A session that ended, an account refused, a server too old: said as that, never as something to try again.
+            // A session that ended, an account refused, a server too old: said as that, never as something to try again, and
+            // this device's copy goes.
             if let failure = report.failure, failure == .signedOut || failure == .refused || failure == .outdated {
-                throw Self.error(of: failure, thrown: error)
+                let ended = Self.error(of: failure, thrown: error)
+                withdrawCatalogue(because: ended)
+                throw ended
             }
         }
         // Out of reach, or the pull broke off: nothing was sent, and the write may be tried again (`Resumable.retryable`).
@@ -207,6 +210,46 @@ extension Vault {
      * What a request's failure is to the crate: whether to keep what this phone has, and say why. By status as well as by
      * the server's code: a refusal from something in front of the server carries none.
      */
+    /*
+     * The one way a refusal or a session's end, heard anywhere (the workspace's read, a pull, a write's catch-up, a check
+     * between batches), takes this device's copy away: the catalogue stops answering, the screens are told once
+     * (`takeCatalogueWithdrawn`), a server too old is said once, a sync waiting for the build hears why, and a build under
+     * way never marks itself ready after it (`catalogueWithdrawals`). Nothing else may decide this.
+     */
+    func withdrawCatalogue(because error: Error) {
+        catalogueWithdrawals &+= 1
+        catalogueBuildError = error
+        catalogueCaughtUp = false
+        if Self.failure(error) == .outdated || Self.outdated(error) { catalogueBlocked = ErrorWords.say(error) ?? ErrorWords.generic }
+        savedWorkspace = nil
+        catalogueState = .failed(ErrorWords.say(error) ?? ErrorWords.generic)
+        catalogueWithdrawn = true
+    }
+
+    /* `body`, with a refusal or a session's end it throws withdrawing this device's copy first. */
+    private func withdrawingIfEnded<T>(_ body: () async throws -> T) async throws -> T {
+        do { return try await body() } catch {
+            if Self.ends(error) { withdrawCatalogue(because: error) }
+            throw error
+        }
+    }
+
+    /* A refusal or a session's end, as against a network that may come back: what withdraws this device's copy. */
+    static func ends(_ error: Error) -> Bool {
+        let failure = failure(error)
+        return failure == .signedOut || failure == .refused || outdated(error)
+    }
+
+    private static func outdated(_ error: Error) -> Bool {
+        if case DriveAPIError.server(426, _) = error { return true }
+        return false
+    }
+
+    /* Signed out here, or a 401 anywhere: nothing of this device's copy may be taken in or shown under it. */
+    func sessionEnded() -> DriveAPIError? {
+        copySession.stands && !SessionVerdicts.isOut(session) ? nil : .notAuthenticated(session: session.tag)
+    }
+
     private static func failure(_ error: Error) -> HushOSClient.Failure {
         switch error {
         case DriveAPIError.notAuthenticated: .signedOut
@@ -292,7 +335,7 @@ extension Vault {
                         }
                     case .open(let rows):
                         // Signed out here, or a 401 anywhere, since the last batch: nothing more opens under it.
-                        guard copySession.stands, !SessionVerdicts.isOut(session) else { throw DriveAPIError.notAuthenticated(session: session.tag) }
+                        if let ended = sessionEnded() { throw ended }
                         catalogueOpening = true
                         let filing = catalogueMarks.beginInterval("File catalogue", id: mark, "\(rows.count) rows")
                         let failed = openRows(rows, from: mirror, in: workspaceId)
@@ -314,6 +357,8 @@ extension Vault {
                         await Task.yield()
                     case .finished(let report):
                         catalogueOpening = false
+                        // A 401 that came while the last page or batch was out: the report isn't taken in under it.
+                        if let ended = sessionEnded() { throw ended }
                         // Caught up only while the last session got to the end: the caller says so once it did.
                         if report.failure != nil || !report.reachedHead { catalogueCaughtUp = false }
                         return (report, lastError, feed)
@@ -507,11 +552,14 @@ extension Vault {
             catalogueOwed.formUnion(dropped.compactMap { feed.place(id: $0)?.parent })
         }
         wantFirst(feed)
+        let withdrawals = catalogueWithdrawals
         let ran: (report: SyncReport, error: Error?, feed: HushOSClient.Feed)?
         do { ran = try await runFeed(workspaceId, mark: mark) } catch {
-            catalogueState = .failed(ErrorWords.say(error) ?? ErrorWords.generic)
+            if Self.ends(error) { withdrawCatalogue(because: error) } else { catalogueState = .failed(ErrorWords.say(error) ?? ErrorWords.generic) }
             return false
         }
+        // Withdrawn while it opened (the server's answer for the workspace refused it): never ready after that.
+        guard catalogueWithdrawals == withdrawals else { return false }
         guard let (report, error, ranOn) = ran, ranOn === feed else {
             catalogueState = .failed(ErrorWords.generic)
             return false
@@ -521,15 +569,17 @@ extension Vault {
         let stopped = report.failure == .signedOut || report.failure == .refused || report.failure == .outdated
         let cursor = mirror.state(workspaceId)?.cursor ?? 0
         // A 401 elsewhere meanwhile (another request, an extension): nothing of this device's copy is shown under it.
-        if SessionVerdicts.isOut(session) {
-            catalogueState = .failed(ErrorWords.say(DriveAPIError.notAuthenticated(session: session.tag)) ?? ErrorWords.generic)
+        if let ended = sessionEnded() {
+            withdrawCatalogue(because: ended)
             return false
         }
         if !feedHasTree || (report.failure != nil && !report.reachedHead && (stopped || cursor == 0)) {
-            let words = ErrorWords.say(Self.error(of: report.failure, thrown: error)) ?? ErrorWords.generic
-            // A server too old for this app won't change by trying again: the screens say so, once.
-            if report.failure == .outdated { catalogueBlocked = words }
-            catalogueState = .failed(words)
+            let failed = Self.error(of: report.failure, thrown: error)
+            if stopped {
+                withdrawCatalogue(because: failed)
+            } else {
+                catalogueState = .failed(ErrorWords.say(failed) ?? ErrorWords.generic)
+            }
             return false
         }
         catalogueBlocked = nil
@@ -564,11 +614,11 @@ extension Vault {
      */
     private func pullAfterOpening(_ workspaceId: String) async -> Bool {
         let mark = catalogueMarks.makeSignpostID()
+        let withdrawals = catalogueWithdrawals
         let ran: (report: SyncReport, error: Error?, feed: HushOSClient.Feed)?
         do { ran = try await runFeed(workspaceId, mark: mark) } catch {
-            catalogueBuildError = error
             // A session that ended between two batches (a 401 anywhere, a sign-out here): this device's copy stops answering.
-            if case DriveAPIError.notAuthenticated = error { catalogueState = .failed(ErrorWords.say(error) ?? ErrorWords.generic) }
+            if Self.ends(error) { withdrawCatalogue(because: error) } else { catalogueBuildError = error }
             return false
         }
         guard let (report, error, feed) = ran else {
@@ -579,16 +629,17 @@ extension Vault {
         if feedClient === feed { catalogueWhole = !report.partial }
         if report.failure != nil, !report.reachedHead {
             let failed = Self.error(of: report.failure, thrown: error)
-            catalogueBuildError = failed
             // As a build that asked first would have: a session that ended, an account the server won't serve, or a server too
             // old for this app. This device's copy stops answering, and a server too old is said, once.
             if report.failure == .signedOut || report.failure == .refused || report.failure == .outdated {
-                let words = ErrorWords.say(failed) ?? ErrorWords.generic
-                if report.failure == .outdated { catalogueBlocked = words }
-                catalogueState = .failed(words)
+                withdrawCatalogue(because: failed)
+            } else {
+                catalogueBuildError = failed
             }
             return false
         }
+        // Withdrawn meanwhile (the workspace's read refused): not caught up with anything.
+        guard catalogueWithdrawals == withdrawals else { return false }
         catalogueCaughtUp = true
         return true
     }
@@ -612,7 +663,12 @@ extension Vault {
         }
         let workspaceId = try await loadWorkspace().workspaceId
         let mark = catalogueMarks.makeSignpostID()
-        guard let (report, error, feed) = try await runFeed(workspaceId, mark: mark) else {
+        let ran: (report: SyncReport, error: Error?, feed: HushOSClient.Feed)?
+        do { ran = try await runFeed(workspaceId, mark: mark) } catch {
+            if Self.ends(error) { withdrawCatalogue(because: error) }
+            throw error
+        }
+        guard let (report, error, feed) = ran else {
             throw DriveAPIError.transport("HushOS is catching up with a change. Try again.")
         }
         let touched = takeOwed().union(settle(report, in: workspaceId))
@@ -620,7 +676,9 @@ extension Vault {
         if report.failure != nil, !report.reachedHead {
             // Told with the next sync: this one says it didn't reach the server.
             catalogueOwed.formUnion(touched)
-            throw Self.error(of: report.failure, thrown: error)
+            let failed = Self.error(of: report.failure, thrown: error)
+            if report.failure == .signedOut || report.failure == .refused || report.failure == .outdated { withdrawCatalogue(because: failed) }
+            throw failed
         }
         if feedClient === feed { catalogueCaughtUp = true }
         // Given up meanwhile: its answer is dropped, so what changed stays owed to the next.

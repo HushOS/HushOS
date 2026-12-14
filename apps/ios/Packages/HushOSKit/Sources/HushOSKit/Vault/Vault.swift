@@ -224,6 +224,8 @@ public actor Vault {
     }
     /* The catalogue stopped answering since the screens last asked (`takeCatalogueWithdrawn`). */
     var catalogueWithdrawn = false
+    /* Moves on with every withdrawal (`withdrawCatalogue`): a build or pull under way checks it before it says ready. */
+    var catalogueWithdrawals: UInt64 = 0
 
     /* Whether the catalogue stopped answering since this was last asked: the screens drop what they drew from it. Once. */
     public func takeCatalogueWithdrawn() -> Bool {
@@ -489,6 +491,11 @@ public actor Vault {
         let view: WorkspaceView
         do {
             view = try await api.workspace()
+        } catch let error where Self.ends(error) && (savedWorkspace != nil || feedHasTree) {
+            // Refused, or the session ended: the copy kept here and what was drawn from it go, wherever the read came from (the
+            // screens' confirmation, a sync, a write).
+            withdrawCatalogue(because: error)
+            throw error
         } catch DriveAPIError.transport(let message) {
             // Out of reach: the copy kept here answers for reading, as it did before, but isn't taken for the server's. Asked
             // again at the next read and sync (`confirmWorkspace`); writes wait for the server's (`catchUpBeforeWriting`).
@@ -496,8 +503,15 @@ public actor Vault {
             throw DriveAPIError.transport(message)
         }
         // An answer that lands after this account's session ended (signed out here, or suspended by a 401 anywhere) is nobody's.
-        guard copySession.stands, !SessionVerdicts.isOut(session) else { throw DriveAPIError.notAuthenticated(session: session.tag) }
-        guard let grant = view.grant else { throw DriveAPIError.server(404, "No workspace grant") }
+        if let ended = sessionEnded() {
+            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: ended) }
+            throw ended
+        }
+        guard let grant = view.grant else {
+            let refused = DriveAPIError.server(404, "No workspace grant")
+            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: refused) }
+            throw refused
+        }
         // Opened before anything is kept: a grant that doesn't open never replaces the copy that does.
         let opened = try workspaceOpen(userId: session.userId, accountKey: try unlockAccount(), grant: grant.grant)
         keepWorkspace(view, as: key)
