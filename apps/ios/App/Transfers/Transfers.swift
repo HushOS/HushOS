@@ -28,7 +28,7 @@ enum TransferWords {
 
     static func reason(_ error: Error) -> String {
         switch error {
-        case DriveAPIError.transport: return network
+        case DriveAPIError.transport, is CatchingUp: return network
         case DriveAPIError.notAuthenticated: return signedOut
         case DriveAPIError.server(402, _): return noRoom
         case let cocoa as CocoaError where cocoa.code == .fileNoSuchFile || cocoa.code == .fileReadNoSuchFile: return gone
@@ -39,6 +39,7 @@ enum TransferWords {
 
     static func keepReason(_ error: Error) -> String {
         if case DriveAPIError.transport = error { return network }
+        if error is CatchingUp { return network }
         if case DriveAPIError.notAuthenticated = error { return signedOut }
         return keep
     }

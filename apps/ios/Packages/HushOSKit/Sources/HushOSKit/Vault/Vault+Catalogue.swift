@@ -170,13 +170,18 @@ extension Vault {
         // Only the server's answer: a copy kept here (out of reach) may hold a grant the server has replaced.
         guard workspace != nil else { throw CatchingUp() }
         if rowsAheadOfServer, catalogueState == .ready, mirror != nil, let workspaceId = workspace?.workspaceId,
-           let (report, _, feed) = await runFeed(workspaceId, mark: catalogueMarks.makeSignpostID()) {
+           let (report, error, feed) = await runFeed(workspaceId, mark: catalogueMarks.makeSignpostID()) {
             catalogueOwed.formUnion(settle(report, in: workspaceId))
             if feedClient === feed {
                 catalogueWhole = !report.partial
                 if report.failure == nil, report.reachedHead { catalogueCaughtUp = true }
             }
+            // A session that ended, an account refused, a server too old: said as that, never as something to try again.
+            if let failure = report.failure, failure == .signedOut || failure == .refused || failure == .outdated {
+                throw Self.error(of: failure, thrown: error)
+            }
         }
+        // Out of reach, or the pull broke off: nothing was sent, and the write may be tried again (`Resumable.retryable`).
         if rowsAheadOfServer { throw CatchingUp() }
     }
 
@@ -308,12 +313,16 @@ extension Vault {
                         await Task.yield()
                     case .finished(let report):
                         catalogueOpening = false
+                        // Caught up only while the last session got to the end: the caller says so once it did.
+                        if report.failure != nil || !report.reachedHead { catalogueCaughtUp = false }
                         return (report, lastError, feed)
                     }
                 }
             } catch {
-                // Never left mid-session: the next one would be refused as busy.
+                // Never left mid-session: the next one would be refused as busy. The tree may have taken changes whose rows
+                // never opened: no longer caught up, so the next write pulls first.
                 feed.cancel()
+                catalogueCaughtUp = false
                 throw error
             }
         }

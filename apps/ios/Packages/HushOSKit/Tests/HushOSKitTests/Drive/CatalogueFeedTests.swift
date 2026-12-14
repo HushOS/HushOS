@@ -1104,6 +1104,81 @@ extension OnFakeDrive {
         #expect(try await uploading.value.name == "notes.txt")
     }
 
+    /*
+     * A sync after the launch's takes in that folder D, inside A, got a new key on another device, and is stopped by a 401
+     * between two batches, before D opens again. Once the session stands again, a move of D pulls first: the tree took the
+     * change, and D's old key is still what this vault holds. Fails if a sync that broke off leaves the drive counted as
+     * caught up, and a write wraps a folder's replaced key.
+     */
+    @Test func aSyncStoppedBetweenBatchesLeavesTheDriveToCatchUpBeforeAWrite() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("sessions-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try await SessionVerdicts.$home.withValue(home) {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let file = Self.newMirror()
+            let other = try await vault(feed, at: file)
+            #expect(await other.buildCatalogue())
+            let deep = try await other.createFolder(in: server.a, name: "Deep")
+            feed.show(deep.id, at: 7)
+            let vault = try await vault(feed, at: file)
+            await vault.pickRecent(0)
+            #expect(await vault.buildCatalogue())
+
+            try server.locked { try server.rekeyHeld(deep.id) }
+            feed.show(deep.id, at: 8)
+            feed.show(server.b, at: 9)
+            let batches = HookLog<Int>()
+            await vault.setAfterOpenBatch {
+                batches.add(1)
+                if batches.all.count == 1 { SessionVerdicts.suspend(server.session) }
+            }
+            await #expect(throws: DriveAPIError.self) { try await vault.sync() }
+            await vault.setAfterOpenBatch(nil)
+            // The session route says it stands: the 401s heard are lifted.
+            SessionVerdicts.lift(SessionVerdicts.suspensions(server.session), server.session)
+
+            let pulls = feed.asked.count
+            let sentAfter = HookLog<Int>()
+            server.intercept = { method, parts, _ in
+                if method == "POST", parts.last == "parent" { sentAfter.add(feed.asked.count) }
+                return nil
+            }
+            _ = try await vault.move(deep.id, to: server.b)
+            #expect((sentAfter.all.first ?? 0) > pulls, "the move went out without a pull after the sync broke off")
+            let fresh = try await self.vault(feed)
+            #expect(try await fresh.children(of: server.b).map(\.id).contains(deep.id))
+        }
+    }
+
+    /*
+     * A write refused while the own drive catches up with the server was never sent, and is to be tried again: a queued
+     * upload whose completion meets it (a background relaunch out of reach) keeps its sealed parts; a family's write takes it
+     * for no answer; a share or link ended keeps its grant. One whose pull the server refused is said as that, never as one
+     * to try again. Fails if a temporary outage reads as a refusal, and a transfer is given up with its only copy.
+     */
+    @Test func aWriteRefusedWhileCatchingUpIsTriedAgainAndARefusalIsNot() async throws {
+        #expect(Resumable.retryable(CatchingUp()))
+        #expect(FamilySync.unanswered(CatchingUp()))
+        #expect(!Vault.endMayHaveLanded(CatchingUp()))
+        #expect(!SaveRuns.noAnswer(CatchingUp()))
+
+        let feed = try FeedServer()
+        let server = feed.drive
+        let file = Self.newMirror()
+        #expect(try await vault(feed, at: file).buildCatalogue())
+        let vault = try await vault(feed, at: file)
+        feed.failing = [feed.asked.count + 1]
+        #expect(await !vault.buildCatalogue())
+        feed.refusing = true
+        do {
+            _ = try await vault.move(server.f, to: server.b)
+            Issue.record("moved on rows the server refused to bring up to date")
+        } catch {
+            #expect(!(error is CatchingUp), "a refusal said as catching up: \(error)")
+        }
+    }
+
     static func view(_ server: FakeDrive, _ grant: WorkspaceGrant) -> WorkspaceView {
         WorkspaceView(workspaceId: server.workspace, changeSeq: 6,
                       grant: GrantView(version: grant.version, workspaceId: grant.workspaceId, keyVersion: grant.keyVersion,
