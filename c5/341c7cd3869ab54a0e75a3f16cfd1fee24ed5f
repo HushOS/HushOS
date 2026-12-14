@@ -1,0 +1,33 @@
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_c192cab83cd949 113-114,747-756,760,800-803
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Offline.swift
+  s_4677cab5ae2f49::t_11d454e2b9f99a 613,636
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Catalogue.swift
+  s_4677cab5ae2f49::t_117a354493c9d6 166-167,187,189-190,236-237,252-255,264,266-270,313-314,330-335,338,341-353,395-408,443-444,452
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_e524f56b712d82 529,549,582,588,593-598,609-614,1824-1839
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_7594f8e62c159f 213-216,901-907,911,915,918
+crates/hushos-client/AGENTS.md
+  s_4677cab5ae2f49::t_2f373fe3b72911 71
+crates/hushos-client/src/feed.rs
+  s_4677cab5ae2f49::t_4ad6a4313869f4 574
+crates/hushos-client/src/tree.rs
+  s_4677cab5ae2f49::t_07bc0aa54e3f38 287-289,295-299,320-322,567-599,621,627-635
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c5341c7cd3869ab54a0e75a3f16cfd1fee24ed5f",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
