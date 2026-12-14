@@ -1,4 +1,5 @@
 import Foundation
+import HushOSClient
 import HushOSCore
 import Testing
 @testable import HushOSKit
@@ -53,8 +54,8 @@ extension OnFakeDrive {
         #expect(await vault.item(server.f) == nil)
         // The catalogue is marked for a rebuild from the feed, not emptied in the meantime.
         #expect(await vault.catalogueState == .idle)
-        #expect(await vault.catalogueChildren[server.root] == [server.a, server.b])
-        #expect(await vault.catalogueChildren[server.b] == [server.g])
+        #expect(await vault.treeChildren(of: server.root) == [server.a, server.b])
+        #expect(await vault.treeChildren(of: server.b) == [server.g])
 
         // Read again, the rotated file opens under its new key with its name intact.
         let listing = try await vault.listChildren(of: server.a)
@@ -273,12 +274,23 @@ extension Vault {
 
     func setRotationPartBytes(_ bytes: Int) { rotationPartBytes = bytes }
 
-    /* As a finished catalogue build leaves it: every opened folder's children filed. */
+    /* A row's shape as the crate's tree takes it; one with no change yet stands at the first. */
+    static func shape(_ node: NodeView) -> RowShape {
+        RowShape(id: node.id, parent: node.parentId, kind: node.isFolder ? .folder : .file, changeSeq: UInt64(max(node.changeSeq ?? 1, 1)),
+                 trashed: node.trashedAt != nil, keyEpoch: node.keyEpoch)
+    }
+
+    /* What the crate's tree holds in a folder, whatever the catalogue's state. */
+    func treeChildren(of folder: String) -> Set<String>? { feedClient?.children(folder: folder).map(Set.init) }
+
+    /* As a finished catalogue build leaves it: the crate's tree holding every opened row of the own drive. */
     func markCatalogueReady() {
-        catalogueChildren = [:]
-        for item in opened.values {
-            if let parent = item.node.parentId { catalogueChildren[parent, default: []].insert(item.id) }
-        }
+        guard let ws = workspace?.workspaceId else { return }
+        let feed = HushOSClient.Feed(workspaceId: ws)
+        feedClient = feed
+        feedClientWorkspace = ws
+        feedHasTree = true
+        feed.note(rows: opened.values(in: ws).map { Self.shape($0.1.node) })
         catalogueState = .ready
         // As a build that reached the server's head leaves it: whole, so folders are listed from it.
         catalogueWhole = true

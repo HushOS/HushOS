@@ -442,21 +442,6 @@ extension OnFakeDrive {
         #expect(await listed(vault) == feed.all)
     }
 
-    /*
-     * Where a folder being read again was last seen can be older than where its new parent's other rows
-     * are, and lead round to the same one. Fails (the suite crashes) if the walk follows it for ever.
-     */
-    @Test func aStalePlaceThatLeadsRoundEnds() async throws {
-        let feed = try FeedServer()
-        let server = feed.drive
-        let vault = try await vault(feed)
-        #expect(await vault.buildCatalogue())
-        _ = try await vault.move(server.a, to: server.b)
-        await vault.lastSeen(server.b, in: server.a)
-        await vault.forget(server.b)
-        #expect(await listed(vault).contains(server.f))
-    }
-
     /* A folder dropped to be read again (a listing that failed) still hides what is inside it once the one above is deleted for good. */
     @Test(arguments: [false, true]) func aFolderBeingReadAgainDoesNotShowWhatIsInsideOneDeletedForGood(brokeOff: Bool) async throws {
         let feed = try FeedServer()
@@ -530,7 +515,6 @@ extension Vault {
         feedPage = page
     }
 
-    func lastSeen(_ id: String, in folder: String) { catalogueParents[id] = folder }
     func mirroredIds(_ workspaceId: String) -> Set<String> {
         Set(mirror?.shapes(workspaceId)?.rows.filter { $0.kind != .gone }.map(\.id) ?? [])
     }

@@ -526,7 +526,7 @@ extension Vault {
         try await writing {
             let workspace = opened[nodeId]?.node.workspaceId
             try await sendTrash(nodeId)
-            remove(nodeId, in: workspace)
+            remove(nodeId, in: workspace, trashed: true)
         }
     }
 
@@ -546,7 +546,7 @@ extension Vault {
         try await writing {
             _ = try familyTarget(item.id.workspaceId)
             _ = try await api.trash(nodeId: item.id.nodeId, workspaceId: item.id.workspaceId)
-            remove(item.id)
+            remove(item.id, trashed: true)
         }
     }
 
@@ -555,6 +555,7 @@ extension Vault {
             _ = try familyTarget(item.id.workspaceId)
             _ = try await api.restore(nodeId: item.id.nodeId, workspaceId: item.id.workspaceId, toRoot: nil)
             removedRows.remove(item.id)
+            unhideWrite(item.id)
         }
     }
 
@@ -583,12 +584,12 @@ extension Vault {
                 send: { workspace, chunk in try await self.sendTrashBatch(workspace, chunk) },
                 // One request an item: each row leaves the lists, then this device forgets it, as for a batch.
                 sequential: { chunk in
-                    await TrashBatch.trashEach(chunk, trash: { id in try await self.sendTrash(id) }, moved: { id in await moved([id]); await self.remove([id], in: workspaces) })
+                    await TrashBatch.trashEach(chunk, trash: { id in try await self.sendTrash(id) }, moved: { id in await moved([id]); await self.remove([id], in: workspaces, trashed: true) })
                         .map { $0.map { TrashBatch.Move.trashed } }
                 },
                 ancestors: { chains[$0] ?? [] },
                 // Called after `moved`: the row leaves the lists first, then this device lets it go as confirmed gone.
-                forget: { ids in await self.remove(ids, in: workspaces) },
+                forget: { ids in await self.remove(ids, in: workspaces, trashed: true) },
                 moved: { landed in await moved(landed.map(\.id)) }
             )
         }
@@ -600,7 +601,7 @@ extension Vault {
     }
 
     /* Lets each of these rows go as confirmed gone: what a batch moved, once the lists let go of them. */
-    func remove(_ ids: [String], in workspaces: [String: String]) { for id in ids { remove(id, in: workspaces[id]) } }
+    func remove(_ ids: [String], in workspaces: [String: String], trashed: Bool = false) { for id in ids { remove(id, in: workspaces[id], trashed: trashed) } }
 
     /* Drops each of these rows to be read again. */
     func forget(_ ids: [String]) { for id in ids { forget(id) } }
@@ -715,10 +716,9 @@ extension Vault {
         try await writing {
             let workspaceId = item.node.workspaceId
             try await requireIn(place, item)
-            let family = try familyTarget(workspaceId)
+            _ = try familyTarget(workspaceId)
             try sendingIntoFamily(workspaceId)
             try await SendPermit.$current.withValue(allowed) { try await api.purge(nodeId: item.id, workspaceId: workspaceId) }
-            if !family { cataloguePurged.insert(item.id) }
             remove(item.id, in: workspaceId)
         }
     }

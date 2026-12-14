@@ -462,23 +462,10 @@ extension OnFakeDrive {
         feed.show(server.a, at: 10)
         #expect(try await vault.sync()?.contains(server.a) == true)
         #expect(await vault.catalogueUnreadable(of: server.a).isEmpty)
-        #expect(await vault.catalogueChildren[server.a]?.contains(x.id) != true)
+        #expect(await vault.catalogueChildren(of: server.a)?.contains { $0.id == x.id } != true)
         feed.show(server.b, at: 11)
         _ = try await vault.sync()
         #expect(await vault.catalogueChildren(of: server.b)?.contains { $0.id == x.id } == true)
-    }
-
-    /* The same folders, however the edges came to lead round: a change under them still ends. Fails without a visited set (it never returns). */
-    @Test(.timeLimit(.minutes(10))) func foldersThatLeadRoundAreWalkedOnce() async throws {
-        let feed = try FeedServer()
-        let server = feed.drive
-        let vault = try await CatalogueFeedTests().vault(feed)
-        #expect(await vault.buildCatalogue())
-        await vault.leadRound(server.a, server.b)
-        // The folder above both changes, so neither is among the changed rows, where the walk would stop anyway.
-        feed.show(server.root, at: 8)
-        #expect(try await vault.sync()?.contains(server.root) == true)
-        #expect(await vault.catalogueChildren(of: server.root)?.count == 2)
     }
 
     /*
@@ -721,12 +708,8 @@ extension Vault {
         opened[node.ref] = nil
         markCatalogueReady()
         catalogueClosed[node.ref] = node
-    }
-
-    /* As places last seen at different times may say: each of two folders inside the other. */
-    func leadRound(_ a: String, _ b: String) {
-        catalogueChildren[a, default: []].insert(b)
-        catalogueChildren[b, default: []].insert(a)
+        // The crate's tree holds its row, as the feed brought it: only the opening failed here.
+        feedClient?.note(rows: [Self.shape(node)])
     }
 
     /* As a vault that has no row of it at all, opened or not. */

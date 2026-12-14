@@ -261,10 +261,14 @@ Then, if it goes on:
 
 After step 4 we look at what it cost. We stop, and keep the crate for the desktop only, if any of these is true:
 
-- The code added to join the apps to the crate is more than half of what was deleted.
+- An app keeps its own copy of something the crate decides: what is inside what, what is live, trashed or gone, what is opened. An app holds what only it can make (opened names and keys, thumbnails) by id, and asks the crate the rest.
+- A change to one of the crate's rules would touch an app's files. Only a change to the crate's interface may.
+- The join between an app and the crate has a fault of its own in the release after its review rounds settled.
 - Opening a drive of 10,000 items is more than 10% slower on a mid-range Android phone, or 100,000 items doesn't open at all where it did before.
 - The iPhone's Files extension uses more than 10% more memory at its peak.
 - More than one fault that the scenarios missed reaches a release.
+
+The first three replaced a count of lines (owner, 2026-12-14): code added to join an app was not to be more than half of what was deleted. The iPhone's first move failed it, 373 lines added against 277 deleted, but the count said nothing of why, and punished checks the old code never had. The cause was two copies of the tree, one in the crate and one in the app, kept in step by hand: all 19 findings of the two review rounds were in the app's side of that join, none in the crate. These three checks name that instead.
 
 The numbers before the change are measured at the start of step 4, from the commit before it, on the devices the numbers after it will come from: an iPhone and a mid-range Android phone. They were meant for step 2, but a simulator's speed and memory say little about either.
 

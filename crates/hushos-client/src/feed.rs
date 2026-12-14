@@ -671,6 +671,45 @@ impl Feed {
     pub fn all(&self, standing: Standing) -> Vec<String> {
         self.tree.all(standing)
     }
+
+    /// Rows a write of this device's got back and the app opened: answered from at once, never
+    /// replaced by an older row of them the feed brings meanwhile. Not told in a report: the app
+    /// made them.
+    pub fn note(&mut self, rows: Vec<RowShape>) {
+        for shape in rows {
+            self.tree.note(shape);
+        }
+    }
+
+    /// Items a write of this device's took out of view (trashed, deleted for good, moved to another
+    /// workspace): gone, with what is below them, until the feed brings a later change of them or
+    /// their deletion.
+    pub fn hide(&mut self, ids: Vec<String>) {
+        for id in ids {
+            self.tree.hide(&id, false);
+        }
+    }
+
+    /// Items a write of this device's put in the trash: in it, with what is below them (a file
+    /// trashed by itself in one stays in the trash by itself), until the feed brings a later change
+    /// of them.
+    pub fn trash(&mut self, ids: Vec<String>) {
+        for id in ids {
+            self.tree.hide(&id, true);
+        }
+    }
+
+    /// Rows the app no longer holds opened (a key change dropped them): the next session opens them again.
+    pub fn reopen(&mut self, ids: Vec<String>) {
+        self.tree.reopen(&ids);
+    }
+
+    /// Takes back `hide` for these: what took them out of view was undone here first.
+    pub fn unhide(&mut self, ids: Vec<String>) {
+        for id in ids {
+            self.tree.unhide(&id);
+        }
+    }
 }
 
 fn ask(session: &mut Session) -> FeedStep {
