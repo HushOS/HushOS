@@ -1,5 +1,6 @@
 package com.hushos.app.data.drive
 
+import com.hushos.app.data.vault.Listed
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Recents
 import com.hushos.app.data.vault.TrashItem
@@ -13,7 +14,9 @@ import java.util.concurrent.ConcurrentHashMap
  * answer without a request. The first build pulls the entire change feed
  * (a feed is state, not a log: every node appears once, as it is now); after
  * that a sync pulls only what changed since the cursor. Shared folders live in
- * other workspaces and keep going to the network.
+ * other workspaces and keep going to the network. The app's start draws before
+ * any of that from the mirror as it stands, opening only what is on screen
+ * (openFromDevice); the build then puts the whole tree in its place.
  */
 enum class CatalogueState { IDLE, BUILDING, READY, FAILED }
 
@@ -95,24 +98,147 @@ internal fun parentsFirst(rows: List<NodeView>, known: (String) -> Boolean = { f
 }
 
 /*
- * Opens rows into the catalogue (parents first) and files them under their parents. Only this workspace's rows: the feed is
- * its own. One that doesn't open is filed as unread: its folder lists it as that, and it is tried again with its folder.
+ * Opens rows into the catalogue (parents first) and files them under their parents (`into`, the catalogue's own map unless
+ * a build files a whole tree to put in its place). Only this workspace's rows: the feed is its own. One that doesn't open
+ * is filed as unread: its folder lists it as that, and it is tried again with its folder. One opened from the device's
+ * copy before the pull (`catalogueEarly`) that the feed left as it was is not opened again.
  */
-private fun Vault.file(rows: List<NodeView>, workspaceId: String) {
+private fun Vault.file(rows: List<NodeView>, workspaceId: String, into: MutableMap<String, MutableSet<String>> = catalogueChildren) {
     // Where each was found, written to the index on disk once for them all.
     val found = HashMap<String, String>()
     for (row in rows) {
         if (row.workspaceId != workspaceId) continue
-        forget(workspaceId, row.id)
+        val early = row.id in catalogueEarly && nodes.row(workspaceId, row.id)?.node?.rawJson == row.rawJson
+        if (!early) forget(workspaceId, row.id)
         row.parentId?.let { parent ->
             catalogueParents[row.id] = parent
             if (parents[row.id] != parent) found[row.id] = parent
         }
-        runCatching { open(row) }.onFailure { nodes.putUnread(row) }
-        row.parentId?.let { parent -> catalogueChildren.getOrPut(parent) { ConcurrentHashMap.newKeySet() }.add(row.id) }
+        if (!early) runCatching { open(row) }.onFailure { nodes.putUnread(row) }
+        row.parentId?.let { parent -> into.getOrPut(parent) { ConcurrentHashMap.newKeySet() }.add(row.id) }
     }
     rememberParents(found)
 }
+
+/* The device's copy of the tree as the mirror holds it before the feed is pulled: its shape, nothing opened. */
+internal class DeviceTree(rows: List<NodeView>) {
+    val byId: Map<String, NodeView> = rows.associateBy { it.id }
+    val children: Map<String, List<NodeView>> = rows.filter { it.parentId != null }.groupBy { it.parentId!! }
+
+    /* The folders from the top down to `id`, and `id` itself; null when one on the way isn't here (a row the build holds back). */
+    fun chain(id: String): List<NodeView>? {
+        val out = ArrayList<NodeView>()
+        var at: String? = id
+        while (at != null) {
+            val row = byId[at] ?: return null
+            if (out.size >= 256) return null
+            out.add(row)
+            at = row.parentId
+        }
+        return out.asReversed()
+    }
+
+    /*
+     * Recent's candidates, newest first by the server's plain updated time (`changedMillis`, unparsed as 0): a row below the
+     * top, a folder or a file with a version, with nothing trashed from it up to the top (catalogueAll's rule, as far as
+     * the device's copy says). Nothing is opened to pick them.
+     */
+    fun recentCandidates(): List<Pair<NodeView, Long>> {
+        val live = HashMap<String, Boolean>()
+        fun isLive(id: String, depth: Int): Boolean = live[id] ?: run {
+            val row = byId[id]
+            val value = row != null && row.trashedAt == null && depth < 256 && (row.parentId?.let { isLive(it, depth + 1) } ?: true)
+            live[id] = value
+            value
+        }
+        return byId.values.filter { it.parentId != null && (it.isFolder || it.currentVersion != null) && isLive(it.id, 0) }
+            .map { it to updatedMillis(it) }.sortedByDescending { it.second }
+    }
+}
+
+/* As `Opened.changedMillis` reads it, and as `newestFirst` sorts it: 0 when there is none. */
+internal fun updatedMillis(node: NodeView): Long = node.updatedAt?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
+
+/* Recent's rows picked from the device's copy (`ids`), every candidate updated at or after `from` (null: all of them). */
+internal class RecentCut(val ids: Set<String>, val from: Long?)
+
+/*
+ * The drive's first rows from the device's own copy, before the feed is pulled (docs/fast-open-design.md, rules 2 and 8):
+ * the mirror read as it stands, then only `folderId`'s chain and children, and Recent's rows with the folders above them,
+ * opened. Those answer at once (`catalogueChildren`, `catalogueRecents`); the build pulls the feed and opens the rest, and
+ * puts the whole tree in their place. Nothing when the device holds no whole tree (a first open, a refill not finished)
+ * or the catalogue is already built. Returns whether it read the device's copy.
+ */
+fun Vault.openFromDevice(folderId: String, recentLimit: Int = 60): Boolean = synchronized(earlyLock) {
+    if (catalogueState == CatalogueState.READY || catalogueDevice != null) return false
+    val ws = workspaceId
+    val at = mirror.state(ws)
+    if (at.cursor == 0 || at.refilling) return false
+    val tree = DeviceTree(mirror.rows(ws))
+    catalogueDevice = tree
+    wantFolder(folderId)
+    pickRecent(tree, recentLimit)
+    true
+}
+
+/*
+ * Recent's rows from the device's copy without opening the rest: the newest candidates, every one tied with the last
+ * taken, so collapseRecents walks exactly the start of the whole drive's order. More are taken until that walk fills the
+ * list before reaching the cut (`earlyRecents`), or all of them are.
+ */
+private fun Vault.pickRecent(tree: DeviceTree, limit: Int) {
+    val candidates = tree.recentCandidates()
+    var take = limit * 2
+    while (true) {
+        val cut = if (take >= candidates.size) null else candidates[take - 1].second
+        val picked = if (cut == null) candidates else candidates.takeWhile { it.second >= cut }
+        // Each with the folders above it, top down: a key opens only under its parent's.
+        val rows = LinkedHashMap<String, NodeView>()
+        for ((row, _) in picked) for (step in tree.chain(row.id).orEmpty()) rows.putIfAbsent(step.id, step)
+        openEarly(rows.values, workspaceId)
+        catalogueRecent = RecentCut(picked.mapTo(HashSet()) { it.first.id }, cut)
+        if (cut == null || earlyRecents(limit, { true }, families = false) != null) return
+        take *= 4
+    }
+}
+
+/*
+ * `folderId`'s chain and children opened from the device's copy ahead of the rest, so it lists before the whole tree has
+ * opened (opening another folder puts it first). False when there is no such copy (the catalogue is whole, or was never
+ * read from the device) or it doesn't hold the folder: then it lists as before, from the catalogue or the server.
+ */
+fun Vault.wantFolder(folderId: String): Boolean = synchronized(earlyLock) {
+    val tree = catalogueDevice ?: return false
+    if (folderId in catalogueAnswers) return true
+    val chain = tree.chain(folderId)?.takeIf { it.last().isFolder } ?: return false
+    openEarly(chain + tree.children[folderId].orEmpty(), workspaceId)
+    catalogueAnswers.add(folderId)
+    true
+}
+
+/*
+ * Rows of the device's copy opened, parents first, and filed under their parents in the catalogue's own map. A row the build
+ * already opened from the feed stays as the build has it (open never replaces a held row here).
+ */
+private fun Vault.openEarly(rows: Collection<NodeView>, workspaceId: String) {
+    val found = HashMap<String, String>()
+    for (row in rows) {
+        if (row.workspaceId != workspaceId || !catalogueEarly.add(row.id)) continue
+        row.parentId?.let { parent -> if (parents[row.id] != parent) found[row.id] = parent }
+        val opened = runCatching { open(row) }.onFailure { nodes.putUnread(row) }.getOrNull()
+        (opened?.node ?: row).parentId?.let { parent -> catalogueChildren.getOrPut(parent) { ConcurrentHashMap.newKeySet() }.add(row.id) }
+    }
+    rememberParents(found)
+}
+
+/* A folder as this device holds it, its chain and children opened first while the tree isn't whole; null when the catalogue can't answer for it. */
+fun Vault.listFromDevice(folderId: String): Listed? {
+    if (catalogueState != CatalogueState.READY) wantFolder(folderId)
+    return catalogueChildren(folderId)?.let { Listed(it, catalogueUnread(folderId)) }
+}
+
+/* Whether Recent answers from what this device holds, without the server: the whole catalogue, or Recent's rows opened early. */
+fun Vault.recentFromDevice(): Boolean = catalogueState == CatalogueState.READY || catalogueRecent != null
 
 /*
  * Builds the catalogue for this account's workspace; a second call while ready
@@ -150,9 +276,10 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
         }
         catalogueCursor = at.cursor
         catalogueGeneration = at.generation
-        catalogueChildren.clear()
+        // Filed apart and put in place at the end: a folder that opened early from the device's copy keeps answering meanwhile.
+        val filed = HashMap<String, MutableSet<String>>()
         nodes.forgetUnread(workspaceId)
-        file(ordered, workspaceId)
+        file(ordered, workspaceId, filed)
         catalogueHeldBack = emptySet()
         holdBack(held, ordered, atHead = pulled && !at.refilling, workspaceId)
         // Built from a whole mirror at the head of the feed: a row this vault still holds that the mirror doesn't, last
@@ -163,7 +290,16 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
             val mirrored = held.mapTo(HashSet()) { it.id }
             for (row in nodes.rowsIn(workspaceId)) if (row.id !in mirrored && row.node.changeSeq?.let { it <= at.cursor } == true) remove(workspaceId, row.id)
         }
-        catalogueState = CatalogueState.READY
+        // The whole tree in place of what opened early, each folder in one step, so none lists half its rows.
+        synchronized(earlyLock) {
+            for ((parent, children) in filed) catalogueChildren[parent] = children
+            catalogueChildren.keys.retainAll(filed.keys)
+            catalogueState = CatalogueState.READY
+            catalogueDevice = null
+            catalogueAnswers.clear()
+            catalogueEarly.clear()
+            catalogueRecent = null
+        }
         pulled
     } catch (error: Exception) {
         catalogueState = CatalogueState.FAILED
@@ -311,9 +447,12 @@ private fun Vault.rebuildCatalogue(workspaceId: String, atHead: Boolean = false)
     return if (pulled) touched else null
 }
 
-/* This folder's children from the catalogue, or null when the catalogue cannot answer for it. */
+/*
+ * This folder's children from the catalogue, or null when the catalogue cannot answer for it: once the whole tree is built,
+ * or before that once the folder's chain and children opened from the device's copy (`wantFolder`).
+ */
 fun Vault.catalogueChildren(folderId: String): List<Opened>? {
-    if (catalogueState != CatalogueState.READY) return null
+    if (catalogueState != CatalogueState.READY && folderId !in catalogueAnswers) return null
     val ws = workspaceId
     // Only this workspace's own folder: an id-only lookup could have found a share's node by the same id.
     nodes.row(ws, folderId) ?: return null
@@ -344,6 +483,11 @@ internal fun Vault.catalogueUnreadTrash(): List<UnreadTrash> = workspaceId.let {
 fun Vault.catalogueAll(): List<Opened> {
     if (catalogueState != CatalogueState.READY) return emptyList()
     val ws = workspaceId
+    return nodes.rowsIn(ws).filter(liveRule(ws))
+}
+
+/* catalogueAll's rule for one row, its answers remembered for as long as the rule is kept. */
+private fun Vault.liveRule(ws: String): (Opened) -> Boolean {
     val live = HashMap<String, Boolean>()
     fun isLive(item: Opened): Boolean = live[item.id] ?: run {
         var value = item.node.trashedAt == null
@@ -361,7 +505,7 @@ fun Vault.catalogueAll(): List<Opened> {
         }
         value.also { live[item.id] = it }
     }
-    return nodes.rowsIn(ws).filter { isLive(it) }
+    return ::isLive
 }
 
 /*
@@ -369,11 +513,26 @@ fun Vault.catalogueAll(): List<Opened> {
  * newest changes is taken across all of them by the same rules, never one per drive put side by side.
  */
 fun Vault.catalogueRecents(limit: Int, keep: (Opened) -> Boolean = { true }, families: Boolean = false): Recents? {
-    if (catalogueState != CatalogueState.READY) return null
+    if (catalogueState != CatalogueState.READY) return earlyRecents(limit, keep, families)
     val ws = workspaceId
     // Folders included, as the web's Recent and iOS list them; the top folder itself is not a recent item.
     val found = (catalogueAll() + (if (families) areaAll() else emptyList())).filter { it.node.parentId != null && (it.isFolder || it.node.currentVersion != null) }
     return Recents(found, limit, keep) { nodes.row(ws, it)?.node?.parentId ?: (if (families) areaParent(it) else null) }
+}
+
+/*
+ * Recent from the rows opened early (`pickRecent`), by the same rules as the whole catalogue's: every live row updated at or
+ * after the cut is among them, so the newest-first walk collapseRecents makes is the whole drive's up to there. It answers
+ * only when that walk filled the list (a cut was made) or saw every row (none was); otherwise null, as before the build.
+ */
+private fun Vault.earlyRecents(limit: Int, keep: (Opened) -> Boolean, families: Boolean): Recents? {
+    val cut = catalogueRecent ?: return null
+    val ws = workspaceId
+    val reaches = { item: Opened -> cut.from == null || (item.changedMillis ?: 0L) >= cut.from }
+    val own = cut.ids.mapNotNull { nodes.row(ws, it) }.filter(liveRule(ws))
+    val found = (own + (if (families) areaAll().filter(reaches) else emptyList())).filter { it.node.parentId != null && (it.isFolder || it.node.currentVersion != null) }
+    val recents = Recents(found, limit, keep) { nodes.row(ws, it)?.node?.parentId ?: (if (families) areaParent(it) else null) }
+    return recents.takeIf { cut.from == null || it.rows.size >= limit }
 }
 
 /* Whether this folder, or one above it, is confirmed gone (`removed`). */

@@ -64,6 +64,9 @@ import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.drive.buildCatalogue
+import com.hushos.app.data.drive.listFromDevice
+import com.hushos.app.data.drive.openFromDevice
+import com.hushos.app.data.drive.recentFromDevice
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.account.SessionUser
 import com.hushos.app.data.drive.ShareView
@@ -389,8 +392,29 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         viewModelScope.launch {
             withContext(Dispatchers.IO) { Shared.origin(context) }?.let { origin -> _state.update { it.copy(origin = origin) } }
             val seen = com.hushos.app.data.account.SessionGuard.seen()
-            val check = withContext(Dispatchers.IO) { runCatching { Auth.sessionCheck(context) } }
+            // A session stored on the phone opens the drive at once, from what the phone holds (docs/fast-open-design.md,
+            // rule 1); the server's answer follows, and ends it as before if it ended. Only with no session stored does
+            // the screen wait for the check.
+            val stored = withContext(Dispatchers.IO) { Shared.session(context) }
+            val opened = stored != null && state.value.gate == Gate.CHECKING
+            if (opened) signedIn(SessionUser(stored!!.userId, "", stored.email, 0uL))
+            val check = withContext(Dispatchers.IO) { runCatching { Auth.sessionCheck(context, stored) } }
             val user = check.map { (it as? com.hushos.app.data.account.SessionCheck.SignedIn)?.user }
+            if (opened) {
+                when (val answer = check.getOrNull()) {
+                    // Ended, or this phone was removed from the account: signed out as any request's 401 does (sessionLost
+                    // wipes what was kept when removed), unless a sign-in has replaced this session meanwhile.
+                    com.hushos.app.data.account.SessionCheck.Removed, com.hushos.app.data.account.SessionCheck.Ended -> sessionEnded(stored)
+                    is com.hushos.app.data.account.SessionCheck.SignedIn -> {
+                        val signed = answer.user
+                        if (vault?.api?.session?.let { Auth.stillSignedIn(it, stored!!) } == true && state.value.user?.id == signed.id) confirmed(signed)
+                        answer.device?.let { device -> launch(Dispatchers.IO) { runCatching { Auth.registerDevice(context, device, signed.id, signed.email) } } }
+                    }
+                    // Unreachable: the drive stays open from the phone, as a start without network always has.
+                    null -> {}
+                }
+                return@launch
+            }
             when {
                 check.getOrNull() is com.hushos.app.data.account.SessionCheck.Removed -> {
                     // Removed from the account on another device: what this phone kept for it goes,
@@ -421,6 +445,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 else -> _state.update { it.copy(gate = Gate.SIGNED_OUT) }
             }
         }
+    }
+
+    /* The server confirmed the session the drive opened under: who it is, by name and email, as a check before opening says. */
+    private fun confirmed(user: SessionUser) {
+        if (user.email.isNotEmpty()) Shared.session(context)?.takeIf { it.email != user.email && it.userId == user.id }?.let {
+            Shared.writeSession(context, it.copy(email = user.email))
+        }
+        _state.update { if (it.gate == Gate.SIGNED_IN && it.user?.id == user.id) it.copy(user = user) else it }
     }
 
     /* The Files app and pickers ask again: the root says signed in or out, and its listing is this account's drive. */
@@ -464,7 +496,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         saidRemoved.clear()
         looseWaits.clear()
         keptFamiliesAt = 0L
-        vault = Vault.fromShared(context)
+        // Its start opens from the workspace saved on the phone; the server's is asked for after (loadRoot).
+        vault = Vault.fromShared(context)?.also { it.savedWorkspaceFirst = true }
         filesAppChanged()
         refreshOffline()
         // Account's figures were another account's when this is someone else: none of them carries over.
@@ -1277,15 +1310,34 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         else _state.update { it.copy(error = com.hushos.app.data.platform.Problems.of(error)) }
     }
 
+    /*
+     * Settled once loadRoot opened what the device holds (or found nothing to open): a folder's refresh and Recent wait for
+     * this, never for the whole tree, so they answer from the device's copy before the feed is pulled.
+     */
+    private var drawnFromDevice: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     fun loadRoot() = viewModelScope.launch {
         if (state.value.rootId != null) return@launch
         val marked = OpenMarks.opening()
-        // The identity first: a version 1 identity is upgraded here, before anything is signed (the root may be made).
-        io { it.identityKeys() }
+        val drawn = kotlinx.coroutines.CompletableDeferred<Unit>().also { drawnFromDevice = it }
+        // The device first (docs/fast-open-design.md, rule 1): the workspace saved on the phone, then Files' top folder and
+        // Recent opened from the mirror, before anything is asked of the server. A first open ever has none of it.
+        val saved = try {
+            io { vault -> vault.loadSavedWorkspace()?.let { view -> view.root?.id?.let { root -> vault.openFromDevice(root); root to view.workspaceId } } }
+        } finally {
+            drawn.complete(Unit)
+        }
+        saved?.let { (id, ws) -> _state.update { it.copy(rootId = id, ownWorkspace = ws) } }
+        // The identity first: a version 1 identity is upgraded here, before anything is signed (the root may be made). With
+        // the drive opened from the device the root is made already and only signing needs it: it opens beside the rest.
+        if (saved == null) io { it.identityKeys() } else launch { io { it.identityKeys() } }
         // Who may have written what (the trust set) loads beside the workspace: neither needs the other, and the
-        // catalogue's first draw is judged against it, so it is in hand before the rows are.
+        // catalogue's build is judged against it, so it is in hand before the whole tree is. Rows drawn from the device
+        // before it lands show no mark (a check that hasn't run says nothing).
         val trust = launch { refreshTrust(join = true) }
-        io { it.rootId to it.workspaceId }?.let { (id, ws) -> _state.update { it.copy(rootId = id, ownWorkspace = ws) } }
+        if (saved == null) io { it.rootId to it.workspaceId }?.let { (id, ws) -> _state.update { it.copy(rootId = id, ownWorkspace = ws) } }
+        // The server's workspace after the saved one: kept for the next start, and taken in before the feed is pulled.
+        else quietly { it.refreshWorkspace() }
         trust.join()
         // The catalogue: the whole tree from the mirror on disk, then only the feed's changes.
         try { buildCatalogue() } finally { if (marked) OpenMarks.built() }
@@ -1541,6 +1593,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
         _state.update { it.copy(loading = it.loading + folderId, failedFolders = it.failedFolders - folderId) }
         val from = vault
+        // What the device holds draws first (docs/fast-open-design.md, rule 1): its chain and children opened from the
+        // device's copy if the tree isn't whole yet. The feed is pulled after, and the folder listed again from it. A pull
+        // keeps its spinner until then.
+        drawnFromDevice?.await()
+        val held = quietly { it.listFromDevice(folderId) }
+        if (held != null && vault === from) _state.update { s -> s.with(folderId, held).let { if (pulled) it else it.copy(loading = it.loading - folderId) } }
         sync()
         // A pull also looks at kept folders now, shared ones included, rather than at the next tick.
         if (pulled) refreshKeptFolders(withShares = true)
@@ -2056,7 +2114,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     fun refreshRecents(pulled: Boolean = false) = viewModelScope.launch {
         _state.update { it.copy(loading = it.loading + "recents") }
-        loadRoot().join()
+        val opening = loadRoot()
+        // What the device holds first: Recent drawn from its copy, then again once the feed and the rest of the tree are in.
+        drawnFromDevice?.await()
+        if (!pulled && vault?.recentFromDevice() == true) {
+            loadRecents()
+            _state.update { it.copy(loading = it.loading - "recents") }
+        }
+        opening.join()
         sync()
         if (pulled) refreshKeptFolders(withShares = true)
         loadRecents()

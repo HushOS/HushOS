@@ -408,6 +408,17 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val cataloguePurged: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /* Where each row of the own drive was last seen, from its own rows alone (`parents` holds shares' too, whose ids their server picks). */
     internal val catalogueParents = ConcurrentHashMap<String, String>()
+    /*
+     * The device's own copy of the tree, read before the feed is pulled, until the build puts the whole tree in place
+     * (Catalogue.kt, openFromDevice): the folders whose chain and children opened from it, which list meanwhile; the rows
+     * opened from it, which the build doesn't open again when the feed left them as they were; and Recent's rows picked from it.
+     * Held while rows open from it and while the build puts the whole tree in their place.
+     */
+    @Volatile internal var catalogueDevice: com.hushos.app.data.drive.DeviceTree? = null
+    internal val catalogueAnswers: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    internal val catalogueEarly: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    @Volatile internal var catalogueRecent: com.hushos.app.data.drive.RecentCut? = null
+    internal val earlyLock = Any()
     /* Each family folder's index for search and Recent, by lowercase workspace (AreaIndex.kt); one build or pull at a time. */
     internal val areaIndexes = ConcurrentHashMap<String, com.hushos.app.data.drive.AreaIndex>()
     internal val areaIndexLock = Any()
@@ -566,9 +577,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return deviceRestore(device.bundle, device.deviceKey).also { accountKey = it }
     }
 
+    /*
+     * The app's own vault opens the drive from the workspace saved on the phone (loadSavedWorkspace) and asks the server
+     * after (refreshWorkspace), so nothing read at its start waits on that request. The Files app's and the jobs' ask first.
+     */
+    @Volatile var savedWorkspaceFirst = false
+
     @Synchronized
     fun loadWorkspace(): WorkspaceView {
         workspace?.let { return it }
+        if (savedWorkspaceFirst) loadSavedWorkspace()?.let { return it }
         // Kept sealed in the mirror, so a start without network still opens the drive.
         val key = "workspace:${api.session.userId}"
         val json = try {
@@ -594,6 +612,43 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
         workspace = view
         return view
+    }
+
+    /*
+     * The workspace as this phone saved it, opened without asking the server, so the drive's first rows wait on nothing from
+     * the network (docs/fast-open-design.md, rule 1); `refreshWorkspace` asks the server after. Null when none is saved, it
+     * has no top folder yet, or it doesn't open (the account's key changed since): then `loadWorkspace` asks the server first.
+     */
+    @Synchronized
+    fun loadSavedWorkspace(): WorkspaceView? {
+        workspace?.let { return it }
+        val json = mirror.document("workspace:${api.session.userId}") ?: return null
+        val view = runCatching { api.workspace(JSONObject(json)) }.getOrNull() ?: return null
+        if (view.root == null) return null
+        val grant = view.grant ?: return null
+        workspaceKey = runCatching { workspaceOpen(api.session.userId, unlockAccount(), grant.grant) }.getOrNull() ?: return null
+        workspace = view
+        return view
+    }
+
+    /*
+     * The server's workspace after the saved one opened the drive: kept for the next start, and taken in here (a key the
+     * account's own change re-wrapped, the newest change number). Kept as it was if the server's has no top folder or its
+     * key doesn't open. Throws as the request does.
+     */
+    fun refreshWorkspace() {
+        val json = api.workspaceJson()
+        synchronized(this) {
+            val view = api.workspace(json)
+            if (view.root == null) return
+            val grant = view.grant ?: return
+            val key = runCatching { workspaceOpen(api.session.userId, unlockAccount(), grant.grant) }.getOrNull() ?: return
+            mirror.putDocument("workspace:${api.session.userId}", json.toString())
+            // Another workspace than the one this drive opened from is the next start's: the tree on screen is this one's.
+            if (workspace?.workspaceId?.equals(view.workspaceId, ignoreCase = true) == false) return
+            workspaceKey = key
+            workspace = view
+        }
     }
 
     val rootId: String get() = loadWorkspace().root?.id ?: throw NotFound("This drive has no root yet.")
@@ -2093,7 +2148,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         if (node.workspaceId != workspace?.workspaceId) return
         val parent = node.parentId ?: return
         catalogueParents[node.id] = parent
-        if (catalogueState != CatalogueState.READY) return
+        // Before the whole tree is built, only into a folder already listing from the device's copy.
+        if (catalogueState != CatalogueState.READY && parent !in catalogueAnswers && (previous == null || previous !in catalogueAnswers)) return
         if (previous != null && previous != parent) catalogueChildren[previous]?.remove(node.id)
         catalogueChildren.getOrPut(parent) { ConcurrentHashMap.newKeySet() }.add(node.id)
     }
