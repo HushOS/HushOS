@@ -1,0 +1,61 @@
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_74c2a44b4b06f1 348-353,363-371,383
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_7dfec72aa67fe7 735-738,741-745,755,759,784-793,803-809,1290-1292,1298-1307,1489-1496
+apps/ios/App/Drive/RecentsView.swift
+  s_4677cab5ae2f49::t_34932f7582e3d8 160-163
+apps/ios/Files/FileProviderEnumerator.swift
+  s_4677cab5ae2f49::t_6ddb13dee0ea69 78
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Mirror.swift
+  s_4677cab5ae2f49::t_28ee3210d5119a 11-13,37-42,181,184-185,187-188,190,262-285
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Catalogue.swift
+  s_4677cab5ae2f49::t_847d9310ded87b 93-142,212-217,225-228,347-348,357-381,383,389-396,398,416,435-437,439-442,451-473,478-479,483-487,516,533-582,585
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Disk.swift
+  s_4677cab5ae2f49::t_56c5189a5f286c 70
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_6e12e29abfc3f2 203-214,246-247,451-459,478-513,1347
+crates/hushos-client/AGENTS.md
+  s_4677cab5ae2f49::t_ef63701f805660 41-47,49,78,84
+crates/hushos-client/proofs/Feed/Model.lean
+  s_4677cab5ae2f49::t_097993067ab04c 4-5,117-118,199-202,304-305
+crates/hushos-client/proofs/Feed/Steps.lean
+  s_4677cab5ae2f49::t_9528527353d490 52-53,104-105
+crates/hushos-client/src/bindings.rs
+  s_4677cab5ae2f49::t_b696502c427288 58-73
+crates/hushos-client/src/feed.rs
+  s_4677cab5ae2f49::t_6eb6339d339d3a 12,22-28,42-43,49-52,140-142,147-149,223-224,248-251,267-268,289,360,381-389,585-588,616-617,661,714-744
+crates/hushos-client/src/tree.rs
+  s_67cd6580727af5::t_57fef12d257f34 90-98,361-407,537,576-579,657-660,676,678-681
+crates/hushos-client/tests/common/mod.rs
+  s_4677cab5ae2f49::t_edd6a1a9252322 383-387,548-550,567-568,570,573,576-593,596-597,605-609
+crates/hushos-client/tests/random.rs
+  s_4677cab5ae2f49::t_0e55ec008d5310 82-94,101-103,121-124,128,204-206
+crates/hushos-client/tests/scenarios.rs
+  s_4677cab5ae2f49::t_dcc1c1399f5d75 8,112-116
+crates/hushos-client/tests/sessions.rs
+  s_67cd6580727af5::t_a3589216a6ba5b 6-9,24-32,114,124,150-151,214-215,217,221,226-228,295,668-828
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ac53578d21c6e897452dd6f557c6f44cc0f39a9e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_67cd6580727af5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27573-5e37-77d2-b638-baa0b181a5c2",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
