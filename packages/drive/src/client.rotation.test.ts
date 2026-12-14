@@ -5,7 +5,7 @@ import { createIdentity } from '@hushos/crypto/identity';
 import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
 import type { DriveApi, NodeView, RotateNodeWire, RotationWorkNode, UploadNodeInput } from './api';
 import { DriveApiError } from './api';
-import { createDriveClient, ItemChangedError, type DriveNode, type Rpc } from './client';
+import { createDriveClient, type DriveNode, type Rpc } from './client';
 import { createMemoryMirror } from './mirror';
 import { createTransferManager } from './transfers';
 
@@ -914,7 +914,7 @@ describe('the device’s copy beside a rotation', () => {
         expect([opened.name, opened.openError]).toEqual(['C', null]);
     });
 
-    test('a folder dragged from the device’s copy before the feed lands is refused, its key untouched', async () => {
+    test('a move of a folder as the device’s copy has it, before the feed lands, is refused by the server, its key untouched', async () => {
         const h = await setup();
         const mirror = await mirrorOf(copyOf(h));
         // While this device was away, another re-keyed S and everything below it.
@@ -941,8 +941,10 @@ describe('the device’s copy beside a rotation', () => {
         expect(dragged.keyEpoch).toBe(3);
         const moving = client.move(dragged, into);
         release();
-        // The P that was dragged is not the P there is now: nothing is sent, nothing swapped in.
-        await expect(moving).rejects.toThrow(ItemChangedError);
+        // Its key from before the rotation, wrapped under M, names its epoch: the server refuses
+        // it (moveNode), and P's envelope is not replaced. The page never offers this move on a
+        // row from the device (the folder view waits for the server's listing).
+        await expect(moving).rejects.toMatchObject({ code: 'stale' });
         await building;
 
         expect(h.row(P).parentId).toBe(S);

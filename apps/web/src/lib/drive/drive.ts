@@ -200,7 +200,8 @@ function listingRevision(client: DriveClient, folderId: string) {
  * The folder a page shows, opened first by its client's catalogue build, and what the device
  * lists for it (docs/fast-open-design.md): the page renders again as that changes, so the
  * placeholder above draws the device's rows, as they now are, while the server's listing is on
- * its way.
+ * its way. Answers whether that catalogue is ready: caught up with the server in this session,
+ * so its rows are the server's as of then, as on any page; until then they are only the device's.
  */
 export function useFolderFirst(folderId: string, workspaceId?: string | null) {
     let client: DriveClient;
@@ -213,10 +214,15 @@ export function useFolderFirst(folderId: string, workspaceId?: string | null) {
     useEffect(() => {
         client.want({ folder: folderId });
     }, [client, folderId]);
-    return useSyncExternalStore(
+    useSyncExternalStore(
         client.subscribeCatalogue,
         () => listingRevision(client, folderId),
         () => null,
+    );
+    return useSyncExternalStore(
+        client.subscribeCatalogue,
+        () => client.catalogueState.phase === 'ready',
+        () => false,
     );
 }
 
@@ -339,30 +345,10 @@ export const beginTrash = (groupId: string | null) =>
             : { groupId },
         sessionNow(),
     );
-/*
- * Every item of a selection checked as it is now, by its own place's client, before a write on
- * any (DriveClient.confirmWrite): one changed elsewhere since it was shown refuses them all.
- */
-export async function confirmWrite(nodes: readonly DriveNode[]) {
-    const byPlace = new Map<string, DriveNode[]>();
-    for (const node of nodes)
-        byPlace.set(node.workspaceId, [...(byPlace.get(node.workspaceId) ?? []), node]);
-    for (const [workspaceId, here] of byPlace) await clientFor(workspaceId).confirmWrite(here);
-}
-export async function trashNodes(nodes: DriveNode[], onMoved?: (ids: string[]) => void) {
-    try {
-        await confirmWrite(nodes);
-    } catch (error) {
-        return { moved: [], gone: [], error };
-    }
+export function trashNodes(nodes: DriveNode[], onMoved?: (ids: string[]) => void) {
     return trashBatch(nodes, trashParts, onMoved);
 }
-export async function restoreNodes(nodes: DriveNode[], onBack?: (back: DriveNode[]) => void) {
-    try {
-        await confirmWrite(nodes);
-    } catch (error) {
-        return { back: [], failed: nodes.map((node) => ({ node, error })), error };
-    }
+export function restoreNodes(nodes: DriveNode[], onBack?: (back: DriveNode[]) => void) {
     return restoreBatch(nodes, trashParts, onBack);
 }
 

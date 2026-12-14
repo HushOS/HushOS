@@ -27,7 +27,6 @@ const fileNode = (name: string, parentId = 'A') =>
     ({ ...folderNode(`file-${name}`, name, parentId), kind: 'file' }) as DriveNode;
 
 vi.mock('@/lib/drive/drive', () => ({
-    confirmWrite: async () => {},
     inShare: () => true,
     refuseWrite: () => null,
     waitsForKeyChange: () => false,

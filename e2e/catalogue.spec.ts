@@ -98,6 +98,40 @@ test('the mirror fills from the feed, grows with changes, and resumes from its c
     expect((await mirror(owner)).count).toBe(3);
 });
 
+test('a folder drawn from the device takes no action until the server’s listing is in', async () => {
+    // The server's listing of the folder and the feed are held on the next load: the page draws
+    // the device's copy, which is only for showing (an item may have changed elsewhere since).
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const server = (url: URL) =>
+        /^\/api\/drive\/nodes\/[^/]+\/children$/.test(url.pathname) ||
+        /^\/api\/drive\/workspaces\/[^/]+\/changes$/.test(url.pathname);
+    await owner.route(server, async (route) => {
+        await held;
+        await route.continue().catch(() => {});
+    });
+    await owner.reload();
+    const project = row(owner, 'Project');
+    await expect(project).toBeVisible({ timeout: 30_000 });
+    await expect(owner.locator('[inert][aria-busy=true]')).toHaveCount(1);
+    // A click goes through to nothing, and Rename's key opens nothing.
+    await project.click({ ...grip, force: true });
+    await owner.keyboard.press('F2');
+    await expect(dialog(owner)).toHaveCount(0);
+
+    release();
+    await expect(owner.locator('[aria-busy=true]')).toHaveCount(0);
+    await owner.unroute(server);
+    await project.click(grip);
+    await owner.keyboard.press('F2');
+    await expect(dialog(owner)).toBeVisible();
+    await owner.keyboard.press('Escape');
+    await expect(dialog(owner)).toHaveCount(0);
+    // Left as it was found, nothing selected.
+    await owner.keyboard.press('Escape');
+    await expect(project).toHaveAttribute('aria-selected', 'false');
+});
+
 test('a tag applied to a folder is found by name and by tag, and a rename reaches every row at once', async () => {
     const folder = row(owner, 'Project');
     const box = (await folder.boundingBox())!;

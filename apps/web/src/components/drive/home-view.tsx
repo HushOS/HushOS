@@ -128,6 +128,23 @@ export function HomeView() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [catalogue, catalogues, top.data, tag, registry, gone, back]);
     useMarkFirstRows(rows.length);
+    // Rows drawn from the device's copy are for showing: nothing acts on them until they are the
+    // server's, the top folder's listing in, and each catalogue a row comes from caught up
+    // (ready). An item may have changed elsewhere since the copy was made.
+    const fromDevice = useMemo(() => {
+        if (top.isPlaceholderData) return true;
+        const listed = new Set([...back.keys(), ...(top.data?.children ?? []).map((c) => c.id)]);
+        return rows.some((row) => {
+            if (listed.has(row.id)) return false;
+            try {
+                return clientFor(row.workspaceId).catalogueState.phase !== 'ready';
+            } catch {
+                return true;
+            }
+        });
+        // The catalogue states stand in for the catalogues' contents, which they follow.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [rows, top.isPlaceholderData, top.data, back, catalogue, catalogues]);
     const ids = useMemo(() => rows.map((row) => row.id), [rows]);
     const dropRef = useRef<HTMLDivElement>(null);
     const mobile = useIsMobile();
@@ -156,12 +173,12 @@ export function HomeView() {
     const allSelected = rows.length > 0 && selection.length === rows.length;
     const previewing = useMemo(
         () =>
-            search.preview
+            search.preview && !fromDevice
                 ? (rows.find(
                       (row) => row.id === search.preview && row.kind === 'file' && !inFamily(row),
                   ) ?? null)
                 : null,
-        [rows, search.preview],
+        [rows, search.preview, fromDevice],
     );
     const access = useAccessIndex(true);
     const inherited = (node: DriveNode) =>
@@ -215,7 +232,7 @@ export function HomeView() {
     });
     const { trashing, download } = list;
     const can = list.capsOf(selection);
-    const enabled = !(creating || list.open || paletteOpen || previewing !== null);
+    const enabled = !(creating || list.open || paletteOpen || previewing !== null || fromDevice);
     // Nothing else acts on a selection while part of it is on its way to the trash.
     const idle = enabled && !trashing;
     // Each as the menu offers it for the selection, by every item's own place.
@@ -275,7 +292,7 @@ export function HomeView() {
     };
 
     // The whole page takes dropped files, into the top folder, as a folder page does.
-    const folder = top.data?.folder;
+    const folder = fromDevice ? undefined : top.data?.folder;
     const over = useDropZone(dropRef, folder, top.data?.children ?? []);
     usePasteUpload(dropRef, folder, top.data?.children ?? [], enabled);
     // A brand-new account: nothing in the top folder means nothing anywhere.
@@ -299,6 +316,8 @@ export function HomeView() {
     return (
         <div
             ref={dropRef}
+            inert={fromDevice}
+            aria-busy={fromDevice || undefined}
             className={cn('relative flex flex-[1_0_auto] flex-col', marquee && 'select-none')}
         >
             <MarqueeBox marquee={marquee} />

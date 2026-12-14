@@ -49,7 +49,6 @@ vi.mock('@/lib/drive/drive', () => ({
             return [{ id: `made-${name}`, name, workspaceId: 'family' } as DriveNode];
         },
     }),
-    confirmWrite: async () => {},
     driveOpenQueryOptions: () => ({}),
     folderQueryOptions: () => ({}),
     inShare: ({ workspaceId }: DriveNode) => workspaceId === 'someone-elses',

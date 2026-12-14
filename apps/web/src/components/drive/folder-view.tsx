@@ -540,8 +540,13 @@ export function FolderView({ folderId }: { folderId: string }) {
     const navigate = useNavigate();
     const queryClient = useQueryClient();
     // Drawn from the device as soon as it holds the folder; the server's listing follows.
-    useFolderFirst(folderId, area?.workspaceId);
+    const caughtUp = useFolderFirst(folderId, area?.workspaceId);
     const listing = useQuery(folderQueryOptions(folderId, area?.workspaceId));
+    // Rows drawn from the device's copy before Drive has caught up with the server in this
+    // session are for showing: nothing acts on them (no selection, menu, key, drag, drop or
+    // upload into the folder) until the server's listing replaces them, or Drive catches up, a
+    // moment after it opens. An item may have changed elsewhere since that copy was made.
+    const fromDevice = listing.isPlaceholderData && !caughtUp;
     const [order, setOrder] = useSortOrder();
     const [sortMenuOpen, setSortMenuOpen] = useState(false);
     // The list's table, to tell when the column it is sorted by is hidden for room.
@@ -638,10 +643,10 @@ export function FolderView({ folderId }: { folderId: string }) {
     const selection = rows.filter((row) => selected.has(row.id));
     const previewing = useMemo(
         () =>
-            search.preview
+            search.preview && !fromDevice
                 ? (rows.find((row) => row.id === search.preview && row.kind === 'file') ?? null)
                 : null,
-        [rows, search.preview],
+        [rows, search.preview, fromDevice],
     );
     const dialogOpen =
         creating ||
@@ -661,7 +666,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         compressing !== null ||
         // Its options are not buttons: Enter and Delete there would also open or trash the selection.
         sortMenuOpen;
-    const enabled = !dialogOpen;
+    const enabled = !dialogOpen && !fromDevice;
     const page = folderLink(here, folderId);
     function showPreview(node: DriveNode | null, replace = false) {
         if (node) {
@@ -947,8 +952,8 @@ export function FolderView({ folderId }: { folderId: string }) {
     // Where a move or a copy is picked from: the top of what is shared. A viewer's copy goes to their
     // own files, the one place it can.
     const topId = shared ? crumbs[0]!.id : rootId;
-    const canAdd = thisFolder.add;
-    const canMakeFolder = thisFolder.makeFolder;
+    const canAdd = thisFolder.add && !fromDevice;
+    const canMakeFolder = thisFolder.makeFolder && !fromDevice;
     useHotkey('Shift+N', () => canMakeFolder && setCreating(true), { enabled });
     const title = folder ? crumbName(folder) : crumbs.length ? crumbName(crumbs.at(-1)!) : '';
     // Who can open what, from everything this person shares; a folder in the path that is
@@ -1522,6 +1527,8 @@ export function FolderView({ folderId }: { folderId: string }) {
     return (
         <div
             ref={dropRef}
+            inert={fromDevice}
+            aria-busy={fromDevice || undefined}
             className={cn('relative flex flex-[1_0_auto] flex-col', marquee && 'select-none')}
         >
             <MarqueeBox marquee={marquee} />

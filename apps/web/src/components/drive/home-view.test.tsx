@@ -13,6 +13,9 @@ const world = vi.hoisted(() => ({
     /* The app-wide pass: how often it ran, and what it does with the families it lists. */
     passes: 0,
     pass: async (): Promise<unknown> => ({}),
+    /* Where My files' catalogue is, and what the list's actions were asked to do. */
+    phase: 'ready',
+    acted: [] as string[],
 }));
 vi.mock('@/lib/drive/drive-api', () => ({
     driveApi: { capabilities: async () => ({ groups: world.groups }) },
@@ -21,16 +24,17 @@ vi.mock('@/lib/groups/api', () => ({
     groupsApi: { listGroups: async () => ({ groups: world.families }) },
 }));
 vi.mock('@/lib/drive/drive', () => ({
-    clientFor: () => ({ ancestorsOf: () => [] }),
+    clientFor: () => ({ ancestorsOf: () => [], catalogueState: { phase: world.phase } }),
     driveClient: { ancestorsOf: () => [] },
     folderQueryOptions: () =>
         queryOptions({
             queryKey: ['top'],
             queryFn: async () => ({ folder: { id: 'root' }, ancestors: [], children: [] }),
         }),
+    formatWhen: () => 'today',
     groupOfSpace: () => null,
     recentEverywhere: () => world.rows,
-    useCatalogueState: () => ({ phase: 'ready' }),
+    useCatalogueState: () => ({ phase: world.phase }),
     useCataloguesVersion: () => 0,
     wantRecent: () => {},
 }));
@@ -41,7 +45,15 @@ vi.mock('@/components/drive/drive-shell', () => ({
     useDrive: () => ({ rootId: 'root', userId: 'me' }),
 }));
 vi.mock('@/components/drive/list-actions', () => ({
-    useListActions: () => ({ capsOf: () => ({}), dialogs: null }),
+    useListActions: () => ({
+        capsOf: () => ({ trash: true, change: true }),
+        dialogs: null,
+        entriesFor: () => [],
+        tagPlaceOf: () => null,
+        trash: async () => world.acted.push('trash'),
+        rename: () => world.acted.push('rename'),
+        move: () => world.acted.push('move'),
+    }),
 }));
 vi.mock('@/components/drive/sharing/access', () => ({
     AccessCell: () => null,
@@ -49,6 +61,9 @@ vi.mock('@/components/drive/sharing/access', () => ({
     useAccessIndex: () => new Map(),
 }));
 vi.mock('@/components/drive/node-actions', () => ({
+    NodeContextMenu: () => null,
+    NodeMoreMenu: () => null,
+    SizeText: () => null,
     NodeSelectionBar: () => null,
     useWideScreen: () => false,
 }));
@@ -119,7 +134,15 @@ const accepts = async () => {
     return { results: new Map(listed.map((id) => [id, { status: 'accepted' }])) };
 };
 beforeEach(() => {
-    Object.assign(world, { groups: true, families: [FAMILY], rows: [], passes: 0, pass: accepts });
+    Object.assign(world, {
+        groups: true,
+        families: [FAMILY],
+        rows: [],
+        passes: 0,
+        pass: accepts,
+        phase: 'ready',
+        acted: [],
+    });
     forgetFamilyIndex();
 });
 
@@ -191,4 +214,48 @@ test('a family found since the last pass has one of its own, and isn’t waited 
     await act(() => client.invalidateQueries({ queryKey: ['families', 'me', 'list'] }));
     await settled();
     expect(world.passes).toBe(2);
+});
+
+/*
+ * Recent drawn from the device's copy while My files' catalogue is still catching up with the
+ * server (docs/fast-open-design.md): for showing only. Nothing acts on a row until the catalogue
+ * is ready: an item may have changed elsewhere since the copy was made.
+ */
+test('rows from the device’s copy take no action until the catalogue has caught up', async () => {
+    world.families = [];
+    world.rows = [
+        {
+            id: 'notes',
+            name: 'notes.md',
+            kind: 'file',
+            parentId: 'deep',
+            workspaceId: 'mine',
+            updatedAt: '2026-12-01T00:00:00.000Z',
+            recentAt: '2026-12-01T00:00:00.000Z',
+        },
+    ];
+    world.phase = 'opening';
+    await show();
+    const press = async (key: string, options: KeyboardEventInit = {}) => {
+        await act(async () => {
+            document.body.dispatchEvent(
+                new KeyboardEvent('keydown', { key, bubbles: true, ...options }),
+            );
+        });
+    };
+    const tryEverything = async () => {
+        await press('a', { metaKey: true, ctrlKey: true });
+        for (const key of ['Delete', 'Backspace', 'F2', 'm']) await press(key);
+    };
+    expect(screen.getByRole('table').closest('[inert]')).not.toBeNull();
+    await tryEverything();
+    expect(world.acted).toEqual([]);
+
+    // Caught up: the same row, the same keys, act.
+    world.phase = 'ready';
+    await show();
+    const tables = screen.getAllByRole('table');
+    expect(tables.at(-1)!.closest('[inert]')).toBeNull();
+    await tryEverything();
+    expect(world.acted).toContain('trash');
 });

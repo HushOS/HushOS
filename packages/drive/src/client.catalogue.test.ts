@@ -1341,53 +1341,89 @@ describe('work under way when access is withdrawn or Drive locks', () => {
         expect(await mirror.cursor(WS)).toBe(0);
         expect(await mirror.rows(WS)).toEqual([]);
     });
+});
 
-    test('a write waiting for the feed is never sent once Drive locks', async () => {
+describe('a build asked for again while a refusal is withdrawing the copy', () => {
+    test('starts from nothing once the copy is gone, never from the refused one', async () => {
         const s = shelves();
         const mirror = createMemoryMirror();
         await tab(s.api, mirror).buildCatalogue(WS);
 
-        const feed = slowFeed(s.api);
-        const trashed: string[] = [];
+        // The build's pull is held; the app's poll (no page size) is refused meanwhile; the
+        // retry that follows (Search's Try again) finds the network gone.
+        const changes = s.api.changes.bind(s.api);
+        let answer!: () => void;
+        const late = new Promise<void>((resolve) => (answer = resolve));
+        let offline = false;
         const api = {
-            ...feed.api,
-            workspace: async () => ({ workspaceId: WS, grant: {}, root: s.rows.get('root')!.node }),
-            trash: async (_ws: string, id: string) => {
-                trashed.push(id);
-                return { node: s.rows.get(id)!.node };
+            ...s.api,
+            changes: async (ws: string, since: number, limit?: number) => {
+                if (limit === undefined)
+                    throw new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+                if (offline) throw new Error('Failed to fetch');
+                await late;
+                return changes(ws, since, limit);
             },
-        } as unknown as DriveApi;
-        const client = createDriveClient(
-            (async (operation: string, input: never) =>
-                operation === 'driveOpenWorkspace'
-                    ? {}
-                    : (worker() as (o: string, i: never) => Promise<unknown>)(
-                          operation,
-                          input,
-                      )) as Rpc,
-            api,
-            {
-                mirror,
-                verify: async (_ws, nodes) =>
-                    nodes.map((n) => ({
-                        id: n.id,
-                        metadata: 'verified' as const,
-                        via: null,
-                        metadataRekey: null,
-                        versions: [],
-                    })),
-            },
-        );
-        await client.open('owner');
-        client.want({ folder: 'docs' });
-        void client.buildCatalogue(WS);
-        await expect.poll(() => client.localListing('docs')).not.toBeNull();
-        const file = client.localListing('docs')!.children.find((node) => node.id === 'a.md')!;
+        } as DriveApi;
+        const client = tab(api, mirror);
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.catalogueState.opened).toBeGreaterThan(0);
+        const polling = client.changesSince(WS, 0).catch(() => {});
+        await expect.poll(() => client.catalogueState.phase).toBe('failed');
+        offline = true;
+        const retry = client.buildCatalogue(WS);
+        answer();
+        await Promise.all([polling, building, retry]);
 
-        const trashing = client.trash(file);
-        client.close();
-        feed.release();
-        await expect(trashing).rejects.toThrow();
-        expect(trashed).toEqual([]);
+        expect(client.localListing('docs')).toBeNull();
+        expect(client.recent(50)).toEqual([]);
+        expect(client.search('a.md')).toEqual([]);
+        expect(await mirror.rows(WS)).toEqual([]);
+    });
+});
+
+describe('news a poll brings while the tree opens', () => {
+    test('is taken in before the catalogue says it is ready', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        const opener = pausedAfterFirst(worker());
+        const client = tab(s.api, mirror, opener.rpc);
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        // The build's own pull has found nothing new; then a.md is renamed, and the poll hears it.
+        await expect.poll(() => opener.calls.length).toBe(2);
+        await expect.poll(() => client.catalogueState.pulled).toBe(0);
+        s.rename('a.md', 'a-renamed.md');
+        await client.changesSince(WS, 0);
+        opener.release();
+        await building;
+
+        expect(client.catalogueState.phase).toBe('ready');
+        expect(client.search('renamed').map((hit) => hit.node.id)).toEqual(['a.md']);
+    });
+});
+
+describe('a first build that failed before it held anything', () => {
+    test('is built when the feed answers again', async () => {
+        const s = shelves();
+        let offline = true;
+        const changes = s.api.changes.bind(s.api);
+        const api = {
+            ...s.api,
+            changes: async (ws: string, since: number, limit?: number) => {
+                if (offline) throw new Error('Failed to fetch');
+                return changes(ws, since, limit);
+            },
+        } as DriveApi;
+        const client = tab(api, createMemoryMirror());
+        await client.buildCatalogue(WS);
+        expect(client.catalogueState.phase).toBe('failed');
+
+        offline = false;
+        await client.changesSince(WS, 0);
+        await expect.poll(() => client.catalogueState.phase).toBe('ready');
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
     });
 });
