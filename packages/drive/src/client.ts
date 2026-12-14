@@ -1002,8 +1002,10 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 await fileRows(ordered, startedIn);
                 if (generation !== startedIn) return;
                 setCatalogueState({ phase: 'ready' });
-                // The whole tree open (docs/fast-open-design.md): a User Timing mark, first build of the page only.
+                // The own drive's whole tree open (docs/fast-open-design.md): a User Timing mark, first build of the page
+                // only. A family folder's client (`view`) builds a catalogue of its own, which is not this.
                 if (
+                    !options.view &&
                     typeof performance !== 'undefined' &&
                     !performance.getEntriesByName?.('open:catalogue-ready').length
                 )

@@ -167,6 +167,10 @@ struct HomeView: View {
                 for place in store.tagPlaces where place.workspace != nil { await store.refreshTags(in: place.workspace) }
             }
         }
+        // Recent's rows on screen: the drive's first rows, if Home is where it opened (DriveStore's FirstRows).
+        .onChange(of: rows.isEmpty, initial: true) { _, empty in
+            if !empty { FirstRows.shown("Recent") }
+        }
     }
 
     /* The title with Add, then the offline line: the furniture above On this phone. */

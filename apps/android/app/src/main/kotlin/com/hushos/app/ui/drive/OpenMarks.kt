@@ -17,22 +17,23 @@ object OpenMarks {
     @Volatile private var opened = false
     @Volatile private var shown = false
 
-    /* From loadRoot's start; once per process. */
-    fun opening() {
-        if (opened) return
+    /* From loadRoot's start, once per process: true for the call that began it, which alone ends it (`built`). */
+    @Synchronized fun opening(): Boolean {
+        if (opened) return false
         opened = true
         Trace.beginAsyncSection(OPEN, 0)
         Log.i(TAG, "$OPEN began ${sinceStart()} ms after start")
+        return true
     }
 
-    /* The drive's catalogue build ended, built or not. */
+    /* The first catalogue build ended, built, failed or cancelled; called by the loadRoot that began `opening`. */
     fun built() {
         Trace.endAsyncSection(OPEN, 0)
         Log.i(TAG, "Catalogue build ended ${sinceStart()} ms after start")
     }
 
-    /* A list first holds rows: the top folder's or Recent's, whichever came first. Once per process. */
-    fun firstRows(where: String) {
+    /* The screen showing first drew rows: Home's Recent or the top folder in Files. Once per process. */
+    @Synchronized fun firstRows(where: String) {
         if (shown) return
         shown = true
         Trace.beginAsyncSection(FIRST, 0)

@@ -9,10 +9,11 @@ import UniformTypeIdentifiers
 private let openMarks = OSSignposter(subsystem: "com.hushos.app", category: .pointsOfInterest)
 
 /*
- * From the drive's first open to the first rows a list shows, the top folder's or Recent's, whichever comes first
- * (docs/fast-open-design.md, section 4): once per process, as the `First rows` interval in Points of Interest.
+ * From the drive's first open to the first rows on screen, in Home's Recent or the top folder in Files, whichever tab is
+ * showing (docs/fast-open-design.md, section 4): once per process, as the `First rows` interval in Points of Interest.
+ * Each list ends it as it draws rows; filling a list that isn't on screen doesn't.
  */
-@MainActor private enum FirstRows {
+@MainActor enum FirstRows {
     static var state: OSSignpostIntervalState?
     static var done = false
 
@@ -53,7 +54,6 @@ final class DriveStore {
     func show(_ contents: FolderContents, in id: String) {
         folders[id] = contents.items
         unreadable[id] = contents.unreadable.isEmpty ? nil : contents.unreadable
-        if id == rootId, !contents.items.isEmpty { FirstRows.shown("Files") }
     }
 
     /* Each folder's rows as last sorted, with the order they were sorted in; emptied whenever `folders` changes. */
@@ -78,9 +78,7 @@ final class DriveStore {
     var catalogueVersion = 0
     var names: [String: String] = [:]
     /* Home's Recent rows: a recent folder standing in for what it holds. */
-    var recents: [Opened] = [] {
-        didSet { if !recents.isEmpty { FirstRows.shown("Recent") } }
-    }
+    var recents: [Opened] = []
     /* The newest changes as they are (every type, nothing folded in): what search falls back on before the catalogue. */
     var latest: [Opened] = []
     /*

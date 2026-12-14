@@ -45,6 +45,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { Button } from '@/components/ui/button';
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu';
+import { useMarkFirstRows } from '@/components/drive/first-paint';
 import {
     clientFor,
     driveClient,
@@ -123,6 +124,7 @@ export function HomeView() {
         // The catalogue states stand in for the catalogues' contents, which they follow.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [catalogue, catalogues, top.data, tag, registry, gone, back]);
+    useMarkFirstRows(rows.length);
     const ids = useMemo(() => rows.map((row) => row.id), [rows]);
     const dropRef = useRef<HTMLDivElement>(null);
     const mobile = useIsMobile();

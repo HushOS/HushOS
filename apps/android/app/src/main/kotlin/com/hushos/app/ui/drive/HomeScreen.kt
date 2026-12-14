@@ -216,6 +216,8 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
     val tagged = rememberTagged(tagFilter, carrying) { filterTag?.let { if (filterPlace == null) model.tagged(it.id) else model.taggedIn(filterPlace, it.id) }.orEmpty() }
     // Only a tag whose list is here shows its files: never ones found for a family folder that has since gone.
     val rows = if (filterTag != null) tagged.orEmpty() else state.recents
+    // Recent's rows on screen: the drive's first rows, if Home is where it opened (OpenMarks).
+    LaunchedEffect(rows.isNotEmpty()) { if (rows.isNotEmpty()) OpenMarks.firstRows("Recent") }
     val loading = "recents" in state.loading
     val looking = filterTag != null && tagged == null
     // A brand-new account: nothing anywhere yet, so Home offers the two ways to start instead of an empty Recent.

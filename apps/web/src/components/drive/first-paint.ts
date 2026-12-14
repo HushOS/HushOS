@@ -1,4 +1,6 @@
-import { createContext, useContext, useLayoutEffect } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect } from 'react';
+
+import { markOpen } from '@/lib/drive/open-marks';
 
 /*
  * The drive appears in one step. On the first open after sign-in, unlock or a reload, while
@@ -14,4 +16,16 @@ export const FirstPaintContext = createContext<(() => () => void) | null>(null);
 export function useHoldFirstPaint() {
     const hold = useContext(FirstPaintContext);
     useLayoutEffect(() => hold?.(), [hold]);
+}
+
+/*
+ * Called by a list as it draws: its first rows on a page that is shown, once per page load, are the drive's first rows
+ * (open-marks.ts). Rows drawn under "Opening your files" wait for the page to show; a page shown by the line's
+ * "Still opening" with placeholders waits for its rows.
+ */
+export function useMarkFirstRows(count: number) {
+    const shown = useContext(FirstPaintContext) === null;
+    useEffect(() => {
+        if (shown && count > 0) markOpen('open:first-rows');
+    }, [shown, count]);
 }

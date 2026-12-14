@@ -252,6 +252,10 @@ struct FolderView: View {
                 .listSectionSpacing(Alpine.Space.s4)
             }
         }
+        // The top folder's rows on screen: the drive's first rows, if Files is where it opened (DriveStore's FirstRows).
+        .onChange(of: folderId == store.rootId && !children.isEmpty, initial: true) { _, shown in
+            if shown { FirstRows.shown("Files") }
+        }
         .alpineGrouped()
         .screenChrome(title: headerTitle, root: isRoot) { headerActions }
         // "Search in Lisbon 2026": this folder and the ones inside it, in the system's field under the bar as in

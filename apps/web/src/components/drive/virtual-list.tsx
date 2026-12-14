@@ -15,7 +15,7 @@ import {
     type ReactNode,
 } from 'react';
 import { flushSync } from 'react-dom';
-import { FirstPaintContext } from '@/components/drive/first-paint';
+import { FirstPaintContext, useMarkFirstRows } from '@/components/drive/first-paint';
 
 /*
  * A long list draws only the items near the screen. A folder of a few thousand files
@@ -174,6 +174,7 @@ export function useVirtualRows({
     perLine?: number;
     overscan?: number;
 }) {
+    useMarkFirstRows(count);
     // The items on screen as last seen (KeepInPlace). The one held through a change stays
     // drawn, so it can be measured before and after it.
     const memory = useRef<Memory>({ anchors: [], ids: [] });
