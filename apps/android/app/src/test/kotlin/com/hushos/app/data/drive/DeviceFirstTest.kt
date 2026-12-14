@@ -316,4 +316,49 @@ class DeviceFirstTest {
         vault.createFolder(server.root, "New")
         assertTrue(server.children(server.root).any { server.record(it.id).name == "New" })
     }
+
+    /*
+     * As the handoff test above, but the feed's newer row doesn't open here (damaged): the build files it as unread, and an
+     * early open landing late opens the device's older, readable copy. The handoff puts back the build's word. Fails if
+     * a late early open revives an older row over one the build found unreadable.
+     */
+    @Test
+    fun aLateEarlyOpenDoesNotReviveARowTheBuildCouldNotRead() {
+        val folder = server.folder(server.root, "Folder")
+        val damaged = server.file(folder, "damaged.txt", "1".toByteArray())
+        lastStart()
+        server.damage(damaged)
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.openFromDevice(server.root)
+        val before = Mirror.shared(context).rows(server.workspace).associateBy { it.id }
+        vault.catalogueDevice = DeviceTree(before.values.map(Mirror.Shape::of)) { ids -> ids.mapNotNull(before::get) }
+        vault.beforeHandoff = { vault.beforeHandoff = null; vault.wantFolder(folder) }
+        vault.buildCatalogue()
+        assertNull("the row the build couldn't open isn't answered by the older copy", vault.item(damaged))
+        assertEquals(listOf(damaged), vault.catalogueUnread(folder).map { it.id })
+    }
+
+    /*
+     * The session ends while a Move to Trash from device rows checks the feed first: the batch says so per item, as any
+     * batch's 401, and throws nothing (thrown, it would end the app). Fails if the preflight's 401 escapes the batch.
+     */
+    @Test
+    fun aBatchWhosePreflightMeetsA401SaysSoPerItem() {
+        val folder = server.folder(server.root, "Folder")
+        val file = server.file(folder, "f.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.workspaceConfirmed = true
+        vault.openFromDevice(server.root)
+        server.extraRoutes = { _, segments, _, _ -> if (segments.lastOrNull() == "changes") 401 to org.json.JSONObject().put("message", "Sign in") else null }
+        val outcomes = try {
+            kotlinx.coroutines.runBlocking { vault.trashMany(listOf(file)) }
+        } finally {
+            server.extraRoutes = null
+        }
+        assertTrue(outcomes.single().exceptionOrNull() is NotAuthenticated)
+        assertNull(server.node(file).trashedAt)
+    }
 }

@@ -274,6 +274,44 @@ class DriveViewModelTest {
         }
     }
 
+    /*
+     * The app and a file picker each open the same stored session, which has ended. The first answer clears it; the second
+     * model, whose session the phone no longer holds, still signs out rather than waiting on a session forever. Fails if
+     * one model's verdict leaves the other signed in with its session pending.
+     */
+    @Test
+    fun twoModelsOnOneEndedSessionBothSignOut() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        val gates = listOf(java.util.concurrent.CountDownLatch(1), java.util.concurrent.CountDownLatch(1))
+        val asks = java.util.concurrent.atomic.AtomicInteger()
+        server.beforeAnswer = { _, path ->
+            if (path == "auth/session") gates.getOrNull(asks.getAndIncrement())?.await(15, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        server.extraRoutes = { _, segments, _, _ -> if (segments == listOf("auth", "session")) 200 to org.json.JSONObject() else null }
+        val models = listOf(DriveViewModel(app), DriveViewModel(app))
+        try {
+            fun until(what: String, check: () -> Boolean) {
+                val until = System.currentTimeMillis() + 15_000
+                while (!check()) {
+                    main()
+                    if (System.currentTimeMillis() > until) throw AssertionError("$what: ${models.map { it.state.value.gate to it.state.value.sessionPending }}")
+                    Thread.sleep(20)
+                }
+            }
+            until("both opened from the stored session") { models.all { it.state.value.gate == Gate.SIGNED_IN && it.state.value.sessionPending } && asks.get() >= 2 }
+            gates[0].countDown()
+            until("the first answer cleared the session") { Shared.session(app) == null && models.any { it.state.value.gate == Gate.SIGNED_OUT } }
+            gates[1].countDown()
+            until("the other model signed out too") { models.all { it.state.value.gate == Gate.SIGNED_OUT && !it.state.value.sessionPending } }
+        } finally {
+            gates.forEach { it.countDown() }
+            server.beforeAnswer = null
+            server.extraRoutes = null
+            models.forEach { it.viewModelScope.cancel() }
+        }
+    }
+
     /* The folders the app's FileProvider serves, which it reads from a resource these tests run without. */
     private fun servesFiles() {
         val app = RuntimeEnvironment.getApplication()

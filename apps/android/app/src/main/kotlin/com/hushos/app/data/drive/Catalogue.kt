@@ -352,9 +352,23 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
             // Opened early from the device's copy and gone from the mirror since: a tombstone this pull applied, the head
             // reached or not (a pull cut off after a page). Nothing that answers (Recent, search, a folder) keeps it. Under
             // the lock every early open takes, so none lands between this and the handoff.
+            // And one opened early after the build filed its row (an early open landing late, from a device's copy read
+            // before the pull) is put back as the build has it: the row the build held back stays out, and the row the
+            // build couldn't open stays unread, never the older copy that opened.
             if (catalogueEarly.isNotEmpty()) {
-                val kept = held.mapTo(HashSet()) { it.id }
-                for (id in catalogueEarly) if (id !in kept) { if (at.refilling) forget(workspaceId, id) else remove(workspaceId, id) }
+                val kept = held.associateBy { it.id }
+                val placed = ordered.mapTo(HashSet()) { it.id }
+                for (id in catalogueEarly) {
+                    val row = kept[id]
+                    when {
+                        row == null -> if (at.refilling) forget(workspaceId, id) else remove(workspaceId, id)
+                        id !in placed -> forget(workspaceId, id)
+                        nodes.row(workspaceId, id)?.node?.rawJson != row.rawJson -> {
+                            forget(workspaceId, id)
+                            runCatching { open(row, replace = true) }.onFailure { nodes.putUnread(row) }
+                        }
+                    }
+                }
             }
             for ((parent, children) in filed) catalogueChildren[parent] = children
             catalogueChildren.keys.retainAll(filed.keys)

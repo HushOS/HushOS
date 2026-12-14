@@ -378,7 +378,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Started without a network: say so at once rather than after the first request fails.
         if (connectivity.activeNetwork == null) _state.update { it.copy(unreachable = true) }
         runCatching { connectivity.registerDefaultNetworkCallback(network) }.onFailure { android.util.Log.w("HushOS", "network callback", it) }
-        checkSession()
         // A push said another device is asking this one to confirm it's you: its requests are read at once, wherever the app is.
         viewModelScope.launch { com.hushos.app.data.account.ApprovalPushes.arrivals.drop(1).collect { approvals.load() } }
     }
@@ -418,12 +417,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 // Still the session the drive opened under (no sign-in has replaced it meanwhile): only then does its answer count.
                 val current = vault?.api?.session?.let { Auth.stillSignedIn(it, stored!!) } == true
                 when (val answer = check.getOrNull()) {
-                    // This phone was removed from the account: signed out, and what it kept wiped on this answer alone.
-                    // Already signed out by another request's 401 meanwhile: the wipe still follows this answer, under the
-                    // same guards (no sign-in since this check began, no other session stored).
-                    com.hushos.app.data.account.SessionCheck.Removed -> if (current) sessionRemoved(stored) else forgetRemoved(stored!!, seen)
+                    // This phone was removed from the account: what it kept is wiped on this answer alone, under the guards
+                    // (no sign-in since this check began, no other session stored), whoever signed the session out first.
+                    com.hushos.app.data.account.SessionCheck.Removed -> sessionVerdict(stored!!, removed = true, seen = seen)
                     // Ended: signed out as any request's 401 does.
-                    com.hushos.app.data.account.SessionCheck.Ended -> sessionEnded(stored)
+                    com.hushos.app.data.account.SessionCheck.Ended -> sessionVerdict(stored!!)
                     is com.hushos.app.data.account.SessionCheck.SignedIn -> {
                         val signed = answer.user
                         if (current && state.value.user?.id == signed.id) confirmed(signed)
@@ -872,7 +870,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val result = change { block(session) }
         // Only if it is still the session the request was made under: a sign-out and a sign-in since (these run in the
         // view model's scope, so leaving the screen doesn't stop them) must not be taken down by the old session's answer.
-        if (result.exceptionOrNull() is NotAuthenticated && com.hushos.app.data.account.Auth.stillSignedIn(Shared.session(context), session)) sessionLost()
+        if (result.exceptionOrNull() is NotAuthenticated) sessionEnded(session)
         return result
     }
 
@@ -975,13 +973,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* A request under a session answered that the session is over: sign-in says so, if that session is still the one here. */
     internal fun sessionEnded(asked: Shared.Session?) {
-        if (asked != null && Auth.stillSignedIn(Shared.session(context), asked)) sessionLost()
+        if (asked != null) sessionVerdict(asked)
     }
 
-    /* The server said this phone was removed from the account, under `asked`: signed out, and the wipe needs no second answer. */
-    private fun sessionRemoved(asked: Shared.Session) {
-        if (Auth.stillSignedIn(Shared.session(context), asked)) sessionLost(removed = true)
-    }
 
     /* The requests from other devices this phone may answer, and the one being answered (ui/account/DeviceApprovalUi.kt). */
     internal val approvals = ApprovalInbox(getApplication(), viewModelScope, ::sessionEnded) { said, important -> if (important) notifyUntilRead(said) else notify(said) }
@@ -1110,7 +1104,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val removed = change { Auth.removeOtherDevices(context, password, keep) }
             // A session that ended under it is said as everywhere, but only if it is still the one stored: a sign-in
             // since (after a password change made meanwhile) must not be taken down by the old session's answer.
-            if (removed.exceptionOrNull() is NotAuthenticated && asked != null && com.hushos.app.data.account.Auth.stillSignedIn(Shared.session(context), asked)) { sessionLost(); return@launch }
+            if (removed.exceptionOrNull() is NotAuthenticated && asked != null) { sessionEnded(asked); return@launch }
             if (removed.isFailure) notifyUntilRead(com.hushos.app.data.account.StepWords.OTHERS_NOT_REMOVED)
             done(removed.isSuccess)
         }
@@ -1156,12 +1150,51 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    /* `removed`: the server already said this phone was removed from the account, so what it kept is wiped on that answer. */
-    private fun sessionLost(removed: Boolean = false) {
+    /* This model's session is over (a 401 to one of its requests): the session verdict for the session its vault was opened under. */
+    private fun sessionLost() {
+        val asked = vault?.api?.session ?: Shared.session(context)
+        if (asked != null) sessionVerdict(asked) else if (!ownChange.mutesSessionEnd) signOutHere(notice = true)
+    }
+
+    /*
+     * The one path for "the session `asked` is over", wherever it was learned (a 401, the session check's Ended or Removed)
+     * and in whichever of this process's view models (the app's, a file picker's), which share one stored session:
+     * - the stored session is cleared only while it is still `asked`: a replacement (a picker's sign-in) stays, and is opened;
+     * - this model's own gate resolves (signed out, sessionPending with it) when its vault was on `asked`, even when
+     *   another model cleared the stored session first;
+     * - `removed`, as the server said (or asks now, if not said): the guarded wipe follows (forgetRemoved: the account's
+     *   owner, no sign-in since `seen`), even when the stored session is already gone.
+     * An answer about a session neither this model nor the phone is on ends nothing; only a confirmed removal still wipes.
+     */
+    private fun sessionVerdict(asked: Shared.Session, removed: Boolean = false, seen: Long = com.hushos.app.data.account.SessionGuard.seen()) {
+        val mine = vault?.api?.session?.let { Auth.stillSignedIn(it, asked) } == true
+        val stored = Shared.session(context)
+        val storedIsAsked = stored != null && Auth.stillSignedIn(stored, asked)
+        if (!mine && !storedIsAsked) {
+            if (removed) viewModelScope.launch { forgetRemoved(asked, seen) }
+            return
+        }
         // This phone's own change is ending the session (OwnChange): from before its request goes out, while its new
         // words are on screen (nothing else shows them before the sign-in that follows), and until that sign-in has
         // answered. "You've been signed out" would be wrong, and would take the words off the screen.
-        if (ownChange.mutesSessionEnd) return
+        if (mine && ownChange.mutesSessionEnd) return
+        if (storedIsAsked) Shared.clearSession(context)
+        // Another sign-in stored since (a file picker's): this one's end is none of its, so it stays and is opened.
+        val another = stored != null && !storedIsAsked
+        if (mine) {
+            signOutHere(notice = !another)
+            if (another) { checkSession(); return }
+        }
+        // Ended because this phone was removed from the account: everything of the account goes too, unless someone has
+        // signed in since (the generation moved), and a sign-in started after the answer waits for the wipe.
+        viewModelScope.launch {
+            val gone = removed || withContext(Dispatchers.IO) { runCatching { Auth.sessionCheck(context, asked) }.getOrNull() } is com.hushos.app.data.account.SessionCheck.Removed
+            if (gone) forgetRemoved(asked, seen)
+        }
+    }
+
+    /* This model signed out: everything of its session dropped, the vault closed; the stored session is the verdict's to clear. */
+    private fun signOutHere(notice: Boolean) {
         endTwoStepFlow()
         endImagesPdf()
         endConvertImages()
@@ -1172,10 +1205,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         showingOwnWords = false
         contactStep = null
         signup = null
-        val ended = Shared.session(context)
-        // Another sign-in stored since (a file picker's): this one's end is none of its, so it stays and is opened below.
-        val another = ended != null && vault?.api?.session?.let { !Auth.stillSignedIn(ended, it) } == true
-        if (!another) Shared.clearSession(context)
         endFamilyCleanups()
         vault?.close()
         vault?.areaLedger?.clear()
@@ -1186,17 +1215,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         link = null
         endArchive()
         endTextEdit()
-        _state.value = DriveState(gate = Gate.SIGNED_OUT, origin = state.value.origin, signedOutNotice = !another)
-        if (another) { checkSession(); return }
-        // Ended because this phone was removed from the account: everything of the account goes too,
-        // unless someone has signed in since (the generation moved), and a sign-in started after the
-        // answer waits for the wipe (signIn joins `wiping`).
-        if (ended != null) viewModelScope.launch {
-            val seen = com.hushos.app.data.account.SessionGuard.seen()
-            val gone = removed || withContext(Dispatchers.IO) { runCatching { Auth.sessionCheck(context, ended) }.getOrNull() } is com.hushos.app.data.account.SessionCheck.Removed
-            if (!gone) return@launch
-            forgetRemoved(ended, seen)
-        }
+        _state.value = DriveState(gate = Gate.SIGNED_OUT, origin = state.value.origin, signedOutNotice = notice)
     }
 
     /*
@@ -2442,7 +2461,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val ask = ++accountAsks
         val result = change { com.hushos.app.data.account.TwoStep.status(session) }
         // As `twoStep` does: a 401 ends this session only while it is still the one signed in.
-        if (result.exceptionOrNull() is NotAuthenticated && com.hushos.app.data.account.Auth.stillSignedIn(Shared.session(context), session)) sessionLost()
+        if (result.exceptionOrNull() is NotAuthenticated) sessionEnded(session)
         result.onSuccess { status -> if (answered("twoStep", ask, asked)) _state.update { it.copy(twoStep = status) } }
     }
 
@@ -3962,8 +3981,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * the one in use (a late answer after a sign-out and a sign-in ends nothing), as twoStep does.
      */
     fun archiveRefused(session: Shared.Session?) {
-        val now = Shared.session(context)
-        if (if (session == null) now == null else com.hushos.app.data.account.Auth.stillSignedIn(now, session)) sessionLost()
+        if (session != null) sessionEnded(session) else if (Shared.session(context) == null) sessionLost()
     }
 
     /* The archive's directory, read under this session's vault; the caller closes it when its screen goes. */
@@ -4631,6 +4649,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (!ok && !quiet && state.value.unreachable) notify("You’re offline. Files you keep on this phone open without a connection.", action = "Show") { _state.update { it.copy(request = "phone", viewing = null) } }
         return if (ok) FileProvider.getUriForFile(context, "${context.packageName}.shared", file) to item else null
     }
+
+    /*
+     * Last of all the initialisers: a stored session signs in from what the phone holds at once, and that sign-in may run
+     * before this constructor returns (the main dispatcher can run its continuation in place), so every property it touches
+     * must be set up first. Here, after all of them.
+     */
+    init { checkSession() }
 }
 
 /*

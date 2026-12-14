@@ -2813,13 +2813,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
     } }
 
     /*
-     * A batch behind the write precondition (requireAtHead), checked before anything of it is sent: refused, each item fails
-     * with that, as any batch says a failure; an ended session ends the batch.
+     * A batch behind the write precondition (requireAtHead), checked before anything of it is sent: refused, or the session
+     * found ended on the way, each item fails with that, as any batch says a failure (an ended session is then signed out
+     * by the batch's caller, as for any item's 401). Nothing is thrown out of the batch for it.
      */
     private inline fun <T> caughtUp(count: Int, batch: () -> List<Result<T>>): List<Result<T>> {
         try {
             requireAtHead()
-        } catch (error: NotCaughtUp) {
+        } catch (error: Exception) {
+            if (error !is NotCaughtUp && error !is NotAuthenticated) throw error
             return List(count) { Result.failure(error) }
         }
         return batch()
