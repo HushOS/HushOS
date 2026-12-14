@@ -1279,6 +1279,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     fun loadRoot() = viewModelScope.launch {
         if (state.value.rootId != null) return@launch
+        val marked = OpenMarks.opening()
         // The identity first: a version 1 identity is upgraded here, before anything is signed (the root may be made).
         io { it.identityKeys() }
         // Who may have written what (the trust set) loads beside the workspace: neither needs the other, and the
@@ -1287,7 +1288,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         io { it.rootId to it.workspaceId }?.let { (id, ws) -> _state.update { it.copy(rootId = id, ownWorkspace = ws) } }
         trust.join()
         // The catalogue: the whole tree from the mirror on disk, then only the feed's changes.
-        buildCatalogue()
+        try { buildCatalogue() } finally { if (marked) OpenMarks.built() }
         // What Account shows, so it is there when Account first opens: behind everything the drive needed.
         refreshAccount()
         refreshTwoStep()

@@ -341,6 +341,9 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
         else model.searchable().filter { item -> folderId != null && item.id != folderId && words.all { item.name.lowercase().contains(it) } && isBelow(model, item, folderId) }
             .sortedWith(com.hushos.app.data.drive.NameOrder.rows)
     val items = tagFilter?.let { id -> unfiltered.filter { it.id in tagList.nodesWith(id) } } ?: unfiltered
+    // The top folder's rows on screen: the drive's first rows, if Files is where it opened (OpenMarks).
+    val rootShown = folderId != null && folderId == state.rootId && items.isNotEmpty()
+    LaunchedEffect(rootShown) { if (rootShown) OpenMarks.firstRows("Files") }
     // Search results stay rows whatever the choice: each needs its "In …" line.
     val grid = view == "grid" && words.isEmpty()
     // What is picked, as the list shows it (sorted, filtered, search results from folders below included): what the bar counts

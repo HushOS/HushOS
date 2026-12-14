@@ -42,6 +42,7 @@ import { restoreSharedTransfers, restoreTransfers } from '@/lib/drive/transfers/
 import { passesThrough } from '@/lib/platform/own-keys';
 import { leaveApp } from '@/lib/auth/sign-out';
 import { cue } from '@/lib/platform/sounds';
+import { markOpen } from '@/lib/drive/open-marks';
 
 /*
  * Every Drive page needs the account key unlocked on this device and
@@ -96,6 +97,13 @@ export function DriveRuntime({ user }: { user: SessionUser }) {
         void queryClient.resetQueries({ queryKey: ['families'] });
     }, [unlocked, queryClient]);
     const opened = useQuery({ ...driveOpenQueryOptions(user.id), enabled: unlocked });
+    // How long the drive took to open (open-marks.ts): here, where it opens on every page, Account and Billing too.
+    useEffect(() => {
+        if (unlocked) markOpen('open:unlocked');
+    }, [unlocked]);
+    useEffect(() => {
+        if (opened.isSuccess) markOpen('open:drive-opened');
+    }, [opened.isSuccess]);
     // Who may have written what Drive lists (the pins, judged with this device's guard), worked
     // out as soon as the account unlocks, beside the workspace and the first listing: that
     // listing checks every row against it, and would otherwise only start reading the settings

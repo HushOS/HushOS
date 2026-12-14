@@ -9,6 +9,28 @@ import UniformTypeIdentifiers
 private let openMarks = OSSignposter(subsystem: "com.hushos.app", category: .pointsOfInterest)
 
 /*
+ * From the drive's first open to the first rows on screen, in Home's Recent or the top folder in Files, whichever tab is
+ * showing (docs/fast-open-design.md, section 4): once per process, as the `First rows` interval in Points of Interest.
+ * Each list ends it as it draws rows; filling a list that isn't on screen doesn't.
+ */
+@MainActor enum FirstRows {
+    static var state: OSSignpostIntervalState?
+    static var done = false
+
+    static func begin() {
+        guard state == nil, !done else { return }
+        state = openMarks.beginInterval("First rows", id: openMarks.makeSignpostID())
+    }
+
+    static func shown(_ list: String) {
+        guard let begun = state, !done else { return }
+        done = true
+        state = nil
+        openMarks.endInterval("First rows", begun, "\(list, privacy: .public)")
+    }
+}
+
+/*
  * What the screens read: folder listings, recents and the trash, refreshed
  * after every write, plus thumbnails decrypted once and kept. All work goes
  * through the vault; errors surface as a banner the current screen shows.
@@ -708,6 +730,7 @@ final class DriveStore {
         let asked = vault
         // From here to the catalogue built and the lists drawn from it (docs/client-design.md, section 8, "When to stop").
         let opening = openMarks.beginInterval("Open drive", id: openMarks.makeSignpostID())
+        FirstRows.begin()
         do {
             // The identity beside the workspace, one round trip instead of two: a version 1 identity is
             // upgraded here (docs/identity-pq-design.md 2), and the one signature the workspace read can
