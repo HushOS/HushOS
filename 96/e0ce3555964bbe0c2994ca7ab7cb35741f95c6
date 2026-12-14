@@ -1,0 +1,41 @@
+apps/web/src/lib/api/drive.server.ts
+  s_4677cab5ae2f49::t_67f20aa93070c9 391-392
+packages/db/src/drive.test.ts
+  s_4677cab5ae2f49::t_819df9963f91f0 399-436
+packages/db/src/drive.ts
+  s_67cd6580727af5::t_aca796bd553890 1143-1149,1157-1160
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_8d89542a936b59 675-681
+packages/drive/src/client.catalogue.test.ts
+  s_4677cab5ae2f49::t_e4faf324457dd7 99-101,1146-1241
+packages/drive/src/client.rotation.test.ts
+  s_4677cab5ae2f49::t_807e09aee3504b 356-361,364-366,821-825,830,916-961
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_98aa136d197690 616-621,679,683-710,752,760-765,1041,1089-1115,1243,1247-1250,1264,1325-1331,1337-1338,1363-1367,1420,1428-1429,1445-1475,1823,1971,2013-2018,2020-2030,2046,2057,2267,2749,3624,3637-3638,3773,3786-3788
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_01651b86e1eba1 773,790
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "96e0ce3555964bbe0c2994ca7ab7cb35741f95c6",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_67cd6580727af5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27573-5e37-77d2-b638-baa0b181a5c2",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
