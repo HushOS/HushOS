@@ -235,7 +235,8 @@ extension Vault {
     }
 
     private func ownTags(_ workspaceId: String) async throws -> (registry: TagRegistry, version: Int) {
-        guard let key = workspaceKeyData() else { throw DriveAPIError.server(500, "Workspace not opened") }
+        // Read with the copy kept here while out of reach; a save seals under the server's key alone (`saveOwnTags`).
+        guard let key = displayKeyData() else { throw DriveAPIError.server(500, "Workspace not opened") }
         // Kept sealed in the mirror, so the registry reads without network too.
         struct Cached: Codable { let envelope: String?; let version: Int; var envelopeSuite: Int? = nil }
         let cacheKey = "tags:\(workspaceId)"
@@ -319,6 +320,10 @@ extension Vault {
     }
 
     private func saveOwnTags(_ workspaceId: String, _ change: @Sendable (inout TagRegistry) throws -> Void) async throws -> (registry: TagRegistry, version: Int) {
+        try await inWriteTurn { try await saveOwnTagsInTurn(workspaceId, change) }
+    }
+
+    private func saveOwnTagsInTurn(_ workspaceId: String, _ change: @Sendable (inout TagRegistry) throws -> Void) async throws -> (registry: TagRegistry, version: Int) {
         guard let key = workspaceKeyData() else { throw DriveAPIError.server(500, "Workspace not opened") }
         var attempt = 0
         while true {

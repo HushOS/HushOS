@@ -87,10 +87,23 @@ public actor Vault {
     public nonisolated let api: DriveAPI
     let session: SharedKeychain.Session
     private var accountKey: Data?
+    /* The workspace as the server last answered for it (or, out of reach at the start, as kept here): what writes and keys use. */
     var workspace: WorkspaceView? {
-        didSet { nodeKeys.own = workspace?.workspaceId; opened.own = workspace?.workspaceId }
+        didSet { nodeKeys.own = shownWorkspace?.workspaceId; opened.own = shownWorkspace?.workspaceId }
     }
     private var workspaceKey: Data?
+    /*
+     * The copy kept on this device, while the server hasn't answered for the workspace yet: for drawing the catalogue from
+     * this device's copy and nothing else (`displayWorkspace`). Its grant may be older than the server's.
+     */
+    var savedWorkspace: WorkspaceView? {
+        didSet { nodeKeys.own = shownWorkspace?.workspaceId; opened.own = shownWorkspace?.workspaceId }
+    }
+    private var savedWorkspaceKey: Data?
+    /* Moves on whenever the key the own drive's top folder opens under changes (`confirmed`). */
+    var workspaceKeyChanges: UInt64 = 0
+    /* The workspace the screens draw: the server's, or the copy kept here until the server answers. */
+    var shownWorkspace: WorkspaceView? { workspace ?? savedWorkspace }
     /* By workspace and node (see NodeTable): a received share's key never answers for one of the account's own nodes. */
     var nodeKeys = NodeTable<Data>()
     var opened = NodeTable<Opened>()
@@ -200,7 +213,45 @@ public actor Vault {
     var feedWaiting: [CheckedContinuation<Void, Never>] = []
     /* What builds over a built catalogue found different, until a sync returns it (Vault+Catalogue `takeOwed`). */
     var catalogueOwed: Set<String> = []
-    public var catalogueState: CatalogueState = .idle
+    public var catalogueState: CatalogueState = .idle {
+        // Whoever waits for rows to open (`whileOpening`) looks again: the build is done with this device's copy, or stopped.
+        didSet {
+            if catalogueState != oldValue { tellOpening() }
+            // Stopped after the screens may have drawn from it (this device's copy, then a refusal, a sign-out, a server too
+            // old): they let go of what they drew (`takeCatalogueWithdrawn`).
+            if case .failed = catalogueState, oldValue == .ready || oldValue == .building { catalogueWithdrawn = true }
+        }
+    }
+    /* The catalogue stopped answering since the screens last asked (`takeCatalogueWithdrawn`). */
+    var catalogueWithdrawn = false
+    /* Moves on with every withdrawal (`withdrawCatalogue`): a build or pull under way checks it before it says ready. */
+    var catalogueWithdrawals: UInt64 = 0
+
+    /* Whether the catalogue stopped answering since this was last asked: the screens drop what they drew from it. Once. */
+    public func takeCatalogueWithdrawn() -> Bool {
+        defer { catalogueWithdrawn = false }
+        return catalogueWithdrawn
+    }
+    /* Who waits for the next batch of rows the catalogue opens (`whileOpening`). */
+    var openingWaiters: [CheckedContinuation<Void, Never>] = []
+    /* The folders the screens last showed, newest last: the feed opens them before the rest (`want`). */
+    var wantedFolders: [String] = []
+    /* Recent's rows as this device's copy has them, picked by the server's times before anything opened (`Mirror.recentIds`). */
+    var recentPicked: (ids: [String], all: Bool)?
+    /* How many of those are picked: four times Recent's 60, as folders stand in for what they hold. A test picks fewer. */
+    var recentPick = 4 * 60
+    /* Tests: runs after each batch of rows the catalogue opens, before the build goes on (a screen asking meanwhile). */
+    var afterOpenBatch: (@Sendable () async -> Void)?
+    func setAfterOpenBatch(_ hook: (@Sendable () async -> Void)?) { afterOpenBatch = hook }
+    /* Why the build's pull of the server failed, for the syncs that waited for it (`sync`). */
+    var catalogueBuildError: Error?
+    /*
+     * A pull has reached the end of the feed since the catalogue was built: until then it is this device's copy, which may lack
+     * what another device trashed since. The Trash, which Empty Trash counts before the server deletes everything, waits for it.
+     */
+    var catalogueCaughtUp = false
+    /* A feed session has rows out to open: lists may lack some of what it brought until it is done. */
+    var catalogueOpening = false
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
     var rotationPartBytes = rotationRequestBytes
     /* Rows of the own drive that came and didn't open here: shown as such, and tried again when they or a key above changes. */
@@ -232,6 +283,8 @@ public actor Vault {
     var makingRoot: Task<WorkspaceView, Error>?
     /* The workspace being read, so callers that arrive meanwhile (the first list and the live sync at launch) share it. */
     var loadingWorkspace: Task<WorkspaceView, Error>?
+    /* The server's read of the workspace while the copy kept here answers for the screens (`confirmWorkspace`). */
+    var confirmingWorkspace: Task<Void, Never>?
 
     /* One settings read for the readers that only look (`settingsToLook`, Settings.swift), and what drops it. */
     var settingsCopy: SettingsCopy?
@@ -438,19 +491,115 @@ public actor Vault {
         let view: WorkspaceView
         do {
             view = try await api.workspace()
-            if let data = try? JSONEncoder().encode(view) { mirror?.putDocument(key, data) }
+        } catch let error where Self.ends(error) && (savedWorkspace != nil || feedHasTree) {
+            // Refused, or the session ended: the copy kept here and what was drawn from it go, wherever the read came from (the
+            // screens' confirmation, a sync, a write).
+            withdrawCatalogue(because: error)
+            throw error
         } catch DriveAPIError.transport(let message) {
-            guard let data = mirror?.document(key), let cached = try? JSONDecoder().decode(WorkspaceView.self, from: data) else { throw DriveAPIError.transport(message) }
-            view = cached
+            // Out of reach: the copy kept here answers for reading, as it did before, but isn't taken for the server's. Asked
+            // again at the next read and sync (`confirmWorkspace`); writes wait for the server's (`catchUpBeforeWriting`).
+            if let shown = savedWorkspace ?? savedCopy() { return shown }
+            throw DriveAPIError.transport(message)
         }
-        guard let grant = view.grant else { throw DriveAPIError.server(404, "No workspace grant") }
-        workspaceKey = try workspaceOpen(userId: session.userId, accountKey: try unlockAccount(), grant: grant.grant)
+        // An answer that lands after this account's session ended (signed out here, or suspended by a 401 anywhere) is nobody's.
+        if let ended = sessionEnded() {
+            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: ended) }
+            throw ended
+        }
+        guard let grant = view.grant else {
+            let refused = DriveAPIError.server(404, "No workspace grant")
+            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: refused) }
+            throw refused
+        }
+        // Opened before anything is kept: a grant that doesn't open never replaces the copy that does.
+        let opened = try workspaceOpen(userId: session.userId, accountKey: try unlockAccount(), grant: grant.grant)
+        keepWorkspace(view, as: key)
+        workspaceKey = opened
         // An account that never opened Drive has no top folder yet: made here, once, for the app,
         // the Files app and background transfers alike, as the web makes it on first open.
         let ready = try await ensureRoot(view)
-        if ready.root != view.root, let data = try? JSONEncoder().encode(ready) { mirror?.putDocument(key, data) }
+        if ready.root != view.root { keepWorkspace(ready, as: key) }
         workspace = ready
+        confirmed(ready, key: opened)
         return ready
+    }
+
+    /* Kept for the next start, only while this account's session stands, here and in every other process. */
+    private func keepWorkspace(_ view: WorkspaceView, as key: String) {
+        guard !SessionVerdicts.isOut(session), let data = try? JSONEncoder().encode(view) else { return }
+        _ = copySession.whileOpen { mirror?.putDocument(key, data) }
+    }
+
+    /*
+     * The workspace for drawing the catalogue from this device's copy, and for nothing else (docs/fast-open-design.md,
+     * rule 1): the copy kept here, opened with no round trip, while the server is asked behind it (`confirmWorkspace`). Its
+     * grant may be one the server has replaced. Writes, documents, Files and Finder's changes, rotations and shares take
+     * `loadWorkspace`, the server's. Never under a suspended session.
+     */
+    func displayWorkspace() async throws -> WorkspaceView {
+        if let workspace { return workspace }
+        if let shown = savedWorkspace ?? savedCopy() {
+            _ = confirmWorkspace()
+            return shown
+        }
+        return try await loadWorkspace()
+    }
+
+    /* The copy kept here, opened for reading (`savedWorkspace`); nil without one, under a suspended session, or when it doesn't open. */
+    private func savedCopy() -> WorkspaceView? {
+        let key = "workspace:\(session.userId)"
+        guard !SessionVerdicts.isOut(session), let data = mirror?.document(key), let kept = try? JSONDecoder().decode(WorkspaceView.self, from: data),
+              kept.root != nil, let grant = kept.grant,
+              let opened = try? workspaceOpen(userId: session.userId, accountKey: try unlockAccount(), grant: grant.grant) else { return nil }
+        savedWorkspaceKey = opened
+        savedWorkspace = kept
+        return kept
+    }
+
+    /* The top folder's id for the screens, from `displayWorkspace`. */
+    public func displayRootId() async throws -> String {
+        guard let root = try await displayWorkspace().root else { throw DriveAPIError.notFound("This drive has no root yet.") }
+        return root.id
+    }
+
+    public func displayWorkspaceId() async throws -> String { try await displayWorkspace().workspaceId }
+
+    /* The server's read of the workspace while only the copy kept here answers for it; the one under way, if any. */
+    func confirmWorkspace() -> Task<Void, Never>? {
+        guard workspace == nil, savedWorkspace != nil else { return nil }
+        if let confirmingWorkspace { return confirmingWorkspace }
+        let task = Task {
+            _ = try? await self.loadWorkspace()
+            self.confirmingWorkspace = nil
+        }
+        confirmingWorkspace = task
+        return task
+    }
+
+    /*
+     * The server answered for the workspace while the screens drew from the copy kept here. Another drive altogether: the
+     * copy's tree answers for nothing, and the catalogue is built again. A key other than the copy's: what didn't open under
+     * the old one is tried again, and owed to the next sync's lists, as a rebuild's reopened rows are.
+     */
+    private func confirmed(_ view: WorkspaceView, key: Data) {
+        guard let saved = savedWorkspace else { return }
+        let savedKey = savedWorkspaceKey
+        savedWorkspace = nil
+        savedWorkspaceKey = nil
+        guard view.workspaceId.lowercased() == saved.workspaceId.lowercased() else {
+            workspaceKeyChanges &+= 1
+            feedHasTree = false
+            catalogueWhole = false
+            if catalogueState == .ready { catalogueState = .idle }
+            return
+        }
+        guard key != savedKey else { return }
+        workspaceKeyChanges &+= 1
+        let closed = catalogueClosed.keys.filter { $0.workspaceId == view.workspaceId.lowercased() }.map(\.nodeId)
+        feedClient?.reopen(ids: closed)
+        catalogueOwed.formUnion(closed)
+        catalogueOwed.formUnion(closed.compactMap { feedClient?.place(id: $0)?.parent })
     }
 
     /* The web's ROOT_NAME (packages/drive/src/protocol.ts): what the top folder's sealed metadata says. */
@@ -500,6 +649,9 @@ public actor Vault {
     public func workspaceId() async throws -> String { try await loadWorkspace().workspaceId }
 
     func workspaceKeyData() -> Data? { workspaceKey }
+
+    /* The key the screens read with: the server's, or the copy kept here until the server answers. Never for sealing. */
+    func displayKeyData() -> Data? { workspace == nil ? savedWorkspaceKey : workspaceKey }
 
     /* Tests: a workspace already opened, without the account key from this device's keychain. */
     func adopt(workspace view: WorkspaceView, key: Data) {
@@ -641,10 +793,12 @@ public actor Vault {
         let parentId = node.parentId ?? node.workspaceId
         if parentId == node.workspaceId {
             // The workspace key is this account's own: it opens only its own top folder.
-            guard let workspaceKey, node.workspaceId.lowercased() == workspace?.workspaceId.lowercased() else {
+            // The saved copy's key only while it draws the catalogue: once the server answered, its key alone.
+            guard let key = workspace == nil ? savedWorkspaceKey : workspaceKey,
+                  node.workspaceId.lowercased() == shownWorkspace?.workspaceId.lowercased() else {
                 throw DriveAPIError.server(500, "Workspace not opened")
             }
-            return workspaceKey
+            return key
         }
         // The parent in the node's own workspace, exactly: never a same-id node of another.
         let parent = NodeRef(workspaceId: node.workspaceId, nodeId: parentId)
@@ -1003,7 +1157,7 @@ public actor Vault {
     /* The same with the children that don't open here, for a screen to show and for a walk to say it left out. */
     public func contents(of folderId: String, in workspace: String? = nil) async throws -> FolderContents {
         // The catalogue (the own drive's) answers first when it can, so a folder draws before the server is asked.
-        let own = workspace == nil ? true : workspace?.lowercased() == (try await loadWorkspace()).workspaceId.lowercased()
+        let own = workspace == nil ? true : workspace?.lowercased() == (try await displayWorkspace()).workspaceId.lowercased()
         if own, let fast = catalogueChildren(of: folderId) { return FolderContents(items: fast, unreadable: catalogueUnreadable(of: folderId)) }
         let found = try await openListing(of: folderId, in: workspace)
         let listing = found.listing
@@ -1409,4 +1563,12 @@ extension Opened {
         let (x, y) = (a.node.trashedAt ?? "", b.node.trashedAt ?? "")
         return x != y ? x > y : a.id < b.id
     }
+}
+
+/*
+ * A write refused before anything was prepared or sent: the own drive's rows came from this device's copy, or its workspace
+ * from the copy kept here, and the server couldn't be reached to bring them up to date. Never a write that may have landed.
+ */
+public struct CatchingUp: WordedError {
+    public var errorDescription: String? { "HushOS is catching up with your drive. Try again in a moment." }
 }

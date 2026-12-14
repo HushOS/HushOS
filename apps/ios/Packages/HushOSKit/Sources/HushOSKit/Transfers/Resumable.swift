@@ -47,6 +47,9 @@ public enum Resumable {
     public static func retryable(_ error: Error) -> Bool {
         switch error {
         case DriveAPIError.transport: return true
+        // Refused before it was prepared while the own drive caught up with the server (Vault.catchUpBeforeWriting): nothing
+        // was sent, and it goes through once the server is reached. An upload's sealed parts are kept for it.
+        case is CatchingUp: return true
         case DriveAPIError.server(let status, _): return status == 0 || status == 403 || status == 408 || status == 429 || status >= 500
         default: return false
         }

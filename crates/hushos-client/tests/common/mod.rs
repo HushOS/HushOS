@@ -380,6 +380,11 @@ impl Disk {
     }
 }
 
+/// A session that read this device's rows and asked the server nothing: the app begins another.
+pub fn read_first(report: &SyncReport) -> bool {
+    !report.reached_head && report.failure.is_none()
+}
+
 /// A row this process has open: its change, its own key's epoch, and the folder
 /// key of this process it was opened with.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -540,6 +545,9 @@ impl App {
         if report.built {
             assert!(report.changes.is_empty());
             self.heard = self.places();
+            // Listed afresh: what it opened in a session that ended without a report, and isn't shown now, it lets go of.
+            let heard = &self.heard;
+            self.open.retain(|id, _| heard.get(id).is_some_and(|place| place.standing.held()));
             return;
         }
         for Change { id, was, now } in &report.changes {
@@ -556,30 +564,47 @@ impl App {
         }
     }
 
-    /// A whole session, with nothing in its way.
+    /// A whole sync, with nothing in its way: a session, and another after one that read this device alone, as the
+    /// app does. The last report.
     pub fn sync(&mut self, server: &mut Server, disk: &mut Disk) -> SyncReport {
-        self.begin();
+        self.sync_cut_off(server, disk, usize::MAX)
+    }
+
+    /// The same, with every request failing after `pages` of them were answered.
+    pub fn sync_cut_off(&mut self, server: &mut Server, disk: &mut Disk, pages: usize) -> SyncReport {
+        let mut answered = 0;
+        for _ in 0..2 {
+            self.begin();
+            let report = self.session(server, disk, pages, &mut answered);
+            if !read_first(&report) {
+                return report;
+            }
+        }
+        panic!("read this device alone twice");
+    }
+
+    /// One session whose requests fail once `pages` were answered.
+    fn session(
+        &mut self,
+        server: &mut Server,
+        disk: &mut Disk,
+        pages: usize,
+        answered: &mut usize,
+    ) -> SyncReport {
         for _ in 0..10_000 {
-            if self.act(server, disk, None) {
+            let asking = matches!(self.step, Some(FeedStep::Ask { .. }));
+            let fail = (asking && *answered == pages).then_some(Failure::Unreachable);
+            *answered += usize::from(asking && fail.is_none());
+            if self.act(server, disk, fail) {
                 return self.reports.last().unwrap().clone();
             }
         }
         panic!("a session that never ends");
     }
 
-    /// A session whose requests fail after `pages` of them were answered.
-    pub fn sync_cut_off(&mut self, server: &mut Server, disk: &mut Disk, pages: usize) -> SyncReport {
-        self.begin();
-        let mut answered = 0;
-        for _ in 0..10_000 {
-            let asking = matches!(self.step, Some(FeedStep::Ask { .. }));
-            let fail = (asking && answered == pages).then_some(Failure::Unreachable);
-            answered += usize::from(asking && fail.is_none());
-            if self.act(server, disk, fail) {
-                return self.reports.last().unwrap().clone();
-            }
-        }
-        panic!("a session that never ends");
+    /// Whether a report of this app's was ever of a tree built afresh.
+    pub fn built(&self) -> bool {
+        self.reports.iter().any(|report| report.built)
     }
 
     /// What Recent and search answer from: everything live but the top folder.

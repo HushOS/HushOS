@@ -79,12 +79,28 @@ fn change(server: &mut Server, random: &mut Random) {
     }
 }
 
+/// A folder, or a few rows, the app shows: anything the server has or had, held here or not.
+fn want(app: &mut App, server: &Server, random: &mut Random) {
+    let ids: Vec<&String> = server.items.keys().collect();
+    let folder = random.one_in(2);
+    let mut pick = || ids[random.below(ids.len())].clone();
+    if folder {
+        app.feed.want(&pick());
+    } else {
+        let rows = (0..3).map(|_| pick()).collect();
+        app.feed.want_rows(rows);
+    }
+}
+
 fn run(seed: u64) {
     let mut random = Random(seed);
     let mut server = Server::new(1 + random.below(4));
     server.add("root", None, true);
     let mut disk = Disk::default();
     let mut apps: Vec<App> = (0..1 + random.below(3)).map(|_| App::new()).collect();
+    for app in &mut apps {
+        app.feed.open_at_most(1 + random.below(4));
+    }
     let alone = apps.len() == 1;
     // What the server held when an app was given the last page of a pull.
     let mut at_head: Vec<Option<BTreeMap<String, Place>>> = vec![None; apps.len()];
@@ -102,9 +118,14 @@ fn run(seed: u64) {
         }
         let which = random.below(apps.len());
         let app = &mut apps[which];
+        // What the app shows changes at any time, a step out or not: what is opened first never breaks the order.
+        if random.one_in(8) {
+            want(app, &server, &mut random);
+        }
         if app.step.is_none() {
             if random.one_in(40) {
                 *app = App::new();
+                app.feed.open_at_most(1 + random.below(4));
             }
             app.begin();
             at_begin[which] = server.truth();
@@ -180,7 +201,9 @@ fn run(seed: u64) {
     let mut fresh = App::new();
     let before = server.asked.len();
     let report = fresh.sync(&mut server, &mut disk);
-    assert!(report.built && report.reached_head);
+    assert!(fresh.built() && report.reached_head);
+    // It read this device before it asked the server anything.
+    assert_eq!(fresh.reports.len(), 2, "{:?}", fresh.reports);
     assert_eq!(fresh.places(), truth);
     assert!(server.asked[before..].iter().all(|since| *since > 0), "a cold start asked for everything again");
     for (id, row) in &disk.rows {

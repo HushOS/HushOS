@@ -3,8 +3,10 @@
 
 mod common;
 
-use common::{App, Disk, Opened, Server, WORKSPACE};
-use hushos_client::{Failure, Feed, FeedAnswer, FeedError, FeedStep, MirrorState, RowKind, Standing};
+use common::{read_first, App, Disk, Opened, Server, WORKSPACE};
+use hushos_client::{
+    Failure, Feed, FeedAnswer, FeedError, FeedStep, MirrorState, OpenRow, RowKind, Standing,
+};
 
 fn drive(page: usize) -> Server {
     let mut server = Server::new(page);
@@ -17,6 +19,15 @@ fn drive(page: usize) -> Server {
 
 fn ids(app: &App) -> Vec<String> {
     app.live().into_iter().collect()
+}
+
+/// A new process's first session over a whole mirror: the device's rows, and nothing asked of the server.
+fn read_device(app: &mut App, server: &mut Server, disk: &mut Disk) {
+    let asked = server.asked.len();
+    app.begin();
+    while !app.act(server, disk, None) {}
+    assert!(read_first(app.reports.last().unwrap()), "{:?}", app.reports);
+    assert_eq!(server.asked.len(), asked, "asked the server before the device");
 }
 
 #[test]
@@ -100,6 +111,7 @@ fn a_page_that_lost_to_another_process_is_asked_for_again() {
     server.relocate("letter", "root");
     server.purge("docs");
     let mut app = App::new();
+    read_device(&mut app, &mut server, &mut disk);
     app.begin();
     while !matches!(app.step, Some(FeedStep::Commit { .. })) {
         app.act(&mut server, &mut disk, None);
@@ -109,7 +121,7 @@ fn a_page_that_lost_to_another_process_is_asked_for_again() {
     App::new().sync_cut_off(&mut server, &mut disk, 1);
     while !app.act(&mut server, &mut disk, None) {}
 
-    assert!(app.reports[0].reached_head);
+    assert!(app.reports[1].reached_head);
     assert_eq!(ids(&app), ["letter", "notes"]);
 }
 
@@ -135,6 +147,8 @@ fn a_folder_is_still_put_right_when_another_process_writes_first() {
     other.sync(&mut server, &mut disk);
     disk.rows.remove("docs");
     let mut app = App::new();
+    read_device(&mut app, &mut server, &mut disk);
+    assert!(app.reports[0].partial, "a folder is missing");
     app.begin();
     while !matches!(&app.step, Some(FeedStep::Commit { batch }) if batch.clear) {
         assert!(!app.act(&mut server, &mut disk, None));
@@ -197,16 +211,21 @@ fn a_workspace_id_in_capitals_is_the_same_workspace() {
 
 #[test]
 fn a_server_that_refuses_is_not_one_out_of_reach() {
-    let mut server = drive(500);
+    // Half a sync on disk, which out of reach would be shown: it is read only once the server was asked.
+    let mut server = drive(1);
     let mut disk = Disk::default();
-    App::new().sync(&mut server, &mut disk);
+    App::new().sync_cut_off(&mut server, &mut disk, 2);
     let mut app = App::new();
     app.begin();
     app.act(&mut server, &mut disk, None);
+    assert!(matches!(app.step, Some(FeedStep::Ask { .. })));
     assert!(app.act(&mut server, &mut disk, Some(Failure::Refused)));
     assert!(app.reports[0].partial && app.open.is_empty());
 
     // Nor is what a session before it was about to open.
+    let mut server = drive(500);
+    let mut disk = Disk::default();
+    App::new().sync(&mut server, &mut disk);
     let mut app = App::new();
     app.begin();
     while !matches!(app.step, Some(FeedStep::Open { .. })) {
@@ -273,7 +292,7 @@ fn with_no_network_a_start_lists_what_is_on_disk() {
 
     let mut app = App::new();
     let report = app.sync_cut_off(&mut server, &mut disk, 0);
-    assert!(report.built && !report.reached_head && !report.partial);
+    assert!(app.built() && !report.reached_head && !report.partial);
     assert_eq!(report.failure, Some(Failure::Unreachable));
     assert_eq!(ids(&app), ["docs", "letter", "notes"]);
     assert!(app.open.contains_key("letter"));
@@ -645,4 +664,165 @@ fn deleting_files_leaves_nothing_behind_on_disk() {
     server.purge("notes");
     app.sync(&mut server, &mut disk);
     assert_eq!(disk.rows.keys().collect::<Vec<_>>(), ["root"]);
+}
+
+/// Every step of one session, with what each Open step handed.
+fn steps(app: &mut App, server: &mut Server, disk: &mut Disk) -> (Vec<&'static str>, Vec<Vec<String>>) {
+    let mut names = Vec::new();
+    let mut opens = Vec::new();
+    app.begin();
+    loop {
+        let step = app.step.as_ref().unwrap();
+        names.push(match step {
+            FeedStep::ReadState => "state",
+            FeedStep::Ask { .. } => "ask",
+            FeedStep::Commit { .. } => "commit",
+            FeedStep::ReadRows => "rows",
+            FeedStep::Open { rows } => {
+                opens.push(rows.iter().map(|row: &OpenRow| row.id.clone()).collect());
+                "open"
+            }
+            FeedStep::Finished { .. } => unreachable!(),
+        });
+        if app.act(server, disk, None) {
+            return (names, opens);
+        }
+    }
+}
+
+#[test]
+fn a_new_process_lists_what_is_on_disk_before_it_asks_the_server() {
+    // What changed on the server meanwhile comes with the next session, against what was shown.
+    let mut server = drive(500);
+    let mut disk = Disk::default();
+    App::new().sync(&mut server, &mut disk);
+    server.add("new", Some("docs"), false);
+    server.purge("notes");
+
+    let mut app = App::new();
+    let asked = server.asked.len();
+    let (names, _) = steps(&mut app, &mut server, &mut disk);
+    assert_eq!(names, ["state", "rows", "open"]);
+    assert_eq!(server.asked.len(), asked);
+    let report = &app.reports[0];
+    assert!(report.built && !report.reached_head && !report.partial && report.failure.is_none());
+    assert!(app.feed.whole());
+    assert_eq!(ids(&app), ["docs", "letter", "notes"]);
+    assert!(app.open.contains_key("letter"));
+
+    // The server is asked from where the disk stands, and the item deleted there goes.
+    let report = app.sync(&mut server, &mut disk);
+    assert!(report.reached_head && !report.built);
+    assert_eq!(server.asked[asked..], [4]);
+    let changed: Vec<&str> = report.changes.iter().map(|change| change.id.as_str()).collect();
+    assert_eq!(changed, ["new", "notes"]);
+    assert_eq!(ids(&app), ["docs", "letter", "new"]);
+}
+
+#[test]
+fn a_mirror_left_halfway_while_it_was_read_is_brought_to_the_end_first() {
+    // Read whole, and another process is cut off mid-sync before the rows are: those are never shown as the tree.
+    let mut server = drive(1);
+    let mut disk = Disk::default();
+    App::new().sync(&mut server, &mut disk);
+    server.add("new", Some("docs"), false);
+    server.rename("notes", "my notes");
+    let mut app = App::new();
+    app.begin();
+    app.act(&mut server, &mut disk, None);
+    assert_eq!(app.step, Some(FeedStep::ReadRows));
+    App::new().sync_cut_off(&mut server, &mut disk, 1);
+    assert!(!disk.state.whole);
+    app.act(&mut server, &mut disk, None);
+    assert!(matches!(app.step, Some(FeedStep::Ask { .. })), "{:?}", app.step);
+    while !app.act(&mut server, &mut disk, None) {}
+    let report = &app.reports[0];
+    assert!(report.built && report.reached_head && !report.partial);
+    assert_eq!(ids(&app), ["docs", "letter", "new", "notes"]);
+}
+
+#[test]
+fn a_device_never_filled_asks_the_server_first() {
+    let mut server = drive(500);
+    let mut app = App::new();
+    let (names, _) = steps(&mut app, &mut server, &mut Disk::default());
+    assert_eq!(names, ["state", "ask", "commit", "rows", "open"]);
+    assert!(app.reports[0].reached_head);
+}
+
+/// root ─ docs ─ letter, inner ─ deep; root ─ photos ─ beach; root ─ notes
+fn deeper() -> (Server, Disk) {
+    let mut server = drive(500);
+    server.add("inner", Some("docs"), true);
+    server.add("deep", Some("inner"), false);
+    server.add("photos", Some("root"), true);
+    server.add("beach", Some("photos"), false);
+    let mut disk = Disk::default();
+    App::new().sync(&mut server, &mut disk);
+    (server, disk)
+}
+
+#[test]
+fn the_folder_on_screen_opens_first_and_the_rest_level_by_level() {
+    let (mut server, mut disk) = deeper();
+    let mut app = App::new();
+    app.feed.open_at_most(2);
+    app.feed.want("inner");
+    let (_, opens) = steps(&mut app, &mut server, &mut disk);
+    // The folders above it, it, and what it holds, alone.
+    assert_eq!(opens[0], ["root", "docs", "inner", "deep"]);
+    // Then the rest, a level at a time, at most two at once.
+    assert_eq!(opens[1..], [vec!["notes", "photos"], vec!["beach", "letter"]]);
+    assert_eq!(app.open.len(), 8);
+}
+
+#[test]
+fn a_folder_wanted_while_rows_open_goes_ahead_of_what_is_left() {
+    let (mut server, mut disk) = deeper();
+    let mut app = App::new();
+    app.feed.open_at_most(1);
+    app.begin();
+    while !matches!(app.step, Some(FeedStep::Open { .. })) {
+        app.act(&mut server, &mut disk, None);
+    }
+    // Nothing wanted: the top, alone, as the batch allows.
+    assert_eq!(
+        app.step,
+        Some(FeedStep::Open { rows: vec![OpenRow { id: "root".to_owned(), change_seq: 1 }] })
+    );
+    app.act(&mut server, &mut disk, None);
+    app.feed.want("photos");
+    let Some(FeedStep::Open { rows }) = &app.step else { panic!("{:?}", app.step) };
+    // Already handed: the next step is the one asked for after the want.
+    assert_eq!(rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["docs"]);
+    app.act(&mut server, &mut disk, None);
+    let Some(FeedStep::Open { rows }) = &app.step else { panic!("{:?}", app.step) };
+    assert_eq!(rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["photos", "beach"]);
+    while !app.act(&mut server, &mut disk, None) {}
+    assert_eq!(app.open.len(), 8);
+}
+
+#[test]
+fn recent_rows_open_with_the_folders_above_them_and_nothing_else_first() {
+    let (mut server, mut disk) = deeper();
+    let mut app = App::new();
+    app.feed.want("photos");
+    // Newer than the folder wanted before: first. Gone or unknown ids are passed over.
+    app.feed.want_rows(vec!["deep".to_owned(), "notes".to_owned(), "nowhere".to_owned()]);
+    let (_, opens) = steps(&mut app, &mut server, &mut disk);
+    assert_eq!(opens[0], ["root", "docs", "inner", "deep", "notes", "photos", "beach"]);
+    assert_eq!(opens[1..], [vec!["letter"]]);
+}
+
+#[test]
+fn a_folder_wanted_whose_folder_did_not_open_is_tried_and_fails_with_it() {
+    // A key that doesn't open above it: what is under it is handed after it, and doesn't open either.
+    let (mut server, mut disk) = deeper();
+    disk.rows.get_mut("docs").unwrap().body = None;
+    let mut app = App::new();
+    app.feed.want("inner");
+    let (_, opens) = steps(&mut app, &mut server, &mut disk);
+    assert_eq!(opens[0], ["root", "docs", "inner", "deep"]);
+    assert!(!app.open.contains_key("deep") && !app.feed.place("inner").unwrap().opened);
+    assert!(app.open.contains_key("beach"));
 }

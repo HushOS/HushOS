@@ -129,7 +129,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         case DriveAPIError.notAuthenticated:
             SignInPrompt.ask(domain)
             return NSFileProviderError(.notAuthenticated)
-        case DriveAPIError.transport:
+        case DriveAPIError.transport, is CatchingUp:
+            // Out of reach, or catching up with the server before a write: Files tries again, and nothing was lost.
             return NSFileProviderError(.serverUnreachable)
         case is CancellationError:
             return CocoaError(.userCancelled)
