@@ -97,6 +97,7 @@ import {
     displayName,
     driveError,
     driveKeys,
+    deviceFolderQueryOptions,
     folderQueryOptions,
     useFolderFirst,
     formatWhen,
@@ -541,7 +542,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     const queryClient = useQueryClient();
     // Drawn from the device as soon as it holds the folder; the server's listing follows.
     const caughtUp = useFolderFirst(folderId, area?.workspaceId);
-    const listing = useQuery(folderQueryOptions(folderId, area?.workspaceId));
+    const listing = useQuery(deviceFolderQueryOptions(folderId, area?.workspaceId));
     // Rows drawn from the device's copy before this session's pull has reached the server's head
     // and been taken in are for showing: nothing acts on them (no selection, menu, key, drag,
     // drop or upload into the folder) until then, or until the server's listing replaces them, a
@@ -973,8 +974,13 @@ export function FolderView({ folderId }: { folderId: string }) {
     useEffect(() => {
         paletteHandlers.current = { download, trash };
     });
-    // The command center, mounted at the app's root, shows this folder's actions while it is on screen.
+    // The command center, mounted at the app's root, shows this folder's actions while it is on
+    // screen: none while its rows are the device's, not yet settled.
     useEffect(() => {
+        if (fromDevice) {
+            lendPaletteContext(null);
+            return;
+        }
         lendPaletteContext({
             folders: rows.filter((row) => row.kind === 'folder'),
             parentId: folder?.parentId ?? null,
@@ -1041,6 +1047,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         canMakeFolder,
         thisFolder.share,
         thisFolder.tags,
+        fromDevice,
     ]);
     useEffect(() => () => lendPaletteContext(null), []);
 

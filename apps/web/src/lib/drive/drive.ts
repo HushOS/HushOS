@@ -166,16 +166,28 @@ export const driveOpenQueryOptions = (userId: string) =>
 
 /*
  * The catalogue answers first when it can, so a folder draws before the server
- * is asked. `workspaceId` names a family folder's workspace, whose client
- * lists it; without it, this account's own Drive does (shares included).
+ * is asked: as the server has it as of this session (DriveClient.settledListing),
+ * never a copy on the device the feed has yet to confirm. `workspaceId` names a
+ * family folder's workspace, whose client lists it; without it, this account's
+ * own Drive does (shares included).
  */
 export const folderQueryOptions = (folderId: string, workspaceId?: string | null) =>
     queryOptions({
         queryKey: driveKeys.folder(folderId),
         queryFn: () => clientFor(workspaceId).listFolder(folderId),
-        placeholderData: () => clientFor(workspaceId).localListing(folderId) ?? undefined,
+        placeholderData: () => clientFor(workspaceId).settledListing(folderId) ?? undefined,
         staleTime: 15_000,
         retry: 1,
+    });
+/*
+ * The folder page's own list, and only it: drawn from the device's copy even before the feed
+ * confirms it (DriveClient.localListing), which the page shows and takes no action on until it
+ * is settled (useFolderFirst).
+ */
+export const deviceFolderQueryOptions = (folderId: string, workspaceId?: string | null) =>
+    queryOptions({
+        ...folderQueryOptions(folderId, workspaceId),
+        placeholderData: () => clientFor(workspaceId).localListing(folderId) ?? undefined,
     });
 
 /* A number for each object seen, so a listing's revision says which rows it holds as they are. */
@@ -222,13 +234,7 @@ export function useFolderFirst(folderId: string, workspaceId?: string | null) {
     );
     return useSyncExternalStore(
         client.subscribeCatalogue,
-        () => {
-            const listing = client.localListing(folderId);
-            return (
-                listing !== null &&
-                [listing.folder, ...listing.children].every((node) => client.rowSettled(node.id))
-            );
-        },
+        () => client.settledListing(folderId) !== null,
         () => false,
     );
 }

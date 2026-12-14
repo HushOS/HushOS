@@ -7,6 +7,7 @@ import {
     registerAccount,
     rotationsDone,
     sampleFiles,
+    shortcutModifier,
     shareWith,
     waitForRotation,
     openFolder,
@@ -126,11 +127,23 @@ test('a folder drawn from the device acts once the feed is in, before the server
     await project.click({ ...grip, force: true });
     await owner.keyboard.press('F2');
     await expect(dialog(owner)).toHaveCount(0);
+    // Nor does the command palette offer to select or act on them.
+    const selectAll = owner.getByRole('option', { name: /^Select all/ });
+    await owner.keyboard.press(`${await shortcutModifier(owner)}+k`);
+    await expect(palette(owner)).toBeVisible();
+    await expect(owner.getByRole('option').first()).toBeVisible();
+    await expect(selectAll).toHaveCount(0);
+    await owner.keyboard.press('Escape');
+    await expect(palette(owner)).toHaveCount(0);
 
     // The feed is in: the rows the device showed are current, and act, though the server's
     // listing of the folder is still on its way.
     feed.release();
     await expect(owner.locator('[aria-busy=true]')).toHaveCount(0);
+    await owner.keyboard.press(`${await shortcutModifier(owner)}+k`);
+    await expect(selectAll).toBeVisible();
+    await owner.keyboard.press('Escape');
+    await expect(palette(owner)).toHaveCount(0);
     await project.click(grip);
     await owner.keyboard.press('F2');
     await expect(dialog(owner)).toBeVisible();

@@ -1470,3 +1470,72 @@ describe('rows the device showed, once the pull is in', () => {
         expect(client.search('renamed').map((hit) => hit.node.id)).toEqual(['a.md']);
     });
 });
+
+describe('what readers other than the folder page get before the pull is in', () => {
+    test('no listing to move into and no search hit to act on, until the rows are settled', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        const feed = slowFeed(s.api);
+        const client = tab(feed.api, mirror);
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.localListing('docs')).not.toBeNull();
+        // The folder page's own list draws from the device; a move's destination, search and
+        // the rest get nothing yet.
+        expect(client.settledListing('docs')).toBeNull();
+        expect(client.settledListing('root')).toBeNull();
+        expect(client.search('a.md')).toEqual([]);
+
+        feed.release();
+        await building;
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
+        expect(
+            client
+                .settledListing('docs')!
+                .children.map((node) => node.id)
+                .sort(),
+        ).toEqual(['a.md', 'b.md']);
+        expect(client.search('a.md').map((hit) => hit.node.id)).toContain('a.md');
+    });
+});
+
+describe('news a poll heard while the build’s pull was on its way', () => {
+    test('keeps the rows unsettled until the pull that brings it is in', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        const changes = s.api.changes.bind(s.api);
+        const first = gated<void>();
+        const second = gated<void>();
+        let pulls = 0;
+        const api = {
+            ...s.api,
+            changes: async (ws: string, since: number, limit?: number) => {
+                // The app's poll names no page size, and is answered at once.
+                if (limit === undefined) return changes(ws, since, limit);
+                const pull = ++pulls;
+                const page = await changes(ws, since, limit);
+                await (pull === 1 ? first : second).held;
+                return pull === 1 ? page : changes(ws, since, limit);
+            },
+        } as DriveApi;
+        const client = tab(api, mirror);
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => pulls).toBe(1);
+        // The build's pull was answered before a.md was renamed; a poll hears of it meanwhile.
+        s.rename('a.md', 'a-renamed.md');
+        await client.changesSince(WS, 0);
+        first.release();
+        await expect.poll(() => pulls).toBe(2);
+        expect(client.rowSettled('b.md')).toBe(false);
+        expect(client.settledListing('docs')).toBeNull();
+
+        second.release();
+        await building;
+        expect(client.rowSettled('b.md')).toBe(true);
+        expect(client.search('renamed').map((hit) => hit.node.id)).toEqual(['a.md']);
+    });
+});

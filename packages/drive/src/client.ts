@@ -1192,6 +1192,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             // News a poll heard meanwhile: pulled now, and the rows shown wait for it.
             if (heardDuringBuild && !feed.settled && !feed.outcome) {
                 heardDuringBuild = false;
+                atHead = false;
                 follow(pullFeed(workspaceId, catalogueCursor));
             }
             const done = feed.outcome;
@@ -1210,7 +1211,12 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 } else if (await refileFrom(workspaceId, done.pulled, startedIn, attempt < 2)) {
                     attempt++;
                     follow(pullFeed(workspaceId, catalogueCursor));
-                } else if (generation === startedIn) reachHead();
+                } else if (generation === startedIn) {
+                    // An earlier pull's failure is behind this one, which is in.
+                    failure = null;
+                    // Not past news a poll heard meanwhile: the head waits for that pull too.
+                    if (!heardDuringBuild) reachHead();
+                }
                 continue;
             }
             const ongoing = plan!;
@@ -1353,8 +1359,11 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         if (!mirror) return Promise.resolve();
         if (building) return building;
         if (withdrawing) {
-            const after = withdrawing.then(() => buildCatalogue(workspaceId));
-            return after;
+            // Not if Drive locks meanwhile: the next session builds its own.
+            const asked = generation;
+            return withdrawing.then(() =>
+                generation === asked ? buildCatalogue(workspaceId) : undefined,
+            );
         }
         // Every Drive page asks on mount; once built for this workspace the feed keeps it current.
         if (catalogueWorkspace === workspaceId && catalogueState.phase === 'ready')
@@ -1584,6 +1593,17 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             return null;
         return listing;
     }
+    /*
+     * A folder's listing as the server has it as of this session (`rowSettled`): the device's,
+     * once the pull is in and none of its rows, nor a child the pull brought, waits to open.
+     * What every reader but the folder page's own list gets (`localListing` is that one's).
+     */
+    function settledListing(folderId: string): FolderListing | null {
+        const listing = localListing(folderId);
+        if (!listing || plan?.todoIn.has(folderId)) return null;
+        const rows = [listing.folder, ...listing.ancestors, ...listing.children];
+        return rows.every((node) => rowSettled(node.id)) ? listing : null;
+    }
     function byTags(tagIds: string[]) {
         return catalogueState.phase === 'ready' ? catalogue.byTags(tagIds).filter(shown) : [];
     }
@@ -1599,7 +1619,9 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         top?: (root: DriveNode) => string[],
     ) {
         return catalogueState.phase === 'ready' || catalogueState.phase === 'opening'
-            ? catalogue.search({ query, limit, kindOf, top }).filter((hit) => shown(hit.node))
+            ? catalogue
+                  .search({ query, limit, kindOf, top })
+                  .filter((hit) => shown(hit.node) && rowSettled(hit.node.id))
             : [];
     }
     /*
@@ -3397,7 +3419,10 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             !building
         )
             void buildCatalogue(workspaceId).catch(() => {});
-        else if (page.changes.length) void ingest(workspaceId).catch(() => {});
+        // A build whose pull failed is caught up from where it stands: the poll's cursor is the
+        // app's, so even an empty page says the feed answers again.
+        else if (page.changes.length || (catalogueState.phase === 'failed' && standing))
+            void ingest(workspaceId).catch(() => {});
         return page;
     }
     async function shareChangesSince(shareId: string, cursor?: string) {
@@ -3897,6 +3922,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             return catalogueState;
         },
         localListing,
+        settledListing,
         byTags,
         search,
         recent,

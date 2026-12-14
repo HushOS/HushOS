@@ -128,29 +128,30 @@ export function HomeView() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [catalogue, catalogues, top.data, tag, registry, gone, back]);
     useMarkFirstRows(rows.length);
-    // Rows drawn from the device's copy are for showing: nothing acts on them until each is
-    // settled (DriveClient.rowSettled: its catalogue's pull at the server's head and taken in,
-    // the row not waiting to open again), or is the server's own listing. The rest of the tree
-    // may still be opening. An item may have changed elsewhere since the copy was made.
-    const fromDevice = useMemo(() => {
+    // Rows drawn from the device's copy are for showing: none is acted on until it is settled
+    // (DriveClient.rowSettled: its catalogue's pull at the server's head and taken in, the row
+    // not waiting to open again), or is the server's own (the top folder's listing, one put back
+    // here). Each on its own: the others, tags and uploads go on working, whatever another
+    // catalogue's state. An item may have changed elsewhere since the copy was made.
+    const unsettled = useMemo(() => {
+        const fresh = new Set([...back.keys(), ...(top.data?.children ?? []).map((c) => c.id)]);
         const settled = (node: DriveNode) => {
+            if (fresh.has(node.id)) return true;
             try {
                 return clientFor(node.workspaceId).rowSettled(node.id);
             } catch {
                 return false;
             }
         };
-        const listed = top.isPlaceholderData ? [] : (top.data?.children ?? []);
-        const fresh = new Set([...back.keys(), ...listed.map((child) => child.id)]);
-        const shown = [
-            ...rows,
-            ...(top.isPlaceholderData && top.data ? [top.data.folder, ...top.data.children] : []),
-        ];
-        return shown.some((node) => !fresh.has(node.id) && !settled(node));
+        return new Set(rows.filter((row) => !settled(row)).map((row) => row.id));
         // The catalogue states stand in for the catalogues' contents, which they follow.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [rows, top.isPlaceholderData, top.data, back, catalogue, catalogues]);
-    const ids = useMemo(() => rows.map((row) => row.id), [rows]);
+    }, [rows, top.data, back, catalogue, catalogues]);
+    // Only settled rows can be selected, so no key, menu or bar acts on the others.
+    const ids = useMemo(
+        () => rows.filter((row) => !unsettled.has(row.id)).map((row) => row.id),
+        [rows, unsettled],
+    );
     const dropRef = useRef<HTMLDivElement>(null);
     const mobile = useIsMobile();
     const {
@@ -173,17 +174,17 @@ export function HomeView() {
     const search = useSearch({ strict: false }) as { preview?: string };
     const pushedPreview = useRef(false);
 
-    const selection = rows.filter((row) => selected.has(row.id));
+    const selection = rows.filter((row) => selected.has(row.id) && !unsettled.has(row.id));
     const single = selection.length === 1 ? selection[0]! : null;
     const allSelected = rows.length > 0 && selection.length === rows.length;
     const previewing = useMemo(
         () =>
-            search.preview && !fromDevice
+            search.preview && !unsettled.has(search.preview)
                 ? (rows.find(
                       (row) => row.id === search.preview && row.kind === 'file' && !inFamily(row),
                   ) ?? null)
                 : null,
-        [rows, search.preview, fromDevice],
+        [rows, search.preview, unsettled],
     );
     const access = useAccessIndex(true);
     const inherited = (node: DriveNode) =>
@@ -237,7 +238,7 @@ export function HomeView() {
     });
     const { trashing, download } = list;
     const can = list.capsOf(selection);
-    const enabled = !(creating || list.open || paletteOpen || previewing !== null || fromDevice);
+    const enabled = !(creating || list.open || paletteOpen || previewing !== null);
     // Nothing else acts on a selection while part of it is on its way to the trash.
     const idle = enabled && !trashing;
     // Each as the menu offers it for the selection, by every item's own place.
@@ -297,7 +298,7 @@ export function HomeView() {
     };
 
     // The whole page takes dropped files, into the top folder, as a folder page does.
-    const folder = fromDevice ? undefined : top.data?.folder;
+    const folder = top.data?.folder;
     const over = useDropZone(dropRef, folder, top.data?.children ?? []);
     usePasteUpload(dropRef, folder, top.data?.children ?? [], enabled);
     // A brand-new account: nothing in the top folder means nothing anywhere.
@@ -321,8 +322,6 @@ export function HomeView() {
     return (
         <div
             ref={dropRef}
-            inert={fromDevice}
-            aria-busy={fromDevice || undefined}
             className={cn('relative flex flex-[1_0_auto] flex-col', marquee && 'select-none')}
         >
             <MarqueeBox marquee={marquee} />
@@ -446,6 +445,12 @@ export function HomeView() {
                                                         render={
                                                             <tr
                                                                 aria-selected={isSelected}
+                                                                // Shown, not yet the server's: nothing acts on it.
+                                                                inert={unsettled.has(node.id)}
+                                                                aria-busy={
+                                                                    unsettled.has(node.id) ||
+                                                                    undefined
+                                                                }
                                                                 data-node-id={node.id}
                                                                 {...reveal(index)}
                                                                 onDoubleClick={() => open(node)}
