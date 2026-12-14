@@ -312,6 +312,31 @@ class DriveViewModelTest {
         }
     }
 
+    /*
+     * Another model (a file picker's) ends the stored session just after this start read it: the drive doesn't open under
+     * a session that is gone, or under whatever the phone holds by then, and the start ends signed out rather than waiting
+     * on a session nobody holds. Fails if the provisional sign-in reads the session again for its vault.
+     */
+    @Test
+    fun aSessionEndedBetweenTheReadAndTheOpenIsNotOpened() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        StartHooks.afterSessionRead = { StartHooks.afterSessionRead = null; Shared.clearSession(app) }
+        val next = DriveViewModel(app)
+        try {
+            val until = System.currentTimeMillis() + 15_000
+            while (!(next.state.value.gate == Gate.SIGNED_OUT && !next.state.value.sessionPending)) {
+                main()
+                if (System.currentTimeMillis() > until) throw AssertionError("${next.state.value.gate} pending=${next.state.value.sessionPending}")
+                Thread.sleep(20)
+            }
+            assertEquals(null, next.currentVault)
+        } finally {
+            StartHooks.afterSessionRead = null
+            next.viewModelScope.cancel()
+        }
+    }
+
     /* The folders the app's FileProvider serves, which it reads from a resource these tests run without. */
     private fun servesFiles() {
         val app = RuntimeEnvironment.getApplication()

@@ -112,6 +112,11 @@ import java.io.File
 
 enum class Gate { CHECKING, SIGNED_OUT, SIGNED_IN }
 
+/* Tests: runs right after a start's session check read the stored session, before the drive opens from it (another model acting there). */
+internal object StartHooks {
+    @Volatile var afterSessionRead: (() -> Unit)? = null
+}
+
 /* A short line after an action, with a way to take it back ("Moved 2 items to Trash · Undo") or to go where it points. */
 /* `read`: called once the person closes it (OK, Undo, a swipe), for a notice kept on disk until it is read. */
 data class Notice(val id: Long, val text: String, val undo: (() -> Unit)? = null, val action: String = "Undo", val read: (() -> Unit)? = null)
@@ -404,10 +409,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // A session stored on the phone opens the drive at once, from what the phone holds (docs/fast-open-design.md,
             // rule 1); the server's answer follows, and ends it as before if it ended. Only with no session stored does
             // the screen wait for the check.
-            val stored = withContext(Dispatchers.IO) { Shared.session(context) }
+            val stored = withContext(Dispatchers.IO) { Shared.session(context).also { StartHooks.afterSessionRead?.invoke() } }
             val opened = stored != null && state.value.gate == Gate.CHECKING
             if (opened) {
-                signedIn(SessionUser(stored!!.userId, "", stored.email, 0uL))
+                // Read again here, on the main thread every view model's verdict runs on: another one (a file picker's) may
+                // have ended or replaced it since the read above. Then this check starts over from what is stored now.
+                if (Shared.session(context)?.let { Auth.stillSignedIn(it, stored!!) } != true) { checkSession(); return@launch }
+                // The drive opens under the very session read, never whatever is stored by the time the vault is made.
+                signedIn(SessionUser(stored!!.userId, "", stored.email, 0uL), stored)
                 userConfirmed = false
                 _state.update { it.copy(sessionPending = true) }
             }
@@ -480,7 +489,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* The Files app and pickers ask again: the root says signed in or out, and its listing is this account's drive. */
     private fun filesAppChanged() = com.hushos.app.data.drive.FilesRoots.changed(context)
 
-    private fun signedIn(user: SessionUser) {
+    private fun signedIn(user: SessionUser) = signedIn(user, null)
+
+    /* `session`: the stored session this sign-in was read from, the vault made under it (the provisional start's snapshot). */
+    private fun signedIn(user: SessionUser, session: Shared.Session?) {
         // A step left waiting (answered now, or passed over by a sign-in from another screen) is done with.
         dropStep()
         // An extraction (or its look) begun under the vault this sign-in replaces ends, and nothing of it is shown after.
@@ -519,7 +531,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         looseWaits.clear()
         keptFamiliesAt = 0L
         // Its start opens from the workspace saved on the phone; the server's is asked for after (loadRoot).
-        vault = Vault.fromShared(context)?.also { it.savedWorkspaceFirst = true }
+        vault = (if (session != null) Vault(context, com.hushos.app.data.drive.DriveApi(session)) else Vault.fromShared(context))?.also { it.savedWorkspaceFirst = true }
         userConfirmed = true
         filesAppChanged()
         refreshOffline()

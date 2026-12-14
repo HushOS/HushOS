@@ -638,7 +638,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal fun confirmWorkspace() {
         if (workspace == null) loadWorkspace()
         if (!workspaceConfirmed) refreshWorkspace()
-        if (!workspaceConfirmed) throw ApiError(502, "HushOS sent a workspace this phone couldn’t open.")
+        if (!workspaceConfirmed) throw IllegalStateException("HushOS sent a workspace this phone couldn’t open.")
     }
 
     /*

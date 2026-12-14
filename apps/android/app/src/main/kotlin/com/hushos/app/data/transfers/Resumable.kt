@@ -31,6 +31,9 @@ object Resumable {
 
     fun retryable(error: Throwable): Boolean = when (error) {
         is Unreachable, is IOException -> true
+        // Nothing was sent; whether it is worth trying again is what stopped it: no network or a busy server, yes; a
+        // refusal or a workspace that doesn't open, no.
+        is com.hushos.app.data.drive.NotCaughtUp -> error.cause?.let(::retryable) ?: false
         is ApiError -> error.status == 403 || error.status == 408 || error.status == 429 || error.status >= 500 || error.status == 0
         else -> false
     }
