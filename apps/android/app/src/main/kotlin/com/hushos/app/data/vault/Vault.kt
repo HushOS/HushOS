@@ -56,6 +56,7 @@ import com.hushos.app.data.drive.catalogueRecents
 import com.hushos.app.data.drive.catalogueTrash
 import com.hushos.app.data.drive.catalogueUnread
 import com.hushos.app.data.drive.catalogueUnreadTrash
+import com.hushos.app.data.drive.requireAtHead
 import com.hushos.app.data.drive.checkShare
 import com.hushos.app.data.drive.checkSuite
 import com.hushos.app.data.drive.checkWritten
@@ -419,6 +420,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val catalogueEarly: MutableSet<String> = ConcurrentHashMap.newKeySet()
     @Volatile internal var catalogueRecent: com.hushos.app.data.drive.RecentCut? = null
     internal val earlyLock = Any()
+    /* Rows were opened from the device's copy, and whether this vault's feed has been read to its head and filed since (requireAtHead). */
+    @Volatile internal var earlyOpened = false
+    @Volatile internal var earlyAtHead = false
+
+    /*
+     * Every write of this vault: the top-level `writing` (VaultFamilies.kt), after `requireAtHead` for the outermost one, so
+     * no write takes a key or a place from a row opened from the device's copy before the feed was read to its head.
+     */
+    internal fun <T> writing(body: () -> T): T {
+        if (WriteIntent.current.get() == null) requireAtHead()
+        return com.hushos.app.data.vault.writing(body)
+    }
     /* Each family folder's index for search and Recent, by lowercase workspace (AreaIndex.kt); one build or pull at a time. */
     internal val areaIndexes = ConcurrentHashMap<String, com.hushos.app.data.drive.AreaIndex>()
     internal val areaIndexLock = Any()

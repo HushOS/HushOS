@@ -64,6 +64,13 @@ class Mirror private constructor(context: Context) : SQLiteOpenHelper(context, "
         }
     }
 
+    /* A first fill begins (nothing here yet): like a refill, unfinished until it reaches the head of the feed. */
+    fun filling(workspaceId: String) {
+        val db = writableDatabase
+        db.execSQL("INSERT OR IGNORE INTO resets (workspace_id, generation, refilling) VALUES (?, 1, 0)", arrayOf(workspaceId))
+        db.execSQL("UPDATE resets SET refilling = 1 WHERE workspace_id = ?", arrayOf(workspaceId))
+    }
+
     /* A refill reached the head of the feed: the mirror holds the whole workspace again. */
     fun refilled(workspaceId: String) {
         writableDatabase.execSQL("UPDATE resets SET refilling = 0 WHERE workspace_id = ?", arrayOf(workspaceId))
@@ -154,6 +161,49 @@ class Mirror private constructor(context: Context) : SQLiteOpenHelper(context, "
         val out = ArrayList<NodeView>()
         while (cursor.moveToNext()) runCatching { NodeView.from(JSONObject(cursor.getString(0))) }.onSuccess { out.add(it) }
         out
+    }
+
+    /* These rows of the workspace, whole, as `rows` reads them; one not held here is left out. */
+    fun rowsWith(workspaceId: String, ids: Collection<String>): List<NodeView> {
+        val out = ArrayList<NodeView>()
+        // Under SQLite's limit of bound arguments a statement.
+        for (part in ids.distinct().chunked(500)) {
+            val marks = part.joinToString(",") { "?" }
+            readableDatabase.rawQuery("SELECT json FROM nodes WHERE workspace_id = ? AND id IN ($marks)", arrayOf(workspaceId) + part).use { cursor ->
+                while (cursor.moveToNext()) runCatching { NodeView.from(JSONObject(cursor.getString(0))) }.onSuccess { out.add(it) }
+            }
+        }
+        return out
+    }
+
+    /* A row's place in the tree and what Recent picks by, without its envelopes (the device's copy, Catalogue.kt DeviceTree). */
+    data class Shape(val id: String, val parentId: String?, val kind: String, val trashed: Boolean, val updatedAt: String?, val versioned: Boolean) {
+        val isFolder get() = kind == "folder"
+
+        companion object {
+            fun of(node: NodeView) = Shape(node.id, node.parentId, node.kind, node.trashedAt != null, node.updatedAt, node.currentVersion != null)
+        }
+    }
+
+    /*
+     * Every row's shape, SQLite reading the JSON so none of the rows' envelopes are copied out or parsed here (a tenth of the
+     * time on a large drive). Null where this SQLite has no JSON functions: the caller reads `rows` instead.
+     */
+    fun shapes(workspaceId: String): List<Shape>? = try {
+        readableDatabase.rawQuery(
+            "SELECT id, json_extract(json, '$.parentId'), json_extract(json, '$.kind'), json_extract(json, '$.trashedAt'), " +
+                "json_extract(json, '$.updatedAt'), json_type(json, '$.currentVersion') FROM nodes WHERE workspace_id = ?",
+            arrayOf(workspaceId),
+        ).use { cursor ->
+            val out = ArrayList<Shape>()
+            while (cursor.moveToNext()) {
+                val kind = cursor.getString(2) ?: continue
+                out.add(Shape(cursor.getString(0), cursor.getString(1), kind, !cursor.isNull(3), cursor.getString(4), cursor.getString(5) == "object"))
+            }
+            out
+        }
+    } catch (error: android.database.sqlite.SQLiteException) {
+        null
     }
 
     /*

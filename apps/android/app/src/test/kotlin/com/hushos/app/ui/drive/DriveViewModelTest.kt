@@ -183,6 +183,51 @@ class DriveViewModelTest {
         assertTrue(model.isGone(hit))
     }
 
+    /*
+     * The next start, with the feed's answer held: Home's Recent (refreshRecents, whose own launch the main dispatcher queues
+     * loadRoot's behind) and Files' top folder draw from the device while the pull waits. Fails if either waits for the feed
+     * or the whole tree.
+     */
+    @Test
+    fun theNextStartDrawsRecentAndTheTopFolderBeforeTheFeedAnswers() {
+        val held = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) held.await(20, java.util.concurrent.TimeUnit.SECONDS) }
+        val next = DriveViewModel(RuntimeEnvironment.getApplication())
+        try {
+            fun until(what: String, check: () -> Boolean) {
+                val until = System.currentTimeMillis() + 15_000
+                while (!check()) {
+                    main()
+                    if (System.currentTimeMillis() > until) throw AssertionError(what)
+                    Thread.sleep(20)
+                }
+            }
+            until("signed in") { next.state.value.gate == Gate.SIGNED_IN }
+            next.refreshRecents()
+            next.refresh(server.root)
+            until("Recent drawn from the device") { next.state.value.recents.map { it.name }.contains("Trips") }
+            until("the top folder drawn from the device") { next.state.value.folders[server.root]?.map { it.name } == listOf("Trips") }
+            assertTrue("the feed is still held", held.count == 1L)
+        } finally {
+            held.countDown()
+            server.beforeAnswer = null
+            next.viewModelScope.cancel()
+        }
+    }
+
+    /*
+     * A folder on screen is deleted for good on another device: once the feed says so, its rows go rather than staying drawn
+     * with an alert. Fails if what was drawn of a folder the server says is gone is kept.
+     */
+    @Test
+    fun aFolderTheFeedDeletedLosesItsRows() {
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 1 }
+        server.bury(trips)
+        model.refresh(trips)
+        eventually("its rows went") { model.state.value.folders[trips] == null }
+    }
+
     /* The folders the app's FileProvider serves, which it reads from a resource these tests run without. */
     private fun servesFiles() {
         val app = RuntimeEnvironment.getApplication()
