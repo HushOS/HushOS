@@ -789,6 +789,7 @@ final class DriveStore {
     private func showCatalogue() async -> Bool {
         let pulling = await vault.openCatalogue()
         guard await vault.catalogueState == .ready else {
+            await dropWithdrawnCatalogue()
             await tellBlocked()
             return false
         }
@@ -801,25 +802,18 @@ final class DriveStore {
         try? await loadRecents(nil)
         await reloadCatalogue()
         catalogueVersion += 1
+        // The pull behind it may have stopped the catalogue while these redraws were out.
+        await dropWithdrawnCatalogue()
         return pulling
     }
 
     /* The server after this phone's copy: the build's own pull, which redraws what it changed; then kept files and families. */
     private func catchUpCatalogue(pulling: Bool) async {
-        guard await vault.catalogueState == .ready else { return }
-        if pulling {
-            await sync()
-            // The pull after this phone's copy may find what a build asking first would have: an account the server won't serve,
-            // or a server too old for this app. What was drawn from the copy goes, for search and Recent too.
-            guard await vault.catalogueState == .ready else {
-                catalogue = [:]
-                catalogueReady = false
-                recents = []
-                latest = []
-                catalogueVersion += 1
-                return await tellBlocked()
-            }
-        }
+        if pulling { await sync() }
+        // The pull after this phone's copy may find what a build asking first would have: an account the server won't serve, a
+        // session that ended, a server too old for this app. Whenever it stopped, what was drawn from the copy goes.
+        await dropWithdrawnCatalogue()
+        guard await vault.catalogueState == .ready else { return await tellBlocked() }
         // The build took in every change since the last run, so every kept file is checked against it.
         refreshKept(Set(Offline.entries().map(\.id)))
         refreshKeptFolders()
@@ -851,15 +845,19 @@ final class DriveStore {
         let touched: Set<String>?
         do {
             guard let pulled = try await inSession(session, { try await $0.sync() }) else {
+                await dropWithdrawnCatalogue()
                 await tellBlocked()
                 return nil
             }
             touched = pulled
+            await dropWithdrawnCatalogue()
         } catch {
             // A session that ended is the one failure the feed reports: the app checks why at once
             // (this phone may have been removed) and the polling stops.
             if endsThisSession(error) { self.error = Self.sessionEnded }
-            // A server too old for this app, found by the pull after this phone's copy opened: said once.
+            // A server too old for this app, found by the pull after this phone's copy opened: said once; and what was drawn
+            // from that copy goes.
+            await dropWithdrawnCatalogue()
             await tellBlocked()
             return nil
         }
@@ -892,6 +890,24 @@ final class DriveStore {
         refreshKept(touched)
         refreshKeptFolders()
         return touched
+    }
+
+    /*
+     * The catalogue stopped answering after the screens may have drawn from this phone's copy of it (a refusal, a session that
+     * ended, a server too old, at whatever moment it came): the own drive's listings, Recent and search's pool let go of it.
+     * Family folders' listings are their own, and stay.
+     */
+    private func dropWithdrawnCatalogue() async {
+        guard await vault.takeCatalogueWithdrawn() else { return }
+        catalogue = [:]
+        catalogueReady = false
+        recents = []
+        latest = []
+        for id in Array(folders.keys) where !isFamilyFolder(id) {
+            let drive = workspace(ofFolder: id)
+            if drive == nil || drive?.lowercased() == myWorkspace?.lowercased() { folders[id] = nil }
+        }
+        catalogueVersion += 1
     }
 
     private func reloadCatalogue() async {

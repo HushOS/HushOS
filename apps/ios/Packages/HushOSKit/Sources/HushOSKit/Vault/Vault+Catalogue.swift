@@ -170,7 +170,7 @@ extension Vault {
         // Only the server's answer: a copy kept here (out of reach) may hold a grant the server has replaced.
         guard workspace != nil else { throw CatchingUp() }
         if rowsAheadOfServer, catalogueState == .ready, mirror != nil, let workspaceId = workspace?.workspaceId,
-           let (report, error, feed) = await runFeed(workspaceId, mark: catalogueMarks.makeSignpostID()) {
+           let (report, error, feed) = try await runFeed(workspaceId, mark: catalogueMarks.makeSignpostID()) {
             catalogueOwed.formUnion(settle(report, in: workspaceId))
             if feedClient === feed {
                 catalogueWhole = !report.partial
@@ -231,10 +231,11 @@ extension Vault {
      * One session of the crate's feed, step by step, in the mirror's turn: its report, and the error that stopped a request
      * when one did. Nil when there is no mirror, or the crate refused an answer (a fault here, never the server's).
      */
-    private func runFeed(_ workspaceId: String, mark: OSSignpostID) async -> (report: SyncReport, error: Error?, feed: HushOSClient.Feed)? {
+    private func runFeed(_ workspaceId: String, mark: OSSignpostID) async throws -> (report: SyncReport, error: Error?, feed: HushOSClient.Feed)? {
         guard let mirror else { return nil }
         let feed = clientFeed(workspaceId)
-        return try? await withFeedTurn {
+        // What stopped a session is thrown as it is: a 401 between batches is the session's end, never a network's.
+        return try await withFeedTurn {
             var lastError: Error?
             let decoder = JSONDecoder()
             // The workspace key as the next batch was chosen: one that changed since leaves that batch's failures to retry.
@@ -506,7 +507,12 @@ extension Vault {
             catalogueOwed.formUnion(dropped.compactMap { feed.place(id: $0)?.parent })
         }
         wantFirst(feed)
-        guard let (report, error, ran) = await runFeed(workspaceId, mark: mark), ran === feed else {
+        let ran: (report: SyncReport, error: Error?, feed: HushOSClient.Feed)?
+        do { ran = try await runFeed(workspaceId, mark: mark) } catch {
+            catalogueState = .failed(ErrorWords.say(error) ?? ErrorWords.generic)
+            return false
+        }
+        guard let (report, error, ranOn) = ran, ranOn === feed else {
             catalogueState = .failed(ErrorWords.generic)
             return false
         }
@@ -558,7 +564,14 @@ extension Vault {
      */
     private func pullAfterOpening(_ workspaceId: String) async -> Bool {
         let mark = catalogueMarks.makeSignpostID()
-        guard let (report, error, feed) = await runFeed(workspaceId, mark: mark) else {
+        let ran: (report: SyncReport, error: Error?, feed: HushOSClient.Feed)?
+        do { ran = try await runFeed(workspaceId, mark: mark) } catch {
+            catalogueBuildError = error
+            // A session that ended between two batches (a 401 anywhere, a sign-out here): this device's copy stops answering.
+            if case DriveAPIError.notAuthenticated = error { catalogueState = .failed(ErrorWords.say(error) ?? ErrorWords.generic) }
+            return false
+        }
+        guard let (report, error, feed) = ran else {
             catalogueBuildError = DriveAPIError.transport("HushOS is catching up with a change. Try again.")
             return false
         }
@@ -599,7 +612,7 @@ extension Vault {
         }
         let workspaceId = try await loadWorkspace().workspaceId
         let mark = catalogueMarks.makeSignpostID()
-        guard let (report, error, feed) = await runFeed(workspaceId, mark: mark) else {
+        guard let (report, error, feed) = try await runFeed(workspaceId, mark: mark) else {
             throw DriveAPIError.transport("HushOS is catching up with a change. Try again.")
         }
         let touched = takeOwed().union(settle(report, in: workspaceId))

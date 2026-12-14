@@ -215,7 +215,20 @@ public actor Vault {
     var catalogueOwed: Set<String> = []
     public var catalogueState: CatalogueState = .idle {
         // Whoever waits for rows to open (`whileOpening`) looks again: the build is done with this device's copy, or stopped.
-        didSet { if catalogueState != oldValue { tellOpening() } }
+        didSet {
+            if catalogueState != oldValue { tellOpening() }
+            // Stopped after the screens may have drawn from it (this device's copy, then a refusal, a sign-out, a server too
+            // old): they let go of what they drew (`takeCatalogueWithdrawn`).
+            if case .failed = catalogueState, oldValue == .ready || oldValue == .building { catalogueWithdrawn = true }
+        }
+    }
+    /* The catalogue stopped answering since the screens last asked (`takeCatalogueWithdrawn`). */
+    var catalogueWithdrawn = false
+
+    /* Whether the catalogue stopped answering since this was last asked: the screens drop what they drew from it. Once. */
+    public func takeCatalogueWithdrawn() -> Bool {
+        defer { catalogueWithdrawn = false }
+        return catalogueWithdrawn
     }
     /* Who waits for the next batch of rows the catalogue opens (`whileOpening`). */
     var openingWaiters: [CheckedContinuation<Void, Never>] = []

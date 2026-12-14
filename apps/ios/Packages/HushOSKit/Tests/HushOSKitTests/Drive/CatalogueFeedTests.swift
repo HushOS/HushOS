@@ -751,6 +751,9 @@ extension OnFakeDrive {
         }
         #expect(await vault.catalogueChildren(of: server.root) == nil)
         #expect(await (vault.catalogueBlocked != nil) == (answer == "outdated"))
+        // The screens are told once to let go of what they drew from the copy, whenever the failure came.
+        #expect(await vault.takeCatalogueWithdrawn())
+        #expect(await !vault.takeCatalogueWithdrawn())
     }
 
     /*
@@ -1176,6 +1179,53 @@ extension OnFakeDrive {
             Issue.record("moved on rows the server refused to bring up to date")
         } catch {
             #expect(!(error is CatchingUp), "a refusal said as catching up: \(error)")
+        }
+    }
+
+    /*
+     * A 401 anywhere suspends the session between two batches of the pull after this device's copy opened: the build ends as a
+     * session that ended (the catalogue stops answering, the screens are told), and a sync that waited for it says so, never
+     * that the network failed. Then an ordinary sync broken off the same way says the same. Fails if a session's end between
+     * batches reads as a network's failure, and the app never checks whether this phone was signed out.
+     */
+    @Test func aSessionEndedBetweenBatchesIsSaidAsThatNotAsTheNetwork() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("sessions-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try await SessionVerdicts.$home.withValue(home) {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let file = Self.newMirror()
+            #expect(try await vault(feed, at: file).buildCatalogue())
+            feed.show(server.b, at: 7)
+            feed.show(server.g, at: 8)
+            let vault = try await vault(feed, at: file)
+            await vault.pickRecent(0)
+            // The launch's own copy opens; the suspension lands in the pull's first batch, once the copy is ready.
+            await vault.setAfterOpenBatch {
+                if await vault.catalogueState == .ready { SessionVerdicts.suspend(server.session) }
+            }
+            #expect(await !vault.buildCatalogue())
+            guard case .failed = await vault.catalogueState else {
+                Issue.record("the copy still answers after the session ended")
+                return
+            }
+            #expect(await vault.takeCatalogueWithdrawn())
+
+            // An ordinary sync, once the session stood again, broken off the same way.
+            SessionVerdicts.lift(SessionVerdicts.suspensions(server.session), server.session)
+            let caughtUp = try await self.vault(feed, at: file)
+            await caughtUp.pickRecent(0)
+            #expect(await caughtUp.buildCatalogue())
+            feed.show(server.b, at: 9)
+            feed.show(server.g, at: 10)
+            await caughtUp.setAfterOpenBatch { SessionVerdicts.suspend(server.session) }
+            do {
+                _ = try await caughtUp.sync()
+                Issue.record("a sync broken off by the session's end said nothing")
+            } catch DriveAPIError.notAuthenticated {
+            } catch {
+                Issue.record("the session's end said as \(error)")
+            }
         }
     }
 

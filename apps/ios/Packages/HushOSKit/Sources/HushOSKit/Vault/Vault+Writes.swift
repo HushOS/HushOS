@@ -1414,10 +1414,14 @@ extension Vault {
                     waiting.waiting(start)
                     if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, KeyChangeWait.gaveUp) }
                     attempt += 1
-                    try await waiting.pause(attempt)
-                    if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, KeyChangeWait.gaveUp) }
-                    // The family checked again: a walk's roster (the folder's next key) is accepted before the next look.
-                    await familyJudge?.recheck(target)
+                    // The wait and the family's check without the write's turn: syncs, other writes and the walk that finishes
+                    // the key change go on meanwhile. The next attempt takes it again, and looks the folder up afresh.
+                    try await outsideWriteTurn {
+                        try await waiting.pause(attempt)
+                        if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, KeyChangeWait.gaveUp) }
+                        // The family checked again: a walk's roster (the folder's next key) is accepted before the next look.
+                        await familyJudge?.recheck(target)
+                    }
                 }
             }
         }
