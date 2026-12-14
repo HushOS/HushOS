@@ -280,6 +280,8 @@ extension Vault {
             if let parent = item.node.parentId { catalogueChildren[parent, default: []].insert(item.id) }
         }
         catalogueState = .ready
+        // As a build that reached the server's head leaves it: whole, so folders are listed from it.
+        catalogueWhole = true
     }
 }
 

@@ -213,6 +213,20 @@ final class Mirror {
     func bodies(_ workspaceId: String, _ ids: [String]) -> [String: (changeSeq: UInt64, body: Data?)]? {
         guard exec("BEGIN") else { return nil }
         defer { exec("COMMIT") }
+        // Many rows (a build opens them all): one pass over the table, cheaper than a lookup each.
+        if ids.count > 256 {
+            let wanted = Set(ids)
+            var found: [String: (changeSeq: UInt64, body: Data?)] = [:]
+            found.reserveCapacity(ids.count)
+            let read = checkedQuery("SELECT id, change_seq, body FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId]) { statement -> Bool? in
+                let id = text(statement, 0)
+                guard wanted.contains(id) else { return true }
+                guard let seq = Self.unsigned(statement, 1) else { return nil }
+                found[id] = (seq, sqlite3_column_type(statement, 2) == SQLITE_NULL ? nil : blob(statement, 2))
+                return true
+            }
+            return read == nil ? nil : found
+        }
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, "SELECT change_seq, body FROM feed_rows WHERE workspace_id = ? AND id = ?", -1, &statement, nil) == SQLITE_OK,
               let statement else { return nil }

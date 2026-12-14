@@ -25,6 +25,11 @@ struct FiledRow: Equatable {
     let trashed: Bool
 }
 
+extension HushOSClient.Standing {
+    /* In a folder or in the trash: what the app may list. */
+    var isShown: Bool { self == .live || self == .trashed || self == .inTrash }
+}
+
 public enum CatalogueState: Equatable, Sendable {
     case idle, building, ready
     case failed(String)
@@ -85,6 +90,7 @@ extension Vault {
         feedClientWorkspace = workspaceId
         feedTreeCursor = nil
         catalogueWhole = false
+        feedOpened = []
         return feed
     }
 
@@ -196,6 +202,7 @@ extension Vault {
             let ref = NodeRef(workspaceId: workspaceId, nodeId: wanted.id)
             if let have = opened[ref]?.node.changeSeq, have >= 0, UInt64(have) > wanted.changeSeq {
                 if let parent = opened[ref]?.node.parentId { catalogueChildren[parent, default: []].insert(wanted.id) }
+                feedOpened.insert(wanted.id.lowercased())
                 continue
             }
             guard let held = bodies[wanted.id], held.changeSeq == wanted.changeSeq,
@@ -204,7 +211,7 @@ extension Vault {
                 failed.append(wanted.id)
                 continue
             }
-            if !file(node) { failed.append(wanted.id) }
+            if file(node) { feedOpened.insert(wanted.id.lowercased()) } else { failed.append(wanted.id) }
         }
         return failed
     }
@@ -245,6 +252,7 @@ extension Vault {
             if let parent = change.was?.parent { touched.insert(parent) }
             if let parent = change.now?.parent { touched.insert(parent) }
             guard let now = change.now else {
+                feedOpened.remove(change.id.lowercased())
                 if let parent = recordedParent(change.id) { catalogueChildren[parent]?.remove(change.id) }
                 remove(change.id, in: workspaceId)
                 cataloguePurged.insert(change.id)
@@ -273,12 +281,17 @@ extension Vault {
     private func reconcile(through cursor: UInt64, in workspaceId: String, feed: HushOSClient.Feed, mark: OSSignpostID) -> Set<String> {
         let reconciling = catalogueMarks.beginInterval("Reconcile", id: mark)
         defer { catalogueMarks.endInterval("Reconcile", reconciling) }
-        // The vault's keys are lowercased; the crate's ids are as the server sent them, and it is asked by those.
-        let held = Set((feed.all(standing: .live) + feed.all(standing: .trashed) + feed.all(standing: .inTrash)).map { $0.lowercased() })
         var touched: Set<String> = []
-        for (id, item) in opened.values(in: workspaceId) where !held.contains(id.lowercased()) {
+        // What the crate opened it reports itself; only the rest is asked about. The vault's keys are lowercased; the crate's
+        // ids are as the server sent them, and it is asked by those.
+        for (id, item) in opened.values(in: workspaceId) where !feedOpened.contains(id.lowercased()) {
             guard let seq = item.node.changeSeq, seq >= 0, UInt64(seq) <= cursor else { continue }
             let place = feed.place(id: item.node.id)
+            // Held where it can be shown: the crate has it, and tells of it from now on.
+            if let place, place.standing.isShown {
+                if place.changeSeq >= UInt64(seq) { feedOpened.insert(id.lowercased()) }
+                continue
+            }
             // The tree has an older change of it than this device opened: never let go of the newer one for it.
             if let place, place.changeSeq < UInt64(seq) { continue }
             touched.insert(id)

@@ -220,6 +220,11 @@ public actor Vault {
      * folder isn't listed from a tree that may lack some of it: a kept folder's walk would take what is missing for gone.
      */
     var catalogueWhole = false
+    /*
+     * Ids (lowercased) the crate's feed opened itself: it tells of their every change, so only the rest of `opened` (a write's
+     * reply, a listing) is reconciled with it after a sync.
+     */
+    var feedOpened: Set<String> = []
     /* The build in flight, so a second caller waits for it rather than returning before it is done. */
     var catalogueBuilding: Task<Bool, Never>?
     /* Which workspace a node not opened yet lives in, when the caller knows (a kept folder in a share, after a relaunch). */
