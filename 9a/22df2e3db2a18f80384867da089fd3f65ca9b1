@@ -1,0 +1,33 @@
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_ae38f84fbec15e 369
+apps/ios/App/Transfers/Transfers.swift
+  s_4677cab5ae2f49::t_20b4cf90608119 31,42
+apps/ios/Files/FileProviderExtension.swift
+  s_4677cab5ae2f49::t_851c031393736b 132-133
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_44d6497c9bca8e 969
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/Resumable.swift
+  s_4677cab5ae2f49::t_ef01abbd988253 50-52
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveRuns.swift
+  s_4677cab5ae2f49::t_5ec680020367be 1075-1076,2017-2019,2075-2076
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Catalogue.swift
+  s_4677cab5ae2f49::t_a0daeef5572fba 173,179-182,184,316-317,322-323,325
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  s_4677cab5ae2f49::t_ac7255ac8ec6b0 1107-1181
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9a22df2e3db2a18f80384867da089fd3f65ca9b1",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
