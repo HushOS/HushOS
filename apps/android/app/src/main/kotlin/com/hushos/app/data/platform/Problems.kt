@@ -45,7 +45,8 @@ object Problems {
     }
 
     /* No network, by type: the drive's calls throw Unreachable, the account's AuthUnreachable. */
-    fun offline(error: Throwable): Boolean = error is Unreachable || error is AuthUnreachable
+    fun offline(error: Throwable): Boolean = error is Unreachable || error is AuthUnreachable ||
+        (error is com.hushos.app.data.drive.NotCaughtUp && error.cause is Unreachable)
 
     /*
      * One sentence for a line under a field or a notice: the alert's sentence for what is known, and

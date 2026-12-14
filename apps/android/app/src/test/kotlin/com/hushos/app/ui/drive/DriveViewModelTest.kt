@@ -183,6 +183,236 @@ class DriveViewModelTest {
         assertTrue(model.isGone(hit))
     }
 
+    /*
+     * The next start, with the feed's answer held: Home's Recent (refreshRecents, whose own launch the main dispatcher queues
+     * loadRoot's behind) and Files' top folder draw from the device while the pull waits. Fails if either waits for the feed
+     * or the whole tree.
+     */
+    @Test
+    fun theNextStartDrawsRecentAndTheTopFolderBeforeTheFeedAnswers() {
+        val held = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) held.await(20, java.util.concurrent.TimeUnit.SECONDS) }
+        val next = DriveViewModel(RuntimeEnvironment.getApplication())
+        try {
+            fun until(what: String, check: () -> Boolean) {
+                val until = System.currentTimeMillis() + 15_000
+                while (!check()) {
+                    main()
+                    if (System.currentTimeMillis() > until) throw AssertionError(what)
+                    Thread.sleep(20)
+                }
+            }
+            until("signed in") { next.state.value.gate == Gate.SIGNED_IN }
+            next.refreshRecents()
+            next.refresh(server.root)
+            until("Recent drawn from the device") { next.state.value.recents.map { it.name }.contains("Trips") }
+            until("the top folder drawn from the device") { next.state.value.folders[server.root]?.map { it.name } == listOf("Trips") }
+            assertTrue("the feed is still held", held.count == 1L)
+        } finally {
+            held.countDown()
+            server.beforeAnswer = null
+            next.viewModelScope.cancel()
+        }
+    }
+
+    /*
+     * A folder on screen is deleted for good on another device: once the feed says so, its rows go rather than staying drawn
+     * with an alert. Fails if what was drawn of a folder the server says is gone is kept.
+     */
+    @Test
+    fun aFolderTheFeedDeletedLosesItsRows() {
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 1 }
+        server.bury(trips)
+        model.refresh(trips)
+        eventually("its rows went") { model.state.value.folders[trips] == null }
+    }
+
+    /*
+     * The next start opens the stored session, and another request's 401 signs it out before the session check answers
+     * that this phone was removed from the account (the check signing-out asks again fails). The removal still wipes what
+     * the phone kept: its keys go. Fails if a removal the server confirmed is dropped because the session already went.
+     */
+    @Test
+    fun aRemovalConfirmedAfterA401SignedOutStillWipes() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val first = ThreadLocal<Boolean>()
+        val asks = java.util.concurrent.atomic.AtomicInteger()
+        server.beforeAnswer = { _, path ->
+            val held = path == "auth/session" && asks.incrementAndGet() == 1
+            first.set(held)
+            if (held) release.await(15, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments == listOf("auth", "session")) {
+                if (first.get() == true) 200 to org.json.JSONObject().put("removed", true) else 500 to org.json.JSONObject().put("message", "Down")
+            } else 401 to org.json.JSONObject().put("message", "Sign in")
+        }
+        val next = DriveViewModel(app)
+        try {
+            fun until(what: String, check: () -> Boolean) {
+                val until = System.currentTimeMillis() + 15_000
+                while (!check()) {
+                    main()
+                    if (System.currentTimeMillis() > until) throw AssertionError(what)
+                    Thread.sleep(20)
+                }
+            }
+            until("opened from the stored session") { next.state.value.gate == Gate.SIGNED_IN }
+            next.loadRoot()
+            until("a 401 signed it out") { next.state.value.gate == Gate.SIGNED_OUT && asks.get() >= 2 }
+            assertTrue("the device's keys are still here", Shared.device(app) != null)
+            release.countDown()
+            until("the confirmed removal wiped the device's keys") { Shared.device(app) == null }
+        } finally {
+            release.countDown()
+            server.beforeAnswer = null
+            server.extraRoutes = null
+            next.viewModelScope.cancel()
+        }
+    }
+
+    /*
+     * The app and a file picker each open the same stored session, which has ended. The first answer clears it; the second
+     * model, whose session the phone no longer holds, still signs out rather than waiting on a session forever. Fails if
+     * one model's verdict leaves the other signed in with its session pending.
+     */
+    @Test
+    fun twoModelsOnOneEndedSessionBothSignOut() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        val gates = listOf(java.util.concurrent.CountDownLatch(1), java.util.concurrent.CountDownLatch(1))
+        val asks = java.util.concurrent.atomic.AtomicInteger()
+        server.beforeAnswer = { _, path ->
+            if (path == "auth/session") gates.getOrNull(asks.getAndIncrement())?.await(15, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        server.extraRoutes = { _, segments, _, _ -> if (segments == listOf("auth", "session")) 200 to org.json.JSONObject() else null }
+        val models = listOf(DriveViewModel(app), DriveViewModel(app))
+        try {
+            fun until(what: String, check: () -> Boolean) {
+                val until = System.currentTimeMillis() + 15_000
+                while (!check()) {
+                    main()
+                    if (System.currentTimeMillis() > until) throw AssertionError("$what: ${models.map { it.state.value.gate to it.state.value.sessionPending }}")
+                    Thread.sleep(20)
+                }
+            }
+            until("both opened from the stored session") { models.all { it.state.value.gate == Gate.SIGNED_IN && it.state.value.sessionPending } && asks.get() >= 2 }
+            gates[0].countDown()
+            until("the first answer cleared the session") { Shared.session(app) == null && models.any { it.state.value.gate == Gate.SIGNED_OUT } }
+            gates[1].countDown()
+            until("the other model signed out too") { models.all { it.state.value.gate == Gate.SIGNED_OUT && !it.state.value.sessionPending } }
+        } finally {
+            gates.forEach { it.countDown() }
+            server.beforeAnswer = null
+            server.extraRoutes = null
+            models.forEach { it.viewModelScope.cancel() }
+        }
+    }
+
+    /*
+     * Another model (a file picker's) ends the stored session just after this start read it: the drive doesn't open under
+     * a session that is gone, or under whatever the phone holds by then, and the start ends signed out rather than waiting
+     * on a session nobody holds. Fails if the provisional sign-in reads the session again for its vault.
+     */
+    @Test
+    fun aSessionEndedBetweenTheReadAndTheOpenIsNotOpened() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        StartHooks.afterSessionRead = { StartHooks.afterSessionRead = null; Shared.clearSession(app) }
+        val next = DriveViewModel(app)
+        try {
+            val until = System.currentTimeMillis() + 15_000
+            while (!(next.state.value.gate == Gate.SIGNED_OUT && !next.state.value.sessionPending)) {
+                main()
+                if (System.currentTimeMillis() > until) throw AssertionError("${next.state.value.gate} pending=${next.state.value.sessionPending}")
+                Thread.sleep(20)
+            }
+            assertEquals(null, next.currentVault)
+        } finally {
+            StartHooks.afterSessionRead = null
+            next.viewModelScope.cancel()
+        }
+    }
+
+    private fun until(model: DriveViewModel, what: String, check: () -> Boolean) {
+        val until = System.currentTimeMillis() + 15_000
+        while (!check()) {
+            main()
+            if (System.currentTimeMillis() > until) throw AssertionError("$what: ${model.state.value.gate} pending=${model.state.value.sessionPending}")
+            Thread.sleep(20)
+        }
+    }
+
+    /*
+     * Another device moved a file out of Trips before this start. The next start draws Trips from the device, the file
+     * still in it, and the person picks a file of the same name and chooses Replace. The feed then says it moved: nothing
+     * is queued to replace it (by id, the new version would land wherever it went), and the person is told. Fails if a
+     * Replace chosen from the device's rows is queued without checking them against the feed.
+     */
+    @Test
+    fun aReplaceChosenFromDeviceRowsIsCheckedAgainstTheFeed() {
+        val elsewhere = server.folder(server.root, "Elsewhere")
+        server.moveAs(photo, elsewhere)
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        val held = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) held.await(20, java.util.concurrent.TimeUnit.SECONDS) }
+        val next = DriveViewModel(app)
+        try {
+            until(next, "signed in") { next.state.value.gate == Gate.SIGNED_IN }
+            next.loadRoot()
+            next.refresh(trips)
+            until(next, "Trips drawn from the device") { next.state.value.folders[trips]?.any { it.id == photo } == true }
+            val row = next.state.value.folders.getValue(trips).single { it.id == photo }
+            val picked = android.net.Uri.parse("content://picked/Trip.txt")
+            shadowOf(app.contentResolver).registerInputStream(picked, java.io.ByteArrayInputStream("new".toByteArray()))
+            val upload = next.upload(listOf(DriveViewModel.Outgoing(picked, "Trip.txt", row)), trips)
+            held.countDown()
+            until(next, "the upload decided") { upload.isCompleted }
+            val queued = androidx.work.WorkManager.getInstance(app).getWorkInfosByTag(com.hushos.app.data.TransferQueue.TAG).get()
+            assertEquals("nothing queued to replace a file that moved", emptyList<androidx.work.WorkInfo>(), queued)
+        } finally {
+            held.countDown()
+            server.beforeAnswer = null
+            next.viewModelScope.cancel()
+        }
+    }
+
+    /*
+     * The app and a file picker open the same stored session; the app's request meets a 401 and ends it, then the picker's
+     * own check answers late that it is signed in. The picker follows the phone, which holds no session: signed out, not
+     * signed in under a session nobody holds. Fails if a late success is applied by this model's vault alone.
+     */
+    @Test
+    fun aLateSuccessForASessionAnotherModelEndedSignsOut() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path == "auth/session") release.await(15, java.util.concurrent.TimeUnit.SECONDS) }
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments == listOf("auth", "session")) 200 to org.json.JSONObject().put("user", org.json.JSONObject().put("id", server.userId).put("name", "").put("email", ""))
+            else null
+        }
+        val app0 = DriveViewModel(app)
+        val picker = DriveViewModel(app)
+        try {
+            until(picker, "both opened") { listOf(app0, picker).all { it.state.value.gate == Gate.SIGNED_IN && it.state.value.sessionPending } }
+            app0.lostSession()
+            until(app0, "the app signed out") { app0.state.value.gate == Gate.SIGNED_OUT && Shared.session(app) == null }
+            release.countDown()
+            until(picker, "the picker follows the phone") { picker.state.value.gate == Gate.SIGNED_OUT && !picker.state.value.sessionPending }
+        } finally {
+            release.countDown()
+            server.beforeAnswer = null
+            server.extraRoutes = null
+            app0.viewModelScope.cancel()
+            picker.viewModelScope.cancel()
+        }
+    }
+
     /* The folders the app's FileProvider serves, which it reads from a resource these tests run without. */
     private fun servesFiles() {
         val app = RuntimeEnvironment.getApplication()

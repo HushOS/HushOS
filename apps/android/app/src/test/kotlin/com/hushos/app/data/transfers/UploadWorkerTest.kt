@@ -113,6 +113,27 @@ class UploadWorkerTest {
     }
 
     /*
+     * A queued upload into My files starts during an outage: its vault opens the workspace saved on the phone, and the write
+     * needs the server's first, which can't be had. Nothing was sent, and the outage passes: the job retries, its copy
+     * kept, rather than failing for good (which would leave the person's only copy to be swept). Fails if a write refused
+     * before sending for want of the network is taken as a refusal.
+     */
+    @Test
+    fun anUploadThatCantConfirmTheWorkspaceInAnOutageRetries() {
+        Vault.fromShared(app)!!.loadWorkspace()
+        val id = UUID.randomUUID()
+        val file = staged(id)
+        val request = TransferQueue.uploadRequest(id, file, "text/plain", server.root, null, session = TransferQueue.accountTag(Shared.session(app)!!))
+        JobNames.of(app).put(id.toString(), "Notes.txt")
+        val worker = TestListenableWorkerBuilder<UploadWorker>(app).setId(id).setInputData(request.workSpec.input).setTags(request.tags.toList()).build()
+        server.dropReply = { _, path -> path == "drive/workspace" }
+        val result = try { run(worker) } finally { server.dropReply = null }
+        assertEquals(ListenableWorker.Result.retry(), result)
+        assertTrue("its copy is kept for the retry", file.exists())
+        assertEquals("nothing was begun", 0, begins())
+    }
+
+    /*
      * A job whose upload landed in an earlier run (its landed row) ends as uploaded at its start, before its copy is
      * looked at: a copy gone meanwhile doesn't fail it. Fails if the worker's start skips the landed row.
      */

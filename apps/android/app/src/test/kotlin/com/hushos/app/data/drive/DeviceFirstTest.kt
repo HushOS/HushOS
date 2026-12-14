@@ -1,0 +1,364 @@
+package com.hushos.app.data.drive
+
+import android.content.Context
+import com.hushos.app.data.FakeDrive
+import com.hushos.app.data.vault.Vault
+import com.hushos.core.deviceRemember
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.util.UUID
+
+/*
+ * The drive opened from the device's own copy before the feed is pulled (docs/fast-open-design.md, rules 1, 2 and 8): a
+ * first process fills the mirror and saves the workspace, the server changes, and a second Vault (the next start) draws
+ * from what the phone holds without asking the server, then pulls the feed and takes what it says. The real Vault and
+ * DriveApi against FakeDrive on loopback.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class DeviceFirstTest {
+    private val server = FakeDrive()
+    private lateinit var context: Context
+
+    @Before
+    fun signIn() {
+        context = RuntimeEnvironment.getApplication()
+        Shared::class.java.getDeclaredField("opened").apply { isAccessible = true }
+            .set(null, context.getSharedPreferences("device-first-test", Context.MODE_PRIVATE))
+        Shared.writeSession(context, Shared.Session(server.origin, server.token, server.userId, "me@example.org"))
+        Shared.writeDevice(context, deviceRemember(server.userId, server.accountKey, 1uL, 1uL, UUID.randomUUID().toString()))
+        freshMirror()
+    }
+
+    @After
+    fun close() {
+        freshMirror()
+        server.close()
+        assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
+    }
+
+    private fun freshMirror() {
+        Mirror::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+        context.deleteDatabase("mirror.db")
+    }
+
+    private fun vault() = Vault(context, DriveApi(Shared.session(context)!!))
+
+    /* A start before this one: the whole tree pulled into the mirror, the workspace saved beside it. */
+    private fun lastStart() { vault().buildCatalogue() }
+
+    private fun names(vault: Vault, folder: String): List<String>? = vault.listFromDevice(folder)?.rows?.map { it.name }
+
+    /*
+     * What the phone holds lists with no request, and only for a folder whose chain and children opened: a folder one of
+     * whose children opened for Recent still doesn't answer with that child alone. Then the feed lands, and what it
+     * deleted or moved elsewhere goes and moves. Fails if a start asks the server before drawing, if a half-opened folder
+     * answers, or if a row the feed deleted outlives the pull.
+     */
+    @Test
+    fun theDeviceDrawsFirstAndTheFeedHasTheLastWord() {
+        val a = server.folder(server.root, "A")
+        val gone = server.file(a, "gone.txt", "1".toByteArray())
+        server.file(a, "stays.txt", "2".toByteArray())
+        val b = server.folder(server.root, "B")
+        val newest = server.file(b, "newest.txt", "3".toByteArray())
+        val older = server.file(b, "older.txt", "4".toByteArray())
+        // Each changed at its own time, so Recent's one row takes only the newest and the next one in.
+        listOf(newest, a, b, gone, older).forEachIndexed { i, id -> server.changedAt(id, "2026-11-30T00:00:${50 - i * 10}Z") }
+        lastStart()
+        // Meanwhile, on another device: one of A's files deleted for good, B's newest moved into A.
+        server.bury(gone)
+        server.moveAs(newest, a)
+
+        val vault = vault()
+        val asked = server.requests.size
+        assertNotNull("the saved workspace opens", vault.loadSavedWorkspace())
+        // Recent wants only the newest candidate (and the folders above it): B's newest opens, its sibling doesn't.
+        assertTrue(vault.openFromDevice(server.root))
+        assertTrue(vault.openRecentFromDevice(limit = 1))
+        assertEquals(listOf("A", "B"), names(vault, server.root))
+        assertEquals("B's newest opened for Recent", "newest.txt", vault.catalogueRecents(1)?.rows?.single()?.name)
+        assertNull("a folder whose children didn't all open doesn't answer", vault.catalogueChildren(b))
+        assertEquals("as the phone held it", listOf("gone.txt", "stays.txt"), names(vault, a))
+        assertEquals("opened on asking, all of it", listOf("newest.txt", "older.txt"), names(vault, b))
+        assertEquals("nothing asked of the server to draw", emptyList<String>(), server.requests.drop(asked))
+
+        vault.buildCatalogue()
+        assertEquals(listOf("newest.txt", "stays.txt"), names(vault, a))
+        assertEquals(listOf("older.txt"), names(vault, b))
+        assertNull("the deleted file is gone, not only unlisted", vault.item(gone))
+    }
+
+    /*
+     * Recent picked from the device's copy by the server's plain updated time, before anything else opens, is the very list
+     * the whole catalogue gives: a folder standing in for what changed inside it, and a tie at the cut decided by name, as
+     * collapseRecents decides it. Fails if the cut leaves out a row tied with the last one taken, or the walk stops short.
+     */
+    @Test
+    fun recentFromTheDeviceIsTheWholeCataloguesRecent() {
+        val folder = server.folder(server.root, "Folder")
+        val inside = server.file(folder, "inside.txt", "1".toByteArray())
+        val later = server.file(folder, "later.txt", "2".toByteArray())
+        server.changedAt(inside, "2026-11-30T00:00:10Z")
+        server.changedAt(folder, "2026-11-30T00:00:09Z")
+        server.changedAt(later, "2026-11-30T00:00:08Z")
+        // Five changed in the same second, after the folder: the first of them by name is Recent's second row.
+        val tied = listOf("e.txt", "c.txt", "a.txt", "d.txt", "b.txt").map { name ->
+            server.file(server.root, name, name.toByteArray()).also { server.changedAt(it, "2026-11-30T00:00:07Z") }
+        }
+        // Older than the cut, in a folder of its own (Files' top folder opens its own children whatever Recent takes).
+        val archive = server.folder(server.root, "Archive")
+        val old = server.file(archive, "old.txt", "3".toByteArray())
+        server.changedAt(archive, "2026-11-30T00:00:02Z")
+        server.changedAt(old, "2026-11-30T00:00:01Z")
+        lastStart()
+
+        val early = vault()
+        early.loadSavedWorkspace()
+        early.openFromDevice(server.root)
+        assertTrue(early.openRecentFromDevice(limit = 2))
+        val fromDevice = early.catalogueRecents(2)?.rows?.map { it.name }
+        assertEquals(listOf("Folder", "a.txt"), fromDevice)
+        assertNull("what Recent doesn't reach stays shut", early.nodes.row(early.workspaceId, old))
+        assertTrue("every tie at the cut opened", tied.all { early.nodes.row(early.workspaceId, it) != null })
+
+        val whole = vault()
+        whole.buildCatalogue()
+        assertEquals(whole.catalogueRecents(2)?.rows?.map { it.name }, fromDevice)
+    }
+
+    /*
+     * The tree's shape as SQLite reads it from the rows (parent, kind, the Trash, the updated time, a version) is the shape
+     * of the rows as this app parses them. Fails if a path SQLite is asked for is wrong: Recent would pick by the wrong
+     * time, or a folder list rows it doesn't hold.
+     */
+    @Test
+    fun theShapeSqliteReadsIsTheRowsOwn() {
+        val folder = server.folder(server.root, "Folder")
+        val file = server.file(folder, "f.txt", "1".toByteArray())
+        server.changedAt(file, "2026-11-30T00:00:10Z")
+        server.trash(server.file(server.root, "binned.txt", "2".toByteArray()))
+        lastStart()
+        val mirror = Mirror.shared(context)
+        val shapes = mirror.shapes(server.workspace)
+        assertNotNull("SQLite reads JSON here", shapes)
+        assertEquals(mirror.rows(server.workspace).map(Mirror.Shape::of).sortedBy { it.id }, shapes!!.sortedBy { it.id })
+        assertTrue(shapes.any { it.trashed } && shapes.any { it.versioned } && shapes.any { it.isFolder && it.parentId != null })
+    }
+
+    /*
+     * A first fill of the mirror cut off after its first page is not a whole tree: the next start doesn't draw from it, as
+     * it would show a folder without the children the later pages held. Fails if a cursor past 0 alone is taken for a
+     * finished fill.
+     */
+    @Test
+    fun aFirstFillCutOffIsNotDrawnFrom() {
+        val folder = server.folder(server.root, "Folder")
+        repeat(3) { server.file(folder, "f$it.txt", "$it".toByteArray()) }
+        server.changesPage = 2
+        server.changePagesLeft = 1
+        runCatching { vault().buildCatalogue() }
+        server.changesPage = null
+        server.changePagesLeft = null
+        assertTrue("the first page was kept", Mirror.shared(context).cursor(server.workspace) > 0)
+        val next = vault()
+        assertNotNull(next.loadSavedWorkspace())
+        assertEquals(false, next.openFromDevice(server.root))
+        assertNull(next.listFromDevice(folder))
+    }
+
+    /*
+     * A row opened from the device that the feed then deleted, the pull cut off after that page: the build files from the
+     * mirror as far as it got, and the row is not kept either. Fails if Recent or search still find a file deleted for
+     * good once the build is ready.
+     */
+    @Test
+    fun aRowDeletedOnAPageBeforeTheConnectionDroppedGoes() {
+        val folder = server.folder(server.root, "Folder")
+        val gone = server.file(folder, "gone.txt", "1".toByteArray())
+        val other = server.file(folder, "other.txt", "2".toByteArray())
+        lastStart()
+        server.bury(gone)
+        server.touch(other)
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.openFromDevice(server.root)
+        assertEquals(listOf("gone.txt", "other.txt"), names(vault, folder))
+        // The tombstone's page lands, the next one's answer never does.
+        server.changesPage = 1
+        var pages = 0
+        server.dropReply = { _, path -> path.contains("changes") && ++pages == 2 }
+        vault.buildCatalogue()
+        server.dropReply = null
+        assertEquals(CatalogueState.READY, vault.catalogueState)
+        assertNull("the deleted file isn't held", vault.item(gone))
+        assertTrue(vault.catalogueAll().none { it.id == gone })
+    }
+
+    /*
+     * A folder changed lately that holds a great many files changed just before it: Recent collapses them into the folder,
+     * so its list never fills from the device's newest rows. It gives up after `most` instead of opening the whole drive,
+     * and Recent waits for the build. Fails if the device's Recent opens past its bound.
+     */
+    @Test
+    fun recentFromTheDeviceStopsAtItsBound() {
+        val folder = server.folder(server.root, "Renamed")
+        val inside = (0 until 8).map { server.file(folder, "f$it.txt", "$it".toByteArray()) }
+        server.changedAt(folder, "2026-11-30T00:01:00Z")
+        inside.forEachIndexed { i, id -> server.changedAt(id, "2026-11-30T00:00:${10 + i}Z") }
+        lastStart()
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.openFromDevice(server.root)
+        assertEquals(false, vault.openRecentFromDevice(limit = 2, most = 4))
+        assertNull("Recent waits for the build", vault.catalogueRecents(2))
+        assertTrue("no more than the bound opened", inside.count { vault.nodes.row(vault.workspaceId, it) != null } <= 4)
+        assertEquals("Files still lists from the device", listOf("Renamed"), names(vault, server.root))
+    }
+
+    /*
+     * Another device re-keyed a folder while this phone was away; the next start shows it from the device, under the key it
+     * had. Moving it then must not wrap that old key under its new place (the server checks only where a move lands): the
+     * write waits for the feed, and moves the folder under the key it has now. Fails if a write takes a key from a row
+     * drawn from the device before the feed was read, which leaves the folder and all inside it unreadable for good.
+     */
+    @Test
+    fun aWriteTakesNoKeyFromTheDeviceBeforeTheFeed() {
+        val a = server.folder(server.root, "A")
+        server.file(a, "inner.txt", "1".toByteArray())
+        val b = server.folder(server.root, "B")
+        lastStart()
+        server.rekeyFolderAs(a)
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.openFromDevice(server.root)
+        assertEquals(listOf("inner.txt"), names(vault, a))
+        vault.move(a, b)
+        val fresh = vault()
+        fresh.buildCatalogue()
+        assertEquals("the moved folder still opens, and what is in it", listOf("inner.txt"), fresh.listChildren(a).map { it.name })
+    }
+
+    /*
+     * An early open lands as the build hands the whole tree over: a folder asked for then, from a device's copy read before
+     * the pull (an SQLite without JSON functions keeps the rows it read), opens a file the feed has just deleted. It must
+     * not outlive the handoff. Fails if the eviction of deleted early rows runs outside the lock early opens take.
+     */
+    @Test
+    fun aRowOpenedEarlyAsTheBuildHandsOverIsStillEvicted() {
+        val folder = server.folder(server.root, "Folder")
+        val gone = server.file(folder, "gone.txt", "1".toByteArray())
+        server.file(folder, "other.txt", "2".toByteArray())
+        lastStart()
+        server.bury(gone)
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.openFromDevice(server.root)
+        val before = Mirror.shared(context).rows(server.workspace).associateBy { it.id }
+        vault.catalogueDevice = DeviceTree(before.values.map(Mirror.Shape::of)) { ids -> ids.mapNotNull(before::get) }
+        vault.beforeHandoff = { vault.beforeHandoff = null; vault.wantFolder(folder) }
+        vault.buildCatalogue()
+        assertNull("the deleted file isn't held", vault.item(gone))
+        assertTrue(vault.catalogueAll().none { it.id == gone })
+    }
+
+    /*
+     * Move to Trash and its Undo go as batches: from rows drawn from the device, with the feed out of reach, nothing is
+     * sent, and each item fails as refused before sending. Fails if a batch acts on the device's rows before the feed.
+     */
+    @Test
+    fun aBatchFromDeviceRowsWaitsForTheFeed() {
+        val folder = server.folder(server.root, "Folder")
+        val file = server.file(folder, "f.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.workspaceConfirmed = true
+        vault.openFromDevice(server.root)
+        names(vault, folder)
+        server.dropReply = { _, path -> path.contains("changes") }
+        val asked = server.requests.size
+        val outcomes = kotlinx.coroutines.runBlocking { vault.trashMany(listOf(file)) }
+        server.dropReply = null
+        assertTrue(outcomes.single().exceptionOrNull() is NotCaughtUp)
+        assertTrue("nothing trashed", server.requests.drop(asked).none { it.startsWith("POST") || it.startsWith("DELETE") })
+        assertNull(server.node(file).trashedAt)
+    }
+
+    /*
+     * The workspace saved on the phone draws the drive, but a write needs the server's: its grant may be one a key change
+     * replaced. With the server out of reach, a new folder is refused before anything is sent, as refused, not as a
+     * request that may have landed. Fails if a write goes out under the saved workspace alone.
+     */
+    @Test
+    fun aWriteNeedsTheServersWorkspaceNotTheSavedOne() {
+        lastStart()
+        val vault = vault().also { it.savedWorkspaceFirst = true }
+        assertNotNull(vault.loadSavedWorkspace())
+        vault.earlyAtHead = true
+        server.dropReply = { _, path -> path == "drive/workspace" }
+        val asked = server.requests.size
+        val refused = runCatching { vault.createFolder(server.root, "New") }.exceptionOrNull()
+        server.dropReply = null
+        assertTrue("refused before sending: $refused", refused is NotCaughtUp)
+        // Only the workspace asked for (the connection retries a dropped GET once), and nothing written.
+        val sent = server.requests.drop(asked)
+        assertTrue("$sent", sent.isNotEmpty() && sent.all { it == "GET /api/drive/workspace" })
+        vault.createFolder(server.root, "New")
+        assertTrue(server.children(server.root).any { server.record(it.id).name == "New" })
+    }
+
+    /*
+     * As the handoff test above, but the feed's newer row doesn't open here (damaged): the build files it as unread, and an
+     * early open landing late opens the device's older, readable copy. The handoff puts back the build's word. Fails if
+     * a late early open revives an older row over one the build found unreadable.
+     */
+    @Test
+    fun aLateEarlyOpenDoesNotReviveARowTheBuildCouldNotRead() {
+        val folder = server.folder(server.root, "Folder")
+        val damaged = server.file(folder, "damaged.txt", "1".toByteArray())
+        lastStart()
+        server.damage(damaged)
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.openFromDevice(server.root)
+        val before = Mirror.shared(context).rows(server.workspace).associateBy { it.id }
+        vault.catalogueDevice = DeviceTree(before.values.map(Mirror.Shape::of)) { ids -> ids.mapNotNull(before::get) }
+        vault.beforeHandoff = { vault.beforeHandoff = null; vault.wantFolder(folder) }
+        vault.buildCatalogue()
+        assertNull("the row the build couldn't open isn't answered by the older copy", vault.item(damaged))
+        assertEquals(listOf(damaged), vault.catalogueUnread(folder).map { it.id })
+    }
+
+    /*
+     * The session ends while a Move to Trash from device rows checks the feed first: the batch says so per item, as any
+     * batch's 401, and throws nothing (thrown, it would end the app). Fails if the preflight's 401 escapes the batch.
+     */
+    @Test
+    fun aBatchWhosePreflightMeetsA401SaysSoPerItem() {
+        val folder = server.folder(server.root, "Folder")
+        val file = server.file(folder, "f.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.workspaceConfirmed = true
+        vault.openFromDevice(server.root)
+        server.extraRoutes = { _, segments, _, _ -> if (segments.lastOrNull() == "changes") 401 to org.json.JSONObject().put("message", "Sign in") else null }
+        val outcomes = try {
+            kotlinx.coroutines.runBlocking { vault.trashMany(listOf(file)) }
+        } finally {
+            server.extraRoutes = null
+        }
+        assertTrue(outcomes.single().exceptionOrNull() is NotAuthenticated)
+        assertNull(server.node(file).trashedAt)
+    }
+}
