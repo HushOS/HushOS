@@ -178,10 +178,29 @@ export const folderQueryOptions = (folderId: string, workspaceId?: string | null
         retry: 1,
     });
 
+/* A number for each object seen, so a listing's revision says which rows it holds as they are. */
+const objectNumbers = new WeakMap<object, number>();
+let objectsNumbered = 0;
+function numberOf(value: object) {
+    let number = objectNumbers.get(value);
+    if (number === undefined) objectNumbers.set(value, (number = ++objectsNumbered));
+    return number;
+}
 /*
- * The folder a page shows, opened first by its client's catalogue build, and whether the device
- * can list it yet (docs/fast-open-design.md): the page renders again once it can, so the
- * placeholder above draws the device's rows while the server's listing is on its way.
+ * What the device lists for a folder, as a value that changes whenever any row of it does: the
+ * catalogue files a new object for every change (a row opened again, renamed, moved, checked).
+ */
+function listingRevision(client: DriveClient, folderId: string) {
+    const listing = client.localListing(folderId);
+    if (!listing) return null;
+    return [listing.folder, ...listing.ancestors, ...listing.children].map(numberOf).join(',');
+}
+
+/*
+ * The folder a page shows, opened first by its client's catalogue build, and what the device
+ * lists for it (docs/fast-open-design.md): the page renders again as that changes, so the
+ * placeholder above draws the device's rows, as they now are, while the server's listing is on
+ * its way.
  */
 export function useFolderFirst(folderId: string, workspaceId?: string | null) {
     let client: DriveClient;
@@ -196,8 +215,8 @@ export function useFolderFirst(folderId: string, workspaceId?: string | null) {
     }, [client, folderId]);
     return useSyncExternalStore(
         client.subscribeCatalogue,
-        () => client.localListing(folderId) !== null,
-        () => false,
+        () => listingRevision(client, folderId),
+        () => null,
     );
 }
 

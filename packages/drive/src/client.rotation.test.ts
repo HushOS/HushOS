@@ -6,6 +6,7 @@ import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
 import type { DriveApi, NodeView, RotateNodeWire, RotationWorkNode, UploadNodeInput } from './api';
 import { DriveApiError } from './api';
 import { createDriveClient, type DriveNode, type Rpc } from './client';
+import { createMemoryMirror } from './mirror';
 import { createTransferManager } from './transfers';
 
 /*
@@ -463,6 +464,7 @@ async function setup(options: { rotationPartBytes?: number } = {}) {
         row,
         rekeyedElsewhere,
         open,
+        api,
         setBeforeNode: (hook: typeof beforeNode) => {
             beforeNode = hook;
         },
@@ -704,5 +706,82 @@ describe('a write in this tab while its walk holds a folder', () => {
             'P',
             'early.txt',
         ]);
+    });
+});
+
+/*
+ * A reload after a folder was re-keyed (docs/fast-open-design.md): the device's copy of the tree
+ * still has the keys from before, and the catalogue opens it from there while the server's
+ * listing of the folder opens the keys as they are now. The worker holds one key per node, so a
+ * row from the device's copy opened between the listing's folders and its children would put
+ * back the key the rotation replaced, and every child, wrapped under the new one, would read as
+ * unreadable. Real crypto sessions; the server is in memory.
+ */
+describe('a reload after a folder was re-keyed', () => {
+    test('the device’s older copy never displaces the keys the server’s listing opened', async () => {
+        const h = await setup();
+        const before = [...h.rows.values()].map((row) => ({ ...row }));
+        await h.client.rotate(h.row(S) as never);
+        for (const id of [S, P, Q]) expect(h.row(id).keyEpoch).toBe(TARGET);
+
+        // The device's copy, as it was before the rotation.
+        const mirror = createMemoryMirror();
+        await mirror.apply(
+            WS,
+            0,
+            before.map((node) => ({ kind: 'node' as const, changeSeq: node.changeSeq!, node })),
+            Math.max(...before.map((node) => node.changeSeq!)),
+        );
+
+        // The listing's children wait until the catalogue's first batch has gone through.
+        const call = await h.open('reload-device');
+        let heldChildren: (() => void) | null = null;
+        let releaseChildren: Promise<void> | null = null;
+        const rpc = (async (
+            operation: string,
+            input: { nodes?: { id: string; keyEpoch: number }[] },
+        ) => {
+            const childrenCall =
+                operation === 'driveOpenNodes' &&
+                input.nodes!.some((node) => node.id === P && node.keyEpoch === TARGET);
+            if (childrenCall && !releaseChildren) {
+                releaseChildren = new Promise((resolve) => (heldChildren = resolve));
+                await releaseChildren;
+            }
+            const result = await (call as (operation: string, input: unknown) => Promise<unknown>)(
+                operation,
+                input,
+            );
+            if (operation === 'driveOpenNodes' && !childrenCall) heldChildren?.();
+            return result;
+        }) as Rpc;
+        const client = createDriveClient(
+            rpc,
+            {
+                ...h.api,
+                changes: async (_ws: string, since: number) => ({
+                    changes: [],
+                    nextCursor: since,
+                    hasMore: false,
+                }),
+            } as never,
+            { mirror, signers: async () => ({}) },
+        );
+        await client.open(USER);
+        client.want({ folder: S });
+        const listing = client.listFolder(S);
+        await expect.poll(() => heldChildren).not.toBeNull();
+        const building = client.buildCatalogue(WS);
+
+        const { children } = await listing;
+        expect(
+            children
+                .map((node) => [node.name, node.openError])
+                .sort(([a], [b]) => (a! < b! ? -1 : 1)),
+        ).toEqual([
+            ['P', null],
+            ['Q', null],
+        ]);
+        await building;
     });
 });

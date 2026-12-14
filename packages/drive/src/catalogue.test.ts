@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { Catalogue } from './catalogue';
+import { Catalogue, collapseRecent, recentWanted } from './catalogue';
 import type { DriveNode } from './client';
 
 /*
@@ -182,5 +182,38 @@ describe('kind words', () => {
             'Lisbon',
             'beach.jpg',
         ]);
+    });
+});
+
+describe('what Recent needs opened, picked from the device’s rows', () => {
+    const at = (minute: number) => `2026-10-01T00:${String(minute).padStart(2, '0')}:00.000Z`;
+    const row = (id: string, parentId: string | null, minute: number, kind = 'file') =>
+        ({ id, parentId, kind, updatedAt: at(minute), trashedAt: null }) as never;
+
+    test('is the folder alone, not the older files inside it, when the folder changed last', () => {
+        const rows = [row('root', null, 0, 'folder'), row('photos', 'root', 59, 'folder')];
+        // Newer than notes.md, the second row Recent shows, so the walk passes them all.
+        for (let index = 0; index < 1000; index++) rows.push(row(`img${index}`, 'photos', 30));
+        rows.push(row('notes.md', 'root', 1));
+
+        expect([...recentWanted(rows, 2)].sort()).toEqual(['notes.md', 'photos', 'root']);
+    });
+
+    test('keeps a file changed in the same moment as its folder, which can come first by name', () => {
+        // a.txt sorts before Zed, so Recent keeps a.txt and stops at one row, never reaching Zed.
+        const rows = [
+            row('root', null, 0, 'folder'),
+            row('zed', 'root', 40, 'folder'),
+            row('a.txt', 'zed', 40),
+            row('b.txt', 'zed', 10),
+        ];
+        const nodes = rows.map((each: { id: string }) => ({
+            ...(each as object),
+            name: each.id === 'zed' ? 'Zed' : each.id,
+        })) as never as DriveNode[];
+        const shown = collapseRecent(nodes, 1, () => 'root').map((node) => node.id);
+
+        expect(shown).toEqual(['a.txt']);
+        expect([...recentWanted(rows, 1)].sort()).toEqual(['a.txt', 'root', 'zed']);
     });
 });

@@ -155,8 +155,9 @@ export function collapseRecent(
  * (docs/fast-open-design.md, rule 8), picked from the device's rows without opening any: their
  * times, parents and kinds are plain. Rows are taken newest first a whole moment at a time,
  * since names (sealed here) break ties, until the rows taken stand for at least `limit` (a row
- * with a taken folder above it counts for none, whatever the order). Every live row from then
- * on is older than all of them, so `collapseRecent` never reaches it. Returns those rows' ids
+ * with a taken folder above it counts for none, whatever the order, and one below a folder
+ * taken for a later change is not needed at all). Every live row from then on is older than all
+ * of them, so `collapseRecent` never reaches it. Returns those rows' ids
  * and the folders above each, whose keys they open under. Rows not reached from the top
  * folder are left out, as Recent leaves them out.
  */
@@ -177,7 +178,8 @@ export function recentWanted(rows: Iterable<NodeView>, limit: number) {
         .filter((row) => row.parentId !== null && isLive(row))
         .map((row) => ({ row, at: Date.parse(row.updatedAt) || 0 }))
         .sort((a, b) => b.at - a.at);
-    const taken = new Set<string>();
+    // When each row taken changed.
+    const taken = new Map<string, number>();
     // The taken rows with no taken folder above them: what Recent's rows stand for.
     const tops = new Set<string>();
     // The folders above `id`, its parent first.
@@ -197,15 +199,20 @@ export function recentWanted(rows: Iterable<NodeView>, limit: number) {
         const at = order[index]!.at;
         for (; index < order.length && order[index]!.at === at; index++) {
             const { row } = order[index]!;
-            taken.add(row.id);
-            if ([...up(row.id)].some((folder) => taken.has(folder))) continue;
+            const above = [...up(row.id)].flatMap((folder) => taken.get(folder) ?? []);
+            // Below a folder taken for a later change, it is folded into that folder whatever
+            // its name: Recent never needs it opened. One changed in the same moment as the
+            // folder may come first by name, and count towards the limit before the folder does.
+            if (above.some((folderAt) => folderAt > at)) continue;
+            taken.set(row.id, at);
+            if (above.length) continue;
             if (row.kind === 'folder')
                 for (const top of tops) if (below(top, row.id)) tops.delete(top);
             tops.add(row.id);
         }
     }
-    const wanted = new Set(taken);
-    for (const id of taken) for (const folder of up(id)) wanted.add(folder);
+    const wanted = new Set(taken.keys());
+    for (const id of taken.keys()) for (const folder of up(id)) wanted.add(folder);
     return wanted;
 }
 

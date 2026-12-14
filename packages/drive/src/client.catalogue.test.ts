@@ -868,16 +868,20 @@ describe('a reload on a device that holds the tree', () => {
         expect(client.search('b.md')).toEqual([]);
     });
 
-    /* A small pseudo-random generator, so a failing tree can be found again. */
+    /* A small pseudo-random generator (mulberry32), so a failing tree can be found again. */
     function random(seed: number) {
-        let state = seed;
+        let state = seed >>> 0;
         return (below: number) => {
-            state = (state * 1103515245 + 12345) % 2 ** 31;
-            return state % below;
+            state = (state + 0x6d2b79f5) >>> 0;
+            let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+            mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+            return Math.floor((((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32) * below);
         };
     }
 
     test('answers Recent from the rows it could reach, opened first, as the whole tree would', async () => {
+        // How many of the rows Recent showed were files and folders, over every tree.
+        const shown = { file: 0, folder: 0 };
         for (let seed = 1; seed <= 40; seed++) {
             const pick = random(seed);
             const s = server();
@@ -899,6 +903,7 @@ describe('a reload on a device that holds the tree', () => {
             await whole.buildCatalogue(WS);
             const limit = 1 + pick(12);
             const expected = whole.recent(limit).map((node) => [node.id, node.recentAt]);
+            for (const node of whole.recent(limit)) shown[node.kind]++;
 
             const feed = slowFeed(s.api);
             const opener = pausedAfterFirst(worker());
@@ -917,6 +922,9 @@ describe('a reload on a device that holds the tree', () => {
             feed.release();
             await building;
         }
+        // The trees mix both, so the comparison is over files and folders alike.
+        expect(shown.file).toBeGreaterThan(40);
+        expect(shown.folder).toBeGreaterThan(10);
     });
 
     test('Recent waits for the rows it could reach rather than show what happened to open first', async () => {
@@ -937,8 +945,11 @@ describe('a reload on a device that holds the tree', () => {
         client.want({ folder: 'docs' });
         const building = client.buildCatalogue(WS);
         await expect.poll(() => opener.calls.length).toBe(2);
+        // Docs is open and late.jpg isn't: Recent says nothing rather than a.md or b.md, asked
+        // before Home has said it wants Recent as much as after.
+        expect(client.recent(1)).toEqual([]);
+        expect(client.recentNodes(undefined, [], 1)).toEqual([]);
         client.want({ recent: 1 });
-        // Docs is open and late.jpg isn't: Recent says nothing rather than a.md or b.md.
         expect(client.recent(1)).toEqual([]);
 
         opener.release();
@@ -949,5 +960,86 @@ describe('a reload on a device that holds the tree', () => {
         expect(opener.calls[1]).toContain('deep');
         expect(opener.calls[2]).toEqual(['late.jpg']);
         expect(client.recent(1).map((node) => node.id)).toEqual(['late.jpg']);
+    });
+});
+
+describe('a reload into a folder in the trash', () => {
+    test('never lists it from the device, whether it was trashed before the load or by the feed during it', async () => {
+        for (const when of ['before', 'during'] as const) {
+            const s = shelves();
+            if (when === 'before') s.trash('docs');
+            const mirror = createMemoryMirror();
+            await tab(s.api, mirror).buildCatalogue(WS);
+            if (when === 'during') s.trash('docs');
+
+            const feed = slowFeed(s.api);
+            const opener = pausedAfterFirst(worker());
+            const client = tab(feed.api, mirror, opener.rpc);
+            client.want({ folder: 'docs' });
+            const building = client.buildCatalogue(WS);
+            await expect.poll(() => client.catalogueState.opened).toBeGreaterThan(0);
+            expect(childIds(client, 'docs'), when).toEqual(
+                when === 'before' ? null : ['a.md', 'b.md'],
+            );
+
+            opener.release();
+            feed.release();
+            await building;
+            expect(client.localListing('docs'), when).toBeNull();
+        }
+    });
+});
+
+describe('a reload whose pull breaks off after a page', () => {
+    test('takes in what that page deleted, and catches up once the feed answers again', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+        // b.md deleted forever, then more than a page of changes after it.
+        s.trash('b.md');
+        s.purge('b.md');
+        for (let index = 0; index < 600; index++) s.file(`f${index}`, 'root');
+        breakAfterOnePage(s.api);
+
+        const client = tab(s.api, mirror);
+        client.want({ recent: 50 });
+        await client.buildCatalogue(WS);
+        expect(client.catalogueState.phase).toBe('failed');
+        expect(childIds(client, 'docs')).toEqual(['a.md']);
+        expect(client.recent(50).map((node) => node.id)).not.toContain('b.md');
+
+        await client.catchUp();
+        expect(client.catalogueState.phase).toBe('ready');
+        expect(childIds(client, 'root')).toContain('f599');
+        expect(client.search('b.md')).toEqual([]);
+    });
+});
+
+describe('a first sync that broke off before a folder’s row came', () => {
+    test('resumes where it stopped at the next load rather than pull the tree again', async () => {
+        const s = server();
+        s.folder('root', null);
+        s.folder('trip', 'root');
+        s.file('ticket.pdf', 'trip');
+        for (let index = 0; index < 600; index++) s.file(`f${index}`, 'root');
+        // Renamed since: its row is past the first page, which holds what is inside it.
+        s.rename('trip', 'Trip 2026');
+        const { mirror, cleared } = counted(createMemoryMirror());
+        breakAfterOnePage(s.api);
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        const asked: number[] = [];
+        const changes = s.api.changes.bind(s.api);
+        s.api.changes = async (ws, since, limit) => {
+            asked.push(since);
+            return changes(ws, since, limit);
+        };
+        const client = tab(s.api, mirror, worker());
+        await client.buildCatalogue(WS);
+
+        expect(cleared.count).toBe(0);
+        expect(asked).not.toContain(0);
+        expect(client.catalogueState.phase).toBe('ready');
+        expect(childIds(client, 'trip')).toEqual(['ticket.pdf']);
     });
 });
