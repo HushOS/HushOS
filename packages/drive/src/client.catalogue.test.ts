@@ -1303,3 +1303,91 @@ describe('an ordinary poll of the feed that is refused', () => {
         expect(await mirror.cursor(WS)).toBe(0);
     });
 });
+
+describe('work under way when access is withdrawn or Drive locks', () => {
+    test('a pull answered after a poll was refused writes nothing back and shows nothing', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+        s.file('c.md', 'docs');
+
+        // The build's pull is answered late, with the change; the app's poll (which names no
+        // page size) meanwhile is refused. Every pull of the build itself is answered.
+        const changes = s.api.changes.bind(s.api);
+        let answer!: () => void;
+        const late = new Promise<void>((resolve) => (answer = resolve));
+        let calls = 0;
+        const api = {
+            ...s.api,
+            changes: async (ws: string, since: number, limit?: number) => {
+                if (limit === undefined)
+                    throw new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+                const page = await changes(ws, since, limit);
+                if (calls++ === 0) await late;
+                return page;
+            },
+        } as DriveApi;
+        const client = tab(api, mirror);
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => calls).toBe(1);
+        const polling = client.changesSince(WS, 0);
+        answer();
+        await expect(polling).rejects.toThrow('Forbidden.');
+        await building;
+
+        expect(client.catalogueState.phase).toBe('failed');
+        expect(client.localListing('docs')).toBeNull();
+        expect(client.recent(50)).toEqual([]);
+        expect(await mirror.cursor(WS)).toBe(0);
+        expect(await mirror.rows(WS)).toEqual([]);
+    });
+
+    test('a write waiting for the feed is never sent once Drive locks', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        const feed = slowFeed(s.api);
+        const trashed: string[] = [];
+        const api = {
+            ...feed.api,
+            workspace: async () => ({ workspaceId: WS, grant: {}, root: s.rows.get('root')!.node }),
+            trash: async (_ws: string, id: string) => {
+                trashed.push(id);
+                return { node: s.rows.get(id)!.node };
+            },
+        } as unknown as DriveApi;
+        const client = createDriveClient(
+            (async (operation: string, input: never) =>
+                operation === 'driveOpenWorkspace'
+                    ? {}
+                    : (worker() as (o: string, i: never) => Promise<unknown>)(
+                          operation,
+                          input,
+                      )) as Rpc,
+            api,
+            {
+                mirror,
+                verify: async (_ws, nodes) =>
+                    nodes.map((n) => ({
+                        id: n.id,
+                        metadata: 'verified' as const,
+                        via: null,
+                        metadataRekey: null,
+                        versions: [],
+                    })),
+            },
+        );
+        await client.open('owner');
+        client.want({ folder: 'docs' });
+        void client.buildCatalogue(WS);
+        await expect.poll(() => client.localListing('docs')).not.toBeNull();
+        const file = client.localListing('docs')!.children.find((node) => node.id === 'a.md')!;
+
+        const trashing = client.trash(file);
+        client.close();
+        feed.release();
+        await expect(trashing).rejects.toThrow();
+        expect(trashed).toEqual([]);
+    });
+});

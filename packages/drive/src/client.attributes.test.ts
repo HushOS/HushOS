@@ -506,7 +506,11 @@ describe('a rename when the worker holds another key for the item', () => {
  * over the newer record, nor swapped for the newer item.
  */
 describe('a write on a row the device showed before the feed came in', () => {
-    async function reloaded(changed: (served: Map<string, NodeView>) => void) {
+    async function reloaded(
+        changed: (served: Map<string, NodeView>) => void,
+        /* The first pull fails in passing (offline), and the feed answers after. */
+        offlineFirst = false,
+    ) {
         const h = harness();
         const rows = [node(ROOT, null), ...tree[ROOT]!, ...tree[FOLDER]!];
         // The device's copy, made when every row was at change 1.
@@ -529,8 +533,10 @@ describe('a write on a row the device showed before the feed came in', () => {
         });
         let release!: () => void;
         const held = new Promise<void>((resolve) => (release = resolve));
+        let pulls = 0;
         h.api.changes = async (_ws: string, since: number) => {
             await held;
+            if (offlineFirst && pulls++ === 0) throw new Error('Failed to fetch');
             const changes = [...served.values()]
                 .filter((row) => (row.changeSeq ?? 0) > since)
                 .map((row) => ({ kind: 'node' as const, changeSeq: row.changeSeq!, node: row }));
@@ -593,5 +599,39 @@ describe('a write on a row the device showed before the feed came in', () => {
         r.release();
         await renaming;
         expect(r.renamed).toEqual([{ nodeId: FOLDER, metadataVersion: 1 }]);
+    });
+
+    test('a copy of a folder renamed elsewhere meanwhile is refused before anything is made', async () => {
+        const r = await reloaded((served) => {
+            Object.assign(served.get(FOLDER)!, {
+                metadataVersion: 2,
+                metadataEnvelope: 'me-folder-renamed',
+                changeSeq: 2,
+            });
+        });
+        const copying = r.client.copyTree(r.shown(FOLDER), r.shown(DEST), 'folder copy');
+        r.release();
+        await expect(copying).rejects.toThrow(ItemChangedError);
+        await r.building;
+        expect(r.created).toEqual([]);
+        expect(r.sealed).toEqual([]);
+    });
+
+    test('after a failed pull is caught up, a row the feed found renamed is still refused', async () => {
+        const r = await reloaded((served) => {
+            Object.assign(served.get(FOLDER)!, {
+                metadataVersion: 2,
+                metadataEnvelope: 'me-folder-renamed',
+                changeSeq: 2,
+            });
+        }, true);
+        const folder = r.shown(FOLDER);
+        r.release();
+        await r.building;
+        expect(r.client.catalogueState.phase).toBe('failed');
+        await r.client.catchUp();
+        expect(r.client.catalogueState.phase).toBe('ready');
+        await expect(r.client.rename(folder, 'Plans')).rejects.toThrow(ItemChangedError);
+        expect(r.renamed).toEqual([]);
     });
 });

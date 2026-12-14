@@ -631,10 +631,16 @@ export class ItemChangedError extends Error {
 const NOT_OPEN_YET = 'This item’s keys changed. It opens once Drive catches up.';
 const shown = (node: DriveNode) => node.openError !== NOT_OPEN_YET;
 
-function deferred<T>() {
-    let resolve!: (value: T) => void;
-    const promise = new Promise<T>((settle) => (resolve = settle));
-    return { promise, resolve };
+/*
+ * A write refused because Drive has not caught up with the server in this session yet (the feed
+ * couldn't be reached, or the tree is still opening and then failed): what it would act on can't
+ * be checked against the item as it is now.
+ */
+export class CatchingUpError extends Error {
+    constructor() {
+        super('Drive is still catching up with your files. Try again in a moment.');
+        this.name = 'CatchingUpError';
+    }
 }
 
 /* What a refusal of the feed says: this account can't reach the workspace (any more), or is signed out. */
@@ -1094,45 +1100,47 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
      */
     let standing = false;
     /*
-     * Whether the rows the catalogue shows are the server's as of this session: false from a
-     * build that showed the device's copy first until its pull reaches the head. `confirming`
-     * settles then, with the rows at the head, or with null when the pull failed; `headRows` are
-     * those rows, what a write's item is checked against (`confirmed`).
+     * Before a write on items of this workspace: waits until the whole catalogue is at the server's
+     * head in this session (built, or caught up after a failed pull), then checks each item against
+     * the catalogue's record of it, and refuses one that has another key, record, version or place
+     * (`ItemChangedError`): the person chose that one, and it is never swapped for the newer.
+     * One newer than the catalogue (listed since) or not in it (made since) the server judges.
+     * A lock, a refusal or another workspace meanwhile refuses the write (`CatchingUpError`).
      */
-    let rowsConfirmed = true;
-    let confirming: ReturnType<typeof deferred<Map<string, NodeView> | null>> | null = null;
-    let headRows: Map<string, NodeView> | null = null;
-    function confirmRows(head: Map<string, NodeView> | null) {
-        if (head) headRows = head;
-        confirming?.resolve(head);
-        confirming = null;
-    }
-    /*
-     * The item a write was chosen as, if it is still the item as it is now. Rows drawn from the
-     * device's copy are for showing: a write on one waits until this session's pull reaches the
-     * head (or, when the pull couldn't be made, reads the item from the server), and is refused
-     * (`ItemChangedError`) when the item has another key, record, version or place by then. The
-     * item is never swapped for the newer one: the person chose this one.
-     */
-    async function confirmed<T extends DriveNode>(node: T): Promise<T> {
-        if (node.workspaceId !== catalogueWorkspace || (rowsConfirmed && !headRows)) return node;
-        if (!rowsConfirmed) await confirming?.promise;
-        const now = rowsConfirmed
-            ? headRows?.get(node.id)
-            : await lookAgain(node).catch(() => undefined);
-        // Gone from where it was, or past the head (a listing since): the server judges it.
-        if (!now) {
-            if (rowsConfirmed) return node;
-            throw new ItemChangedError();
+    async function confirmWrite(nodes: readonly DriveNode[]) {
+        const ws = workspace?.workspaceId;
+        const mine = nodes.filter((node) => node.workspaceId === ws);
+        if (!options.mirror || !ws || !mine.length) return;
+        const startedIn = generation;
+        let caughtUp = false;
+        for (;;) {
+            if (generation !== startedIn) throw new CatchingUpError();
+            const { phase } = catalogueState;
+            if (phase === 'ready' && catalogueWorkspace === ws) break;
+            if (phase === 'failed') {
+                if (!standing || caughtUp) throw new CatchingUpError();
+                caughtUp = true;
+                await ingest(ws).catch(() => {});
+                continue;
+            }
+            if (phase === 'idle') void buildCatalogue(ws);
+            await new Promise<void>((resolve) => {
+                const stop = subscribeCatalogue(() => {
+                    stop();
+                    resolve();
+                });
+            });
         }
-        if ((now.changeSeq ?? 0) <= (node.changeSeq ?? 0)) return node;
-        const same =
-            now.keyEpoch === node.keyEpoch &&
-            now.metadataVersion === node.metadataVersion &&
-            (now.currentVersion?.id ?? null) === (node.currentVersion?.id ?? null) &&
-            now.parentId === node.parentId;
-        if (!same) throw new ItemChangedError();
-        return node;
+        for (const node of mine) {
+            const now = catalogue.get(node.id);
+            if (!now || (now.changeSeq ?? 0) <= (node.changeSeq ?? 0)) continue;
+            const same =
+                now.keyEpoch === node.keyEpoch &&
+                now.metadataVersion === node.metadataVersion &&
+                (now.currentVersion?.id ?? null) === (node.currentVersion?.id ?? null) &&
+                now.parentId === node.parentId;
+            if (!same) throw new ItemChangedError();
+        }
     }
 
     function planFrom(rows: NodeView[], open: (row: NodeView) => boolean): Plan {
@@ -1261,14 +1269,9 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                     failure = done;
                     const committed = { arrived: [], cursor: catalogueCursor, refile: true };
                     await refileFrom(workspaceId, committed, startedIn, false);
-                    confirmRows(null);
                 } else if (await refileFrom(workspaceId, done.pulled, startedIn, attempt < 2)) {
                     attempt++;
                     follow(pullFeed(workspaceId, catalogueCursor));
-                } else if (generation === startedIn) {
-                    // At the server's head: what the device showed is confirmed or refiled.
-                    rowsConfirmed = true;
-                    confirmRows(plan!.byId);
                 }
                 continue;
             }
@@ -1353,13 +1356,22 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
      * out). Kept on disk, the copy would be shown again at the next load before the server is
      * asked. It is pulled again from nothing when access comes back.
      */
-    async function withdraw(workspaceId: string) {
+    async function withdraw(workspaceId: string, error: unknown) {
+        // Every pull, batch, poll and write under way stops where it is, as a lock stops them.
+        generation++;
+        building = undefined;
+        const pulling = feedChain;
         catalogue.clearNodes();
         plan = null;
         standing = false;
         answered.clear();
         recentAnswered = 0;
-        confirmRows(null);
+        setCatalogueState({
+            phase: 'failed',
+            error: error instanceof Error ? error.message : 'Please try again.',
+        });
+        // Cleared once a pull on its way has stopped, so none of it is written back after.
+        await pulling;
         await options.mirror?.clear(workspaceId).catch(() => {});
     }
 
@@ -1385,11 +1397,6 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 standing = false;
                 const held = (await mirror.cursor(workspaceId)) > 0;
                 if (generation !== startedIn) return;
-                // Rows from the device are for showing until the feed confirms them (`confirmed`).
-                if (held) {
-                    rowsConfirmed = false;
-                    confirming ??= deferred();
-                }
                 if (held)
                     setCatalogueState({ phase: 'opening', pulled: 0, opened: 0, error: null });
                 else {
@@ -1442,16 +1449,14 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 // it up to date from where it stands (`ingest`). Unless the server refused this
                 // account the workspace: then what the device held is withdrawn until a build is
                 // let through again.
-                if (generation === startedIn && accessRefused(error)) await withdraw(workspaceId);
-                else if (generation === startedIn) standing = plan !== null && plan.todo.size === 0;
-                if (generation === startedIn)
-                    setCatalogueState({
-                        phase: 'failed',
-                        error: error instanceof Error ? error.message : 'Please try again.',
-                    });
+                if (generation !== startedIn) return;
+                if (accessRefused(error)) return withdraw(workspaceId, error);
+                standing = plan !== null && plan.todo.size === 0;
+                setCatalogueState({
+                    phase: 'failed',
+                    error: error instanceof Error ? error.message : 'Please try again.',
+                });
             } finally {
-                // Writes waiting on the pull read what they act on from the server instead.
-                if (generation === startedIn) confirmRows(null);
                 if (generation === startedIn) building = undefined;
             }
         })();
@@ -1478,7 +1483,6 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                     )
                         return;
                     plan = null;
-                    rowsConfirmed = true;
                     setCatalogueState({ phase: 'ready', error: null });
                 },
                 async (error: unknown) => {
@@ -1488,13 +1492,8 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                         accessRefused(error) &&
                         generation === startedIn &&
                         catalogueWorkspace === workspaceId
-                    ) {
-                        await withdraw(workspaceId);
-                        setCatalogueState({
-                            phase: 'failed',
-                            error: error instanceof Error ? error.message : 'Please try again.',
-                        });
-                    }
+                    )
+                        await withdraw(workspaceId, error);
                     throw error;
                 },
             );
@@ -1740,6 +1739,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     }
     /* Sets the tags one node carries: a change to the registry alone; the node is not touched. */
     async function setTags(node: DriveNode, tagIds: string[]) {
+        await confirmWrite([node]);
         const current = await tags();
         return saveTags(assign(current, node.id, tagIds));
     }
@@ -1849,7 +1849,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             onMinted?: (ids: string[]) => Promise<void> | void;
         } = {},
     ) {
-        await confirmed(parent);
+        await confirmWrite([parent]);
         const ws = parent.workspaceId;
         const names = path.map((name) => checkName(name));
         if (names.length < 1) throw new Error('Enter a folder name.');
@@ -1997,7 +1997,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         node: DriveNode,
         change: (metadata: Omit<NodeMetadata, 'name'> & { name?: string }) => NodeMetadata,
     ) {
-        await confirmed(node);
+        await confirmWrite([node]);
         try {
             return await resealOnce(node, change);
         } catch (error) {
@@ -2046,7 +2046,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
      * more, so a key from before a rotation never replaces the node's current one.
      */
     async function move(node: DriveNode, destination: DriveNode) {
-        await Promise.all([confirmed(node), confirmed(destination)]);
+        await confirmWrite([node, destination]);
         const ws = node.workspaceId;
         // Never under a key a walk's batch holds pending in `destination` (walk-holds.ts).
         const { keyEnvelope } = await holdFolder(rpc, ws, destination, () =>
@@ -2073,7 +2073,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
      * shares the object. Nothing is downloaded or re-uploaded.
      */
     async function copyFile(node: DriveNode, destination: DriveNode, name: string) {
-        await Promise.all([confirmed(node), confirmed(destination)]);
+        await confirmWrite([node, destination]);
         const ws = destination.workspaceId;
         const version = node.currentVersion;
         if (node.kind !== 'file' || !version) throw new Error(`“${node.name}” has no content yet.`);
@@ -2150,6 +2150,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         name: string,
         onProgress?: (done: number) => void,
     ) {
+        await confirmWrite([node, destination]);
         let done = 0;
         const tick = () => onProgress?.(++done);
         if (node.kind === 'file') {
@@ -2283,7 +2284,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             throw new Error(
                 'They haven’t got post-quantum keys yet, so nothing was shared. They get them the next time they sign in.',
             );
-        await confirmed(node);
+        await confirmWrite([node]);
         const ws = node.workspaceId;
         const { shareEnvelope, record } = await rpc('driveSealShare', {
             workspaceId: ws,
@@ -2765,7 +2766,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         },
         bound: GrantOptions = {},
     ) {
-        await confirmed(node);
+        await confirmWrite([node]);
         const { id: linkId, seed: linkIdSeed } = await newId('link', node.workspaceId);
         const sealed = await rpc('driveSealLink', {
             workspaceId: node.workspaceId,
@@ -3393,15 +3394,12 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 accessRefused(error) &&
                 generation === startedIn &&
                 catalogueWorkspace === workspaceId
-            ) {
-                await withdraw(workspaceId);
-                setCatalogueState({
-                    phase: 'failed',
-                    error: error instanceof Error ? error.message : 'Please try again.',
-                });
-            }
+            )
+                await withdraw(workspaceId, error);
             throw error;
         }
+        // Locked or withdrawn meanwhile: nothing of the page is taken in.
+        if (generation !== startedIn) return page;
         for (const change of page.changes) if (change.kind === 'node') remember([change.node]);
         if (page.changes.length) void ingest(workspaceId).catch(() => {});
         return page;
@@ -3659,7 +3657,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     }
 
     async function trash(node: DriveNode) {
-        await confirmed(node);
+        await confirmWrite([node]);
         const result = await api.trash(node.workspaceId, node.id);
         return withPlace(node, result.node);
     }
@@ -3672,8 +3670,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
      * takes a while a sign-out or a family sync can land in.
      */
     async function restore(node: DriveNode, toRoot?: DriveNode, beforeSend?: () => void) {
-        await confirmed(node);
-        if (toRoot) await confirmed(toRoot);
+        await confirmWrite(toRoot ? [node, toRoot] : [node]);
         const ws = node.workspaceId;
         beforeSend?.();
         if (!toRoot) return withPlace(node, (await api.restore(ws, node.id)).node);
@@ -3820,9 +3817,6 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         answered.clear();
         recentAnswered = 0;
         standing = false;
-        rowsConfirmed = true;
-        headRows = null;
-        confirmRows(null);
         heldBack.clear();
         catalogueWorkspace = null;
         catalogueCursor = 0;
@@ -3898,7 +3892,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         shareChangesSince,
         buildCatalogue,
         want,
-        confirmed,
+        confirmWrite,
         recentNodes,
         parentOf,
         recheckIntegrity,

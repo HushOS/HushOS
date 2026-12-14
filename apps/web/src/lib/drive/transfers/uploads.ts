@@ -2,6 +2,7 @@ import type { DriveNode } from '@hushos/drive/client';
 import type { QueryClient } from '@tanstack/react-query';
 import { askCollision, type CollisionDecision } from '@/lib/drive/transfers/collisions';
 import {
+    confirmWrite,
     clientFor,
     folderQueryOptions,
     inShare,
@@ -41,6 +42,8 @@ export async function enqueueDropped(
     const droppedFolders = dropped.folders.map((path) => path.map(wellFormed));
     // A sign-out while folders are made or a collision is asked about queues none of this.
     const from = { generation: deviceSession.generation() };
+    // The folder as it is now, not as the device showed it before the feed came in.
+    await confirmWrite([folder]);
     // A family folder that may not be written now takes nothing. One a key change has not reached
     // yet (docs/groups-server.md 8) takes files, which wait in the queue until it has; folders the
     // drop makes there wait here first, since a new folder is wrapped under its parent's key.

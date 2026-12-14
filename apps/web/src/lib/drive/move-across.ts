@@ -5,6 +5,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { driveApi } from '@/lib/drive/drive-api';
 import {
     clientFor,
+    confirmWrite,
     driveOpenQueryOptions,
     moveRefusal,
     folderQueryOptions,
@@ -96,6 +97,9 @@ export async function moveAcross(
     // Asked here, not only of what the picker offered: an editor could trash the original in its
     // owner's drive once its copy stood here.
     if (inShare(destination) || nodes.some(inShare)) throw new Error(SHARE_STAYS);
+    // What was chosen, at both ends, as it is now: one changed elsewhere since it was shown is
+    // refused before anything is made (DriveClient.confirmWrite).
+    await confirmWrite([...nodes, destination]);
     // A sign-out while this reads and seals the bytes means none of it is kept afterwards.
     const start = copyStart();
     const into = clientFor(destination.workspaceId);

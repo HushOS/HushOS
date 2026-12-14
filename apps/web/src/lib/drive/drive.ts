@@ -339,17 +339,30 @@ export const beginTrash = (groupId: string | null) =>
             : { groupId },
         sessionNow(),
     );
+/*
+ * Every item of a selection checked as it is now, by its own place's client, before a write on
+ * any (DriveClient.confirmWrite): one changed elsewhere since it was shown refuses them all.
+ */
+export async function confirmWrite(nodes: readonly DriveNode[]) {
+    const byPlace = new Map<string, DriveNode[]>();
+    for (const node of nodes)
+        byPlace.set(node.workspaceId, [...(byPlace.get(node.workspaceId) ?? []), node]);
+    for (const [workspaceId, here] of byPlace) await clientFor(workspaceId).confirmWrite(here);
+}
 export async function trashNodes(nodes: DriveNode[], onMoved?: (ids: string[]) => void) {
-    // Each as it is now, not as the device showed it before the feed came in (a row moved or
-    // changed elsewhere meanwhile): otherwise nothing goes, and the person looks again.
     try {
-        await Promise.all(nodes.map((node) => clientFor(node.workspaceId).confirmed(node)));
+        await confirmWrite(nodes);
     } catch (error) {
         return { moved: [], gone: [], error };
     }
     return trashBatch(nodes, trashParts, onMoved);
 }
-export function restoreNodes(nodes: DriveNode[], onBack?: (back: DriveNode[]) => void) {
+export async function restoreNodes(nodes: DriveNode[], onBack?: (back: DriveNode[]) => void) {
+    try {
+        await confirmWrite(nodes);
+    } catch (error) {
+        return { back: [], failed: nodes.map((node) => ({ node, error })), error };
+    }
     return restoreBatch(nodes, trashParts, onBack);
 }
 
