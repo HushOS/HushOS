@@ -135,8 +135,8 @@ extension Vault {
     private func wantFirst(_ feed: HushOSClient.Feed, in workspaceId: String, from mirror: Mirror) {
         if let root = workspace?.root?.id { feed.want(folder: root) }
         for id in wantedFolders { feed.want(folder: id) }
-        // Four times Recent's rows: folders stand in for what they hold, and the trashed and unopened fall out.
-        recentPicked = mirror.recentIds(workspaceId, limit: 4 * 60)
+        // More than Recent's rows (`recentPick`): folders stand in for what they hold, and the trashed and unopened fall out.
+        recentPicked = mirror.recentIds(workspaceId, limit: recentPick)
         if let picked = recentPicked { feed.wantRows(ids: picked.ids) }
     }
 
@@ -225,6 +225,7 @@ extension Vault {
                         // A folder or Recent waiting for these may answer now, and a folder shown meanwhile goes ahead of
                         // the next batch (`want`): this actor's other callers get their turn between batches.
                         tellOpening()
+                        if let afterOpenBatch { await afterOpenBatch() }
                         await Task.yield()
                     case .finished(let report):
                         return (report, lastError, feed)

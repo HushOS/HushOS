@@ -309,8 +309,8 @@ final class FakeDrive: @unchecked Sendable {
         return configuration
     }
 
-    let session = SharedKeychain.Session(origin: "https://drive.test", token: "token", userId: UUID().uuidString.lowercased())
-    let workspace = UUID().uuidString.lowercased()
+    let session: SharedKeychain.Session
+    let workspace: String
     let workspaceKey: Data
     /* The account running the rotation: its signing key is what the server checks every re-sealed record against. */
     let identity: IdentityKeys
@@ -389,8 +389,13 @@ final class FakeDrive: @unchecked Sendable {
         "g.txt": ["colour": "red", "later_feature": "{\"x\":1}"],
     ]
 
-    init(attributed: Bool = false, sibling: Bool = false) throws {
-        workspaceKey = try randomBytes(length: 32)
+    /* `workspaceKey`: the key a test's own grants open, made for this user and workspace; a fresh one otherwise. */
+    init(attributed: Bool = false, sibling: Bool = false, workspaceKey make: ((_ userId: String, _ workspace: String) throws -> Data)? = nil) throws {
+        let userId = UUID().uuidString.lowercased()
+        let workspace = UUID().uuidString.lowercased()
+        session = SharedKeychain.Session(origin: "https://drive.test", token: "token", userId: userId)
+        self.workspace = workspace
+        workspaceKey = try make?(userId, workspace) ?? randomBytes(length: 32)
         let accountKey = try randomBytes(length: 32)
         identity = try identityOpen(userId: session.userId, accountKey: accountKey, envelope: try identityCreate(userId: session.userId, accountKey: accountKey, keyVersion: 1))
         let strangerRoot = try randomBytes(length: 32)

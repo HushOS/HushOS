@@ -506,6 +506,143 @@ extension OnFakeDrive {
         try await vault.purge(try #require(await vault.item(server.a)), from: .mine)
         #expect(await !listed(vault).contains(server.f))
     }
+
+    /*
+     * A launch over this device's copy lists the folder on screen as soon as it, the folders above it and what it holds are
+     * open: before the rest of the drive, and before the server is asked. What the server changed meanwhile (a file moved out
+     * of it, another deleted for good) leaves the lists with the pull that follows. Fails if a folder waits for the whole tree
+     * or the server, if the folder wanted doesn't open ahead of the others, or if the device's rows outlast the pull.
+     */
+    @Test func aFolderListsFromTheDeviceFirstAndThePullPutsItRight() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let file = Self.newMirror()
+        let other = try await vault(feed, at: file)
+        #expect(await other.buildCatalogue())
+        // Elsewhere: F moved into B (its key wrapped under B's), and G deleted for good.
+        _ = try await other.move(server.f, to: server.b)
+        feed.show(server.f, at: 7)
+        feed.bury(server.g, at: 8)
+
+        let vault = try await vault(feed, at: file)
+        await vault.pickRecent(0)
+        await vault.want(server.a)
+        let asked = feed.asked.count
+        let (a, b) = (server.a, server.b)
+        let seen = HookLog<Early>()
+        await vault.setAfterOpenBatch {
+            guard seen.all.isEmpty else { return }
+            seen.add(Early(a: await vault.catalogueChildren(of: a)?.map(\.id), b: await vault.catalogueChildren(of: b)?.map(\.id),
+                           building: await vault.catalogueState == .building, asked: feed.asked.count))
+        }
+        #expect(await vault.buildCatalogue())
+        let early = try #require(seen.all.first)
+        #expect(early.building && early.asked == asked, "listed after the server was asked, or once the whole tree was open")
+        #expect(early.a == [server.f])
+        // B is the top folder's, and what it holds opens after the folder on screen.
+        #expect(early.b == nil)
+        #expect(await vault.catalogueChildren(of: server.a)?.map(\.id) == [])
+        #expect(await vault.catalogueChildren(of: server.b)?.map(\.id) == [server.f])
+        #expect(await listed(vault) == [server.root, server.a, server.b, server.f])
+    }
+
+    struct Early: Sendable {
+        let a: [String]?
+        let b: [String]?
+        let building: Bool
+        let asked: Int
+    }
+
+    /*
+     * Recent from the rows picked on this device by the server's times, before the rest of the drive opens, is the whole
+     * catalogue's Recent: the same rows in the same order with the same times. When the rows picked don't fill it (here a
+     * folder takes in the file picked beside it), it doesn't answer, and Recent waits for the whole catalogue. Fails if an
+     * early Recent shows fewer rows, or other ones, than the drive's.
+     */
+    @Test(arguments: [false, true]) func recentFromTheDeviceIsTheWholeCataloguesRecent(folded: Bool) async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        // Newest first: two files in two folders, or folder A and then its own file F.
+        let order = folded ? [server.a, server.f, server.g, server.b, server.root] : [server.f, server.g, server.a, server.b, server.root]
+        for (index, id) in order.enumerated() { server.nodes[id] = server.nodes[id]!.stamped("2026-12-0\(9 - index)T10:00:00.000Z") }
+        let file = Self.newMirror()
+        #expect(try await vault(feed, at: file).buildCatalogue())
+
+        let vault = try await vault(feed, at: file)
+        // Two picked for two rows, as 240 are for 60.
+        await vault.pickRecent(2)
+        let seen = HookLog<[String]?>()
+        await vault.setAfterOpenBatch {
+            guard seen.all.isEmpty else { return }
+            seen.add(await vault.wantedRecents(limit: 2).map { $0.rows.map { "\($0.id) \($0.recentAt?.description ?? "-")" } })
+        }
+        #expect(await vault.buildCatalogue())
+        let full = try #require(await vault.catalogueRecents(limit: 2))
+        let rows = full.rows.map { "\($0.id) \($0.recentAt?.description ?? "-")" }
+        #expect(full.rows.map(\.id) == (folded ? [server.a, server.g] : [server.f, server.g]))
+        let early = try #require(seen.all.first)
+        #expect(early == (folded ? nil : rows))
+        let fromDevice = try #require(await vault.recentsFromDevice(limit: 2))
+        #expect(fromDevice.rows.map { "\($0.id) \($0.recentAt?.description ?? "-")" } == rows)
+    }
+
+    /*
+     * The workspace copy kept on this device opens the drive with no round trip; its grant is older than the server's (the
+     * workspace key changed meanwhile), so the rows don't open under it. The server's workspace, read after, opens the new
+     * key, and what didn't open is tried again at the next sync. Fails if the copy's key stays in use, or if rows that failed
+     * under it wait for a change that never comes.
+     */
+    @Test func aGrantNewerThanTheSavedCopyOpensWhatFailedUnderTheOldOne() async throws {
+        let accountKey = try randomBytes(length: 32)
+        var old: WorkspaceGrant?
+        var new: WorkspaceGrant?
+        let feed = try FeedServer { userId, workspace in
+            old = try workspaceGrantCreate(userId: userId, accountKey: accountKey, workspaceId: workspace, keyVersion: 1)
+            let made = try workspaceGrantCreate(userId: userId, accountKey: accountKey, workspaceId: workspace, keyVersion: 2)
+            new = made
+            return try workspaceOpen(userId: userId, accountKey: accountKey, grant: made)
+        }
+        let server = feed.drive
+        let file = Self.newMirror()
+        #expect(try await vault(feed, at: file).buildCatalogue())
+        let saved = Self.view(server, try #require(old))
+        let current = Self.view(server, try #require(new))
+        try #require(Mirror(url: file)).putDocument("workspace:\(server.session.userId)", try JSONEncoder().encode(saved))
+        // The server's read after the copy: out of reach the first time, the current grant after that.
+        let reads = HookLog<Int>()
+        server.intercept = { method, parts, _ in
+            guard method == "GET", parts.last == "workspace" else { return nil }
+            reads.add(1)
+            if reads.all.count == 1 { return (503, ["error": "busy"]) }
+            return (200, try JSONSerialization.jsonObject(with: JSONEncoder().encode(current)))
+        }
+
+        // Opened on this phone, from its own copy: nothing of the account's workspace set by hand.
+        let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session)
+        await vault.adopt(accountKey: accountKey)
+        await vault.adopt(identity: server.identity)
+        await vault.adopt(signers: try server.ownerTrusts())
+        await vault.useMirror(try #require(Mirror(url: file)), page: 2)
+        #expect(await vault.buildCatalogue())
+        #expect(try await vault.serverWorkspace() == saved)
+        #expect(await vault.catalogueChildren(of: server.root) == nil, "opened under a key the copy's grant doesn't give")
+        #expect(await listed(vault).isEmpty)
+
+        await vault.refreshWorkspace(saved)
+        #expect(await vault.workspaceKeyData() == server.workspaceKey)
+        _ = try await vault.sync()
+        #expect(await listed(vault) == feed.all)
+        #expect(await vault.catalogueChildren(of: server.root)?.map(\.id) == [server.a, server.b])
+        #expect(try await vault.serverWorkspace() == current)
+    }
+
+    static func view(_ server: FakeDrive, _ grant: WorkspaceGrant) -> WorkspaceView {
+        WorkspaceView(workspaceId: server.workspace, changeSeq: 6,
+                      grant: GrantView(version: grant.version, workspaceId: grant.workspaceId, keyVersion: grant.keyVersion,
+                                       workspaceKeyVersion: grant.workspaceKeyVersion, wrappingSalt: grant.wrappingSalt,
+                                       wrappingNonce: grant.wrappingNonce, encryptedKey: grant.encryptedKey),
+                      root: server.nodes[server.root])
+    }
 }
 }
 
@@ -517,6 +654,30 @@ extension Vault {
 
     func mirroredIds(_ workspaceId: String) -> Set<String> {
         Set(mirror?.shapes(workspaceId)?.rows.filter { $0.kind != .gone }.map(\.id) ?? [])
+    }
+
+    func pickRecent(_ count: Int) { recentPick = count }
+}
+
+/* What a test's hook saw, in order: kept across the threads the hook runs on. */
+final class HookLog<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: [T] = []
+    func add(_ value: T) { lock.withLock { held.append(value) } }
+    var all: [T] { lock.withLock { held } }
+}
+
+extension NodeView {
+    /* The same row, as the server last changed it at `updatedAt`. */
+    func stamped(_ updatedAt: String) -> NodeView {
+        var node = NodeView(id: id, workspaceId: workspaceId, parentId: parentId, kind: kind, keyEpoch: keyEpoch, parentKeyEpoch: parentKeyEpoch,
+                            keyEnvelope: keyEnvelope, metadataVersion: metadataVersion, metadataEnvelope: metadataEnvelope,
+                            currentVersion: currentVersion, trashedAt: trashedAt, changeSeq: changeSeq, createdAt: createdAt, updatedAt: updatedAt)
+        node.envelopeSuite = envelopeSuite
+        node.metadataSigner = metadataSigner
+        node.metadataSignature = metadataSignature
+        node.metadataRekey = metadataRekey
+        return node
     }
 }
 
@@ -550,8 +711,8 @@ final class FeedServer: @unchecked Sendable {
     /* After this many requests every one fails: a pull that loops ends in an error, not a hung suite. */
     private let cap = 40
 
-    init(sibling: Bool = false) throws {
-        drive = try FakeDrive(sibling: sibling)
+    init(sibling: Bool = false, workspaceKey: ((_ userId: String, _ workspace: String) throws -> Data)? = nil) throws {
+        drive = try FakeDrive(sibling: sibling, workspaceKey: workspaceKey)
         seqs = [drive.root: 1, drive.a: 2, drive.b: 3, drive.f: 5, drive.g: 6]
         if sibling { seqs[drive.f2] = 7 }
     }

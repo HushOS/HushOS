@@ -265,7 +265,8 @@ final class Mirror {
     /*
      * The rows the server changed last, newest first, by the plain time each body carries (ISO 8601, which sorts as text):
      * at least `limit`, with every row changed at the same moment as the last of them, so an order that breaks ties by name
-     * finds them all. `all`: every row with a time is among them. Nil when the disk didn't answer. Nothing is opened.
+     * finds them all. `all`: every row is among them, and every one with a body has a time (a mirror filled before the column
+     * may lack some). Nil when the disk didn't answer. Nothing is opened.
      */
     func recentIds(_ workspaceId: String, limit: Int) -> (ids: [String], all: Bool)? {
         guard limit > 0 else { return ([], false) }
@@ -274,7 +275,11 @@ final class Mirror {
         guard let newest = checkedQuery("""
             SELECT id, updated_at FROM feed_rows WHERE workspace_id = ? AND updated_at IS NOT NULL ORDER BY updated_at DESC LIMIT ?
             """, bind: [workspaceId, limit], row: { (text($0, 0), text($0, 1)) }) else { return nil }
-        guard newest.count == limit, let last = newest.last?.1 else { return (newest.map(\.0), true) }
+        guard newest.count == limit, let last = newest.last?.1 else {
+            guard let untimed = checkedQuery("SELECT COUNT(*) FROM feed_rows WHERE workspace_id = ? AND body IS NOT NULL AND updated_at IS NULL",
+                                             bind: [workspaceId], row: { sqlite3_column_int64($0, 0) }) else { return nil }
+            return (newest.map(\.0), untimed.first == 0)
+        }
         guard let tied = checkedQuery("SELECT id FROM feed_rows WHERE workspace_id = ? AND updated_at = ?", bind: [workspaceId, last], row: { text($0, 0) })
         else { return nil }
         var ids = newest.map(\.0)

@@ -210,6 +210,11 @@ public actor Vault {
     var wantedFolders: [String] = []
     /* Recent's rows as this device's copy has them, picked by the server's times before anything opened (`Mirror.recentIds`). */
     var recentPicked: (ids: [String], all: Bool)?
+    /* How many of those are picked: four times Recent's 60, as folders stand in for what they hold. A test picks fewer. */
+    var recentPick = 4 * 60
+    /* Tests: runs after each batch of rows the catalogue opens, before the build goes on (a screen asking meanwhile). */
+    var afterOpenBatch: (@Sendable () async -> Void)?
+    func setAfterOpenBatch(_ hook: (@Sendable () async -> Void)?) { afterOpenBatch = hook }
     /* Why the build's pull of the server failed, for the syncs that waited for it (`sync`). */
     var catalogueBuildError: Error?
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
@@ -480,7 +485,7 @@ public actor Vault {
      * something else. A new grant opens the workspace key again, and what didn't open under the old one is tried again. Out of
      * reach, the copy stands, as it does with no network at all.
      */
-    private func refreshWorkspace(_ kept: WorkspaceView) async {
+    func refreshWorkspace(_ kept: WorkspaceView) async {
         defer { refreshingWorkspace = nil }
         guard let view = try? await api.workspace(), view.root != nil, workspace == kept else { return }
         if let data = try? JSONEncoder().encode(view) { mirror?.putDocument("workspace:\(session.userId)", data) }
