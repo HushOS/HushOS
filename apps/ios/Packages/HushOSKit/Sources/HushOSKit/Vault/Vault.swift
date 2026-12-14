@@ -217,6 +217,11 @@ public actor Vault {
     func setAfterOpenBatch(_ hook: (@Sendable () async -> Void)?) { afterOpenBatch = hook }
     /* Why the build's pull of the server failed, for the syncs that waited for it (`sync`). */
     var catalogueBuildError: Error?
+    /*
+     * A pull has reached the end of the feed since the catalogue was built: until then it is this device's copy, which may lack
+     * what another device trashed since. The Trash, which Empty Trash counts before the server deletes everything, waits for it.
+     */
+    var catalogueCaughtUp = false
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
     var rotationPartBytes = rotationRequestBytes
     /* Rows of the own drive that came and didn't open here: shown as such, and tried again when they or a key above changes. */
@@ -250,6 +255,8 @@ public actor Vault {
     var loadingWorkspace: Task<WorkspaceView, Error>?
     /* The server's read of the workspace after the copy kept on this device answered for it (`readWorkspace`). */
     var refreshingWorkspace: Task<Void, Never>?
+    /* The copy kept on this device, while the server hasn't answered for it yet: asked again until it does (`confirmWorkspace`). */
+    var unconfirmedWorkspace: WorkspaceView?
 
     /* One settings read for the readers that only look (`settingsToLook`, Settings.swift), and what drops it. */
     var settingsCopy: SettingsCopy?
@@ -456,11 +463,16 @@ public actor Vault {
         // This device's copy first (docs/fast-open-design.md, rule 1): the drive opens without a round trip, and the server's
         // is read after, and taken in if it differs. Only a copy with a top folder: one without makes it on the server.
         if let data = mirror?.document(key), let kept = try? JSONDecoder().decode(WorkspaceView.self, from: data), kept.root != nil,
-           let grant = kept.grant, let key = try? workspaceOpen(userId: session.userId, accountKey: try unlockAccount(), grant: grant.grant) {
-            workspaceKey = key
-            workspace = kept
-            refreshingWorkspace = Task { await self.refreshWorkspace(kept) }
-            return kept
+           let grant = kept.grant {
+            // Nothing opens under a session a 401 suspended, in any process (SessionVerdicts): the server's read refused it before.
+            guard !SessionVerdicts.isOut(session) else { throw DriveAPIError.notAuthenticated(session: session.tag) }
+            if let key = try? workspaceOpen(userId: session.userId, accountKey: try unlockAccount(), grant: grant.grant) {
+                workspaceKey = key
+                workspace = kept
+                unconfirmedWorkspace = kept
+                _ = confirmWorkspace()
+                return kept
+            }
         }
         let view: WorkspaceView
         do {
@@ -488,7 +500,14 @@ public actor Vault {
     func refreshWorkspace(_ kept: WorkspaceView) async {
         defer { refreshingWorkspace = nil }
         guard let view = try? await api.workspace(), view.root != nil, workspace == kept else { return }
-        if let data = try? JSONEncoder().encode(view) { mirror?.putDocument("workspace:\(session.userId)", data) }
+        // Kept only while this account's session stands: a sign-out that wiped the mirror meanwhile is never undone.
+        let data = try? JSONEncoder().encode(view)
+        let wrote: Bool? = copySession.whileOpen {
+            if let data { mirror?.putDocument("workspace:\(session.userId)", data) }
+            return true
+        }
+        guard wrote == true, !SessionVerdicts.isOut(session) else { return }
+        unconfirmedWorkspace = nil
         guard view.workspaceId.lowercased() == kept.workspaceId.lowercased() else {
             // Another drive altogether: nothing of the copy's tree answers for it. Read afresh, and built again.
             workspace = nil
@@ -501,8 +520,20 @@ public actor Vault {
             workspaceKey = key
             let closed = catalogueClosed.keys.filter { $0.workspaceId == view.workspaceId.lowercased() }.map(\.nodeId)
             feedClient?.reopen(ids: closed)
+            // Owed to the next sync's lists, as a rebuild's reopened rows are: the feed brings no change of them.
+            catalogueOwed.formUnion(closed)
+            catalogueOwed.formUnion(closed.compactMap { feedClient?.place(id: $0)?.parent })
         }
         workspace = view
+    }
+
+    /* Asks the server for the workspace again while only this device's copy has answered for it; the read under way, if any. */
+    func confirmWorkspace() -> Task<Void, Never>? {
+        if let refreshingWorkspace { return refreshingWorkspace }
+        guard let kept = unconfirmedWorkspace, workspace == kept else { return nil }
+        let task = Task { await self.refreshWorkspace(kept) }
+        refreshingWorkspace = task
+        return task
     }
 
     /*
@@ -512,7 +543,7 @@ public actor Vault {
      */
     public func serverWorkspace() async throws -> WorkspaceView {
         let view = try await loadWorkspace()
-        if let refreshingWorkspace { await refreshingWorkspace.value }
+        if let asking = confirmWorkspace() { await asking.value }
         return workspace ?? view
     }
 

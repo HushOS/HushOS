@@ -378,6 +378,11 @@ extension Vault {
         if let bound = CopyBinding.current, !bound.holds(id, isFamily: isFamilyWorkspace) {
             throw DriveAPIError.server(400, FolderCapabilities.copyCrossRefused)
         }
+        // Rows opened from this device's copy are for display until this session's pull reached the server's head
+        // (`catchUpBeforeWriting`): a key another device replaced meanwhile, wrapped under a new folder, is lost for good.
+        if id == workspace?.workspaceId.lowercased(), rowsAheadOfServer {
+            throw DriveAPIError.transport("HushOS is catching up with your drive. Try again in a moment.")
+        }
         guard isFamilyWorkspace(id) else { return }
         guard WriteIntent.decision(id) == true else { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
         _ = try familyTarget(id)
@@ -385,7 +390,8 @@ extension Vault {
 
     /* A write's body, with its own record of what it decided at entry (WriteIntent), for the final gate. */
     func writing<T>(_ body: () async throws -> T) async rethrows -> T {
-        try await WriteIntent.$entry.withValue(WriteEntry(), operation: body)
+        await catchUpBeforeWriting()
+        return try await WriteIntent.$entry.withValue(WriteEntry(), operation: body)
     }
 
     /*

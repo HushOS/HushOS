@@ -806,7 +806,11 @@ final class DriveStore {
     /* The server after this phone's copy: the build's own pull, which redraws what it changed; then kept files and families. */
     private func catchUpCatalogue(pulling: Bool) async {
         guard await vault.catalogueState == .ready else { return }
-        if pulling { await sync() }
+        if pulling {
+            await sync()
+            // The pull after this phone's copy may find what a build asking first would have: a server too old for this app.
+            guard await vault.catalogueState == .ready else { return await tellBlocked() }
+        }
         // The build took in every change since the last run, so every kept file is checked against it.
         refreshKept(Set(Offline.entries().map(\.id)))
         refreshKeptFolders()
@@ -846,6 +850,8 @@ final class DriveStore {
             // A session that ended is the one failure the feed reports: the app checks why at once
             // (this phone may have been removed) and the polling stops.
             if endsThisSession(error) { self.error = Self.sessionEnded }
+            // A server too old for this app, found by the pull after this phone's copy opened: said once.
+            await tellBlocked()
             return nil
         }
         guard let touched else { return nil }

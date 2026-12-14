@@ -292,8 +292,9 @@ extension Vault {
         feedHasTree = true
         _ = feed.note(rows: opened.values(in: ws).map { Self.shape($0.1.node) })
         catalogueState = .ready
-        // As a build that reached the server's head leaves it: whole, so folders are listed from it.
+        // As a build that reached the server's head leaves it: whole, so folders are listed from it, and caught up, so the Trash is.
         catalogueWhole = true
+        catalogueCaughtUp = true
     }
 }
 

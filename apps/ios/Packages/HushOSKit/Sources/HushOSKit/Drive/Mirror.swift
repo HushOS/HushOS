@@ -204,10 +204,12 @@ final class Mirror {
      * Every row's shape with the state they stand at, read in one transaction. Nil unless every row was read: a tree missing
      * some under a whole mirror's cursor would never ask for them again.
      */
-    func shapes(_ workspaceId: String) -> (state: MirrorState, rows: [RowShape])? {
+    func shapes(_ workspaceId: String, recent: Int = 0) -> (state: MirrorState, rows: [RowShape], recent: (ids: [String], all: Bool)?)? {
         guard exec("BEGIN") else { return nil }
         defer { exec("COMMIT") }
         guard let state = state(workspaceId) else { return nil }
+        // Recent's rows from the same read as the tree (`recentIds`), so they are never from before a page this read has.
+        let picked = recent > 0 ? recentIds(workspaceId, limit: recent, within: true) : nil
         let read = checkedQuery("SELECT id, parent, kind, change_seq, trashed, key_epoch FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId]) {
             statement -> RowShape? in
             guard let changeSeq = Self.unsigned(statement, 3), let keyEpoch = Self.unsigned(statement, 5) else { return nil }
@@ -216,7 +218,7 @@ final class Mirror {
                             trashed: sqlite3_column_int64(statement, 4) != 0, keyEpoch: keyEpoch)
         }
         guard let rows = read else { return nil }
-        return (state, rows)
+        return (state, rows, picked)
     }
 
     /*
@@ -226,8 +228,9 @@ final class Mirror {
     func bodies(_ workspaceId: String, _ ids: [String]) -> [String: (changeSeq: UInt64, body: Data?)]? {
         guard exec("BEGIN") else { return nil }
         defer { exec("COMMIT") }
-        // Many rows (a build opens them all): one pass over the table in the order it lies on disk, cheaper than a lookup each.
-        if ids.count > 256 {
+        // Many rows (a folder of thousands wanted at once): one pass over the table in the order it lies on disk, cheaper than
+        // a lookup each. The crate's batches (2,000 at most) are read by the key: a pass each would read the whole drive per batch.
+        if ids.count > 4_096 {
             let wanted = Set(ids)
             var found: [String: (changeSeq: UInt64, body: Data?)] = [:]
             found.reserveCapacity(ids.count)
@@ -268,10 +271,10 @@ final class Mirror {
      * finds them all. `all`: every row is among them, and every one with a body has a time (a mirror filled before the column
      * may lack some). Nil when the disk didn't answer. Nothing is opened.
      */
-    func recentIds(_ workspaceId: String, limit: Int) -> (ids: [String], all: Bool)? {
+    func recentIds(_ workspaceId: String, limit: Int, within: Bool = false) -> (ids: [String], all: Bool)? {
         guard limit > 0 else { return ([], false) }
-        guard exec("BEGIN") else { return nil }
-        defer { exec("COMMIT") }
+        if !within { guard exec("BEGIN") else { return nil } }
+        defer { if !within { exec("COMMIT") } }
         guard let newest = checkedQuery("""
             SELECT id, updated_at FROM feed_rows WHERE workspace_id = ? AND updated_at IS NOT NULL ORDER BY updated_at DESC LIMIT ?
             """, bind: [workspaceId, limit], row: { (text($0, 0), text($0, 1)) }) else { return nil }

@@ -658,7 +658,7 @@ impl Feed {
     }
 
     fn open(&mut self, session: &mut Session) -> FeedStep {
-        let rows = self.tree.to_open(&self.wanted, self.batch);
+        let rows = self.tree.next_to_open(&self.wanted, self.batch);
         if rows.is_empty() {
             return self.finish(session);
         }

@@ -1,7 +1,7 @@
 //! The shape of a workspace: what is inside what, what is live, and what has
 //! still to be opened. No names and no keys.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::feed::OpenRow;
 use crate::mirror::{RowKind, RowShape};
@@ -110,6 +110,9 @@ pub(crate) struct Tree {
     /// feed brings a later change of them or their deletion. Trashed here: in the trash, with what is
     /// below. Deleted for good or moved to another workspace: gone, with what is below.
     hidden: HashMap<String, Hidden>,
+    /// What is left to open, in `ordered`'s order as it was last worked out, so a batch doesn't sort the
+    /// whole tree again. What opened since is passed over. Dropped by every change to what stands where.
+    queue: Option<VecDeque<String>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -128,6 +131,7 @@ impl Tree {
     }
 
     fn put(&mut self, shape: RowShape, opened: Opened) {
+        self.queue = None;
         let id = shape.id.clone();
         self.remove(&id);
         if let Some(parent) = &shape.parent {
@@ -145,6 +149,7 @@ impl Tree {
         let Some(node) = self.nodes.remove(id) else {
             return;
         };
+        self.queue = None;
         self.unopened.remove(id);
         self.gone.remove(id);
         if let Some(parent) = &node.shape.parent {
@@ -160,6 +165,7 @@ impl Tree {
     fn close(&mut self, id: &str) {
         if let Some(node) = self.nodes.get_mut(id) {
             if node.shape.kind != RowKind::Gone {
+                self.queue = None;
                 node.opened = Opened::No;
                 self.unopened.insert(id.to_owned());
             }
@@ -379,9 +385,16 @@ impl Tree {
 
     /// The next rows to open, each after the folder it is in. What `wanted` names comes first and alone, newest want
     /// first, so the app can draw it before anything else opens. Then the rest, a level at a time, at most `most`.
-    pub(crate) fn to_open(&self, wanted: &[Want], most: usize) -> Vec<OpenRow> {
-        let order = self.ordered();
-        let unopened: HashSet<&str> = order.iter().map(String::as_str).collect();
+    pub(crate) fn next_to_open(&mut self, wanted: &[Want], most: usize) -> Vec<OpenRow> {
+        let first = self.wanted_first(wanted);
+        let ids = if first.is_empty() { self.rest(most.max(1)) } else { first };
+        ids.into_iter().map(|id| OpenRow { change_seq: self.nodes[&id].shape.change_seq, id }).collect()
+    }
+
+    /// What `wanted` names that is still to open, each after its folder. Only the chains and folders named
+    /// are climbed: the first rows go out before the rest of the tree is put in order.
+    fn wanted_first(&self, wanted: &[Want]) -> Vec<String> {
+        let mut seen = HashMap::new();
         let mut first: Vec<&str> = Vec::new();
         let mut picked: HashSet<&str> = HashSet::new();
         for want in wanted {
@@ -392,20 +405,34 @@ impl Tree {
             for top in tops {
                 let children = self.children.get(top).filter(|_| inside).into_iter().flatten();
                 for id in self.chain(top).into_iter().chain(children.map(String::as_str)) {
-                    if unopened.contains(id) && picked.insert(id) {
+                    let Some((id, _)) = self.nodes.get_key_value(id) else {
+                        continue;
+                    };
+                    if self.unopened.contains(id)
+                        && !picked.contains(id.as_str())
+                        && self.verdict(id, &mut seen).standing().held()
+                    {
+                        picked.insert(id);
                         first.push(id);
                     }
                 }
             }
         }
-        let ids: Vec<&str> = if first.is_empty() {
-            order.iter().map(String::as_str).take(most.max(1)).collect()
-        } else {
-            first
-        };
-        ids.into_iter()
-            .map(|id| OpenRow { change_seq: self.nodes[id].shape.change_seq, id: id.to_owned() })
-            .collect()
+        first.into_iter().map(str::to_owned).collect()
+    }
+
+    /// The next `most` of what is left, a level at a time. Rows handed and not answered yet stay at the front, so a
+    /// session given up between two steps leaves nothing out of the next.
+    fn rest(&mut self, most: usize) -> Vec<String> {
+        if self.queue.is_none() {
+            self.queue = Some(self.ordered().into());
+        }
+        let unopened = &self.unopened;
+        let queue = self.queue.as_mut().expect("just made");
+        while queue.front().is_some_and(|id| !unopened.contains(id)) {
+            queue.pop_front();
+        }
+        queue.iter().filter(|id| unopened.contains(*id)).take(most).cloned().collect()
     }
 
     pub(crate) fn opened(&mut self, ids: &[String], failed: &[String]) {
@@ -434,6 +461,7 @@ impl Tree {
     }
 
     pub(crate) fn drop_markers(&mut self, ids: &[String]) {
+        self.queue = None;
         for id in ids {
             self.remove(id);
         }
@@ -476,6 +504,7 @@ impl Tree {
     /// Out of view, until the feed brings a later change of it or its deletion. `trashed`: in the trash,
     /// with what is below it. Otherwise gone, with what is below it.
     pub(crate) fn hide(&mut self, id: &str, trashed: bool) {
+        self.queue = None;
         let at = self.nodes.get(id).map_or(0, |node| node.shape.change_seq);
         self.noted.remove(id);
         self.hidden.insert(id.to_owned(), Hidden { at, trashed });
@@ -490,6 +519,7 @@ impl Tree {
 
     /// A write that took it out of view was undone here (a restore) before the feed said anything.
     pub(crate) fn unhide(&mut self, id: &str) {
+        self.queue = None;
         self.hidden.remove(id);
     }
 
@@ -534,7 +564,7 @@ mod tests {
             row("photos", Some("root"), true, 3),
             row("letter", Some("docs"), false, 4),
         ]);
-        let ids: Vec<String> = tree.to_open(&[], usize::MAX).into_iter().map(|row| row.id).collect();
+        let ids: Vec<String> = tree.next_to_open(&[], usize::MAX).into_iter().map(|row| row.id).collect();
         tree.opened(&ids, &[]);
         tree
     }
@@ -574,7 +604,7 @@ mod tests {
         assert_eq!(tree.children("photos"), Some(vec!["scan".to_owned()]));
         assert_eq!(tree.place_of("scan").map(|place| place.standing), Some(Standing::Live));
         assert!(
-            tree.to_open(&[], usize::MAX).iter().all(|row| row.id != "scan"),
+            tree.next_to_open(&[], usize::MAX).iter().all(|row| row.id != "scan"),
             "asked to open what the app opened"
         );
     }
@@ -655,7 +685,7 @@ mod tests {
             6,
         );
         assert_eq!(
-            tree.to_open(&[], usize::MAX).into_iter().map(|row| row.id).collect::<Vec<_>>(),
+            tree.next_to_open(&[], usize::MAX).into_iter().map(|row| row.id).collect::<Vec<_>>(),
             ["letter"]
         );
     }
@@ -671,12 +701,50 @@ mod tests {
     }
 
     #[test]
+    fn opening_in_small_steps_does_not_put_the_whole_tree_in_order_each_time() {
+        // Five thousand files in one folder, a row a step: sorting what is left before each step took minutes.
+        let mut rows = vec![row("root", None, true, 1), row("big", Some("root"), true, 2)];
+        rows.extend((0..5_000).map(|n| row(&format!("file-{n:04}"), Some("big"), false, 3 + n)));
+        let mut tree = Tree::from_rows(rows);
+        let started = std::time::Instant::now();
+        let mut order = Vec::new();
+        loop {
+            let next = tree.next_to_open(&[], 1);
+            let Some(step) = next.first() else { break };
+            order.push(step.id.clone());
+            tree.opened(std::slice::from_ref(&step.id), &[]);
+        }
+        assert_eq!(order.len(), 5_002);
+        assert_eq!(order[..3], ["root", "big", "file-0000"]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_row_handed_and_never_answered_is_handed_again() {
+        let mut tree = Tree::from_rows(vec![
+            row("root", None, true, 1),
+            row("docs", Some("root"), true, 2),
+            row("photos", Some("root"), true, 3),
+        ]);
+        assert_eq!(tree.next_to_open(&[], 1).into_iter().map(|row| row.id).collect::<Vec<_>>(), ["root"]);
+        // The session was given up: the same row comes first again.
+        assert_eq!(
+            tree.next_to_open(&[], 2).into_iter().map(|row| row.id).collect::<Vec<_>>(),
+            ["root", "docs"]
+        );
+        tree.opened(&["root".to_owned()], &[]);
+        // A row wanted and opened out of turn is passed over.
+        tree.opened(&["photos".to_owned()], &[]);
+        assert_eq!(tree.next_to_open(&[], 2).into_iter().map(|row| row.id).collect::<Vec<_>>(), ["docs"]);
+    }
+
+    #[test]
     fn a_row_the_app_dropped_is_asked_for_again() {
         let mut tree = drive();
-        assert!(tree.to_open(&[], usize::MAX).is_empty());
+        assert!(tree.next_to_open(&[], usize::MAX).is_empty());
         tree.reopen(&["letter".to_owned()]);
         assert_eq!(
-            tree.to_open(&[], usize::MAX).into_iter().map(|row| row.id).collect::<Vec<_>>(),
+            tree.next_to_open(&[], usize::MAX).into_iter().map(|row| row.id).collect::<Vec<_>>(),
             ["letter"]
         );
         assert!(!tree.place_of("letter").unwrap().opened);

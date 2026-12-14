@@ -556,17 +556,19 @@ extension OnFakeDrive {
     /*
      * Recent from the rows picked on this device by the server's times, before the rest of the drive opens, is the whole
      * catalogue's Recent: the same rows in the same order with the same times. When the rows picked don't fill it (here a
-     * folder takes in the file picked beside it), it doesn't answer, and Recent waits for the whole catalogue. Fails if an
-     * early Recent shows fewer rows, or other ones, than the drive's.
+     * folder takes in the file picked beside it), it doesn't answer, and Recent waits for the whole catalogue. On a first
+     * launch the rows are picked from what the build fetched, not from the empty mirror it began with. Fails if an early
+     * Recent shows fewer rows, or other ones, than the drive's.
      */
-    @Test(arguments: [false, true]) func recentFromTheDeviceIsTheWholeCataloguesRecent(folded: Bool) async throws {
+    @Test(arguments: ["files", "folded", "first launch"]) func recentFromTheDeviceIsTheWholeCataloguesRecent(launch: String) async throws {
         let feed = try FeedServer()
         let server = feed.drive
         // Newest first: two files in two folders, or folder A and then its own file F.
+        let folded = launch == "folded"
         let order = folded ? [server.a, server.f, server.g, server.b, server.root] : [server.f, server.g, server.a, server.b, server.root]
         for (index, id) in order.enumerated() { server.nodes[id] = server.nodes[id]!.stamped("2026-12-0\(9 - index)T10:00:00.000Z") }
         let file = Self.newMirror()
-        #expect(try await vault(feed, at: file).buildCatalogue())
+        if launch != "first launch" { #expect(try await vault(feed, at: file).buildCatalogue()) }
 
         let vault = try await vault(feed, at: file)
         // Two picked for two rows, as 240 are for 60.
@@ -586,13 +588,17 @@ extension OnFakeDrive {
         #expect(fromDevice.rows.map { "\($0.id) \($0.recentAt?.description ?? "-")" } == rows)
     }
 
-    /*
-     * The workspace copy kept on this device opens the drive with no round trip; its grant is older than the server's (the
-     * workspace key changed meanwhile), so the rows don't open under it. The server's workspace, read after, opens the new
-     * key, and what didn't open is tried again at the next sync. Fails if the copy's key stays in use, or if rows that failed
-     * under it wait for a change that never comes.
-     */
-    @Test func aGrantNewerThanTheSavedCopyOpensWhatFailedUnderTheOldOne() async throws {
+    /* A drive whose workspace key two grants of the account open: the one saved on this device is the older, opening another key. */
+    struct Granted {
+        let feed: FeedServer
+        let accountKey: Data
+        let saved: WorkspaceView
+        let current: WorkspaceView
+        let file: URL
+    }
+
+    /* The drive synced once into a new mirror, with the older grant's workspace saved beside it as a launch finds it. */
+    func granted() async throws -> Granted {
         let accountKey = try randomBytes(length: 32)
         var old: WorkspaceGrant?
         var new: WorkspaceGrant?
@@ -602,38 +608,210 @@ extension OnFakeDrive {
             new = made
             return try workspaceOpen(userId: userId, accountKey: accountKey, grant: made)
         }
-        let server = feed.drive
         let file = Self.newMirror()
         #expect(try await vault(feed, at: file).buildCatalogue())
-        let saved = Self.view(server, try #require(old))
-        let current = Self.view(server, try #require(new))
-        try #require(Mirror(url: file)).putDocument("workspace:\(server.session.userId)", try JSONEncoder().encode(saved))
+        let saved = Self.view(feed.drive, try #require(old))
+        try #require(Mirror(url: file)).putDocument("workspace:\(feed.drive.session.userId)", try JSONEncoder().encode(saved))
+        return Granted(feed: feed, accountKey: accountKey, saved: saved, current: Self.view(feed.drive, try #require(new)), file: file)
+    }
+
+    /* A launch's vault: nothing of the workspace set by hand, so it reads the copy saved on this device. */
+    func launched(_ drive: Granted, account: CopyEpoch = .process) async throws -> Vault {
+        let server = drive.feed.drive
+        let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session, account: account)
+        await vault.adopt(accountKey: drive.accountKey)
+        await vault.adopt(identity: server.identity)
+        await vault.adopt(signers: try server.ownerTrusts())
+        await vault.useMirror(try #require(Mirror(url: drive.file)), page: 2)
+        return vault
+    }
+
+    /*
+     * The workspace copy kept on this device opens the drive with no round trip; its grant is older than the server's (the
+     * workspace key changed meanwhile), so the rows don't open under it, and the server can't be reached the first time it is
+     * asked. The app's next syncs ask again, open the new key, open what didn't open, and tell the lists. Fails if the copy's
+     * key stays in use, if a failed read of the workspace is never asked again, if rows that failed under the old key wait for
+     * a change that never comes, or if the sync that opens them says nothing changed.
+     */
+    @Test func aGrantNewerThanTheSavedCopyOpensWhatFailedUnderTheOldOne() async throws {
+        let drive = try await granted()
+        let (feed, server) = (drive.feed, drive.feed.drive)
         // The server's read after the copy: out of reach the first time, the current grant after that.
         let reads = HookLog<Int>()
         server.intercept = { method, parts, _ in
             guard method == "GET", parts.last == "workspace" else { return nil }
             reads.add(1)
             if reads.all.count == 1 { return (503, ["error": "busy"]) }
-            return (200, try JSONSerialization.jsonObject(with: JSONEncoder().encode(current)))
+            return (200, try JSONSerialization.jsonObject(with: JSONEncoder().encode(drive.current)))
         }
 
-        // Opened on this phone, from its own copy: nothing of the account's workspace set by hand.
-        let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session)
-        await vault.adopt(accountKey: accountKey)
-        await vault.adopt(identity: server.identity)
-        await vault.adopt(signers: try server.ownerTrusts())
-        await vault.useMirror(try #require(Mirror(url: file)), page: 2)
+        let vault = try await launched(drive)
         #expect(await vault.buildCatalogue())
-        #expect(try await vault.serverWorkspace() == saved)
         #expect(await vault.catalogueChildren(of: server.root) == nil, "opened under a key the copy's grant doesn't give")
         #expect(await listed(vault).isEmpty)
 
-        await vault.refreshWorkspace(saved)
+        // The app's next sync asks for the workspace again; where the feed stands is the server's once it answers. The rows are
+        // told by whichever sync opens them.
+        var touched = try await vault.sync() ?? []
+        #expect(try await vault.serverWorkspace() == drive.current)
         #expect(await vault.workspaceKeyData() == server.workspaceKey)
-        _ = try await vault.sync()
+        touched.formUnion(try #require(try await vault.sync()))
+        #expect(touched.isSuperset(of: [server.root, server.a, server.b]), "\(touched)")
         #expect(await listed(vault) == feed.all)
         #expect(await vault.catalogueChildren(of: server.root)?.map(\.id) == [server.a, server.b])
-        #expect(try await vault.serverWorkspace() == current)
+    }
+
+    /*
+     * A 401 elsewhere (another request, the Files extension) suspended the session before the drive opened: the copy saved on
+     * this device opens nothing, as the server's read of the workspace would have been refused. Fails if a launch unlocks the
+     * saved workspace, or shows its rows, under a suspended session.
+     */
+    @Test func aSuspendedSessionOpensNothingFromTheDevice() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("sessions-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try await SessionVerdicts.$home.withValue(home) {
+            let drive = try await granted()
+            let server = drive.feed.drive
+            let vault = try await launched(drive)
+            SessionVerdicts.suspend(server.session)
+            #expect(await !vault.buildCatalogue())
+            #expect(await vault.workspaceKeyData() == nil)
+            #expect(await vault.catalogueChildren(of: server.root) == nil)
+            #expect(await vault.contentsFromDevice(of: server.root) == nil)
+            #expect(await listed(vault).isEmpty)
+        }
+    }
+
+    /*
+     * Signing out wipes the mirror while the server's read of the workspace is out: what it answers is never written back.
+     * Fails if the former account's workspace lands in the emptied mirror for the next one to find.
+     */
+    @Test func aWorkspaceReadThatLandsAfterSignOutWritesNothing() async throws {
+        let drive = try await granted()
+        let server = drive.feed.drive
+        let came = DispatchSemaphore(value: 0)
+        let gate = DispatchSemaphore(value: 0)
+        server.intercept = { method, parts, _ in
+            guard method == "GET", parts.last == "workspace" else { return nil }
+            came.signal()
+            gate.wait()
+            return (200, try JSONSerialization.jsonObject(with: JSONEncoder().encode(drive.current)))
+        }
+        let account = CopyEpoch()
+        let vault = try await launched(drive, account: account)
+        #expect(try await vault.loadWorkspace() == drive.saved)
+        await withCheckedContinuation { done in DispatchQueue.global().async { came.wait(); done.resume() } }
+        // The sign-out: the account's session ends, then everything of it is wiped.
+        TemporaryCopies.endAccount(account)
+        try #require(Mirror(url: drive.file)).wipe()
+        gate.signal()
+        await vault.workspaceRead()
+        #expect(try #require(Mirror(url: drive.file)).document("workspace:\(server.session.userId)") == nil)
+        #expect(await vault.workspaceKeyData() != server.workspaceKey, "the next account's vault took the former one's key")
+    }
+
+    /*
+     * Another device trashed a file since this one last synced, and the pull after the launch doesn't get through: the Trash
+     * isn't counted from this device's copy, which lacks the file, since Empty Trash deletes everything the server holds.
+     * Once a pull reaches the end of the feed, it is. Fails if the Trash answers from a copy no pull has caught up.
+     */
+    @Test func theTrashWaitsForAPullBeforeItAnswersFromTheDevice() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let file = Self.newMirror()
+        #expect(try await vault(feed, at: file).buildCatalogue())
+        feed.trash(server.g, at: 7)
+        let vault = try await vault(feed, at: file)
+        feed.failing = [feed.asked.count + 1]
+        #expect(await !vault.buildCatalogue())
+        #expect(await vault.catalogueState == .ready)
+        #expect(await vault.catalogueTrash() == nil)
+        #expect(await vault.catalogueUnreadTrash().isEmpty)
+        _ = try await vault.sync()
+        #expect(try #require(await vault.catalogueTrash()).map(\.item.id) == [server.g])
+    }
+
+    /*
+     * The pull after this device's copy opened finds a server that won't serve this account, or one too old for this app: the
+     * copy stops answering, as it would have had the server been asked first, and a server too old is said. Fails if the
+     * cached tree keeps answering, or the store is never told why.
+     */
+    @Test(arguments: ["refused", "outdated"]) func aServerThatStopsThePullAfterTheCopyOpenedStopsTheCopy(answer: String) async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let file = Self.newMirror()
+        #expect(try await vault(feed, at: file).buildCatalogue())
+        let vault = try await vault(feed, at: file)
+        if answer == "refused" { feed.refusing = true } else { feed.outdated = true }
+        #expect(await !vault.buildCatalogue())
+        guard case .failed = await vault.catalogueState else {
+            Issue.record("still answering from the copy after the server \(answer)")
+            return
+        }
+        #expect(await vault.catalogueChildren(of: server.root) == nil)
+        #expect(await (vault.catalogueBlocked != nil) == (answer == "outdated"))
+    }
+
+    /*
+     * Two screens wait for the build's pull and one is given up (its tab left): what the pull changed stays for the sync whose
+     * answer is shown. Fails if a cancelled wait takes the changes, and the lists and Files never redraw them.
+     */
+    @Test func aSyncGivenUpWhileItWaitedLeavesTheChangesForTheNext() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let file = Self.newMirror()
+        #expect(try await vault(feed, at: file).buildCatalogue())
+        feed.trash(server.g, at: 7)
+        let vault = try await vault(feed, at: file)
+        let held = feed.hold(request: feed.asked.count + 1)
+        let build = Task { await vault.buildCatalogue() }
+        await held.arrived()
+        let leaving = Task { try await vault.sync() }
+        leaving.cancel()
+        held.release()
+        #expect(await build.value)
+        _ = try? await leaving.value
+        let touched = try #require(try await vault.sync())
+        #expect(touched.contains(server.g), "\(touched)")
+    }
+
+    /*
+     * Another device gave folder A a new key while this one was away. Launched over its own copy, this device shows A with the
+     * key it had, and a move of A, asked for before the pull got the new one, would wrap that old key under B: the server
+     * checks only B's epoch, and A could never be opened again. The move waits for the pull and wraps the key A has now.
+     * Fails if a write goes out on a row opened from the device before this session reached the server's head.
+     */
+    @Test func aMoveMadeBeforeThePullUsesTheKeyTheServerHasNow() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let file = Self.newMirror()
+        #expect(try await vault(feed, at: file).buildCatalogue())
+        try server.locked { try server.rekeyHeld(server.a) }
+        feed.show(server.a, at: 7)
+
+        let vault = try await vault(feed, at: file)
+        let released = HookLog<Bool>()
+        let moves = HookLog<Bool>()
+        server.intercept = { method, parts, _ in
+            if method == "POST", parts.last == "parent" { moves.add(!released.all.isEmpty) }
+            return nil
+        }
+        let held = feed.hold(request: feed.asked.count + 1)
+        let build = Task { await vault.buildCatalogue() }
+        await held.arrived()
+        // Shown from the device, with the key it had: the screens may list it, and a move may be asked for.
+        #expect(await vault.catalogueChildren(of: server.root)?.map(\.id) == [server.a, server.b])
+        let moving = Task { try await vault.move(server.a, to: server.b) }
+        try await Task.sleep(for: .milliseconds(300))
+        released.add(true)
+        held.release()
+        #expect(await build.value)
+        _ = try await moving.value
+        #expect(moves.all == [true], "a move went out before the pull: \(moves.all)")
+
+        // Another device lists B from the server and opens A: its name is sealed under the key A has now, which the move wrapped.
+        let other = try await self.vault(feed)
+        #expect(try await other.children(of: server.b).map(\.id).contains(server.a))
     }
 
     static func view(_ server: FakeDrive, _ grant: WorkspaceGrant) -> WorkspaceView {
@@ -657,6 +835,7 @@ extension Vault {
     }
 
     func pickRecent(_ count: Int) { recentPick = count }
+    func workspaceRead() async { await refreshingWorkspace?.value }
 }
 
 /* What a test's hook saw, in order: kept across the threads the hook runs on. */
@@ -708,6 +887,9 @@ final class FeedServer: @unchecked Sendable {
     private var hidden: Set<String> = []
     var hideOnce: Set<String> = []
     private var holding: (number: Int, gate: Held)?
+    /* Every feed request refused (403), or answered as a server from before pages said where the feed stands. */
+    var refusing = false
+    var outdated = false
     /* After this many requests every one fails: a pull that loops ends in an error, not a hung suite. */
     private let cap = 40
 
@@ -778,7 +960,7 @@ final class FeedServer: @unchecked Sendable {
         let made = seqs.filter { !hidden.contains($0.key) }
         let head = max(since, made.values.max() ?? 0, buried.values.max() ?? 0, dropped)
         let more = after.count > limit
-        let reply: [String: Any] = [
+        var reply: [String: Any] = [
             "changes": changes,
             "nextCursor": more ? served.last!.value : head,
             "hasMore": more,
@@ -786,6 +968,7 @@ final class FeedServer: @unchecked Sendable {
             "head": head,
             "droppedThrough": dropped,
         ]
+        if outdated { (reply["head"], reply["droppedThrough"]) = (nil, nil) }
         let held = holding?.number == number ? holding?.gate : nil
         return (reply, held)
     }
@@ -799,6 +982,7 @@ final class FeedServerProtocol: URLProtocol {
         let parts = (request.url?.path ?? "").split(separator: "/").map(String.init)
         do {
             if parts.count == 5, parts[2] == "workspaces", parts[4] == "changes", let feed = FeedServer.current {
+                if feed.refusing { return deliver(403, try JSONSerialization.data(withJSONObject: ["error": "forbidden"])) }
                 guard let (page, held) = try feed.page(request.url!) else { throw URLError(.networkConnectionLost) }
                 let data = try JSONSerialization.data(withJSONObject: page)
                 if let held {

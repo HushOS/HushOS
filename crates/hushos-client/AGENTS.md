@@ -43,7 +43,8 @@ What a HushOS client does, decided once for every native app: which changes to a
     - A mirror another process leaves halfway between the `ReadState` and the `ReadRows` is brought to the end first (`Session::early`). Once a session.
     - A row read from the device may be gone at the server. It shows until that session's changes say so, as any sync app's does.
 - **What the app shows opens first** (rule 2). `want(folder)`: the folders above it, it, and what it holds. `want_rows(ids)` (Recent): each, with the folders above it. The newest want first, eight kept, across sessions.
-    - An `Open` step hands what is wanted, alone, so the app draws before anything else opens. Then the rest a level at a time, in steps of at most 2,000 (`open_at_most`). A want made while a step is out changes the next one.
+    - An `Open` step hands what is wanted, alone, so the app draws before anything else opens: only the chains and folders named are climbed for it. Then the rest a level at a time, in steps of at most 2,000 (`open_at_most`). A want made while a step is out changes the next one.
+    - The rest is put in order once and kept (`Tree::queue`), dropped by any change to what stands where. Rows handed and not answered stay at its front, so a session given up between two steps leaves none out. Sorting what was left before every step made 100,000 rows take seconds (`tree.rs` has a test that fails on it).
     - What is wanted can't break the order: a row is handed only after its folder, which is handed or opened, or failed and takes the row with it.
 - **The report is what the app was last told against what is so now** (`owed`). A session that ended without a report owes it to the next one.
     - A `built` report has no changes: the app lists afresh and lets go of what the tree doesn't show. Since batches, that includes rows opened in a session cancelled between two `Open` steps.
