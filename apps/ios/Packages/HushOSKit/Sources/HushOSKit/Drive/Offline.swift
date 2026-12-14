@@ -610,6 +610,7 @@ extension Vault {
             // This drive's rows follow its feed; a share's are only as it was last listed, so its server is asked.
             if own { return false }
         }
+        if own, feedDeleted.contains(ref.nodeId) { return true }
         do { _ = try await api.versions(of: ref.nodeId, workspaceId: ref.workspaceId) } catch DriveAPIError.notFound, DriveAPIError.trashed { return true } catch {}
         return false
     }
@@ -632,7 +633,7 @@ extension Vault {
             let at: NodeRef
             if let workspace = entry.workspaceId { at = NodeRef(workspaceId: workspace, nodeId: entry.id) }
             else if let held = opened.ref(for: entry.id) { at = held }
-            else if let own, case let ref = NodeRef(workspaceId: own, nodeId: entry.id), catalogueClosed[ref] != nil { at = ref }
+            else if let own, case let ref = NodeRef(workspaceId: own, nodeId: entry.id), catalogueClosed[ref] != nil || feedDeleted.contains(ref.nodeId) { at = ref }
             // Not known to be this drive's: its 404 would be a share's file's too, so nothing is asked and the copy stays.
             else { continue }
             let item: Opened

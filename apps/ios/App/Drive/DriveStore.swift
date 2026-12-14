@@ -110,6 +110,8 @@ final class DriveStore {
     /* What Copy or Cut picked up, until Paste places it. */
     var clipboard: (items: [Opened], cut: Bool)?
     var error: String?
+    /* The server is too old for this app's catalogue (`Vault.catalogueBlocked`) and the person has been told, once. */
+    private var toldBlocked = false
     /* The last request could not reach the server; what is on this phone is shown. */
     var offline = false
     /* Folder ids being fetched right now. */
@@ -742,10 +744,20 @@ final class DriveStore {
         }
     }
 
+    /*
+     * Says why the catalogue can't be built when trying again won't mend it (a server too old for this app), once: folders
+     * still list from the server, but search and Recent stop at what is open.
+     */
+    private func tellBlocked() async {
+        guard !toldBlocked, let blocked = await vault.catalogueBlocked else { return }
+        toldBlocked = true
+        error = blocked
+    }
+
     /* Builds the catalogue once, then redraws every list from it. */
     private func buildCatalogue() async {
         await vault.buildCatalogue()
-        guard await vault.catalogueState == .ready else { return }
+        guard await vault.catalogueState == .ready else { return await tellBlocked() }
         // The own drive's folders only: a family folder is listed through refresh(folder:) alone, under its guards.
         for id in folders.keys where !isFamilyFolder(id) {
             // Numbered as it starts: a listing begun since that showed first is never covered by this one.
@@ -785,7 +797,10 @@ final class DriveStore {
         // Nil: the server was not asked (no network, or the tree opened from the phone), so the offline line stays.
         let touched: Set<String>?
         do {
-            guard let pulled = try await inSession(session, { try await $0.sync() }) else { return nil }
+            guard let pulled = try await inSession(session, { try await $0.sync() }) else {
+                await tellBlocked()
+                return nil
+            }
             touched = pulled
         } catch {
             // A session that ended is the one failure the feed reports: the app checks why at once

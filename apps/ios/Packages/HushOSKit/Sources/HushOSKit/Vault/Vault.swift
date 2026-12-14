@@ -210,6 +210,10 @@ public actor Vault {
     var feedClientWorkspace: String?
     /* The crate's feed has built its tree: it answers for the own workspace from then on. */
     var feedHasTree = false
+    /* Why the catalogue can't be built that no retry mends (a server too old for this app): the screens say it once. */
+    public internal(set) var catalogueBlocked: String?
+    /* Ids the feed said were deleted, for kept copies from before copies named their drive (`Offline.refreshOffline`). */
+    var feedDeleted: Set<String> = []
     /*
      * The tree holds the whole workspace as of its cursor: false while it was opened from a mirror cut off mid-refill. A
      * folder isn't listed from a tree that may lack some of it: a kept folder's walk would take what is missing for gone.
@@ -894,19 +898,24 @@ public actor Vault {
      * Drops a row the server confirmed gone, and marks it so (`removedRows`): exactly that workspace's row,
      * never another workspace's row under the same id (a share's node id is the server's to pick).
      */
-    func remove(_ ref: NodeRef, trashed: Bool = false) {
+    /*
+     * How a write took a row out of the catalogue's lists, until the feed says more: in the trash with what is under it, gone
+     * with what is under it, or carried into the trash inside a folder trashed with it (which stands for it).
+     */
+    enum Hiding { case trashed, gone, withFolder }
+
+    func remove(_ ref: NodeRef, as hiding: Hiding = .gone) {
         removedRows.insert(ref)
         opened[ref] = nil
         catalogueClosed[ref] = nil
-        // Out of the catalogue's lists too until the feed says more: in the trash with what is under it, or gone with it.
-        hideWrite(ref, trashed: trashed)
+        hideWrite(ref, as: hiding)
     }
 
     /* `remove` by id: in `workspaceId` when known, else the workspace this process holds the id in (its own first). */
-    func remove(_ id: String, in workspaceId: String? = nil, trashed: Bool = false) {
+    func remove(_ id: String, in workspaceId: String? = nil, as hiding: Hiding = .gone) {
         guard let ref = workspaceId.map({ NodeRef(workspaceId: $0, nodeId: id) }) ?? opened.ref(for: id)
                 ?? workspace.map({ NodeRef(workspaceId: $0.workspaceId, nodeId: id) }) else { return }
-        remove(ref, trashed: trashed)
+        remove(ref, as: hiding)
     }
 
     /*

@@ -526,7 +526,7 @@ extension Vault {
         try await writing {
             let workspace = opened[nodeId]?.node.workspaceId
             try await sendTrash(nodeId)
-            remove(nodeId, in: workspace, trashed: true)
+            remove(nodeId, in: workspace, as: .trashed)
         }
     }
 
@@ -546,7 +546,7 @@ extension Vault {
         try await writing {
             _ = try familyTarget(item.id.workspaceId)
             _ = try await api.trash(nodeId: item.id.nodeId, workspaceId: item.id.workspaceId)
-            remove(item.id, trashed: true)
+            remove(item.id, as: .trashed)
         }
     }
 
@@ -579,18 +579,23 @@ extension Vault {
             let workspaces = Dictionary(items.map { ($0.id, $0.workspace) }, uniquingKeysWith: { a, _ in a })
             // The folders each sits in, as far as this device knows, read before anything is forgotten.
             let chains = Dictionary(ids.map { id in (id, opened[id].map { ancestorIds(of: $0) } ?? []) }, uniquingKeysWith: { a, _ in a })
+            let hidings = TrashHidings()
             return await TrashBatch.trashInBatches(
                 items,
                 send: { workspace, chunk in try await self.sendTrashBatch(workspace, chunk) },
                 // One request an item: each row leaves the lists, then this device forgets it, as for a batch.
                 sequential: { chunk in
-                    await TrashBatch.trashEach(chunk, trash: { id in try await self.sendTrash(id) }, moved: { id in await moved([id]); await self.remove([id], in: workspaces, trashed: true) })
+                    await TrashBatch.trashEach(chunk, trash: { id in try await self.sendTrash(id) }, moved: { id in await moved([id]); await self.remove([id], in: workspaces, as: .trashed) })
                         .map { $0.map { TrashBatch.Move.trashed } }
                 },
                 ancestors: { chains[$0] ?? [] },
                 // Called after `moved`: the row leaves the lists first, then this device lets it go as confirmed gone.
-                forget: { ids in await self.remove(ids, in: workspaces, trashed: true) },
-                moved: { landed in await moved(landed.map(\.id)) }
+                // Each the way it went: one trashed by itself is in the Trash, one carried inside a trashed folder goes with it.
+                forget: { ids in await self.remove(ids, in: workspaces, hidings: hidings.take(ids)) },
+                moved: { landed in
+                    hidings.put(landed.map { ($0.id, $0.how == .withFolder ? Hiding.withFolder : .trashed) })
+                    await moved(landed.map(\.id))
+                }
             )
         }
     }
@@ -601,7 +606,12 @@ extension Vault {
     }
 
     /* Lets each of these rows go as confirmed gone: what a batch moved, once the lists let go of them. */
-    func remove(_ ids: [String], in workspaces: [String: String], trashed: Bool = false) { for id in ids { remove(id, in: workspaces[id], trashed: trashed) } }
+    func remove(_ ids: [String], in workspaces: [String: String], as hiding: Hiding = .gone) { for id in ids { remove(id, in: workspaces[id], as: hiding) } }
+
+    /* Each as it went: `hidings` names how, and one not named went by itself into the Trash. */
+    func remove(_ ids: [String], in workspaces: [String: String], hidings: [String: Hiding]) {
+        for id in ids { remove(id, in: workspaces[id], as: hidings[id] ?? .trashed) }
+    }
 
     /* Drops each of these rows to be read again. */
     func forget(_ ids: [String]) { for id in ids { forget(id) } }
@@ -1810,4 +1820,20 @@ enum CopyBinding {
     }
 
     @TaskLocal static var current: Bound?
+}
+
+/* How each item of a batch went into the Trash, from `moved` to `forget`, which run one after the other for the same ids. */
+final class TrashHidings: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: [String: Vault.Hiding] = [:]
+
+    func put(_ hidings: [(String, Vault.Hiding)]) { lock.withLock { for (id, hiding) in hidings { held[id] = hiding } } }
+
+    func take(_ ids: [String]) -> [String: Vault.Hiding] {
+        lock.withLock {
+            var taken: [String: Vault.Hiding] = [:]
+            for id in ids { taken[id] = held.removeValue(forKey: id) }
+            return taken
+        }
+    }
 }

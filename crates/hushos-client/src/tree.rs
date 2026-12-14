@@ -284,13 +284,19 @@ impl Tree {
 
     /// Takes this tree's place with one read whole from the mirror; returns
     /// everything either holds, as it was. What didn't change stays open.
-    pub(crate) fn replace(&mut self, rows: Vec<RowShape>) -> BTreeMap<String, Option<Place>> {
+    /// `cursor`: where the mirror read stands. A write noted here that it lacks stays only while the
+    /// write is past it; one it has passed was deleted since.
+    pub(crate) fn replace(&mut self, rows: Vec<RowShape>, cursor: u64) -> BTreeMap<String, Option<Place>> {
         let old = std::mem::replace(self, Tree::from_rows(rows));
         let all: BTreeSet<String> = old.nodes.keys().chain(self.nodes.keys()).cloned().collect();
         let was = old.places(&all);
         // What writes here put in or took out stands until the mirror has caught up with it.
         for (id, shape) in &old.noted {
-            if self.nodes.get(id).is_none_or(|node| node.shape.change_seq < shape.change_seq) {
+            let ahead = match self.nodes.get(id) {
+                Some(node) => node.shape.change_seq < shape.change_seq,
+                None => shape.change_seq > cursor,
+            };
+            if ahead {
                 self.noted.insert(id.clone(), shape.clone());
                 self.put(shape.clone(), Opened::Yes);
             }
@@ -311,7 +317,9 @@ impl Tree {
             if held.opened != Opened::Yes || held.shape.key_epoch != shape.key_epoch || !above_kept {
                 continue;
             }
-            if held.shape == *shape {
+            // A row noted from a write's answer is opened again from the feed's body once the mirror has it:
+            // the answer may lack what the feed's row carries (a restore's has no current version).
+            if held.shape == *shape && !old.noted.contains_key(&id) {
                 self.settle(&id, Opened::Yes);
             }
             keys_kept.insert(id);
@@ -557,6 +565,39 @@ mod tests {
     }
 
     #[test]
+    fn a_file_renamed_here_and_deleted_elsewhere_is_not_brought_back_by_a_refill() {
+        let mut tree = drive();
+        tree.note(row("letter", Some("docs"), false, 6));
+        // The mirror filled again past the rename: the file was deleted for good since, and its deletion dropped.
+        tree.replace(
+            vec![
+                row("root", None, true, 1),
+                row("docs", Some("root"), true, 2),
+                row("photos", Some("root"), true, 3),
+            ],
+            9,
+        );
+        assert_eq!(tree.place_of("letter"), None);
+        assert_eq!(tree.children("docs"), Some(vec![]));
+    }
+
+    #[test]
+    fn a_noted_row_is_opened_again_from_the_feeds_body_once_the_mirror_has_it() {
+        let mut tree = drive();
+        tree.note(row("letter", Some("docs"), false, 6));
+        tree.replace(
+            vec![
+                row("root", None, true, 1),
+                row("docs", Some("root"), true, 2),
+                row("photos", Some("root"), true, 3),
+                row("letter", Some("docs"), false, 6),
+            ],
+            6,
+        );
+        assert_eq!(tree.to_open().into_iter().map(|row| row.id).collect::<Vec<_>>(), ["letter"]);
+    }
+
+    #[test]
     fn a_row_the_app_dropped_is_asked_for_again() {
         let mut tree = drive();
         assert!(tree.to_open().is_empty());
@@ -577,18 +618,21 @@ mod tests {
             row("photos", Some("root"), true, 3),
             row("letter", Some("docs"), false, 4),
         ];
-        tree.replace(before);
+        tree.replace(before, 4);
         assert_eq!(tree.children("root"), Some(vec!["docs".to_owned()]));
         assert_eq!(tree.place_of("letter").map(|place| place.parent), Some(Some("photos".to_owned())));
         // Read again once it has both: the feed's rows answer, and nothing is held over them.
         let mut gone = row("photos", Some("root"), true, 7);
         gone.trashed = true;
-        tree.replace(vec![
-            row("root", None, true, 1),
-            row("docs", Some("root"), true, 2),
-            gone,
-            row("letter", Some("photos"), false, 6),
-        ]);
+        tree.replace(
+            vec![
+                row("root", None, true, 1),
+                row("docs", Some("root"), true, 2),
+                gone,
+                row("letter", Some("photos"), false, 6),
+            ],
+            7,
+        );
         assert!(tree.noted.is_empty() && tree.hidden.is_empty());
         assert_eq!(tree.place_of("photos").map(|place| place.standing), Some(Standing::Trashed));
     }

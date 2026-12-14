@@ -571,7 +571,7 @@ impl Feed {
             self.tree = Tree::from_rows(rows);
             self.built = true;
         } else {
-            let was = self.tree.replace(rows);
+            let was = self.tree.replace(rows, state.cursor);
             self.owe(was);
         }
         if !session.reached_head {
