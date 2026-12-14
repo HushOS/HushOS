@@ -737,7 +737,8 @@ final class DriveStore {
             // itself before it signs. Nothing on screen waits for it (docs/fast-open-design.md, rule 1): the workspace
             // comes from this phone's copy, and every signed write opens (and upgrades) the identity again before it signs.
             let identity = Task { [vault] in try await vault.prepareIdentity() }
-            let id = try await vault.rootId()
+            // The top folder as this phone kept it, for drawing; writes and documents wait for the server's (`Vault.loadWorkspace`).
+            let id = try await vault.displayRootId()
             Task {
                 do { try await identity.value } catch {
                     if !(error is URLError), asked === vault { report(error) }
@@ -745,7 +746,7 @@ final class DriveStore {
             }
             rootId = id
             names[id] = "HushOS"
-            myWorkspace = try? await vault.workspaceId()
+            myWorkspace = try? await vault.displayWorkspaceId()
             Task { await refreshSharing() }
             Task { await refreshSigners() }
             // Shares still in an older suite, a re-seal a succession left unfinished, grantees with new keys: sealed again now.
@@ -808,8 +809,16 @@ final class DriveStore {
         guard await vault.catalogueState == .ready else { return }
         if pulling {
             await sync()
-            // The pull after this phone's copy may find what a build asking first would have: a server too old for this app.
-            guard await vault.catalogueState == .ready else { return await tellBlocked() }
+            // The pull after this phone's copy may find what a build asking first would have: an account the server won't serve,
+            // or a server too old for this app. What was drawn from the copy goes, for search and Recent too.
+            guard await vault.catalogueState == .ready else {
+                catalogue = [:]
+                catalogueReady = false
+                recents = []
+                latest = []
+                catalogueVersion += 1
+                return await tellBlocked()
+            }
         }
         // The build took in every change since the last run, so every kept file is checked against it.
         refreshKept(Set(Offline.entries().map(\.id)))

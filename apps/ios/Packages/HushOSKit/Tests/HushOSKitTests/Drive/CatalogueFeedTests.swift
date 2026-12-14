@@ -650,10 +650,11 @@ extension OnFakeDrive {
         #expect(await vault.catalogueChildren(of: server.root) == nil, "opened under a key the copy's grant doesn't give")
         #expect(await listed(vault).isEmpty)
 
-        // The app's next sync asks for the workspace again; where the feed stands is the server's once it answers. The rows are
-        // told by whichever sync opens them.
+        // The app's next sync asks for the workspace again, after the launch's (busy) read; where the feed stands is the
+        // server's once it answers. The rows are told by whichever sync opens them.
+        await vault.workspaceRead()
         var touched = try await vault.sync() ?? []
-        #expect(try await vault.serverWorkspace() == drive.current)
+        #expect(try await vault.loadWorkspace() == drive.current)
         #expect(await vault.workspaceKeyData() == server.workspaceKey)
         touched.formUnion(try #require(try await vault.sync()))
         #expect(touched.isSuperset(of: [server.root, server.a, server.b]), "\(touched)")
@@ -699,7 +700,7 @@ extension OnFakeDrive {
         }
         let account = CopyEpoch()
         let vault = try await launched(drive, account: account)
-        #expect(try await vault.loadWorkspace() == drive.saved)
+        #expect(try await vault.displayWorkspace() == drive.saved)
         await withCheckedContinuation { done in DispatchQueue.global().async { came.wait(); done.resume() } }
         // The sign-out: the account's session ends, then everything of it is wiped.
         TemporaryCopies.endAccount(account)
@@ -707,7 +708,7 @@ extension OnFakeDrive {
         gate.signal()
         await vault.workspaceRead()
         #expect(try #require(Mirror(url: drive.file)).document("workspace:\(server.session.userId)") == nil)
-        #expect(await vault.workspaceKeyData() != server.workspaceKey, "the next account's vault took the former one's key")
+        #expect(await vault.workspaceKeyData() == nil, "a read for a session that ended was taken in")
     }
 
     /*
@@ -814,6 +815,131 @@ extension OnFakeDrive {
         #expect(try await other.children(of: server.b).map(\.id).contains(server.a))
     }
 
+    /*
+     * The pull before a write doesn't get through, and a sync that lands while the write is on its way to the server brings
+     * the rows up to date: the write was refused before it was prepared, so nothing it made from the device's rows goes out.
+     * Fails if a write is prepared from rows the server hasn't been asked about, whatever they are by the time it is sent.
+     */
+    @Test func aWriteWhosePullFailsIsRefusedBeforeItIsPrepared() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let file = Self.newMirror()
+        #expect(try await vault(feed, at: file).buildCatalogue())
+        try server.locked { try server.rekeyHeld(server.a) }
+        feed.show(server.a, at: 7)
+        let vault = try await vault(feed, at: file)
+        // The launch's pull, and the write's own.
+        feed.failing = [feed.asked.count + 1, feed.asked.count + 2]
+        #expect(await !vault.buildCatalogue())
+        let moves = HookLog<Bool>()
+        server.intercept = { method, parts, _ in
+            if method == "POST", parts.last == "parent" { moves.add(true) }
+            return nil
+        }
+        await vault.setBeforeGate { _ in
+            feed.failing = []
+            _ = try? await vault.sync()
+        }
+        await #expect(throws: CatchingUp.self) { try await vault.move(server.a, to: server.b) }
+        #expect(moves.all.isEmpty)
+    }
+
+    /*
+     * A write the final gate holds back while the own drive's rows are this device's copy is one that was never sent: ending
+     * a share or link puts its grant back in the settings ledger on that error, so the next key change still reaches it.
+     * Fails if the refusal reads as a request that may have landed.
+     */
+    @Test func aWriteHeldBackAtTheGateReadsAsNeverSent() async throws {
+        let feed = try FeedServer()
+        let file = Self.newMirror()
+        #expect(try await vault(feed, at: file).buildCatalogue())
+        let vault = try await vault(feed, at: file)
+        feed.failing = [feed.asked.count + 1]
+        #expect(await !vault.buildCatalogue())
+        do {
+            try await vault.finalGate(feed.drive.workspace)
+            Issue.record("a write went through on rows the server wasn't asked about")
+        } catch {
+            #expect(error is CatchingUp)
+            #expect(!Vault.endMayHaveLanded(error))
+        }
+    }
+
+    /*
+     * The server's answer for the workspace lands between two batches of a launch's rows, with a key other than the saved
+     * copy's: the batch already chosen holds rows under folders that failed under the old key. They are tried again once their
+     * folders open. Fails if they are taken for unreadable, and stay out of every list.
+     */
+    @Test func rowsChosenBeforeANewWorkspaceKeyAreTriedAgain() async throws {
+        let drive = try await granted()
+        let (feed, server) = (drive.feed, drive.feed.drive)
+        let reads = HookLog<Int>()
+        server.intercept = { method, parts, _ in
+            guard method == "GET", parts.last == "workspace" else { return nil }
+            reads.add(1)
+            if reads.all.count == 1 { return (503, ["error": "busy"]) }
+            return (200, try JSONSerialization.jsonObject(with: JSONEncoder().encode(drive.current)))
+        }
+        let vault = try await launched(drive)
+        await vault.pickRecent(0)
+        let batches = HookLog<Int>()
+        await vault.setAfterOpenBatch {
+            batches.add(1)
+            // After the launch's own read (the busy one), the next gets through: between the first batch and the second.
+            if batches.all.count == 1 {
+                await vault.workspaceRead()
+                _ = try? await vault.loadWorkspace()
+            }
+        }
+        #expect(await vault.buildCatalogue())
+        #expect(await vault.workspaceKeyData() == server.workspaceKey)
+        #expect(await listed(vault) == feed.all)
+        #expect(await vault.catalogueChildren(of: server.a)?.map(\.id) == [server.f])
+    }
+
+    /*
+     * Files and Finder read the server's changes with no catalogue of their own. The workspace copy kept on this device has an
+     * older grant: their changes are opened under the server's, so a row under the top folder isn't taken for damaged and
+     * skipped while the anchor moves past it. Fails if Files' changes use the copy kept on this device.
+     */
+    @Test func filesChangesOpenUnderTheServersWorkspaceNotTheSavedCopy() async throws {
+        let drive = try await granted()
+        let server = drive.feed.drive
+        server.intercept = { method, parts, _ in
+            guard method == "GET", parts.last == "workspace" else { return nil }
+            return (200, try JSONSerialization.jsonObject(with: JSONEncoder().encode(drive.current)))
+        }
+        let vault = try await launched(drive)
+        let changes = try #require(try await vault.changes(since: 0))
+        #expect(Set(changes.updated.map(\.id)).isSuperset(of: [server.a, server.b, server.f, server.g]), "\(changes.updated.map(\.id))")
+    }
+
+    /*
+     * The first tag is made while the screens draw from the copy kept on this device, whose grant the server has replaced:
+     * the registry is sealed under the workspace key the server's grant opens. Fails if a personal document is sealed under
+     * the saved copy's key, which the server accepts and nobody can read again.
+     */
+    @Test func aTagRegistryIsSealedUnderTheServersWorkspaceKey() async throws {
+        let drive = try await granted()
+        let server = drive.feed.drive
+        let sealed = HookLog<String>()
+        server.intercept = { method, parts, body in
+            if method == "GET", parts.last == "workspace" { return (200, try JSONSerialization.jsonObject(with: JSONEncoder().encode(drive.current))) }
+            guard parts.suffix(2) == ["documents", "tags"] else { return nil }
+            if method == "GET" { return (200, ["document": NSNull()]) }
+            let envelope = body["envelope"] as? String ?? ""
+            sealed.add(envelope)
+            return (200, ["document": ["kind": "tags", "version": 1, "envelope": envelope, "updatedAt": ""]])
+        }
+        let vault = try await launched(drive)
+        await vault.openCatalogue()
+        _ = try await vault.saveTags { registry in _ = try registry.add(name: "Recipes") }
+        let envelope = try base64urlDecode(value: try #require(sealed.all.first))
+        let json = try documentOpen(ctx: DocumentContext(workspaceId: server.workspace, kind: "tags", version: 1),
+                                    workspaceKey: server.workspaceKey, envelope: envelope)
+        #expect(json.contains("Recipes"))
+    }
+
     static func view(_ server: FakeDrive, _ grant: WorkspaceGrant) -> WorkspaceView {
         WorkspaceView(workspaceId: server.workspace, changeSeq: 6,
                       grant: GrantView(version: grant.version, workspaceId: grant.workspaceId, keyVersion: grant.keyVersion,
@@ -835,7 +961,7 @@ extension Vault {
     }
 
     func pickRecent(_ count: Int) { recentPick = count }
-    func workspaceRead() async { await refreshingWorkspace?.value }
+    func workspaceRead() async { await confirmingWorkspace?.value }
 }
 
 /* What a test's hook saw, in order: kept across the threads the hook runs on. */

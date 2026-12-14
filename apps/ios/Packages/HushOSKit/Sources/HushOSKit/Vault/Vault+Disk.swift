@@ -67,7 +67,7 @@ extension Vault: DiskDrive {
         throw DriveAPIError.transport("HushOS is catching up with a change. Try again.")
     }
 
-    func position() async throws -> Int { try await serverWorkspace().changeSeq ?? 0 }
+    func position() async throws -> Int { try await loadWorkspace().changeSeq ?? 0 }
 
     private enum Listed { case found(Opened), absent, folderGone }
 

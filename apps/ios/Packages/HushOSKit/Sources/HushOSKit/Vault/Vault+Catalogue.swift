@@ -68,7 +68,7 @@ extension Vault {
 
     /* An item of this account's own workspace by id: the catalogue is that workspace and nothing else. */
     func own(_ id: String) -> Opened? {
-        guard let ws = workspace?.workspaceId else { return nil }
+        guard let ws = shownWorkspace?.workspaceId else { return nil }
         return opened[NodeRef(workspaceId: ws, nodeId: id)]
     }
 
@@ -86,7 +86,7 @@ extension Vault {
     /* The crate's feed when its tree can answer for the own workspace: built, and for this account. */
     var catalogueFeed: HushOSClient.Feed? {
         guard catalogueState == .ready, feedHasTree, let feed = feedClient,
-              feedClientWorkspace?.lowercased() == workspace?.workspaceId.lowercased() else { return nil }
+              feedClientWorkspace?.lowercased() == shownWorkspace?.workspaceId.lowercased() else { return nil }
         return feed
     }
 
@@ -97,7 +97,7 @@ extension Vault {
      */
     private var listingFeed: HushOSClient.Feed? {
         guard catalogueState == .ready || catalogueState == .building, feedHasTree, catalogueWhole, let feed = feedClient,
-              feedClientWorkspace?.lowercased() == workspace?.workspaceId.lowercased() else { return nil }
+              feedClientWorkspace?.lowercased() == shownWorkspace?.workspaceId.lowercased() else { return nil }
         return feed
     }
 
@@ -124,20 +124,24 @@ extension Vault {
     var rowsAheadOfServer: Bool { feedHasTree && !catalogueCaughtUp }
 
     /*
-     * Before a write: the workspace as the server has it, and the own drive's rows brought to the server's head. A row opened
-     * from this device's copy may carry a key another device replaced meanwhile: a move wraps that key under its new folder,
-     * the server checks only the folder's epoch, and what is inside can never be opened again. The build's pull, or a pull of
-     * its own that leaves what it changed owed to the screens' next sync. Out of reach, the final gate refuses the write.
+     * Before a write prepares anything: the workspace as the server has it (never the copy kept here), and the own drive's
+     * rows brought to the server's head. A row opened from this device's copy may carry a key another device replaced
+     * meanwhile: a move wraps that key under its new folder, the server checks only the folder's epoch, and what is inside
+     * can never be opened again. The build's pull, or a pull of its own that leaves what it changed owed to the screens' next
+     * sync. One that doesn't get there refuses the write before it is prepared (`CatchingUp`): nothing was sent.
      */
-    func catchUpBeforeWriting() async {
-        if let asking = confirmWorkspace() { await asking.value }
+    func catchUpBeforeWriting() async throws {
+        _ = try await loadWorkspace()
         if let running = catalogueBuilding { _ = await running.value }
-        guard rowsAheadOfServer, catalogueState == .ready, mirror != nil, let workspaceId = workspace?.workspaceId else { return }
-        guard let (report, _, feed) = await runFeed(workspaceId, mark: catalogueMarks.makeSignpostID()) else { return }
-        catalogueOwed.formUnion(settle(report, in: workspaceId))
-        guard feedClient === feed else { return }
-        catalogueWhole = !report.partial
-        if report.failure == nil, report.reachedHead { catalogueCaughtUp = true }
+        if rowsAheadOfServer, catalogueState == .ready, mirror != nil, let workspaceId = workspace?.workspaceId,
+           let (report, _, feed) = await runFeed(workspaceId, mark: catalogueMarks.makeSignpostID()) {
+            catalogueOwed.formUnion(settle(report, in: workspaceId))
+            if feedClient === feed {
+                catalogueWhole = !report.partial
+                if report.failure == nil, report.reachedHead { catalogueCaughtUp = true }
+            }
+        }
+        if rowsAheadOfServer { throw CatchingUp() }
     }
 
     /* A folder of the own drive on screen: the feed opens it, the folders above it and what it holds before the rest. */
@@ -153,7 +157,7 @@ extension Vault {
      * the newest first. Recent's rows are picked as the tree is read (`runFeed`, `.readRows`).
      */
     private func wantFirst(_ feed: HushOSClient.Feed) {
-        if let root = workspace?.root?.id { feed.want(folder: root) }
+        if let root = shownWorkspace?.root?.id { feed.want(folder: root) }
         for id in wantedFolders { feed.want(folder: id) }
         recentPicked = nil
     }
@@ -192,6 +196,10 @@ extension Vault {
         return try? await withFeedTurn {
             var lastError: Error?
             let decoder = JSONDecoder()
+            // The workspace key as the next batch was chosen: one that changed since leaves that batch's failures to retry.
+            var chosenUnder = workspaceKeyChanges
+            // Rows of this session still to open: what the catalogue lists may lack them meanwhile (`catalogueTrash`).
+            defer { catalogueOpening = false }
             do {
                 var step = try feed.begin()
                 while true {
@@ -233,6 +241,7 @@ extension Vault {
                             feed.wantRows(ids: picked.ids)
                         }
                         step = try feed.answer(answer: read.map { .rows(state: $0.state, rows: $0.rows) } ?? .failed(.storage))
+                        chosenUnder = workspaceKeyChanges
                         // The tree, read whole from this device before its rows open: a folder lists from it as soon as its
                         // rows are open (`listingFeed`), before the session's report.
                         if !feedHasTree, case .open = step, feed.whole() {
@@ -240,18 +249,27 @@ extension Vault {
                             catalogueWhole = true
                         }
                     case .open(let rows):
+                        catalogueOpening = true
                         let filing = catalogueMarks.beginInterval("File catalogue", id: mark, "\(rows.count) rows")
                         let failed = openRows(rows, from: mirror, in: workspaceId)
                         catalogueMarks.endInterval("File catalogue", filing)
                         // The disk didn't answer: none of them was tried, so none is answered as failed. They stay to open next time.
                         guard let failed else { throw DriveAPIError.transport("HushOS couldn't read this phone's copy of your drive. Try again.") }
                         step = try feed.answer(answer: .opened(failed: failed))
+                        // Chosen under a workspace key the server's answer has replaced since: what failed may have failed for want
+                        // of a folder reopened meanwhile, so it is tried again, and told, rather than taken for unreadable.
+                        if chosenUnder != workspaceKeyChanges, !failed.isEmpty {
+                            feed.reopen(ids: failed)
+                            catalogueOwed.formUnion(failed)
+                        }
+                        chosenUnder = workspaceKeyChanges
                         // A folder or Recent waiting for these may answer now, and a folder shown meanwhile goes ahead of
                         // the next batch (`want`): this actor's other callers get their turn between batches.
                         tellOpening()
                         if let afterOpenBatch { await afterOpenBatch() }
                         await Task.yield()
                     case .finished(let report):
+                        catalogueOpening = false
                         return (report, lastError, feed)
                     }
                 }
@@ -290,7 +308,7 @@ extension Vault {
 
     /* Opens a row for the catalogue; false when it doesn't open. One that doesn't is kept as that (`catalogueClosed`). */
     private func file(_ row: NodeView) -> Bool {
-        guard let ws = workspace?.workspaceId.lowercased(), row.workspaceId.lowercased() == ws else { return false }
+        guard let ws = shownWorkspace?.workspaceId.lowercased(), row.workspaceId.lowercased() == ws else { return false }
         opened[row.ref] = nil
         do { _ = try open(row) } catch {
             if error is IdCollision { return false }
@@ -423,7 +441,8 @@ extension Vault {
         catalogueBuildError = nil
         catalogueCaughtUp = false
         let workspaceId: String
-        do { workspaceId = try await loadWorkspace().workspaceId } catch {
+        // The copy kept here may answer for the workspace: the catalogue only draws from it (`displayWorkspace`).
+        do { workspaceId = try await displayWorkspace().workspaceId } catch {
             catalogueState = .failed(ErrorWords.say(error) ?? ErrorWords.generic)
             return false
         }
@@ -565,7 +584,7 @@ extension Vault {
     public func catalogueChildren(of folderId: String) -> [Opened]? {
         // An id a family row shared with the own drive's: the catalogue never answers for it (a family root would list the own folder).
         guard let feed = listingFeed, !opened.isAmbiguous(folderId), own(folderId) != nil,
-              let ids = feed.children(folder: folderId), let ws = workspace?.workspaceId else { return nil }
+              let ids = feed.children(folder: folderId), let ws = shownWorkspace?.workspaceId else { return nil }
         var items: [Opened] = []
         for id in ids {
             if let item = own(id) {
@@ -620,7 +639,7 @@ extension Vault {
     func wantedRecents(limit: Int) -> Recents? {
         if catalogueState == .ready { return catalogueRecents(limit: limit) }
         guard catalogueState == .building, feedHasTree, let feed = feedClient, let picked = recentPicked,
-              let ws = workspace?.workspaceId, feedClientWorkspace?.lowercased() == ws.lowercased() else { return nil }
+              let ws = shownWorkspace?.workspaceId, feedClientWorkspace?.lowercased() == ws.lowercased() else { return nil }
         var found: [Opened] = []
         for id in picked.ids {
             guard feed.place(id: id)?.standing == .live else { continue }
@@ -637,7 +656,7 @@ extension Vault {
 
     /* What this folder holds that doesn't open here, as the feed last had it. */
     func catalogueUnreadable(of folderId: String) -> [UnreadableItem] {
-        guard let feed = listingFeed, let ws = workspace?.workspaceId else { return [] }
+        guard let feed = listingFeed, let ws = shownWorkspace?.workspaceId else { return [] }
         return (feed.children(folder: folderId) ?? []).filter { own($0) == nil }
             .compactMap { catalogueClosed[NodeRef(workspaceId: ws, nodeId: $0)] }.map { UnreadableItem($0) }.sorted(by: UnreadableItem.inOrder)
     }
@@ -669,7 +688,8 @@ extension Vault {
     public func catalogueTrash() -> [(item: Opened, parentTrashed: Bool)]? {
         // Not from a partial tree, nor from this device's copy before a pull reached the end of the feed (`catalogueCaughtUp`):
         // Empty Trash asks about what it counted, and deletes everything the server holds.
-        guard catalogueWhole, catalogueCaughtUp, let feed = catalogueFeed else { return nil }
+        // Nor while a session's rows are still opening: one newly trashed may wait for its batch.
+        guard catalogueWhole, catalogueCaughtUp, !catalogueOpening, let feed = catalogueFeed else { return nil }
         return feed.all(standing: .trashed).compactMap { own($0) }.sorted(by: Opened.byTrashed).map { item in
             (item, item.node.parentId.flatMap { feed.place(id: $0) }?.standing == .trashed)
         }
@@ -677,7 +697,7 @@ extension Vault {
 
     /* What is in this account's Trash and doesn't open here: said to be missing, never left out in silence. */
     func catalogueUnreadTrash() -> [UnreadTrash] {
-        guard catalogueWhole, catalogueCaughtUp, let feed = catalogueFeed, let ws = workspace?.workspaceId else { return [] }
+        guard catalogueWhole, catalogueCaughtUp, !catalogueOpening, let feed = catalogueFeed, let ws = shownWorkspace?.workspaceId else { return [] }
         return feed.all(standing: .trashed).filter { own($0) == nil && catalogueClosed[NodeRef(workspaceId: ws, nodeId: $0)] != nil }
             .map { UnreadTrash(id: $0, above: []) }
     }
