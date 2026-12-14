@@ -339,7 +339,14 @@ export const beginTrash = (groupId: string | null) =>
             : { groupId },
         sessionNow(),
     );
-export function trashNodes(nodes: DriveNode[], onMoved?: (ids: string[]) => void) {
+export async function trashNodes(nodes: DriveNode[], onMoved?: (ids: string[]) => void) {
+    // Each as it is now, not as the device showed it before the feed came in (a row moved or
+    // changed elsewhere meanwhile): otherwise nothing goes, and the person looks again.
+    try {
+        await Promise.all(nodes.map((node) => clientFor(node.workspaceId).confirmed(node)));
+    } catch (error) {
+        return { moved: [], gone: [], error };
+    }
     return trashBatch(nodes, trashParts, onMoved);
 }
 export function restoreNodes(nodes: DriveNode[], onBack?: (back: DriveNode[]) => void) {

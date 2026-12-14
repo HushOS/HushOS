@@ -1185,9 +1185,11 @@ describe('a feed page older than a key a listing opened since', () => {
         expect(client.parentOf('b')).toBe('root');
         expect(client.parentOf('a')).toBe('b');
         expect(() => client.recent(50)).not.toThrow();
-        // B is shown by its name from the newer key, not as unreadable.
-        expect(childIds(client, 'root')).toEqual(['b']);
-        expect(client.localListing('root')!.children[0]!.name).toBe('b');
+        // B's row is older than the key the listing opened: placed, but not shown, neither as
+        // unreadable nor under a name from another row. The server lists the top folder.
+        expect(client.localListing('root')).toBeNull();
+        expect(client.recent(50).map((node) => node.id)).not.toContain('b');
+        expect(client.search('b')).toEqual([]);
     });
 });
 
@@ -1236,6 +1238,68 @@ describe('a workspace refused, then asked again while offline', () => {
         };
         await expect(client.catchUp()).rejects.toThrow('Not found.');
         expect(client.localListing('docs')).toBeNull();
+        expect(await mirror.cursor(WS)).toBe(0);
+    });
+});
+
+describe('a refusal that comes while the device’s rows are opening', () => {
+    test('shows nothing of the batch that was opening when it came', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        // The worker's first answer waits until the feed has refused.
+        let refused!: () => void;
+        const refusal = new Promise<void>((resolve) => (refused = resolve));
+        const inner = worker();
+        const rpc = (async (operation: string, input: never) => {
+            await refusal;
+            return (inner as (o: string, i: never) => Promise<unknown>)(operation, input);
+        }) as unknown as Rpc;
+        const api = {
+            ...s.api,
+            changes: async () => {
+                setTimeout(refused, 0);
+                throw new DriveApiError('Not found.', 'not_found' as never, 404);
+            },
+        } as DriveApi;
+        const client = tab(api, mirror, rpc);
+        client.want({ folder: 'docs' });
+        const shown: (string[] | null)[] = [];
+        client.subscribeCatalogue(() => shown.push(childIds(client, 'docs')));
+        await client.buildCatalogue(WS);
+
+        expect(client.catalogueState.phase).toBe('failed');
+        expect(shown.filter((ids) => ids !== null)).toEqual([]);
+        expect(client.catalogueState.opened).toBe(0);
+    });
+});
+
+describe('an ordinary poll of the feed that is refused', () => {
+    test('withdraws the catalogue and the device’s copy, even after a build that failed', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        // A reload whose pull fails in passing: the device's rows stay, as they should.
+        let answer: 'offline' | 'refuse' = 'offline';
+        const api = {
+            ...s.api,
+            changes: async () => {
+                throw answer === 'offline'
+                    ? new Error('Failed to fetch')
+                    : new DriveApiError('Not found.', 'not_found' as never, 404);
+            },
+        } as DriveApi;
+        const client = tab(api, mirror);
+        await client.buildCatalogue(WS);
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
+
+        // Then the app's poll hears the folder is no longer this account's.
+        answer = 'refuse';
+        await expect(client.changesSince(WS, 0)).rejects.toThrow('Not found.');
+        expect(client.localListing('docs')).toBeNull();
+        expect(client.recent(50)).toEqual([]);
         expect(await mirror.cursor(WS)).toBe(0);
     });
 });

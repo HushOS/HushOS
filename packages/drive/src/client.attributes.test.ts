@@ -1,7 +1,8 @@
 import { ITEM_CHANGED, KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { describe, expect, test } from 'vitest';
 import { DriveApiError, type DriveApi, type NodeView, type VersionView } from './api';
-import { createDriveClient, type Rpc } from './client';
+import { createDriveClient, ItemChangedError, type Rpc } from './client';
+import { createMemoryMirror } from './mirror';
 
 /*
  * A node's attributes (a folder's colour, and keys a newer client added that
@@ -495,5 +496,102 @@ describe('a rename when the worker holds another key for the item', () => {
         held.set(FOLDER, 1);
         await expect(client.rename(row, 'Plans')).rejects.toThrow(ITEM_CHANGED);
         expect(sent).toEqual([]);
+    });
+});
+
+/*
+ * A write on a row from the device's copy, made before this session's feed has come in, while
+ * another device changed the item since that copy was made (docs/fast-open-design.md). The write
+ * waits for the feed, and is refused when the item is not the one it was chosen as: never sent
+ * over the newer record, nor swapped for the newer item.
+ */
+describe('a write on a row the device showed before the feed came in', () => {
+    async function reloaded(changed: (served: Map<string, NodeView>) => void) {
+        const h = harness();
+        const rows = [node(ROOT, null), ...tree[ROOT]!, ...tree[FOLDER]!];
+        // The device's copy, made when every row was at change 1.
+        const mirror = createMemoryMirror();
+        await mirror.apply(
+            WS,
+            0,
+            rows.map((row) => ({ kind: 'node' as const, changeSeq: 1, node: row })),
+            1,
+        );
+        // The server since: the change applied, at change 2.
+        const served = new Map(rows.map((row) => [row.id, { ...row }]));
+        changed(served);
+        const parentOf = (id: string) => served.get(id)?.parentId ?? null;
+        h.api.children = async (_ws, folderId) => ({
+            folder: served.get(folderId)!,
+            ancestors: parentOf(folderId) ? [served.get(parentOf(folderId)!)!] : [],
+            children: [...served.values()].filter((row) => row.parentId === folderId),
+            nextCursor: null,
+        });
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        h.api.changes = async (_ws: string, since: number) => {
+            await held;
+            const changes = [...served.values()]
+                .filter((row) => (row.changeSeq ?? 0) > since)
+                .map((row) => ({ kind: 'node' as const, changeSeq: row.changeSeq!, node: row }));
+            return { changes, nextCursor: 2, hasMore: false } as never;
+        };
+        const copied: unknown[] = [];
+        h.api.copy = async (_ws, _source, input) => {
+            copied.push(input);
+            return { node: node((input as { node: { id: string } }).node.id, DEST, 'file') };
+        };
+        const client = createDriveClient(h.rpc, h.api, { signers: async () => ({}), mirror });
+        await client.open('owner');
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.localListing(FOLDER)).not.toBeNull();
+        const shown = (id: string) =>
+            [...client.localListing(ROOT)!.children, ...client.localListing(FOLDER)!.children].find(
+                (each) => each.id === id,
+            )!;
+        return { ...h, client, building, release, shown, copied };
+    }
+
+    test('a colour on a folder renamed elsewhere meanwhile is refused, not written over the rename', async () => {
+        const r = await reloaded((served) => {
+            Object.assign(served.get(FOLDER)!, {
+                metadataVersion: 2,
+                metadataEnvelope: 'me-folder-renamed',
+                changeSeq: 2,
+            });
+        });
+        const folder = r.shown(FOLDER);
+        expect(folder.metadataVersion).toBe(1);
+        const colouring = r.client.recolour(folder, '#123456');
+        r.release();
+        await expect(colouring).rejects.toThrow(ItemChangedError);
+        await r.building;
+        expect(r.sealed).toEqual([]);
+        expect(r.renamed).toEqual([]);
+    });
+
+    test('a copy of a file with a new version since is refused, not made of the new version', async () => {
+        const r = await reloaded((served) => {
+            Object.assign(served.get(FILE)!, {
+                currentVersion: { ...version(FILE), id: `${FILE}-v2` },
+                changeSeq: 2,
+            });
+        });
+        const file = r.shown(FILE);
+        expect(file.currentVersion!.id).toBe(`${FILE}-v`);
+        const copying = r.client.copyFile(file, r.shown(DEST), 'file copy');
+        r.release();
+        await expect(copying).rejects.toThrow(ItemChangedError);
+        await r.building;
+        expect(r.copied).toEqual([]);
+        expect(r.sealed).toEqual([]);
+    });
+
+    test('a write on a row the feed found unchanged goes through once the feed is in', async () => {
+        const r = await reloaded(() => {});
+        const renaming = r.client.rename(r.shown(FOLDER), 'Plans');
+        r.release();
+        await renaming;
+        expect(r.renamed).toEqual([{ nodeId: FOLDER, metadataVersion: 1 }]);
     });
 });

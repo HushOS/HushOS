@@ -5,7 +5,7 @@ import { createIdentity } from '@hushos/crypto/identity';
 import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
 import type { DriveApi, NodeView, RotateNodeWire, RotationWorkNode, UploadNodeInput } from './api';
 import { DriveApiError } from './api';
-import { createDriveClient, type DriveNode, type Rpc } from './client';
+import { createDriveClient, ItemChangedError, type DriveNode, type Rpc } from './client';
 import { createMemoryMirror } from './mirror';
 import { createTransferManager } from './transfers';
 
@@ -914,7 +914,7 @@ describe('the device’s copy beside a rotation', () => {
         expect([opened.name, opened.openError]).toEqual(['C', null]);
     });
 
-    test('a folder dragged from the device’s copy before the feed lands moves under its new key', async () => {
+    test('a folder dragged from the device’s copy before the feed lands is refused, its key untouched', async () => {
         const h = await setup();
         const mirror = await mirrorOf(copyOf(h));
         // While this device was away, another re-keyed S and everything below it.
@@ -941,22 +941,12 @@ describe('the device’s copy beside a rotation', () => {
         expect(dragged.keyEpoch).toBe(3);
         const moving = client.move(dragged, into);
         release();
-        await moving;
+        // The P that was dragged is not the P there is now: nothing is sent, nothing swapped in.
+        await expect(moving).rejects.toThrow(ItemChangedError);
         await building;
 
-        expect(h.row(P).parentId).toBe(M);
-        // A device that never saw any of it opens P, and what is below it, under M.
-        const fresh = await h.open('fresh-device');
-        const { nodes } = await fresh('driveOpenNodes', {
-            workspaceId: WS,
-            nodes: [ROOT, M, P, C, D].map((id) => envelopesOf(h.row(id))),
-        });
-        expect(nodes.map((n) => n.error ?? n.metadata?.name)).toEqual([
-            'Files',
-            'M',
-            'P',
-            'C',
-            'D',
-        ]);
+        expect(h.row(P).parentId).toBe(S);
+        // A device that never saw any of it still opens P, and what is below it.
+        expect(await readable(h)).toEqual(['Files', 'S', 'P', 'Q', 'C', 'D']);
     });
 });

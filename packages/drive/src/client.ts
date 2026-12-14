@@ -613,6 +613,24 @@ async function recorded<T>(granted: T, note: () => Promise<void> | undefined) {
     }
 }
 
+/*
+ * A write refused because the item it was chosen as is not the item as it now is: changed on
+ * another device (renamed, re-keyed, a new version, moved) while this device showed its own copy.
+ * Nothing is sent; the person looks again.
+ */
+export class ItemChangedError extends Error {
+    constructor() {
+        super('This item changed. Check it and try again.');
+        this.name = 'ItemChangedError';
+    }
+}
+/*
+ * What a row of the device's copy reads as while its key is older than the worker's: placed in
+ * the tree, never shown (`shown`) until the feed or a listing brings it as it now is.
+ */
+const NOT_OPEN_YET = 'This item’s keys changed. It opens once Drive catches up.';
+const shown = (node: DriveNode) => node.openError !== NOT_OPEN_YET;
+
 function deferred<T>() {
     let resolve!: (value: T) => void;
     const promise = new Promise<T>((settle) => (resolve = settle));
@@ -680,38 +698,32 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     function isCurrent(row: NodeView) {
         return row.keyEpoch >= (newestEpoch.get(row.id) ?? -Infinity);
     }
-    /* What the worker opened at each node's newest key epoch: names for the rows it is not sent. */
-    const newestOpened = new Map<string, DriveNode>();
     /*
      * Rows of the device's copy, opened for the catalogue. Every row is filed where it says, so
      * the tree is one moment's whole; one at an older key epoch than the worker was sent is not
-     * sent to it, and shows what was opened of its newer key (or nothing yet) until the feed
-     * brings it as it now is.
+     * sent to it, and is filed unopened, not shown, until the feed brings it as it now is.
      */
     async function openCurrent(rows: NodeView[]) {
         const opened = new Map(
             (await decorate(rows.filter(isCurrent))).map((node) => [node.id, node]),
         );
-        return rows.map((row) => opened.get(row.id) ?? heldAs(row));
-    }
-    function heldAs(row: NodeView): DriveNode {
-        const held = newestOpened.get(row.id) ?? catalogue.get(row.id);
-        return {
-            ...row,
-            metadata: held?.metadata ?? null,
-            content: held?.content ?? null,
-            name: held?.name ?? (row.parentId === null ? ROOT_NAME : 'Unreadable item'),
-            // Opened again when a refile finds it changed, or still not open.
-            openError: held
-                ? held.openError
-                : 'This item’s keys changed. It opens once Drive catches up.',
-            integrity: held?.integrity ?? null,
-        };
+        return rows.map(
+            (row): DriveNode =>
+                opened.get(row.id) ?? {
+                    ...row,
+                    metadata: null,
+                    content: null,
+                    name: row.parentId === null ? ROOT_NAME : 'Unreadable item',
+                    openError: NOT_OPEN_YET,
+                    integrity: null,
+                },
+        );
     }
 
     /* Opens node keys and metadata in the worker. Callers pass parents before children. */
     async function decorate(nodes: NodeView[]): Promise<DriveNode[]> {
         if (!nodes.length) return [];
+        const startedIn = generation;
         remember(nodes);
         for (const node of nodes) sentEpoch(node.id, node.keyEpoch);
         // A suite this client does not know never reaches the worker: the node stays shut.
@@ -743,13 +755,14 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             const result = results.get(node) ?? {
                 error: 'Made by a newer version of HushOS. Update to open it.',
             };
-            if (!result.error)
+            // Not after a lock: the worker forgot every key then.
+            if (!result.error && generation === startedIn)
                 openedNodes.set(node.id, {
                     epoch: node.keyEpoch,
                     previous: node.prevKeyEnvelope ? (node.prevKeyEpoch ?? null) : null,
                 });
             const metadata = 'metadata' in result ? (result.metadata ?? null) : null;
-            const out: DriveNode = {
+            return {
                 ...node,
                 metadata,
                 content: 'content' in result ? (result.content ?? null) : null,
@@ -757,12 +770,6 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 openError: result.error ?? null,
                 integrity: checked.get(node.id) ?? null,
             };
-            if (
-                !result.error &&
-                (newestOpened.get(node.id)?.keyEpoch ?? -Infinity) <= node.keyEpoch
-            )
-                newestOpened.set(node.id, out);
-            return out;
         });
     }
 
@@ -1101,17 +1108,31 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         confirming = null;
     }
     /*
-     * An item as a write may use it (its key, its place). Rows drawn from the device's copy are
-     * for showing: until the pull confirms them a write waits for it, and one the pull found
-     * changed, or any while the pull could not be made, is read again from the server first. A
-     * row newer than the head (a listing since) is the item as it is.
+     * The item a write was chosen as, if it is still the item as it is now. Rows drawn from the
+     * device's copy are for showing: a write on one waits until this session's pull reaches the
+     * head (or, when the pull couldn't be made, reads the item from the server), and is refused
+     * (`ItemChangedError`) when the item has another key, record, version or place by then. The
+     * item is never swapped for the newer one: the person chose this one.
      */
     async function confirmed<T extends DriveNode>(node: T): Promise<T> {
         if (node.workspaceId !== catalogueWorkspace || (rowsConfirmed && !headRows)) return node;
         if (!rowsConfirmed) await confirming?.promise;
-        const head = rowsConfirmed ? headRows?.get(node.id) : undefined;
-        if (rowsConfirmed && (!head || (head.changeSeq ?? 0) <= (node.changeSeq ?? 0))) return node;
-        return ((await lookAgain(node)) as T | undefined) ?? node;
+        const now = rowsConfirmed
+            ? headRows?.get(node.id)
+            : await lookAgain(node).catch(() => undefined);
+        // Gone from where it was, or past the head (a listing since): the server judges it.
+        if (!now) {
+            if (rowsConfirmed) return node;
+            throw new ItemChangedError();
+        }
+        if ((now.changeSeq ?? 0) <= (node.changeSeq ?? 0)) return node;
+        const same =
+            now.keyEpoch === node.keyEpoch &&
+            now.metadataVersion === node.metadataVersion &&
+            (now.currentVersion?.id ?? null) === (node.currentVersion?.id ?? null) &&
+            now.parentId === node.parentId;
+        if (!same) throw new ItemChangedError();
+        return node;
     }
 
     function planFrom(rows: NodeView[], open: (row: NodeView) => boolean): Plan {
@@ -1263,6 +1284,10 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             }
             const opened = await openCurrent(batch);
             if (generation !== startedIn) return;
+            // Refused while the batch opened: nothing of it is shown.
+            const meanwhile = feed.outcome as { error: unknown } | { pulled: Pulled } | null;
+            if (meanwhile && 'error' in meanwhile && accessRefused(meanwhile.error))
+                throw meanwhile.error;
             for (const node of opened) catalogue.upsert(node);
             for (const row of batch) {
                 if (!ongoing.todo.delete(row.id) || row.parentId === null) continue;
@@ -1557,10 +1582,14 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
      * (`answers`); the rest wait for the whole tree.
      */
     function localListing(folderId: string): FolderListing | null {
-        return answers(folderId) ? catalogue.listing(folderId) : null;
+        const listing = answers(folderId) ? catalogue.listing(folderId) : null;
+        // A row not open yet (an older key than the worker's) isn't shown: the server lists it.
+        if (!listing || ![listing.folder, ...listing.ancestors, ...listing.children].every(shown))
+            return null;
+        return listing;
     }
     function byTags(tagIds: string[]) {
-        return catalogueState.phase === 'ready' ? catalogue.byTags(tagIds) : [];
+        return catalogueState.phase === 'ready' ? catalogue.byTags(tagIds).filter(shown) : [];
     }
     /*
      * Search answers while the build is still opening rows, since a partial answer beats none.
@@ -1574,7 +1603,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         top?: (root: DriveNode) => string[],
     ) {
         return catalogueState.phase === 'ready' || catalogueState.phase === 'opening'
-            ? catalogue.search({ query, limit, kindOf, top })
+            ? catalogue.search({ query, limit, kindOf, top }).filter((hit) => shown(hit.node))
             : [];
     }
     /*
@@ -1602,7 +1631,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             catalogueState.phase === 'ready' ||
             (limit === undefined ? catalogueState.phase === 'opening' : recentAnswers(limit));
         return answering
-            ? catalogue.recentNodes(keep, fresher)
+            ? catalogue.recentNodes((node) => shown(node) && keep(node), fresher)
             : fresher.filter((node) => node.parentId && !node.trashedAt && keep(node));
     }
     /* A node's parent as the catalogue holds it, whatever its phase; undefined for one not held. */
@@ -1820,7 +1849,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             onMinted?: (ids: string[]) => Promise<void> | void;
         } = {},
     ) {
-        parent = await confirmed(parent);
+        await confirmed(parent);
         const ws = parent.workspaceId;
         const names = path.map((name) => checkName(name));
         if (names.length < 1) throw new Error('Enter a folder name.');
@@ -1968,7 +1997,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         node: DriveNode,
         change: (metadata: Omit<NodeMetadata, 'name'> & { name?: string }) => NodeMetadata,
     ) {
-        node = await confirmed(node);
+        await confirmed(node);
         try {
             return await resealOnce(node, change);
         } catch (error) {
@@ -2017,17 +2046,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
      * more, so a key from before a rotation never replaces the node's current one.
      */
     async function move(node: DriveNode, destination: DriveNode) {
-        [node, destination] = [await confirmed(node), await confirmed(destination)];
-        try {
-            return await moveOnce(node, destination);
-        } catch (error) {
-            if (!keyMoved(error)) throw error;
-            const [now, there] = [await lookAgain(node), await lookAgain(destination)];
-            if (!now || !there) throw error;
-            return moveOnce(now, there);
-        }
-    }
-    async function moveOnce(node: DriveNode, destination: DriveNode) {
+        await Promise.all([confirmed(node), confirmed(destination)]);
         const ws = node.workspaceId;
         // Never under a key a walk's batch holds pending in `destination` (walk-holds.ts).
         const { keyEnvelope } = await holdFolder(rpc, ws, destination, () =>
@@ -2054,7 +2073,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
      * shares the object. Nothing is downloaded or re-uploaded.
      */
     async function copyFile(node: DriveNode, destination: DriveNode, name: string) {
-        [node, destination] = [await confirmed(node), await confirmed(destination)];
+        await Promise.all([confirmed(node), confirmed(destination)]);
         const ws = destination.workspaceId;
         const version = node.currentVersion;
         if (node.kind !== 'file' || !version) throw new Error(`“${node.name}” has no content yet.`);
@@ -2264,7 +2283,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             throw new Error(
                 'They haven’t got post-quantum keys yet, so nothing was shared. They get them the next time they sign in.',
             );
-        node = await confirmed(node);
+        await confirmed(node);
         const ws = node.workspaceId;
         const { shareEnvelope, record } = await rpc('driveSealShare', {
             workspaceId: ws,
@@ -2746,7 +2765,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         },
         bound: GrantOptions = {},
     ) {
-        node = await confirmed(node);
+        await confirmed(node);
         const { id: linkId, seed: linkIdSeed } = await newId('link', node.workspaceId);
         const sealed = await rpc('driveSealLink', {
             workspaceId: node.workspaceId,
@@ -3363,7 +3382,26 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
      * stale and remembers which workspace a changed node belongs to.
      */
     async function changesSince(workspaceId: string, since: number) {
-        const page = await api.changes(workspaceId, since);
+        const startedIn = generation;
+        let page: Awaited<ReturnType<DriveApi['changes']>>;
+        try {
+            page = await api.changes(workspaceId, since);
+        } catch (error) {
+            // Refused (removed, retired, signed out): what this device holds of it is withdrawn,
+            // as a build's or a catch-up's refusal withdraws it.
+            if (
+                accessRefused(error) &&
+                generation === startedIn &&
+                catalogueWorkspace === workspaceId
+            ) {
+                await withdraw(workspaceId);
+                setCatalogueState({
+                    phase: 'failed',
+                    error: error instanceof Error ? error.message : 'Please try again.',
+                });
+            }
+            throw error;
+        }
         for (const change of page.changes) if (change.kind === 'node') remember([change.node]);
         if (page.changes.length) void ingest(workspaceId).catch(() => {});
         return page;
@@ -3621,7 +3659,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     }
 
     async function trash(node: DriveNode) {
-        node = await confirmed(node);
+        await confirmed(node);
         const result = await api.trash(node.workspaceId, node.id);
         return withPlace(node, result.node);
     }
@@ -3634,8 +3672,8 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
      * takes a while a sign-out or a family sync can land in.
      */
     async function restore(node: DriveNode, toRoot?: DriveNode, beforeSend?: () => void) {
-        node = await confirmed(node);
-        if (toRoot) toRoot = await confirmed(toRoot);
+        await confirmed(node);
+        if (toRoot) await confirmed(toRoot);
         const ws = node.workspaceId;
         beforeSend?.();
         if (!toRoot) return withPlace(node, (await api.restore(ws, node.id)).node);
@@ -3770,7 +3808,6 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         opening = undefined;
         openedNodes.clear();
         newestEpoch.clear();
-        newestOpened.clear();
         workspaceOf.clear();
         mounts = undefined;
         // A Shared by me request still out belongs to the account that locked: never joined by the next one's pass.
@@ -3861,6 +3898,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         shareChangesSince,
         buildCatalogue,
         want,
+        confirmed,
         recentNodes,
         parentOf,
         recheckIntegrity,
