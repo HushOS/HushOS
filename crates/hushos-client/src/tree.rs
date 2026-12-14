@@ -87,6 +87,15 @@ impl Verdict {
 /// deleted for good.
 pub(crate) type Edit = Option<RowShape>;
 
+/// What the app wants opened before the rest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Want {
+    /// A folder on screen: the folders above it, it, and what is inside it.
+    Folder(String),
+    /// Rows on screen that aren't one folder's (Recent): the folders above each, and each.
+    Rows(Vec<String>),
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Tree {
     nodes: HashMap<String, Node>,
@@ -349,10 +358,53 @@ impl Tree {
         found.into_iter().map(|(_, id)| id.clone()).collect()
     }
 
-    pub(crate) fn to_open(&self) -> Vec<OpenRow> {
-        self.ordered()
-            .into_iter()
-            .map(|id| OpenRow { change_seq: self.nodes[&id].shape.change_seq, id })
+    /// The folders above an item, from the top down, and the item: as far up as this tree holds them.
+    fn chain<'a>(&'a self, id: &'a str) -> Vec<&'a str> {
+        let mut chain = Vec::new();
+        let mut on_path = HashSet::new();
+        let mut at = Some(id);
+        while let Some(here) = at {
+            let Some(node) = self.nodes.get(here) else {
+                break;
+            };
+            if !on_path.insert(here) {
+                break;
+            }
+            chain.push(here);
+            at = node.shape.parent.as_deref();
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// The next rows to open, each after the folder it is in. What `wanted` names comes first and alone, newest want
+    /// first, so the app can draw it before anything else opens. Then the rest, a level at a time, at most `most`.
+    pub(crate) fn to_open(&self, wanted: &[Want], most: usize) -> Vec<OpenRow> {
+        let order = self.ordered();
+        let unopened: HashSet<&str> = order.iter().map(String::as_str).collect();
+        let mut first: Vec<&str> = Vec::new();
+        let mut picked: HashSet<&str> = HashSet::new();
+        for want in wanted {
+            let (tops, inside): (Vec<&str>, bool) = match want {
+                Want::Folder(id) => (vec![id.as_str()], true),
+                Want::Rows(ids) => (ids.iter().map(String::as_str).collect(), false),
+            };
+            for top in tops {
+                let children = self.children.get(top).filter(|_| inside).into_iter().flatten();
+                for id in self.chain(top).into_iter().chain(children.map(String::as_str)) {
+                    if unopened.contains(id) && picked.insert(id) {
+                        first.push(id);
+                    }
+                }
+            }
+        }
+        let ids: Vec<&str> = if first.is_empty() {
+            order.iter().map(String::as_str).take(most.max(1)).collect()
+        } else {
+            first
+        };
+        ids.into_iter()
+            .map(|id| OpenRow { change_seq: self.nodes[id].shape.change_seq, id: id.to_owned() })
             .collect()
     }
 
@@ -482,7 +534,7 @@ mod tests {
             row("photos", Some("root"), true, 3),
             row("letter", Some("docs"), false, 4),
         ]);
-        let ids: Vec<String> = tree.to_open().into_iter().map(|row| row.id).collect();
+        let ids: Vec<String> = tree.to_open(&[], usize::MAX).into_iter().map(|row| row.id).collect();
         tree.opened(&ids, &[]);
         tree
     }
@@ -521,7 +573,10 @@ mod tests {
         tree.note(row("scan", Some("photos"), false, 6), 0);
         assert_eq!(tree.children("photos"), Some(vec!["scan".to_owned()]));
         assert_eq!(tree.place_of("scan").map(|place| place.standing), Some(Standing::Live));
-        assert!(tree.to_open().iter().all(|row| row.id != "scan"), "asked to open what the app opened");
+        assert!(
+            tree.to_open(&[], usize::MAX).iter().all(|row| row.id != "scan"),
+            "asked to open what the app opened"
+        );
     }
 
     #[test]
@@ -599,7 +654,10 @@ mod tests {
             ],
             6,
         );
-        assert_eq!(tree.to_open().into_iter().map(|row| row.id).collect::<Vec<_>>(), ["letter"]);
+        assert_eq!(
+            tree.to_open(&[], usize::MAX).into_iter().map(|row| row.id).collect::<Vec<_>>(),
+            ["letter"]
+        );
     }
 
     #[test]
@@ -615,9 +673,12 @@ mod tests {
     #[test]
     fn a_row_the_app_dropped_is_asked_for_again() {
         let mut tree = drive();
-        assert!(tree.to_open().is_empty());
+        assert!(tree.to_open(&[], usize::MAX).is_empty());
         tree.reopen(&["letter".to_owned()]);
-        assert_eq!(tree.to_open().into_iter().map(|row| row.id).collect::<Vec<_>>(), ["letter"]);
+        assert_eq!(
+            tree.to_open(&[], usize::MAX).into_iter().map(|row| row.id).collect::<Vec<_>>(),
+            ["letter"]
+        );
         assert!(!tree.place_of("letter").unwrap().opened);
     }
 

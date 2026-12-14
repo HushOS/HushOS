@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::mirror::{MirrorBatch, MirrorRow, MirrorState, RowKind, RowShape};
 use crate::page::{Entry, Page};
-use crate::tree::{Edit, Place, Standing, Tree};
+use crate::tree::{Edit, Place, Standing, Tree, Want};
 
 /// How many changes to ask for at once, the most the server sends.
 const PAGE: u32 = 500;
@@ -18,6 +18,13 @@ const PAGE: u32 = 500;
 /// mirror first. Each time, the other one got further, so this is only met by
 /// something that keeps clearing it.
 const CROWDED: u32 = 32;
+
+/// The most rows an [`FeedStep::Open`] hands after what the app wants: a folder it wants next waits for one of
+/// these at most.
+const BATCH: usize = 2_000;
+
+/// How many folders the app last wanted are kept ahead of the rest.
+const WANTS: usize = 8;
 
 /// What the app does next.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,12 +39,17 @@ pub enum FeedStep {
     /// [`FeedAnswer::Moved`] when the mirror isn't where the batch expects.
     Commit { batch: MirrorBatch },
     /// Read every row, and where they stand, in one transaction. Answer
-    /// [`FeedAnswer::Rows`].
+    /// [`FeedAnswer::Rows`]. The first session of a [`Feed`] does this before it
+    /// asks the server, when the mirror is whole.
     ReadRows,
     /// Open these from the mirror, in this order: each comes after the folder
     /// it is in. Only the version named: the mirror may hold a newer one, or
     /// an older one whose newer change is still to come. Answer
     /// [`FeedAnswer::Opened`].
+    ///
+    /// What the app wants ([`Feed::want`]) comes first, in a step of its own;
+    /// the rest follows in steps of at most a few thousand, so a folder wanted
+    /// meanwhile goes ahead of what is left.
     Open { rows: Vec<OpenRow> },
     /// The session is over.
     Finished { report: SyncReport },
@@ -125,12 +137,16 @@ pub struct Change {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SyncReport {
     /// The tree was built for the first time since this object was made. There
-    /// was nothing to compare it with, so `changes` is empty: list it afresh.
+    /// was nothing to compare it with, so `changes` is empty: list it afresh,
+    /// and let go of what it doesn't show. Rows opened in a session that ended
+    /// without a report may be among them.
     pub built: bool,
     /// Everything that differs from the last report, of this session and any
     /// before it that ended without one.
     pub changes: Vec<Change>,
-    /// The server was asked to the end of the feed.
+    /// The server was asked to the end of the feed. False with no failure: the
+    /// tree was read from this device alone, and the next session asks the
+    /// server.
     pub reached_head: bool,
     /// The tree may lack some of the workspace, or show it halfway through a
     /// sync: it was never built, or it was built with no network from a mirror
@@ -204,6 +220,8 @@ struct Session {
     /// This session has cleared the mirror, so whatever is in it now was filled
     /// from nothing. What is still missing a folder is so at the server.
     refilled: bool,
+    /// This session read the device's rows before asking the server. Once a session.
+    early: bool,
     reached_head: bool,
     failure: Option<Failure>,
 }
@@ -227,6 +245,10 @@ pub struct Feed {
     unjudged: bool,
     /// Rows the server itself has under a folder it doesn't name.
     vouched: BTreeSet<String>,
+    /// What the app wants opened first, newest first.
+    wanted: Vec<Want>,
+    /// The most rows an `Open` step hands after the wanted ones.
+    batch: usize,
     session: Option<Session>,
 }
 
@@ -242,6 +264,8 @@ impl Feed {
             partial: false,
             unjudged: false,
             vouched: BTreeSet::new(),
+            wanted: Vec::new(),
+            batch: BATCH,
             session: None,
         }
     }
@@ -262,6 +286,7 @@ impl Feed {
             furthest: 0,
             rereads: 0,
             refilled: false,
+            early: false,
             reached_head: false,
             failure: None,
         });
@@ -332,7 +357,7 @@ impl Feed {
             (At::Rows, FeedAnswer::Rows { state, rows }) => self.rows(&mut session, state, rows),
             (At::Open(ids), FeedAnswer::Opened { failed }) => {
                 self.tree.opened(&ids, &failed);
-                self.finish(&mut session)
+                self.open(&mut session)
             }
             // Every other pair was refused above.
             (_, _) => return Err(FeedError::Unexpected),
@@ -353,6 +378,15 @@ impl Feed {
 
     fn start(&mut self, session: &mut Session, state: MirrorState) -> FeedStep {
         session.mirror = state;
+        // The device first: a process that has no tree yet reads the rows it keeps, opens what the app wants from them,
+        // and reports, before anything is asked of the server. Only from a mirror that is whole: one cut off halfway
+        // through a sync is shown only for want of a network.
+        if self.stand.is_none() && !session.early && state.whole && state.cursor > 0 {
+            session.early = true;
+            session.reached_head = false;
+            session.at = At::Rows;
+            return FeedStep::ReadRows;
+        }
         // From where this tree stands, not where the mirror does: another process may have
         // moved that past changes this tree never had. Only within the mirror the tree came from,
         // and never past where it stands: after a clear it is filled again first, and the tree is
@@ -548,6 +582,10 @@ impl Feed {
     }
 
     fn rows(&mut self, session: &mut Session, state: MirrorState, rows: Vec<RowShape>) -> FeedStep {
+        // Read before the server was asked, and another process left the mirror halfway through a sync since: asked.
+        if session.early && !session.reached_head && session.failure.is_none() && !state.whole {
+            return self.start(session, state);
+        }
         if session.reached_head && !state.whole {
             // Cleared since this session got to the end, or halfway through someone else's sync:
             // brought to the end again before it is believed.
@@ -575,7 +613,8 @@ impl Feed {
             self.owe(was);
         }
         if !session.reached_head {
-            // Out of reach, and nothing was built yet: what this device has is better than nothing.
+            // Out of reach, or not asked yet, and nothing was built yet: what this device has is better than nothing.
+            // Every row is judged at the end of the next pull.
             self.unjudged = true;
             self.partial |= !self.tree.waiting(None).is_empty();
             return self.open(session);
@@ -619,7 +658,7 @@ impl Feed {
     }
 
     fn open(&mut self, session: &mut Session) -> FeedStep {
-        let rows = self.tree.to_open();
+        let rows = self.tree.to_open(&self.wanted, self.batch);
         if rows.is_empty() {
             return self.finish(session);
         }
@@ -670,6 +709,37 @@ impl Feed {
     /// Everything that stands this way, the top folder included.
     pub fn all(&self, standing: Standing) -> Vec<String> {
         self.tree.all(standing)
+    }
+
+    /// The tree is built, and holds the whole workspace as of where it stands:
+    /// a folder may be listed from it. It may still be behind the server.
+    pub fn whole(&self) -> bool {
+        self.stand.is_some() && !self.partial
+    }
+
+    /// A folder the app shows: the folders above it, it, and what is inside it
+    /// are opened before the rest, ahead of any folder wanted before it. Kept
+    /// for later sessions too, with the few wanted last.
+    pub fn want(&mut self, folder: &str) {
+        let want = Want::Folder(folder.to_owned());
+        self.wanted.retain(|held| *held != want);
+        self.wanted.insert(0, want);
+        self.wanted.truncate(WANTS);
+    }
+
+    /// Rows the app shows that aren't one folder's (Recent): each, with the
+    /// folders above it, opened before the rest. In place of the rows wanted
+    /// this way before.
+    pub fn want_rows(&mut self, ids: Vec<String>) {
+        self.wanted.retain(|held| !matches!(held, Want::Rows(_)));
+        self.wanted.insert(0, Want::Rows(ids));
+        self.wanted.truncate(WANTS);
+    }
+
+    /// How many rows an `Open` step hands at most, after what the app wants.
+    /// A test sets a small number; at least one.
+    pub fn open_at_most(&mut self, rows: usize) {
+        self.batch = rows.max(1);
     }
 
     /// Rows a write of this device's got back and the app opened: answered from at once, never

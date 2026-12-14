@@ -75,7 +75,7 @@ final class FileProviderEnumerator: NSObject, NSFileProviderEnumerator {
     func currentSyncAnchor(completionHandler: @escaping (NSFileProviderSyncAnchor?) -> Void) {
         Task {
             guard let vault = try? gate.open() else { completionHandler(nil); return }
-            let seq = (try? await vault.loadWorkspace().changeSeq) ?? 0
+            let seq = (try? await vault.serverWorkspace().changeSeq) ?? 0
             completionHandler(NSFileProviderSyncAnchor(String(seq ?? 0).data(using: .utf8)!))
         }
     }

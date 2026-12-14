@@ -91,6 +91,56 @@ extension Vault {
     }
 
     /*
+     * The crate's feed when a folder may be listed from its tree: built and whole, for this account, and ready or still
+     * opening this device's copy. A folder answers once the folders above it and what it holds are open (`catalogueChildren`),
+     * before the rest is; search, Recent's whole list and the Trash wait for all of it (`catalogueFeed`).
+     */
+    private var listingFeed: HushOSClient.Feed? {
+        guard catalogueState == .ready || catalogueState == .building, feedHasTree, catalogueWhole, let feed = feedClient,
+              feedClientWorkspace?.lowercased() == workspace?.workspaceId.lowercased() else { return nil }
+        return feed
+    }
+
+    /* Wakes whoever waits for rows to open: a batch was opened, or the build moved on. */
+    func tellOpening() {
+        let waiting = openingWaiters
+        openingWaiters = []
+        for waiter in waiting { waiter.resume() }
+    }
+
+    /*
+     * What `check` answers, as soon as it does: asked again after every batch of rows the build opens from this device, until
+     * it is done with them (ready) or stopped. Nil when it never answers by then.
+     */
+    private func whileOpening<T>(_ check: () -> T?) async -> T? {
+        while true {
+            if let found = check() { return found }
+            guard catalogueState == .building, catalogueBuilding != nil else { return nil }
+            await withCheckedContinuation { openingWaiters.append($0) }
+        }
+    }
+
+    /* A folder of the own drive on screen: the feed opens it, the folders above it and what it holds before the rest. */
+    func want(_ folderId: String) {
+        wantedFolders.removeAll { $0 == folderId }
+        wantedFolders.append(folderId)
+        if wantedFolders.count > 8 { wantedFolders.removeFirst(wantedFolders.count - 8) }
+        feedClient?.want(folder: folderId)
+    }
+
+    /*
+     * Tells a feed about to open this device's copy what the screens show first: the top folder, the folders shown since,
+     * and Recent's rows, picked by the server's times in the mirror without opening any. The newest want goes first.
+     */
+    private func wantFirst(_ feed: HushOSClient.Feed, in workspaceId: String, from mirror: Mirror) {
+        if let root = workspace?.root?.id { feed.want(folder: root) }
+        for id in wantedFolders { feed.want(folder: id) }
+        // Four times Recent's rows: folders stand in for what they hold, and the trashed and unopened fall out.
+        recentPicked = mirror.recentIds(workspaceId, limit: 4 * 60)
+        if let picked = recentPicked { feed.wantRows(ids: picked.ids) }
+    }
+
+    /*
      * What a request's failure is to the crate: whether to keep what this phone has, and say why. By status as well as by
      * the server's code: a refusal from something in front of the server carries none.
      */
@@ -159,6 +209,12 @@ extension Vault {
                         let read = mirror.shapes(workspaceId)
                         catalogueMarks.endInterval("Read mirror", reading)
                         step = try feed.answer(answer: read.map { .rows(state: $0.state, rows: $0.rows) } ?? .failed(.storage))
+                        // The tree, read whole from this device before its rows open: a folder lists from it as soon as its
+                        // rows are open (`listingFeed`), before the session's report.
+                        if !feedHasTree, case .open = step, feed.whole() {
+                            feedHasTree = true
+                            catalogueWhole = true
+                        }
                     case .open(let rows):
                         let filing = catalogueMarks.beginInterval("File catalogue", id: mark, "\(rows.count) rows")
                         let failed = openRows(rows, from: mirror, in: workspaceId)
@@ -166,6 +222,10 @@ extension Vault {
                         // The disk didn't answer: none of them was tried, so none is answered as failed. They stay to open next time.
                         guard let failed else { throw DriveAPIError.transport("HushOS couldn't read this phone's copy of your drive. Try again.") }
                         step = try feed.answer(answer: .opened(failed: failed))
+                        // A folder or Recent waiting for these may answer now, and a folder shown meanwhile goes ahead of
+                        // the next batch (`want`): this actor's other callers get their turn between batches.
+                        tellOpening()
+                        await Task.yield()
                     case .finished(let report):
                         return (report, lastError, feed)
                     }
@@ -284,29 +344,58 @@ extension Vault {
 
     /*
      * Builds the catalogue for this account's workspace; a second call while ready is free. Returns whether the feed was
-     * pulled to its end: false when the tree opened from the phone alone, or nothing was built.
+     * pulled to its end: false when the tree opened from the phone alone, or nothing was built. A build over this device's
+     * copy opens that first (`openCatalogue` returns then) and then pulls what changed since, as a sync would.
      */
     @discardableResult
     public func buildCatalogue() async -> Bool {
-        if catalogueState == .ready { return false }
         if let running = catalogueBuilding {
             // Someone else started it: wait until it is done, so callers can rely on the state after this returns.
             _ = await running.value
             return false
         }
-        let build = Task { await self.performBuild() }
+        if catalogueState == .ready { return false }
+        return await startBuild().value
+    }
+
+    /*
+     * Builds the catalogue as far as this device's copy takes it, and returns once it is ready to answer (or failed), before
+     * the server is asked. Returns whether the build is still pulling what changed since: the screens' syncs wait for that.
+     */
+    @discardableResult
+    public func openCatalogue() async -> Bool {
+        if catalogueState != .ready, catalogueBuilding == nil { _ = startBuild() }
+        _ = await whileOpening { catalogueState == .building ? nil : true }
+        return catalogueBuilding != nil
+    }
+
+    /* The build, begun once: callers that arrive meanwhile wait for the same one. Building from here, so they wait. */
+    private func startBuild() -> Task<Bool, Never> {
+        if let running = catalogueBuilding { return running }
+        if mirror != nil { catalogueState = .building }
+        let build = Task {
+            let pulled = await self.performBuild()
+            self.catalogueBuilding = nil
+            self.tellOpening()
+            return pulled
+        }
         catalogueBuilding = build
-        let pulled = await build.value
-        catalogueBuilding = nil
-        return pulled
+        return build
     }
 
     private func performBuild() async -> Bool {
         guard let mirror else { return false }
         let mark = catalogueMarks.makeSignpostID()
-        let building = catalogueMarks.beginInterval("Build catalogue", id: mark, "with its own pull")
-        defer { catalogueMarks.endInterval("Build catalogue", building) }
+        // From the start to a catalogue that answers: this device's copy opened, or the server's pulled when there is none.
+        let building = catalogueMarks.beginInterval("Build catalogue", id: mark)
+        var ended = false
+        func endBuilding() {
+            if !ended { catalogueMarks.endInterval("Build catalogue", building) }
+            ended = true
+        }
+        defer { endBuilding() }
         catalogueState = .building
+        catalogueBuildError = nil
         let workspaceId: String
         do { workspaceId = try await loadWorkspace().workspaceId } catch {
             catalogueState = .failed(ErrorWords.say(error) ?? ErrorWords.generic)
@@ -316,8 +405,6 @@ extension Vault {
         for other in mirror.workspaces() where other != workspaceId { mirror.clear(other) }
         // Built before, and stopped since (a key change dropped rows it had opened): those are opened again, and owed to the screens.
         let feed = clientFeed(workspaceId)
-        // Opened before the first tree (a folder's listing): a first tree names no deletion, so they are checked against it after.
-        let openedBefore = feedHasTree ? [] : opened.values(in: workspaceId).map { ($0.1.node.id, $0.1.node.changeSeq) }
         if feedHasTree {
             let dropped = [HushOSClient.Standing.live, .trashed, .inTrash].flatMap { feed.all(standing: $0) }.filter { id in
                 own(id) == nil && catalogueClosed[NodeRef(workspaceId: workspaceId, nodeId: id)] == nil
@@ -326,6 +413,7 @@ extension Vault {
             catalogueOwed.formUnion(dropped)
             catalogueOwed.formUnion(dropped.compactMap { feed.place(id: $0)?.parent })
         }
+        wantFirst(feed, in: workspaceId, from: mirror)
         guard let (report, error, ran) = await runFeed(workspaceId, mark: mark), ran === feed else {
             catalogueState = .failed(ErrorWords.generic)
             return false
@@ -344,13 +432,15 @@ extension Vault {
         catalogueBlocked = nil
         catalogueWhole = !report.partial
         catalogueOwed.formUnion(settle(report, in: workspaceId))
-        // What a listing opened before the first whole tree, which that tree no longer shows where it can be, and the mirror
-        // has passed: deleted meanwhile, or under a folder that was. One changed past the mirror (a write landing since) stays.
+        // Listed afresh: what this vault opened that the first whole tree no longer shows where it can be, and the mirror has
+        // passed, is let go of: deleted meanwhile, or under a folder that was. A listing's from before the tree, or a batch's of
+        // a session that ended without a report. One changed past the mirror (a write landing since) stays.
         if report.built, !report.partial {
-            for (id, seq) in openedBefore {
-                guard let seq, seq >= 0, UInt64(seq) <= cursor else { continue }
+            let shown = Set([HushOSClient.Standing.live, .trashed, .inTrash].flatMap { feed.all(standing: $0) }.map { $0.lowercased() })
+            for item in opened.values(in: workspaceId).values where !shown.contains(item.node.id.lowercased()) {
+                let id = item.node.id
+                guard let seq = item.node.changeSeq, seq >= 0, UInt64(seq) <= cursor else { continue }
                 let place = feed.place(id: id)
-                if let place, place.standing.isShown { continue }
                 let ref = NodeRef(workspaceId: workspaceId, nodeId: id)
                 opened[ref] = nil
                 if place?.standing != .waiting { removedRows.insert(ref) }
@@ -358,17 +448,43 @@ extension Vault {
             }
         }
         catalogueState = .ready
-        return report.reachedHead
+        endBuilding()
+        // Read from this device alone, with nothing asked yet: then the server, as a sync. The screens draw meanwhile.
+        guard report.failure == nil, !report.reachedHead else { return report.reachedHead }
+        return await pullAfterOpening(workspaceId)
+    }
+
+    /*
+     * The build's pull, once this device's copy is open: what changed since, settled and owed to the next sync's answer, as
+     * `sync` does. A failure is kept for the syncs that waited for it (`catalogueBuildError`).
+     */
+    private func pullAfterOpening(_ workspaceId: String) async -> Bool {
+        let mark = catalogueMarks.makeSignpostID()
+        guard let (report, error, feed) = await runFeed(workspaceId, mark: mark) else {
+            catalogueBuildError = DriveAPIError.transport("HushOS is catching up with a change. Try again.")
+            return false
+        }
+        catalogueOwed.formUnion(settle(report, in: workspaceId))
+        if feedClient === feed { catalogueWhole = !report.partial }
+        if report.failure != nil, !report.reachedHead {
+            catalogueBuildError = Self.error(of: report.failure, thrown: error)
+            return false
+        }
+        return true
     }
 
     /*
      * Pulls what changed since the tree stands and files it; returns the ids that changed, or nil when the server was not
-     * asked because the catalogue was still being built or had to open from the phone alone.
+     * asked because the catalogue was still being built or had to open from the phone alone. A build under way answers for
+     * it: its pull follows the opening of this device's copy.
      */
     @discardableResult
     public func sync() async throws -> Set<String>? {
-        guard catalogueState == .ready, mirror != nil else {
-            return await buildCatalogue() ? takeOwed() : nil
+        guard mirror != nil else { return nil }
+        if let running = catalogueBuilding ?? (catalogueState == .ready ? nil : startBuild()) {
+            let pulled = await running.value
+            if let catalogueBuildError { throw catalogueBuildError }
+            return pulled ? takeOwed() : nil
         }
         let workspaceId = try await loadWorkspace().workspaceId
         let mark = catalogueMarks.makeSignpostID()
@@ -397,7 +513,7 @@ extension Vault {
      */
     public func catalogueChildren(of folderId: String) -> [Opened]? {
         // An id a family row shared with the own drive's: the catalogue never answers for it (a family root would list the own folder).
-        guard catalogueWhole, let feed = catalogueFeed, !opened.isAmbiguous(folderId), own(folderId) != nil,
+        guard let feed = listingFeed, !opened.isAmbiguous(folderId), own(folderId) != nil,
               let ids = feed.children(folder: folderId), let ws = workspace?.workspaceId else { return nil }
         var items: [Opened] = []
         for id in ids {
@@ -414,9 +530,59 @@ extension Vault {
         return items.sorted(by: Opened.byName)
     }
 
+    /*
+     * A folder of the own drive from this device's copy, with nothing asked of the server: as soon as the folders above it
+     * and what it holds are open, ahead of the rest (`want`). Nil when the catalogue can't list it (not this drive's, a
+     * partial tree, or the build stopped first): the caller lists it the usual way.
+     */
+    public func contentsFromDevice(of folderId: String) async -> FolderContents? {
+        want(folderId)
+        if catalogueState == .idle { _ = startBuild() }
+        let found: FolderContents?? = await whileOpening {
+            if let items = catalogueChildren(of: folderId) { return .some(FolderContents(items: items, unreadable: catalogueUnreadable(of: folderId))) }
+            // Not a folder this drive's tree shows (a share's, or gone): nothing to wait for.
+            if feedHasTree, let feed = feedClient, feed.place(id: folderId)?.standing.isShown != true { return .some(nil) }
+            return nil
+        }
+        return found ?? nil
+    }
+
+    /*
+     * Recent from this device's copy, with nothing asked of the server: once its rows are open, before the rest of the drive
+     * is (`wantedRecents`). Nil when it can't say yet and the build stopped first.
+     */
+    public func recentsFromDevice(limit: Int = 60) async -> Recents? {
+        if catalogueState == .idle { _ = startBuild() }
+        return await whileOpening { wantedRecents(limit: limit) }
+    }
+
+    /*
+     * Recent from the rows the build opened first (`wantFirst`), while the rest still opens; the whole catalogue's once it
+     * is ready. The rows picked are the newest by the server's time with every tie, so Recent's walk over the live ones is
+     * the whole drive's, as long as it fills its rows before it runs out of them. Nil until they are open, and when they
+     * don't fill Recent (many in one folder, or trashed): the whole catalogue answers then.
+     */
+    func wantedRecents(limit: Int) -> Recents? {
+        if catalogueState == .ready { return catalogueRecents(limit: limit) }
+        guard catalogueState == .building, feedHasTree, let feed = feedClient, let picked = recentPicked,
+              let ws = workspace?.workspaceId, feedClientWorkspace?.lowercased() == ws.lowercased() else { return nil }
+        var found: [Opened] = []
+        for id in picked.ids {
+            guard feed.place(id: id)?.standing == .live else { continue }
+            guard let item = own(id) else {
+                if catalogueClosed[NodeRef(workspaceId: ws, nodeId: id)] != nil { continue }
+                return nil
+            }
+            if item.node.parentId != nil, item.isFolder || item.node.currentVersion != nil { found.append(item) }
+        }
+        let parent: (String) -> String? = { self.own($0)?.node.parentId }
+        guard picked.all || Opened.collapsedRecents(found, limit: limit, parentOf: parent).count >= limit else { return nil }
+        return Recents(found + familyIndexed(), limit: limit) { self.own($0)?.node.parentId ?? self.familyParent(of: $0) }
+    }
+
     /* What this folder holds that doesn't open here, as the feed last had it. */
     func catalogueUnreadable(of folderId: String) -> [UnreadableItem] {
-        guard let feed = catalogueFeed, let ws = workspace?.workspaceId else { return [] }
+        guard let feed = listingFeed, let ws = workspace?.workspaceId else { return [] }
         return (feed.children(folder: folderId) ?? []).filter { own($0) == nil }
             .compactMap { catalogueClosed[NodeRef(workspaceId: ws, nodeId: $0)] }.map { UnreadableItem($0) }.sorted(by: UnreadableItem.inOrder)
     }

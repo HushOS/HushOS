@@ -732,14 +732,17 @@ final class DriveStore {
         let opening = openMarks.beginInterval("Open drive", id: openMarks.makeSignpostID())
         FirstRows.begin()
         do {
-            // The identity beside the workspace, one round trip instead of two: a version 1 identity is
-            // upgraded here (docs/identity-pq-design.md 2), and the one signature the workspace read can
-            // make (a top folder made on first open) opens the identity itself before it signs. Off the
-            // network the tree still opens from the phone; every signed write opens (and upgrades) the
-            // identity again before it signs.
+            // The identity beside the workspace: a version 1 identity is upgraded here (docs/identity-pq-design.md 2),
+            // and the one signature the workspace read can make (a top folder made on first open) opens the identity
+            // itself before it signs. Nothing on screen waits for it (docs/fast-open-design.md, rule 1): the workspace
+            // comes from this phone's copy, and every signed write opens (and upgrades) the identity again before it signs.
             let identity = Task { [vault] in try await vault.prepareIdentity() }
             let id = try await vault.rootId()
-            do { try await identity.value } catch { if !(error is URLError) { report(error) } }
+            Task {
+                do { try await identity.value } catch {
+                    if !(error is URLError), asked === vault { report(error) }
+                }
+            }
             rootId = id
             names[id] = "HushOS"
             myWorkspace = try? await vault.workspaceId()
@@ -749,10 +752,11 @@ final class DriveStore {
             Task { [vault] in _ = try? await vault.upgradeShares() }
             // The catalogue: the whole tree from the mirror on disk, then only the feed's changes.
             Task {
-                await buildCatalogue()
+                let pulling = await showCatalogue()
                 // A failed build is no fast open: told apart, so it is never counted as one.
                 let ready = await asked.catalogueState == .ready
                 openMarks.endInterval("Open drive", opening, "\(ready ? "ready" : "failed")")
+                await catchUpCatalogue(pulling: pulling)
                 // What Account shows, so it is there when Account first opens.
                 Task(priority: .utility) { await self.loadAccount() }
             }
@@ -777,10 +781,16 @@ final class DriveStore {
         error = blocked
     }
 
-    /* Builds the catalogue once, then redraws every list from it. */
-    private func buildCatalogue() async {
-        await vault.buildCatalogue()
-        guard await vault.catalogueState == .ready else { return await tellBlocked() }
+    /*
+     * Opens the catalogue from this phone's copy (or from the server when there is none yet), then redraws every list from
+     * it. Returns whether the vault is still pulling what changed on the server since (`catchUpCatalogue`).
+     */
+    private func showCatalogue() async -> Bool {
+        let pulling = await vault.openCatalogue()
+        guard await vault.catalogueState == .ready else {
+            await tellBlocked()
+            return false
+        }
         // The own drive's folders only: a family folder is listed through refresh(folder:) alone, under its guards.
         for id in folders.keys where !isFamilyFolder(id) {
             // Numbered as it starts: a listing begun since that showed first is never covered by this one.
@@ -790,6 +800,13 @@ final class DriveStore {
         try? await loadRecents(nil)
         await reloadCatalogue()
         catalogueVersion += 1
+        return pulling
+    }
+
+    /* The server after this phone's copy: the build's own pull, which redraws what it changed; then kept files and families. */
+    private func catchUpCatalogue(pulling: Bool) async {
+        guard await vault.catalogueState == .ready else { return }
+        if pulling { await sync() }
         // The build took in every change since the last run, so every kept file is checked against it.
         refreshKept(Set(Offline.entries().map(\.id)))
         refreshKeptFolders()
@@ -1270,12 +1287,24 @@ final class DriveStore {
         guard current(session) else { return }
         loading.insert(id)
         defer { if current(session) { loading.remove(id) } }
-        // Numbered as it starts: a listing begun before the last one shown here shows nothing when it lands.
+        // Numbered as it starts: a listing begun before the last one shown here shows nothing when it lands. The one from
+        // this phone's copy goes first, so its number is the lower.
+        let early = listingOrder.begin()
         let ticket = listingOrder.begin()
         // The folder's family as it stands now: a fork, refusal or removal that clears it while this listing is out wins.
         let mark = familyListings.mark(familyGroup(ofFolder: id))
         func cleared() -> Bool { !familyListings.admits(mark, states: familyStates) }
         do {
+            // The own drive's folders from this phone's copy first, as soon as the folders above it and what it holds are
+            // open (docs/fast-open-design.md, rules 1 and 2): then the server, and what it changed is drawn again below.
+            let drive = workspace(ofFolder: id)
+            if !isFamilyFolder(id), drive == nil || drive?.lowercased() == myWorkspace?.lowercased(),
+               let fast = try await inSession(session, { await $0.contentsFromDevice(of: id) }), let fast, current(session),
+               !removed(), !cleared(), listingOrder.admits(early, of: id) {
+                show(fast, in: id)
+                folderProblems[id] = nil
+                for child in fast.items { names[child.id] = child.name }
+            }
             await sync(session: session)
             guard current(session) else { return }
             // Kept to its session: a listing the last session asked for is never asked of, or answered into, a new one.
@@ -1455,6 +1484,14 @@ final class DriveStore {
         // A family folder's list names that folder's items: looked for in it alone, from its top folder down.
         guard let root = familyShown.values.lazy.flatMap(\.areas).first(where: { $0.workspaceId.lowercased() == workspace })?.root?.id else { return [] }
         return await vault.familyItems(ids, in: workspace, rootId: root).sorted(by: Opened.byName)
+    }
+
+    /* Recent from this phone's copy, as soon as its rows are open, with nothing asked of the server (`refreshRecents` asks). */
+    func showRecentsFromDevice() async {
+        guard let session = beginSession(), recents.isEmpty else { return }
+        guard let found = try? await inSession(session, { await $0.recentsFromDevice() }), let found, current(session), recents.isEmpty else { return }
+        latest = found.latest
+        recents = found.rows
     }
 
     func refreshRecents(session: Session? = nil) async {

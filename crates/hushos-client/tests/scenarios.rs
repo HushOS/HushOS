@@ -5,7 +5,7 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::{App, Disk, Server};
+use common::{read_first, App, Disk, Server};
 use hushos_client::{Failure, FeedStep};
 use serde::Deserialize;
 
@@ -109,7 +109,11 @@ fn run(scenario: Scenario) {
             let fail = asking && step.fail_after == Some(pages);
             pages += usize::from(asking);
             if app.act(&mut server, &mut disk, fail.then_some(Failure::Unreachable)) {
-                break;
+                // The device's own rows first, and the server in the session after, as the app does.
+                if !read_first(app.reports.last().unwrap()) {
+                    break;
+                }
+                app.begin();
             }
         }
         assert!(during.is_none(), "{at}: the sync was over before that could happen");

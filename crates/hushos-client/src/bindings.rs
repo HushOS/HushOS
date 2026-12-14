@@ -55,6 +55,22 @@ impl Feed {
         self.held().all(standing)
     }
 
+    /// The tree is built and holds the whole workspace as of where it stands. It may be behind the server.
+    pub fn whole(&self) -> bool {
+        self.held().whole()
+    }
+
+    /// A folder on screen: it, the folders above it and what is inside it open before the rest, from the next
+    /// `Open` step on. May be called while a step is out.
+    pub fn want(&self, folder: String) {
+        self.held().want(&folder);
+    }
+
+    /// Rows on screen that aren't one folder's (Recent): each, with the folders above it, opens before the rest.
+    pub fn want_rows(&self, ids: Vec<String>) {
+        self.held().want_rows(ids);
+    }
+
     /// Rows a write of this device's got back and the app opened: answered from at once. Returns the
     /// ids of the ones the feed has since deleted: the app lets go of them.
     pub fn note(&self, rows: Vec<RowShape>) -> Vec<String> {

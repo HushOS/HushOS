@@ -345,12 +345,12 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - The crate's feed (`crates/hushos-client`, through `HushOSClient.Feed`) decides what to ask the server, what to keep and what to open, as on the Mac, which shares `HushOSKit`. `Vault+Catalogue.swift` only answers its steps; the rules are in the crate and `docs/client-design.md`, and live there, not here.
 - `Mirror.swift` is the crate's store in SQLite (raw SQLite3, no dependency) in the app group.
 
-    | Table         | Holds                                                                        |
-    | ------------- | ---------------------------------------------------------------------------- |
-    | `feed_rows`   | each row's shape (parent, kind, change, trashed, key epoch) and its body     |
-    | `feed_states` | per workspace: generation, cursor, whether it is whole, where a refill began |
-    | `thumbnails`  | sealed trailers by version id                                                |
-    | `documents`   | sealed workspace documents                                                   |
+    | Table         | Holds                                                                                                                      |
+    | ------------- | -------------------------------------------------------------------------------------------------------------------------- |
+    | `feed_rows`   | each row's shape (parent, kind, change, trashed, key epoch), its body, and the server's plain `updatedAt` (Recent's order) |
+    | `feed_states` | per workspace: generation, cursor, whether it is whole, where a refill began                                               |
+    | `thumbnails`  | sealed trailers by version id                                                                                              |
+    | `documents`   | sealed workspace documents                                                                                                 |
     - Opening a mirror from before the crate drops `nodes`, `cursors` and `purged`: the next build fetches the whole feed once.
     - `commit` compares the generation and cursor the crate expects inside one `BEGIN IMMEDIATE` and answers `moved` when another writer got there first, so the crate reads the state again. The Files extension writes the same database.
 
@@ -360,7 +360,15 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     - `remove` hides the row: `trashed` for a trash (in the Trash with what is under it; a file trashed by itself inside stays restorable there), otherwise deleted for good or moved to another drive (gone, with what is under it). The feed's next change of it, or its deletion, ends that.
     - A restore of a row that doesn't open takes the trash back (`unhideWrite`); every other restore notes the row it got back.
 - The feed lives as long as the vault. A build over a tree already built (after a key change dropped rows from `opened`) asks the crate to open those rows again (`reopen`), and owes them to the next sync (`catalogueOwed`).
-- The driver (`runFeed`) answers the steps inside `withFeedTurn`: read the state, ask a page, commit, read the rows, open the rows it names, and the report.
+- The device first (docs/fast-open-design.md, rules 1, 2 and 8; 2026-12-15):
+    - The workspace is the copy kept in the mirror (`documents`), when it has a top folder; the server's is read after and taken in where it differs (a new grant opens the key again and retries what didn't open). Where the feed stands comes from the server's (`serverWorkspace`): a Files anchor or a save's position from a copy weeks old would be below the oldest tombstone, and Files would re-enumerate for ever.
+    - A build reads the tree from the mirror before it asks the server (the crate's first session), opens what the screens want first (`wantFirst`: the top folder, the folders shown since, Recent's rows), then the rest in batches, and is `ready` then. Its pull follows in the same build task; a `sync` begun meanwhile waits for it and answers with its changes, or its failure (`catalogueBuildError`).
+    - `openCatalogue` returns once the tree from the device is ready; `buildCatalogue` once the pull is done too (the tests' way). `Build catalogue` ends at ready, before the pull, which has its own `Pull feed` marks.
+    - While the build opens, `catalogueChildren` answers a folder as soon as it and what it holds are open (`listingFeed`: built, whole, ready or building). Search, Recent's whole list, the Trash and Empty Trash still wait for `ready` and a whole tree.
+    - `contentsFromDevice` and `recentsFromDevice` wait for those rows, batch by batch (`whileOpening`), and never ask the server. The store draws a folder from them before it syncs (`refresh(folder:)`, which also tells the feed the folder is on screen), and Home draws Recent before its top folder and the server.
+    - Recent's early rows are the mirror's newest by `updated_at`, four times its 60 with every tie, picked before anything opens. They answer only if the live ones fill Recent on their own; otherwise Recent waits for the whole catalogue. Same order, size and folder collapse.
+    - A built report lets go of every own row the tree doesn't show that the mirror has passed, not only a listing's from before the tree: a session cancelled between batches opened rows no report told of.
+- The driver (`runFeed`) answers the steps inside `withFeedTurn`: read the state, ask a page, commit, read the rows, open the rows it names (batch by batch, with a turn for the actor's other callers between them), and the report.
     - It asks the server for at most `feedPage` rows, never more than the crate asks for. A test sets a small page.
     - A thrown error cancels the feed and answers it with a `Failure` (`Vault.failure`): not signed in is `signedOut`, not found or forbidden is `refused` (a 401, 403 or 404 by status too), a reply that doesn't decode is `malformed`, anything else `unreachable`.
     - A batch with a body that doesn't decode as a `NodeView` is refused before it is kept (`malformed`), as a whole page was before the crate: kept, it would stand under the cursor with nothing to open, and never come again.
@@ -372,7 +380,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - Offline copies ask the server whether a file is gone (`isGone`): a row the tree no longer holds may only have been left out by a refill. `feedDeleted` only says an old copy's id was this drive's.
 - The Trash and Empty Trash answer only from a whole tree: Empty Trash asks about what it counted, and the server deletes everything it holds.
 - `children(of:)`, `recents()`, `trash()` and thumbnails answer from the catalogue first. Shared folders (other workspaces) still go to the network.
-- The store builds the catalogue after `loadRoot()` and calls `sync()` before every refresh. `catalogueVersion` bumps when lists change.
+- The store opens the catalogue after `loadRoot()` (which no longer waits for the identity), draws every list from it, ends `Open drive`, then joins the build's pull (`catchUpCatalogue`). A refresh draws from the catalogue, then calls `sync()`, then draws again. `catalogueVersion` bumps when lists change.
 - The family folders' index (`Vault+FamilyIndex`) still reads their feeds itself; the crate doesn't hold families yet.
 - The Files extension never reads the mirror's feed. It reads the server's from its own anchor (`changes(since:)`), where `resync` on any page is right: it answers `syncAnchorExpired`, and the anchor after re-enumerating is the head. Whether it moves to the crate is still to be decided.
 - Tests: `CatalogueFeedTests`. The family stub's sequence mode (`feedBySequence`) serves pages the crate accepts; its default mode, which pages by row index, does not.
