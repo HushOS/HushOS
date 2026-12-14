@@ -291,6 +291,40 @@ An iPhone 16 Pro on iOS 27.2.1, a Release build of `main` at #608, and a drive o
 - The first open's recording was lost (`xctrace` hung on stop), so that line comes from the server's request log and includes the network.
 - Not measured yet: a mid-range Android phone.
 
+### The numbers after (iPhone, 2026-12-14)
+
+Recorded the same way, on the same phone, drive and server, from a Release build of the pull request that moved the iPhone and the Mac. The first reopen after the install is left out: it builds the new index, and its marks were cut short. Seven reopens:
+
+| What                                      | Before | After                   |
+| ----------------------------------------- | ------ | ----------------------- |
+| `Build catalogue` on a reopen             | 412 ms | 451 ms median (371–680) |
+| ↳ `Read mirror`, the tree's shape         | 131 ms | 2 ms                    |
+| ↳ `File catalogue`, 10,021 rows           | 187 ms | 278 ms (277–470)        |
+| ↳ the two together, all done on the phone | 318 ms | 280 ms                  |
+| `Open drive`, end to end                  | 1.58 s | 1.60 s median           |
+
+- `Build catalogue` is 9.5% slower, inside the 10%. It includes a round trip to the server for the workspace and the feed's pull, which vary by more than that from run to run. The part done on the phone alone is 12% faster.
+- The rows' bodies are now decoded from JSON in `File catalogue` (98 ms); before, `Read mirror` did it. The three slowest `File catalogue` runs read the table cold from the disk; the four fast ones found it cached.
+- The first measurement of this pull request was 58% slower: the table was read through its key's index, one jump on disk per row. The shape now has a covering index, and the bodies are read in the order they lie on disk.
+- Not measured again: the Files extension's memory, since its code did not change; a first open; Android, which did not move.
+
+### Judged (step 5, 2026-12-14)
+
+The iPhone and the Mac stay on the crate. The checks:
+
+- **An app keeps no copy of what the crate decides.** Passes. The vault keeps opened names and keys by id, the rows that don't open, and two sets of ids:
+    - the ids the screens were told are gone (`removedRows`), so Info closes and kept files are checked;
+    - the ids the feed named as deleted from this drive (`feedDeleted`), which only says whose a legacy offline entry is, and is never taken as proof.
+
+    Where things are and what is live, trashed or gone is asked of the crate.
+
+- **A change to a crate rule touches no app files.** Passes, for the changes made since the move. The refusal of a late answer and the trash that hides a folder's contents changed the crate's rules; the app's side changed only where the interface did (`note` returns the ids it refused).
+- **The join has no fault of its own in the release after its review rounds settled.** Not judged until that release has been out.
+- **Speed.** Passes, as above. The memory check on the Files extension doesn't apply: its code is unchanged.
+- **Faults the scenarios missed reaching a release.** None yet.
+
+Left open: six findings of the second review round, all races between a write made here and the feed, kept as follow-ups by the bounded review rule. Also, the Lean model and the random replay don't cover the writes made here yet.
+
 ### Not part of this
 
 - Rewriting a phone app in one go
