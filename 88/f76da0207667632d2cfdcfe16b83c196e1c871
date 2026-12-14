@@ -1,0 +1,31 @@
+apps/web/src/lib/drive/open-marks.ts
+  s_4677cab5ae2f49::t_4df6939678b3e4 1-14
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/OpenMarks.kt
+  s_4677cab5ae2f49::t_b01030268f0624 1-44
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_a1b9d287bf9de9 369-373,1287,1297
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_feb406fe0f84d6 11-31,56,81-83,735
+apps/web/src/components/drive/drive-shell.tsx
+  s_4677cab5ae2f49::t_cfc6457feda022 45,236-237,239-242
+docs/fast-open-design.md
+  s_4677cab5ae2f49::t_9fb0a217a0fb3f 1-140
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_12f7e92540cda3 1005-1010
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "88f76da0207667632d2cfdcfe16b83c196e1c871",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
