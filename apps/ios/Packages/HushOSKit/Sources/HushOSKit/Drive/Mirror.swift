@@ -33,6 +33,9 @@ final class Mirror {
                 change_seq INTEGER NOT NULL, trashed INTEGER NOT NULL, key_epoch INTEGER NOT NULL, body BLOB,
                 PRIMARY KEY (workspace_id, id))
             """)
+        // A tree's shape read from this index alone: through the key's, each row was a jump to wherever it was written, and on a
+        // phone ten thousand of those were most of a build's read.
+        exec("CREATE INDEX IF NOT EXISTS feed_rows_shapes ON feed_rows (workspace_id, id, parent, kind, change_seq, trashed, key_epoch)")
         exec("""
             CREATE TABLE IF NOT EXISTS feed_states (workspace_id TEXT PRIMARY KEY, generation INTEGER NOT NULL,
                 cursor INTEGER NOT NULL, whole INTEGER NOT NULL, filling_from INTEGER)
@@ -213,12 +216,12 @@ final class Mirror {
     func bodies(_ workspaceId: String, _ ids: [String]) -> [String: (changeSeq: UInt64, body: Data?)]? {
         guard exec("BEGIN") else { return nil }
         defer { exec("COMMIT") }
-        // Many rows (a build opens them all): one pass over the table, cheaper than a lookup each.
+        // Many rows (a build opens them all): one pass over the table in the order it lies on disk, cheaper than a lookup each.
         if ids.count > 256 {
             let wanted = Set(ids)
             var found: [String: (changeSeq: UInt64, body: Data?)] = [:]
             found.reserveCapacity(ids.count)
-            let read = checkedQuery("SELECT id, change_seq, body FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId]) { statement -> Bool? in
+            let read = checkedQuery("SELECT id, change_seq, body FROM feed_rows NOT INDEXED WHERE workspace_id = ?", bind: [workspaceId]) { statement -> Bool? in
                 let id = text(statement, 0)
                 guard wanted.contains(id) else { return true }
                 guard let seq = Self.unsigned(statement, 1) else { return nil }
