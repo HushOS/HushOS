@@ -96,6 +96,9 @@ function server() {
         move: (id: string, parentId: string) => write(id, parentId, { parentId }),
         rename: (id: string, name: string) =>
             write(id, rows.get(id)!.node.parentId, { metadataEnvelope: name }),
+        /* A key change: the node's key moves to a later epoch. */
+        rekey: (id: string) =>
+            write(id, rows.get(id)!.node.parentId, { keyEpoch: rows.get(id)!.node.keyEpoch + 1 }),
         /* Delete forever: the node alone, as purgeNode does; its contents wait for the fan-out. */
         purge: (id: string) => {
             write(id, rows.get(id)!.node.parentId);
@@ -1138,5 +1141,101 @@ describe('a reload whose feed refuses this account the workspace', () => {
         expect(client.localListing('root')).toBeNull();
         expect(client.recent(50)).toEqual([]);
         expect(client.search('a.md')).toEqual([]);
+    });
+});
+
+describe('a feed page older than a key a listing opened since', () => {
+    test('files every row of the page where it says, so no folder ends up inside its own child', async () => {
+        // My files ─ A ─ B
+        const s = server();
+        s.folder('root', null);
+        s.folder('a', 'root');
+        s.folder('b', 'a');
+        const api = { ...s.api, children: listing(s) } as DriveApi;
+        const client = tab(api, createMemoryMirror(), worker());
+        await client.buildCatalogue(WS);
+
+        // B goes to the top and A into B; the feed's answer saying so is held on the way.
+        s.move('b', 'root');
+        s.move('a', 'b');
+        const changes = s.api.changes.bind(s.api);
+        const delivered = gated<void>();
+        let asked = false;
+        api.changes = async (ws, since, limit) => {
+            const page = await changes(ws, since, limit);
+            asked = true;
+            await delivered.held;
+            return page;
+        };
+        const caughtUp = client.catchUp();
+        await expect.poll(() => asked).toBe(true);
+        // Then B's key changes, and this tab lists the top folder: B opens at its new epoch.
+        s.rekey('b');
+        await client.listFolder('root');
+        delivered.release();
+        await caughtUp;
+
+        for (const id of ['a', 'b']) {
+            const seen = new Set<string>();
+            for (let at: string | null | undefined = id; at; at = client.parentOf(at)) {
+                expect(seen.has(at), `${id} is below itself`).toBe(false);
+                seen.add(at);
+            }
+        }
+        expect(client.parentOf('b')).toBe('root');
+        expect(client.parentOf('a')).toBe('b');
+        expect(() => client.recent(50)).not.toThrow();
+        // B is shown by its name from the newer key, not as unreadable.
+        expect(childIds(client, 'root')).toEqual(['b']);
+        expect(client.localListing('root')!.children[0]!.name).toBe('b');
+    });
+});
+
+describe('a workspace refused, then asked again while offline', () => {
+    test('shows nothing of what it held: the refusal took the device’s copy too', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        let answer: 'refuse' | 'offline' = 'refuse';
+        const api = {
+            ...s.api,
+            changes: async () => {
+                throw answer === 'refuse'
+                    ? new DriveApiError('Not found.', 'not_found' as never, 403)
+                    : new Error('Failed to fetch');
+            },
+        } as DriveApi;
+        const client = tab(api, mirror);
+        client.want({ folder: 'docs' });
+        await client.buildCatalogue(WS);
+        expect(client.localListing('docs')).toBeNull();
+
+        answer = 'offline';
+        await client.buildCatalogue(WS);
+        await expect(client.catchUp()).resolves.toBeUndefined();
+        expect(client.localListing('docs')).toBeNull();
+        expect(client.recent(50)).toEqual([]);
+        // Nor does another tab, or the next load, find it on the device.
+        const reloaded = tab(api, mirror);
+        await reloaded.buildCatalogue(WS);
+        expect(reloaded.localListing('docs')).toBeNull();
+        expect(reloaded.recent(50)).toEqual([]);
+    });
+
+    test('a refusal heard by a built catalogue withdraws it too', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        const client = tab(s.api, mirror);
+        await client.buildCatalogue(WS);
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
+
+        s.file('c.md', 'docs');
+        s.api.changes = async () => {
+            throw new DriveApiError('Not found.', 'not_found' as never, 404);
+        };
+        await expect(client.catchUp()).rejects.toThrow('Not found.');
+        expect(client.localListing('docs')).toBeNull();
+        expect(await mirror.cursor(WS)).toBe(0);
     });
 });

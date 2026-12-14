@@ -353,9 +353,17 @@ async function setup(options: { rotationPartBytes?: number } = {}) {
         move: async (
             _ws: string,
             nodeId: string,
-            input: { parentId: string; parentKeyEpoch: number; keyEnvelope: string },
+            input: {
+                parentId: string;
+                parentKeyEpoch: number;
+                keyEnvelope: string;
+                keyEpoch?: number;
+            },
         ) => {
             judgeParent(input.parentId, input.parentKeyEpoch);
+            // As moveNode: an envelope of a key the node no longer has is refused.
+            if (input.keyEpoch !== undefined && input.keyEpoch !== row(nodeId).keyEpoch)
+                throw new DriveApiError('This item changed.', 'stale', 409);
             rows.set(nodeId, {
                 ...row(nodeId),
                 parentId: input.parentId,
@@ -810,18 +818,16 @@ describe('the device’s copy beside a rotation', () => {
         h: Harness,
         mirror: Awaited<ReturnType<typeof mirrorOf>>,
         wrap: (call: Rpc) => Rpc = (call) => call,
+        changes: (since: number) => Promise<unknown> = async (since) => ({
+            changes: [],
+            nextCursor: since,
+            hasMore: false,
+        }),
     ) {
         const call = (await h.open('reload-device')) as unknown as Rpc;
         const client = createDriveClient(
             wrap(call),
-            {
-                ...h.api,
-                changes: async (_ws: string, since: number) => ({
-                    changes: [],
-                    nextCursor: since,
-                    hasMore: false,
-                }),
-            } as never,
+            { ...h.api, changes: async (_ws: string, since: number) => changes(since) } as never,
             { mirror, signers: async () => ({}) },
         );
         await client.open(USER);
@@ -906,5 +912,51 @@ describe('the device’s copy beside a rotation', () => {
 
         const opened = await client.openShared(h.row(C));
         expect([opened.name, opened.openError]).toEqual(['C', null]);
+    });
+
+    test('a folder dragged from the device’s copy before the feed lands moves under its new key', async () => {
+        const h = await setup();
+        const mirror = await mirrorOf(copyOf(h));
+        // While this device was away, another re-keyed S and everything below it.
+        await h.client.rotate(h.row(S) as never);
+        // The feed, as the server serves it, held until the move is under way.
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        const client = await reload(h, mirror, undefined, async (since) => {
+            await held;
+            const changes = [...h.rows.values()]
+                .filter((row) => row.changeSeq! > since)
+                .map((node) => ({ kind: 'node', changeSeq: node.changeSeq!, node }));
+            return {
+                changes,
+                nextCursor: Math.max(since, ...changes.map((change) => change.changeSeq)),
+                hasMore: false,
+            };
+        });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.localListing(S)).not.toBeNull();
+        // P as the device's copy has it (its key from before), dragged into M beside S.
+        const dragged = client.localListing(S)!.children.find((node) => node.id === P)!;
+        const into = client.localListing(ROOT)!.children.find((node) => node.id === M)!;
+        expect(dragged.keyEpoch).toBe(3);
+        const moving = client.move(dragged, into);
+        release();
+        await moving;
+        await building;
+
+        expect(h.row(P).parentId).toBe(M);
+        // A device that never saw any of it opens P, and what is below it, under M.
+        const fresh = await h.open('fresh-device');
+        const { nodes } = await fresh('driveOpenNodes', {
+            workspaceId: WS,
+            nodes: [ROOT, M, P, C, D].map((id) => envelopesOf(h.row(id))),
+        });
+        expect(nodes.map((n) => n.error ?? n.metadata?.name)).toEqual([
+            'Files',
+            'M',
+            'P',
+            'C',
+            'D',
+        ]);
     });
 });

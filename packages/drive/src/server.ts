@@ -770,7 +770,7 @@ export async function moveNode(
     userId: string,
     workspaceId: string,
     nodeId: string,
-    input: { parentId: string; parentKeyEpoch: number; keyEnvelope: string },
+    input: { parentId: string; parentKeyEpoch: number; keyEnvelope: string; keyEpoch?: number },
 ) {
     const [source, destination] = await Promise.all([
         requireAccess(userId, workspaceId, nodeId, 'editor'),
@@ -787,6 +787,7 @@ export async function moveNode(
         parentId: input.parentId,
         parentKeyEpoch: input.parentKeyEpoch,
         keyEnvelope: keyEnvelope(input.keyEnvelope),
+        keyEpoch: input.keyEpoch,
     });
     switch (result.status) {
         case 'ok':
