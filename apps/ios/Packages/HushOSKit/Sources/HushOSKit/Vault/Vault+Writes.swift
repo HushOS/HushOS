@@ -380,7 +380,8 @@ extension Vault {
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent(source.name)
         // The bytes of the version named in `moveOf`, never a newer one a listing learned meanwhile.
-        try await download(source.id, ref: source.ref, expectedVersionId: current.id, to: file) { progress($0 / 2) }
+        // Read only (a key that doesn't open fails the read; nothing is wrapped): outside the write's turn, as an upload's parts are.
+        try await outsideWriteTurn { try await download(source.id, ref: source.ref, expectedVersionId: current.id, to: file) { progress($0 / 2) } }
         let thumbnail = try? await self.thumbnail(source.id)
         let from = MoveSource(workspaceId: source.node.workspaceId, nodeId: source.id, versionId: current.id, changeSeq: source.node.changeSeq)
         func send() async throws -> Opened {
@@ -1190,6 +1191,8 @@ extension Vault {
             defer { handle.close() }
             var etags: [Int: String] = [:]
             do {
+                // The parts, under the upload's own content key, outside the write's turn: a sync goes ahead meanwhile.
+                try await outsideWriteTurn {
                 for index in 0 ..< begun.chunkCount {
                     try Task.checkCancellation()
                     let partNumber = Int(index) + 1
@@ -1212,6 +1215,7 @@ extension Vault {
                     }
                     etags[partNumber] = etag
                     progress(FileProgress.fraction(size: begun.plaintextSize, through: index + 1))
+                }
                 }
             } catch {
                 await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
@@ -1427,18 +1431,21 @@ extension Vault {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let handle = try PlainReader(.file(fileURL))
             defer { handle.close() }
-            for index in 0 ..< begun.chunkCount {
-                try Task.checkCancellation()
-                let sealed = try await sealPart(begun, index: index, from: handle, thumbnail: thumbnail)
-                try sealed.write(to: directory.appendingPathComponent("part-\(index + 1)"), options: .atomic)
-            }
+            // Sealed to disk under the upload's own content key, with the parts' addresses, outside the write's turn.
             var urls = begun.urls
-            if urls.count < Int(begun.chunkCount) {
-                var from = urls.count + 1
-                while from <= Int(begun.chunkCount) {
-                    let more = try await api.partUrls(uploadId: begun.uploadId, workspaceId: begun.workspaceId, from: from, count: 64)
-                    for part in more.parts { urls[part.partNumber] = part }
-                    from += max(more.parts.count, 1)
+            try await outsideWriteTurn {
+                for index in 0 ..< begun.chunkCount {
+                    try Task.checkCancellation()
+                    let sealed = try await sealPart(begun, index: index, from: handle, thumbnail: thumbnail)
+                    try sealed.write(to: directory.appendingPathComponent("part-\(index + 1)"), options: .atomic)
+                }
+                if urls.count < Int(begun.chunkCount) {
+                    var from = urls.count + 1
+                    while from <= Int(begun.chunkCount) {
+                        let more = try await api.partUrls(uploadId: begun.uploadId, workspaceId: begun.workspaceId, from: from, count: 64)
+                        for part in more.parts { urls[part.partNumber] = part }
+                        from += max(more.parts.count, 1)
+                    }
                 }
             }
             return SealedUpload(
@@ -1802,7 +1809,8 @@ extension Vault {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: directory) }
             let file = directory.appendingPathComponent(source.name)
-            try await download(source.id, to: file) { progress($0 / 2) }
+            // Read only: outside the write's turn, as an upload's parts are.
+            try await outsideWriteTurn { try await download(source.id, to: file) { progress($0 / 2) } }
             let thumbnail = try? await thumbnail(source.id)
             try copyStillBound()
             return try await upload(fileURL: file, name: name ?? source.name, mime: source.metadata.mime, in: parentId, replacing: nil, thumbnail: thumbnail,

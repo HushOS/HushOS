@@ -38,9 +38,35 @@ extension Vault {
      */
     func withFeedTurn<T>(_ body: () async throws -> T) async throws -> T {
         if Self.feedTurns.contains(serial) { return try await body() }
-        if feedBusy { await withCheckedContinuation { feedWaiting.append($0) } } else { feedBusy = true }
-        defer { if feedWaiting.isEmpty { feedBusy = false } else { feedWaiting.removeFirst().resume() } }
+        await takeFeedTurn()
+        defer { releaseFeedTurn() }
         return try await Self.$feedTurns.withValue(Self.feedTurns.union([serial])) { try await body() }
+    }
+
+    private func takeFeedTurn() async {
+        if feedBusy { await withCheckedContinuation { feedWaiting.append($0) } } else { feedBusy = true }
+    }
+
+    private func releaseFeedTurn() {
+        if feedWaiting.isEmpty { feedBusy = false } else { feedWaiting.removeFirst().resume() }
+    }
+
+    /*
+     * Inside a write's turn, `body` without it: what moves an upload's bytes, or seals them under the upload's own content key,
+     * and reads no node or folder key from the catalogue. A sync, or the launch's build, goes ahead meanwhile, and the write
+     * takes the turn again before it goes on (its completion). Nothing in `body` may take a key from the catalogue.
+     */
+    func outsideWriteTurn<T>(_ body: () async throws -> T) async throws -> T {
+        guard holdsFeedTurn else { return try await body() }
+        releaseFeedTurn()
+        let outcome: Result<T, Error>
+        do {
+            outcome = .success(try await Self.$feedTurns.withValue(Self.feedTurns.subtracting([serial])) { try await body() })
+        } catch {
+            outcome = .failure(error)
+        }
+        await takeFeedTurn()
+        return try outcome.get()
     }
 
     /* The vaults whose feed turn this task holds (`withFeedTurn`). */

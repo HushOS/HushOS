@@ -1074,6 +1074,36 @@ extension OnFakeDrive {
         #expect(sealed.all.count == 1)
     }
 
+    /*
+     * An upload's part is on its way to the store when a sync is asked for: the sync goes ahead and finishes, and the upload
+     * completes after. Only the upload's begin and completion take the write's turn. Fails if a sync (or the launch's build)
+     * waits for a whole transfer.
+     */
+    @Test func aSyncFinishesWhileAnUploadsPartsAreInFlight() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("part-\(UUID().uuidString).txt")
+        try Data("a file on its way".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let held = FeedServer.Held()
+        feed.partHold = held
+        let uploading = Task { try await vault.upload(fileURL: file, name: "notes.txt", mime: "text/plain", in: server.b, replacing: nil) }
+        await held.arrived()
+        feed.trash(server.g, at: 7)
+        let synced = HookLog<Set<String>>()
+        let syncing = Task {
+            let touched = try await vault.sync() ?? []
+            synced.add(touched)
+        }
+        for _ in 0 ..< 200 where synced.all.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(synced.all.first?.contains(server.g) == true, "the sync waited for the upload's parts")
+        held.release()
+        _ = try await syncing.value
+        #expect(try await uploading.value.name == "notes.txt")
+    }
+
     static func view(_ server: FakeDrive, _ grant: WorkspaceGrant) -> WorkspaceView {
         WorkspaceView(workspaceId: server.workspace, changeSeq: 6,
                       grant: GrantView(version: grant.version, workspaceId: grant.workspaceId, keyVersion: grant.keyVersion,
@@ -1147,6 +1177,8 @@ final class FeedServer: @unchecked Sendable {
     private var hidden: Set<String> = []
     var hideOnce: Set<String> = []
     private var holding: (number: Int, gate: Held)?
+    /* Each part an upload sends to the store waits on this, when set, off the loading thread (`Held`). */
+    var partHold: Held?
     /* Every feed request refused (403), or answered as a server from before pages said where the feed stands. */
     var refusing = false
     var outdated = false
@@ -1268,7 +1300,13 @@ final class FeedServerProtocol: URLProtocol {
                     body = data
                 }
                 let (status, reply) = try server.answer(request, body: body)
-                deliver(status, try JSONSerialization.data(withJSONObject: reply))
+                let data = try JSONSerialization.data(withJSONObject: reply)
+                if request.httpMethod == "PUT", parts.first == "store", let held = FeedServer.current?.partHold {
+                    nonisolated(unsafe) let me = self
+                    held.arrive { me.deliver(status, data) }
+                } else {
+                    deliver(status, data)
+                }
             }
         } catch {
             client?.urlProtocol(self, didFailWithError: error)
