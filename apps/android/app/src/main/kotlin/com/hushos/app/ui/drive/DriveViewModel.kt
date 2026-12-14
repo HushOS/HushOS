@@ -366,6 +366,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (connectivity.activeNetwork == null) _state.update { it.copy(unreachable = true) }
         runCatching { connectivity.registerDefaultNetworkCallback(network) }.onFailure { android.util.Log.w("HushOS", "network callback", it) }
         checkSession()
+        // The first rows any list shows, once per process (OpenMarks): the top folder's or Recent's.
+        viewModelScope.launch {
+            val first = state.first { s -> s.recents.isNotEmpty() || s.rootId?.let { s.folders[it] }?.isNotEmpty() == true }
+            OpenMarks.firstRows(if (first.recents.isNotEmpty()) "Recent" else "Files")
+        }
         // A push said another device is asking this one to confirm it's you: its requests are read at once, wherever the app is.
         viewModelScope.launch { com.hushos.app.data.account.ApprovalPushes.arrivals.drop(1).collect { approvals.load() } }
     }
@@ -1279,6 +1284,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     fun loadRoot() = viewModelScope.launch {
         if (state.value.rootId != null) return@launch
+        OpenMarks.opening()
         // The identity first: a version 1 identity is upgraded here, before anything is signed (the root may be made).
         io { it.identityKeys() }
         // Who may have written what (the trust set) loads beside the workspace: neither needs the other, and the
@@ -1288,6 +1294,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         trust.join()
         // The catalogue: the whole tree from the mirror on disk, then only the feed's changes.
         buildCatalogue()
+        OpenMarks.built()
         // What Account shows, so it is there when Account first opens: behind everything the drive needed.
         refreshAccount()
         refreshTwoStep()

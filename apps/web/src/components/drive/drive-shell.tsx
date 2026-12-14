@@ -42,6 +42,7 @@ import { restoreSharedTransfers, restoreTransfers } from '@/lib/drive/transfers/
 import { passesThrough } from '@/lib/platform/own-keys';
 import { leaveApp } from '@/lib/auth/sign-out';
 import { cue } from '@/lib/platform/sounds';
+import { markOpen } from '@/lib/drive/open-marks';
 
 /*
  * Every Drive page needs the account key unlocked on this device and
@@ -232,7 +233,13 @@ export function DriveShell({ user, children }: { user: SessionUser; children: Re
     if (!ready && painted) setPainted(false);
     useEffect(() => {
         if (painted) paintedFor = paintKey;
+        // The page shown with its rows: how long the drive took to open (open-marks.ts).
+        if (painted) markOpen('open:first-rows');
     }, [painted, paintKey]);
+    useEffect(() => {
+        if (unlocked) markOpen('open:unlocked');
+        if (ready) markOpen('open:drive-opened');
+    }, [unlocked, ready]);
     // Past the line's "Still opening": the page shows as it is, placeholders and all, rather
     // than stay hidden behind a list that may never come (offline, a stuck worker).
     const [late, setLate] = useState(false);

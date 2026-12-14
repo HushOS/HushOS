@@ -1,0 +1,140 @@
+# Opening fast
+
+Asked for 2026-12-14: on every client, the drive is there the moment it opens. What is on the device shows first; the server and the rest of the tree follow in the background.
+
+## 1. What holds the first rows back today
+
+Traced through the code on 2026-12-14, and timed on an iPhone. No client draws from what it already has on the device. Each one waits on the server, or on the whole tree, or on both.
+
+**iPhone and Mac** (HushOSKit). Measured on an iPhone 16 Pro, reopening a drive of 10,021 items, with a test server over Tailscale:
+
+- `Open drive` takes 1.6–1.75 s.
+- About 0.6 s of that is `Build catalogue`, which opens all 10,021 rows. The rest is waiting on the network.
+- What waits on the network:
+    - `Vault.readWorkspace` asks the server for the workspace every time. It uses the copy on the device only when the server can't be reached.
+    - `DriveStore.refresh(folder:)` pulls the feed before it lists the folder. That pull took about 1 s.
+    - The crate's feed session also asks the server before it reads the rows on the device (`feed.rs`, `kept` → `ReadRows`).
+
+**Android**:
+
+- A full-screen spinner waits for the session check.
+- `loadRoot` fetches the identity and the workspace.
+- Then the catalogue pulls the feed to its head, reads every row from SQLite, and decrypts every row, one at a time. No folder lists until that is done (`Catalogue.kt` 316). `refresh` then pulls the feed a second time.
+- There are no timing marks at all.
+
+**Web**:
+
+- The session check, then opening the drive. That waits for:
+    - the workspace;
+    - the identity;
+    - the rollback marks, which fetch the settings.
+- Then the folder is listed from the server: every page arrives before any row is decrypted.
+- Then the rows wait for the signature check. That fetches the settings a second time and reads the contact guard.
+- The catalogue in IndexedDB is not used for the first paint:
+    - The build pulls the feed first, then reads the whole tree, then decrypts all of it.
+    - `localListing` answers only once all of that is `ready`.
+- Every crypto call goes through one worker that takes one request at a time. The catalogue build, sharing, tags and thumbnail downloads all queue there beside the first listing.
+
+**Decryption is not the main cost.** Opening a whole tree of 10,000 items takes about 0.3 s on the iPhone. Opening one folder of 500 takes a fraction of that. The cost is in the order things happen: the network before the device, and the whole tree before one folder.
+
+## 2. The rules
+
+1. **The device first.** Each item is read from the device when the device has it, and from the server only when it doesn't:
+    - the session;
+    - the workspace and its key;
+    - the open folder's rows.
+
+    Then the server is asked, and the screen is updated if anything changed. A first open ever, with nothing on the device, lists the open folder from the server, as it does today.
+
+2. **The open folder first.** To draw a folder, a client opens:
+    - the chain of folders above it, for their keys;
+    - the folder's own children.
+
+    Nothing else. Reading the device's copy decrypts nothing: it gives the tree's shape (ids, parents, kinds) in about 15 ms on the iPhone, so the order is known before anything opens. A key is sealed under its parent's, so no row opens before the folders above it, but only one chain is needed. The order:
+    1. The chain to the open folder, top down. The breadcrumb needs those names anyway.
+    2. The open folder's children. The first rows draw here.
+    3. What is likely to be opened next: the open folder's subfolders, and the siblings along the chain.
+    4. Everything else, level by level, in background batches. Opening another folder moves its chain and children to the front.
+
+    A file's version envelope (its size and thumbnail details) opens when its row is drawn, and in the background pass, before search or Recent answer from the catalogue.
+
+3. **Nothing waits on the network to draw.** These are fetched after the rows are on screen:
+    - the identity, which only signing needs;
+    - the trust set and the rollback marks;
+    - sharing, tags, account figures and families.
+
+    Signature marks are checked against the signers and pins stored on the device. A mark that hasn't been checked yet shows nothing; it never shows "Couldn't check" just because the check is still pending. "Couldn't check" is still the only answer for a check that ran and failed, so marks still fail closed (docs/integrity-design.md, round 3).
+
+4. **Background work never gets in the way.**
+    - On the web, the worker serves the screen first: listings and the rows on screen go ahead of the catalogue batches and the share mounts. Thumbnail downloads move out of the worker, which only decrypts them.
+    - On the phones and the Mac, the background opening runs at utility priority and gives way to the visible folder.
+
+5. **Names stay sealed on disk.** Nothing decrypted is written to disk. Each launch opens the visible folder again, which is cheap; only the background work opens the rest. A sealed snapshot of the opened names, one bulk decrypt instead of 10,000 key unwraps, is held back (question 1).
+
+6. **Rows open in batches, across cores.** A row needs only its parent's key, so siblings open at once; only depth goes in order.
+    - Today each row is three or four separate calls into the core, plus a JSON decode in Swift. On the iPhone that is about 29 µs a row, and the cipher itself is a microsecond or two of it.
+    - Instead, one core call opens a batch of rows and spreads them over the cores. The app files the results in one pass.
+    - The folder on screen gets the fast cores. The background batches run on the efficiency cores, so a launch doesn't cost battery and heat.
+    - On the web, a pool of two to four workers. Each worker holds its own copy of the keys, which stays inside the page.
+
+7. **A row shown from the device can disappear.** An item deleted elsewhere may show for the moment until the feed arrives, then go. Every sync app does this. An action on such an item fails as it does today, with the same words, and the row goes.
+
+8. **Recent draws from the device's copy without the whole tree.** Every client already orders Recent by the server's updated time (set by a rename, a move or a new version, and not by a key rotation) and keeps 60 rows, a folder standing in for what changed inside it: `collapseRecent` on the web, `Opened.changed` on the iPhone, `changedMillis` on Android. That stays. What changes is when it can answer: the updated times and parents are plain fields of the device's copy, so the 60 are picked there without decrypting anything, and only they open, with the folders above them. Recent then draws about as fast as one folder.
+
+## 3. Where each rule lives
+
+- **The crate** (iPhone and Mac):
+    - The first session of a process reads the rows on the device before it asks the server: `ReadRows` before `Ask`.
+    - It reports a tree built from the device, marked as not yet at the server's head.
+    - `Feed::want(folder)` puts that folder's chain and children first in the open step.
+
+    These are rule changes to the crate, so they come with scenario tests and with the Lean model and random replay updated. Neither app's files change for these rules.
+
+- **HushOSKit**:
+    - The workspace is read from the device first.
+    - `refresh(folder:)` draws from the catalogue before it syncs.
+    - The open waits on nothing from the network.
+    - A `First rows` signpost interval, from the drive's first open to the first rows the top folder or Recent shows, beside `Open drive` and `Build catalogue`.
+- **Android**, in its own code until it moves onto the crate:
+    - The same rules in `Catalogue.kt`: read from SQLite first, open the wanted folder first, answer a folder once its chain is open.
+    - The spinner shows only when no session is stored.
+    - `Open drive` and `First rows` as `Trace` sections, and their times since the process started in the log (`adb logcat -s HushOS.open`).
+- **Web** (`packages/drive`):
+    - The catalogue reads the snapshot in IndexedDB first.
+    - `localListing` answers for a folder as soon as its chain and children are open, not once the whole tree is.
+    - The feed pull follows.
+    - Decryption starts as each page of a listing arrives.
+    - The settings are fetched once.
+    - The worker gets a priority queue, and thumbnail fetches leave it.
+    - User Timing marks: `open:unlocked`, `open:drive-opened`, `open:first-rows` (the page shown with its rows) and `open:catalogue-ready`.
+
+## 4. The order of the work
+
+The client-parity rule applies: each pull request changes the web, the iPhone and the Mac, and Android together.
+
+1. **Marks and the numbers before.** Add a `First rows` mark on every client, and Android's first marks of any kind. Take the numbers before:
+    - the iPhone 16 Pro;
+    - the Mac app, by `Build catalogue`: it lists in Finder, which has no `First rows` of ours;
+    - Chrome and Safari on the Mac, against a production build of the web app, not the development server;
+    - an Android emulator.
+
+    Each one on a reopen of the 10,021-item drive, and on the iPhone a first open too. There is no real Android phone yet, so Android's numbers are an emulator's, comparable only with each other.
+
+2. **The device first.** Rules 1, 2 and 8, together with the crate's `ReadRows`-first change and `want`. This is the change that should be felt.
+3. **Nothing on the network to draw.** Rule 3: identity, trust and marks off the path, with the marks checked from the device.
+4. **Background work out of the way.** Rule 4: the worker's priority queue, thumbnails out of the worker, utility priority on the phones.
+5. **Batches across cores.** Rule 6: a batch open in `hushos-core`, used by the iPhone, the Mac and Android, and a worker pool on the web.
+6. **The numbers after**, taken the same way as the numbers before, and written in here.
+
+The targets, on a reopen of 10,021 items with the device's copy:
+
+- The first rows appear within 200 ms of the drive screen appearing on the iPhone, the Mac and the web.
+- No network request is on that path.
+- Scrolling and opening folders don't stutter while the background work runs.
+
+On a first open, the open folder appears after one listing round trip plus the time to decrypt that folder.
+
+## 5. Open questions
+
+1. **A sealed snapshot of the opened tree?** It would hold the opened names in one blob, sealed under the device's key and deleted on sign-out. Opening the whole tree would then take one bulk decrypt instead of one key unwrap per item. The cost is a second cache that has to be kept in step with the feed's cursor. Recommendation: not now. Decide after step 6, and only if the background opening is still felt.
+2. **The web's session check** is a server round trip before the route loads. It stays: the cookie is the session. It can run in parallel with restoring the device's keys rather than before it.

@@ -9,6 +9,27 @@ import UniformTypeIdentifiers
 private let openMarks = OSSignposter(subsystem: "com.hushos.app", category: .pointsOfInterest)
 
 /*
+ * From the drive's first open to the first rows a list shows, the top folder's or Recent's, whichever comes first
+ * (docs/fast-open-design.md, section 4): once per process, as the `First rows` interval in Points of Interest.
+ */
+@MainActor private enum FirstRows {
+    static var state: OSSignpostIntervalState?
+    static var done = false
+
+    static func begin() {
+        guard state == nil, !done else { return }
+        state = openMarks.beginInterval("First rows", id: openMarks.makeSignpostID())
+    }
+
+    static func shown(_ list: String) {
+        guard let begun = state, !done else { return }
+        done = true
+        state = nil
+        openMarks.endInterval("First rows", begun, "\(list, privacy: .public)")
+    }
+}
+
+/*
  * What the screens read: folder listings, recents and the trash, refreshed
  * after every write, plus thumbnails decrypted once and kept. All work goes
  * through the vault; errors surface as a banner the current screen shows.
@@ -32,6 +53,7 @@ final class DriveStore {
     func show(_ contents: FolderContents, in id: String) {
         folders[id] = contents.items
         unreadable[id] = contents.unreadable.isEmpty ? nil : contents.unreadable
+        if id == rootId, !contents.items.isEmpty { FirstRows.shown("Files") }
     }
 
     /* Each folder's rows as last sorted, with the order they were sorted in; emptied whenever `folders` changes. */
@@ -56,7 +78,9 @@ final class DriveStore {
     var catalogueVersion = 0
     var names: [String: String] = [:]
     /* Home's Recent rows: a recent folder standing in for what it holds. */
-    var recents: [Opened] = []
+    var recents: [Opened] = [] {
+        didSet { if !recents.isEmpty { FirstRows.shown("Recent") } }
+    }
     /* The newest changes as they are (every type, nothing folded in): what search falls back on before the catalogue. */
     var latest: [Opened] = []
     /*
@@ -708,6 +732,7 @@ final class DriveStore {
         let asked = vault
         // From here to the catalogue built and the lists drawn from it (docs/client-design.md, section 8, "When to stop").
         let opening = openMarks.beginInterval("Open drive", id: openMarks.makeSignpostID())
+        FirstRows.begin()
         do {
             // The identity beside the workspace, one round trip instead of two: a version 1 identity is
             // upgraded here (docs/identity-pq-design.md 2), and the one signature the workspace read can
