@@ -50,9 +50,12 @@ vi.mock('@/lib/drive/drive', () => {
     };
 });
 vi.mock('@/components/ui/toast', () => ({ toast: { add: vi.fn() } }));
-vi.mock('@/lib/auth/auth-client', () => ({ authClient: { store: { getState: () => ({}) } } }));
+vi.mock('@/lib/auth/auth-client', () => ({
+    authClient: { store: { getState: () => ({ unlockedUserId: 'me' }) } },
+}));
 
-const { currentNode, resumePendingRotation, rotateAfterRevoke } = await import('./rotation');
+const { currentNode, resumePendingRotation, rotateAfterRevoke, rotationSettled } =
+    await import('./rotation');
 
 describe('the item as it is now', () => {
     test('is read from its own family folder’s listing, at its current key', async () => {
@@ -84,6 +87,7 @@ describe('a key change queued behind one resumed on opening Drive', () => {
         try {
             resumePendingRotation(queryClient);
             void rotateAfterRevoke(queryClient, stale);
+            await vi.waitFor(() => expect(endResumed).toBeTypeOf('function'));
             endResumed();
             await vi.waitFor(() => expect(queuedStarted).toBe(true));
             let sealedUnder: DriveNode | null = null;
@@ -94,8 +98,50 @@ describe('a key change queued behind one resumed on opening Drive', () => {
             endQueued();
             await reading;
             expect(sealedUnder).toMatchObject({ id: 'item', keyEpoch: 9 });
+            // Drive opened again later (a lock, then an unlock), with another change pending:
+            // the queue emptied when the last one ended, so this one is taken up.
+            await opensAgain(queryClient);
         } finally {
             clients.epoch = 7;
         }
     });
+
+    test('a change tried again after it stopped empties the queue too, for the next opening', async () => {
+        vi.useFakeTimers();
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        let tries = 0;
+        clients.personal.pendingRotation = () => false;
+        clients.personal.rotate = async () => {
+            if (++tries === 1) throw new Error('The people you trust could not be loaded.');
+            return { rotated: 1 };
+        };
+        try {
+            void rotateAfterRevoke(queryClient, stale);
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(tries).toBe(1);
+            // Tried again after its first pause, from the queue.
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(tries).toBe(2);
+        } finally {
+            vi.useRealTimers();
+        }
+        await opensAgain(queryClient);
+    });
 });
+
+/* Drive opens again with a key change pending: it is taken up once nothing else is walking. */
+async function opensAgain(queryClient: QueryClient) {
+    let resumed = 0;
+    clients.personal.pendingRotation = () => true;
+    clients.personal.resumeRotation = async () => {
+        resumed++;
+        return null;
+    };
+    await vi.waitFor(async () => {
+        await rotationSettled();
+        resumePendingRotation(queryClient);
+        expect(resumed).toBe(1);
+    });
+    await rotationSettled();
+    clients.personal.pendingRotation = () => false;
+}

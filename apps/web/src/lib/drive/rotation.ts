@@ -15,6 +15,20 @@ let running: Promise<unknown> | null = null;
 let finished = 0;
 
 /*
+ * Puts `work` behind whatever key change this tab is walking, and empties the queue when the last
+ * one ends, only if nothing was queued after it: until then rotationSettled must wait for that one,
+ * or a link made meanwhile is sealed under the key it replaces, and stops with it. Emptied, a later
+ * opening of Drive (after a lock and an unlock, say) resumes what is pending again.
+ */
+function enqueue(work: () => Promise<void>) {
+    const tail: Promise<void> = (running ?? Promise.resolve()).then(work).finally(() => {
+        if (running === tail) running = null;
+    });
+    running = tail;
+    return tail;
+}
+
+/*
  * When a rotation stops (most often because the people this person trusts
  * could not be loaded, and nothing is ever re-signed without them), it is
  * tried again after these pauses, then left for the next time Drive opens.
@@ -74,8 +88,7 @@ function retryLater(
         () => {
             // Locked or signed out meanwhile: the next open resumes it instead.
             if (!unlocked || authClient.store.getState().unlockedUserId !== unlocked) return;
-            const previous = running ?? Promise.resolve();
-            running = previous.then(() => quietly(queryClient, name, work, attempt));
+            void enqueue(() => quietly(queryClient, name, work, attempt));
         },
         RETRY_DELAYS_MS[attempt - 1],
     );
@@ -83,10 +96,8 @@ function retryLater(
 
 /* Rotate after a revocation; a rotation already running in this tab finishes first. */
 export function rotateAfterRevoke(queryClient: QueryClient, node: DriveNode) {
-    const previous = running ?? Promise.resolve();
     // Starting again learns of the rotation the server already holds for the node.
-    running = previous.then(() => quietly(queryClient, node.name, () => driveClient.rotate(node)));
-    return running;
+    return enqueue(() => quietly(queryClient, node.name, () => driveClient.rotate(node)));
 }
 
 /* Settles when any rotation this tab started has finished; at once when none has. */
@@ -114,13 +125,5 @@ export async function currentNode(queryClient: QueryClient, node: DriveNode): Pr
 /* On opening Drive: a rotation left unfinished, by this tab or another device. */
 export function resumePendingRotation(queryClient: QueryClient) {
     if (!driveClient.pendingRotation() || running) return;
-    const resumed: Promise<void> = quietly(queryClient, null, () =>
-        driveClient.resumeRotation(),
-    ).finally(() => {
-        // Only if nothing was queued behind it: a link stopped meanwhile (rotateAfterRevoke) has
-        // its rotation chained on, and until that one ends rotationSettled must wait for it, or a
-        // link made now is sealed under the key that rotation replaces, and stops with it.
-        if (running === resumed) running = null;
-    });
-    running = resumed;
+    void enqueue(() => quietly(queryClient, null, () => driveClient.resumeRotation()));
 }
