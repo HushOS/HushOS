@@ -2,6 +2,7 @@ package com.hushos.app.data.drive
 
 import android.content.Context
 import com.hushos.app.data.FakeDrive
+import com.hushos.app.data.account.AccountStore
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.deviceRemember
 import org.junit.After
@@ -174,6 +175,29 @@ class DeviceFirstTest {
         assertNotNull(next.loadSavedWorkspace())
         assertEquals(false, next.openFromDevice(server.root))
         assertNull(next.listFromDevice(folder))
+    }
+
+    /*
+     * The account signs out while the server's workspace is on its way to a start that drew from the saved one: the wipe
+     * clears the mirror, and the answer that lands after it keeps nothing. Fails if the workspace is written back after the
+     * wipe, which leaves the account's sealed workspace on a phone it signed out of.
+     */
+    @Test
+    fun aWorkspaceAnsweredAfterASignOutIsNotKept() {
+        lastStart()
+        val mirror = Mirror.shared(context)
+        val key = "workspace:${server.userId}"
+        assertNotNull("the last start saved it", mirror.document(key))
+        val vault = vault().also { it.savedWorkspaceFirst = true }
+        assertNotNull(vault.loadSavedWorkspace())
+        server.beforeAnswer = { _, path ->
+            if (path == "drive/workspace") {
+                server.beforeAnswer = null
+                AccountStore(context.filesDir, context.cacheDir, context.noBackupFilesDir) { mirror.clear() }.wipe()
+            }
+        }
+        vault.refreshWorkspace()
+        assertNull("nothing of the account is back on the phone", mirror.document(key))
     }
 
     /*

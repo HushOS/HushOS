@@ -165,7 +165,7 @@ fun Vault.tags(ws: String = workspaceId): Pair<TagRegistry, Int> {
     val key = "tags:$ws"
     val document = try {
         api.document(ws, TAGS_KIND).also { fetched ->
-            mirror.putDocument(key, org.json.JSONObject().put("envelope", fetched?.first ?: org.json.JSONObject.NULL).put("version", fetched?.second ?: 0).toString())
+            keepDocument(key, org.json.JSONObject().put("envelope", fetched?.first ?: org.json.JSONObject.NULL).put("version", fetched?.second ?: 0).toString())
         }
     } catch (error: Unreachable) {
         val cached = mirror.document(key)?.let { org.json.JSONObject(it) } ?: throw error

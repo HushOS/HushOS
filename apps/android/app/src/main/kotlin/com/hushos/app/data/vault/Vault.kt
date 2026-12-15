@@ -617,7 +617,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val key = "workspace:${api.session.userId}"
         var served = false
         val json = try {
-            api.workspaceJson().also { mirror.putDocument(key, it.toString()); served = true }
+            api.workspaceJson().also { keepDocument(key, it.toString()); served = true }
         } catch (error: Unreachable) {
             mirror.document(key)?.let { JSONObject(it) } ?: throw error
         }
@@ -635,7 +635,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 val sealed = metadataSeal(MetadataContext(ws, id, 1uL), key, NodeMetadata(ROOT_NAME, null, null, null, emptyMap()))
                 SealedRoot(base64urlEncode(wrapped), base64urlEncode(sealed), signMetadata(ws, id, NodeKind.FOLDER, 1uL, sealed))
             })
-            runCatching { mirror.putDocument(key, api.workspaceJson().toString()) }
+            runCatching { keepDocument(key, api.workspaceJson().toString()) }
         }
         workspace = view
         workspaceConfirmed = served
@@ -678,7 +678,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
             if (view.root == null) return
             val grant = view.grant ?: return
             val key = runCatching { workspaceOpen(api.session.userId, unlockAccount(), grant.grant) }.getOrNull() ?: return
-            mirror.putDocument("workspace:${api.session.userId}", json.toString())
+            // The account left the phone while this was asked (a sign-out's wipe): nothing of it is kept, nor taken in.
+            if (!keepDocument("workspace:${api.session.userId}", json.toString())) return
             // Another workspace than the one this drive opened from is the next start's: the tree on screen is this one's.
             if (workspace?.workspaceId?.equals(view.workspaceId, ignoreCase = true) == false) return
             workspaceKey = key
@@ -686,6 +687,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
             workspaceConfirmed = true
         }
     }
+
+    /*
+     * A sealed document of this account kept in the mirror, only while the account is still on the phone: a wipe (sign-out,
+     * the device removed) after the request it answers keeps nothing of it, since the ledger's lock orders the two (a write
+     * before the wipe is cleared with the mirror). False when the account left.
+     */
+    internal fun keepDocument(key: String, json: String): Boolean =
+        Reservations.whileAccount(ledgerGeneration) { mirror.putDocument(key, json) } != null
 
     val rootId: String get() = loadWorkspace().root?.id ?: throw NotFound("This drive has no root yet.")
     fun workspaceKey(): ByteArray { loadWorkspace(); return workspaceKey ?: throw ApiError(500, "Workspace not opened") }
