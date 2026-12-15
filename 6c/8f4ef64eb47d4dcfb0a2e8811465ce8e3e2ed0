@@ -1,0 +1,39 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_8455f15462b8bd 188-190,192
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_634f9ca0961b66 520,527,533,706,983-987,994-1001,1182-1183,1187,1198-1199
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyUploads.kt
+  s_4677cab5ae2f49::t_8a2cc4587acbc8 87,94
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/WriteMarks.kt
+  s_4677cab5ae2f49::t_59bc73f9aa778b 21,34-43,45-46,51-53
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_7a2cbf91777547 3085-3086,3088-3089
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_67b50e96e1a55b 75-76,168-186,214-215,315-321,323-331,333-336,338,344,623-663,734-739,756-759,765-770,773-799,801,1916
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_4677cab5ae2f49::t_bbcc65124551b0 336-339,536-541,606
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/NodeRow.kt
+  s_4677cab5ae2f49::t_c8e4c7d15e171e 230,243-251
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/NodeTile.kt
+  s_4677cab5ae2f49::t_7efd8af38cb6c4 164
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyUploadsTest.kt
+  s_4677cab5ae2f49::t_a183f5fad31e4c 76
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/WritesShownTest.kt
+  s_4677cab5ae2f49::t_e9dad11c80157b 20-23,110,133,159,188-359
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6c8f4ef64eb47d4dcfb0a2e8811465ce8e3e2ed0",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
