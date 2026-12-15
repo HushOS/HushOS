@@ -1723,20 +1723,22 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (pulled) refreshKeptFolders(withShares = true)
         // A failure is the folder's own state (Try again), not an alert; offline has its own line.
         var failed: String? = null
-        val listed = io({ failed = it }) { it.list(folderId) }
+        // This listing's own failure: `lastFailure` may be an earlier request's (no network leaves it as it was).
+        var error: Throwable? = null
+        val listed = io({ failed = it }) { v -> try { v.list(folderId) } catch (thrown: Exception) { error = thrown; throw thrown } }
         // Signed out meanwhile: nothing of that account's folder is drawn any more.
         if (vault !== from) return@launch
         if (listed != null) _state.update { it.with(folderId, listed) }
         // The server says the folder is gone (the feed deleted it): what was drawn of it, from the device too, goes. Any
         // other failure keeps it.
-        if (failed != null && lastFailure is com.hushos.app.data.drive.NotFound) _state.update { it.without(setOf(folderId)) }
+        if (failed != null && error is com.hushos.app.data.drive.NotFound) _state.update { it.without(setOf(folderId)) }
         _state.update {
             val shown = it.folders.containsKey(folderId)
             it.copy(
                 loading = it.loading - folderId,
                 failedFolders = if (failed != null && !it.unreachable && !shown) it.failedFolders + folderId else it.failedFolders,
                 // A folder already on screen keeps its rows, so the failure is said the way it was before: in the alert.
-                error = if (failed != null && !it.unreachable && shown) lastFailure?.let(com.hushos.app.data.platform.Problems::of) else it.error,
+                error = if (failed != null && !it.unreachable && shown) error?.let(com.hushos.app.data.platform.Problems::of) else it.error,
             )
         }
     }

@@ -234,6 +234,37 @@ class DriveViewModelTest {
     }
 
     /*
+     * An earlier refresh found a folder gone (the server's 404), then the network drops and a shared folder on screen is
+     * refreshed: its listing fails for the network alone, and its rows stay. Fails if a folder's rows are removed on an
+     * earlier request's 404 rather than its own listing's answer.
+     */
+    @Test
+    fun anOfflineRefreshKeepsRowsAfterAnEarlierNotFound() {
+        val s = server.folder(server.graceRoot, "S")
+        server.file(s, "t.txt", "theirs".toByteArray())
+        server.shareWithMe(s)
+        server.pinGrace()
+        model.refreshShares()
+        eventually("the share is mounted") { model.state.value.shares?.isNotEmpty() == true }
+        model.refresh(s)
+        eventually("the share is listed") { model.state.value.folders[s]?.map { it.name } == listOf("t.txt") }
+        // An earlier request's answer: Trips is gone.
+        model.refresh(trips)
+        eventually("Trips is listed") { model.state.value.folders[trips]?.size == 1 }
+        server.bury(trips)
+        model.refresh(trips)
+        eventually("Trips went") { model.state.value.folders[trips] == null && trips !in model.state.value.loading }
+        server.dropReply = { _, _ -> true }
+        try {
+            model.refresh(s)
+            eventually("the refresh ended") { s !in model.state.value.loading && model.state.value.unreachable }
+        } finally {
+            server.dropReply = null
+        }
+        assertEquals("rows kept through a lost network", listOf("t.txt"), model.state.value.folders[s]?.map { it.name })
+    }
+
+    /*
      * A folder on screen is deleted for good on another device: once the feed says so, its rows go rather than staying drawn
      * with an alert. Fails if what was drawn of a folder the server says is gone is kept.
      */
