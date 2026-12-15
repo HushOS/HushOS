@@ -319,6 +319,20 @@ extension OnFakeDrive {
             #expect(phone.done == ["stands Maya"])
         }
 
+        /*
+         * The drive is open and the app asks behind it; while the question is out, Files or Finder asks too and records that the
+         * session ended, or that this phone was removed. The app's own request then says it is signed in, or gets no answer at
+         * all. The recorded end stands: the drive closes, or the phone is wiped. Fails if the older answer is taken (the app's
+         * stands() refuses a session that is out, so the drive stayed open on it with nobody left to close it), or if a request
+         * that failed leaves a known removal unwiped.
+         */
+        @Test(arguments: [SessionVerdict.ended, .removed], [true, false]) @MainActor func anEndAnotherProcessHeardOutranksTheAppsOwnAnswer(heard: SessionVerdict, answered: Bool) async {
+            let phone = Phone([answered ? Self.maya : nil])
+            phone.meanwhile = { [weak phone] in phone?.verdict = heard }
+            await phone.watch.ask(Self.session())
+            #expect(phone.done == [heard == .ended ? "ended" : "removed"])
+        }
+
         /* A sign-in begun while the question was out: whatever it answers is about nobody any more. */
         @Test @MainActor func anAnswerFromBeforeASignInDoesNothing() async {
             for answer in [Auth.SessionCheck.removed, .ended] {

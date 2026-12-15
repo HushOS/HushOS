@@ -105,7 +105,9 @@ public enum SessionLaunch: Equatable, Sendable {
  * The app's question to the server whether a session still stands, asked behind a drive already open, or at sign-in about one
  * that is suspended. It stays open until the server answers: again when the network is back, and when the app comes to the
  * front. The first answer is the one that counts, and is acted on at once, unless someone signed in since or a 401 came
- * while it was on its way. A session that is out under an open editor closes the drive as the editor leaves (its draft kept, as ever).
+ * while it was on its way. An end another process recorded (Files or Finder asked too) counts over an older answer, and over
+ * none: it is read after every request, answered or not. A session that is out under an open editor closes the drive as the
+ * editor leaves (its draft kept, as ever).
  */
 @MainActor public final class SessionWatch {
     @MainActor public struct Acts {
@@ -164,13 +166,21 @@ public enum SessionLaunch: Equatable, Sendable {
             askAgain = false
             guard let session = open else { return }
             let signIns = acts.signIns()
-            guard let answer = try? await acts.check(session) else { continue }
+            let answer = try? await acts.check(session)
             guard open == session else { continue }
+            guard signIns == acts.signIns(), acts.stored().map({ $0 == session }) ?? true else {
+                // Someone signed in meanwhile: this answer is about nobody. Without one the question stays, as ever.
+                if answer != nil { open = nil }
+                continue
+            }
+            // An end another process recorded while this was out is final over an older answer, and over none: this request
+            // failing is no reason to leave a removal unwiped or an ended session's drive open.
+            let verdict = acts.verdict(session)
+            guard let decided = verdict == .removed ? .removed : verdict == .ended ? .ended : answer else { continue }
             open = nil
-            guard signIns == acts.signIns(), acts.stored().map({ $0 == session }) ?? true else { continue }
-            switch answer {
+            switch decided {
             case let .signedIn(user, device):
-                if acts.verdict(session) == .suspended {
+                if verdict == .suspended {
                     // Refused again while the answer was on its way: asked once more now, then when there is reason to.
                     open = session
                     askAgain = askAgain || !again
