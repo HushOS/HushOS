@@ -1,0 +1,49 @@
+apps/web/src/lib/viewers/thumbnails.test.ts
+  s_4677cab5ae2f49::t_ab765360d2df63 1-96
+apps/web/src/lib/viewers/thumbnails.ts
+  s_67cd6580727af5::t_72debfbc02cf1c 199-205,217-227,255-261,274,276,281,283,285,350-352
+docs/fast-open-design.md
+  s_4677cab5ae2f49::t_13c21336b8b5b5 76,78,94,97
+packages/auth/src/crypto-transport.test.ts
+  s_4677cab5ae2f49::t_066cbb7a90da02 214-216,219-223,243-244,247,311-434
+packages/auth/src/crypto-transport.ts
+  s_4677cab5ae2f49::t_67075e41aba5aa 34-35,134-138,256,283-301,363-370,380,383-388,390-393,395,409-411,413-415
+packages/crypto/src/session.drive.test.ts
+  s_4677cab5ae2f49::t_e66bd063d33ac9 2362
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_c631c643ba292e 3276-3289,3319,3323-3325
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_9ff0d3a225e054 592-597,1349-1364,3108,3117-3118
+packages/drive/src/client.shares.test.ts
+  s_4677cab5ae2f49::t_28da13da5560e3 3,131-227
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_9485771b943315 97-100,3625-3632,3650-3656,3659,3680-3681
+packages/drive/src/downloads.test.ts
+  s_67cd6580727af5::t_fc8e24c6595185 1106-1129
+packages/drive/src/downloads.ts
+  s_4677cab5ae2f49::t_683378b1f8999a 152,155-177
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "494a8ea2cbb1231f51cd738155f497df5e09614e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_67cd6580727af5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27573-5e37-77d2-b638-baa0b181a5c2",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
