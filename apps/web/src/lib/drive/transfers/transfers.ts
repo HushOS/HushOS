@@ -289,15 +289,16 @@ async function settleMove() {
  * (transfers/landing.ts), not by listing the folder again. What else an upload changes is settled
  * once for a burst: the room used, Shared's By me, and Recent, search and tags through the feed.
  */
-let landing: ((node: NodeView, parentId: string) => void) | undefined;
+let landing: ReturnType<typeof createLanding> | undefined;
 function putPublished(client: QueryClient, node: NodeView, parentId: string) {
     landing ??= createLanding({
         open: (nodes) => clientFor(nodes[0]!.workspaceId).openRows(nodes),
-        put: (folderId, rows) => putListed(client, folderId, rows, { stands: sessionNow() }),
+        put: (folderId, rows, stands) => putListed(client, folderId, rows, { stands }),
         relist: (folderId) => invalidateFolders(client, folderId),
         landed: () => markUpload('upload:row-shown'),
     });
-    landing(node, parentId);
+    // The session it was published in, held from now: not the one here when it is opened.
+    landing(node, parentId, sessionNow());
     settleSoon(client);
 }
 let settling: ReturnType<typeof setTimeout> | undefined;
