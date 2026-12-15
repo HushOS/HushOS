@@ -307,6 +307,35 @@ class DeviceFirstTest {
     }
 
     /*
+     * Folder A opened early from the device's copy. Another device gives A a new key after the build pulled the feed, and a
+     * listing of the top folder from the server lands before the build hands its tree over, opening A's newer row under its
+     * new key. The handoff must not take that for an older early copy and open the build's older row of A over it: what is
+     * under A was opened against the key A keeps. Fails if the handoff replaces a newer held row with the build's copy.
+     */
+    @Test
+    fun theHandoffKeepsARowNewerThanTheBuilds() {
+        val a = server.folder(server.root, "A")
+        server.file(a, "inner.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.openFromDevice(server.root)
+        var landed = 0
+        vault.beforeHandoff = {
+            if (landed++ == 0) {
+                server.rekeyFolderAs(a)
+                vault.list(server.root, fresh = true)
+            }
+        }
+        vault.buildCatalogue()
+        assertEquals("the listing landed before the handoff", 1, landed)
+        assertEquals("A kept the listing's row and key", server.node(a).keyEpoch.toULong(), vault.nodes.row(vault.workspaceId, a)?.node?.keyEpoch)
+        vault.beforeHandoff = null
+        vault.sync()
+        assertEquals(listOf("inner.txt"), vault.listChildren(a).map { it.name })
+    }
+
+    /*
      * An early open lands as the build hands the whole tree over: a folder asked for then, from a device's copy read before
      * the pull (an SQLite without JSON functions keeps the rows it read), opens a file the feed has just deleted. It must
      * not outlive the handoff. Fails if the eviction of deleted early rows runs outside the lock early opens take.

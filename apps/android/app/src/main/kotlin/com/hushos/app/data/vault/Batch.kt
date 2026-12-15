@@ -64,13 +64,16 @@ private fun Vault.openBatched(rows: List<NodeView>, replace: Boolean, forget: Bo
         if (parallelism == OpenThreads.BACKGROUND) inBackground { openBatch(first.batch) } else openBatch(first.batch)
     }.getOrNull() ?: return oneAtATime(rows, replace, forget)
     whileBatchOpens?.invoke()
+    // Under the lock a write's answer is kept under too (`adopt`), so none lands between the check and the filing.
     return synchronized(this) {
-        // Filed only as opened under what this vault holds now: a listing meanwhile may have opened one of these rows (newer
-        // than this copy: kept) or a folder above them. Then opened again here, under the lock, never under keys since replaced.
-        val again = plan(rows, replace, forget, parallelism) ?: return oneAtATime(rows, replace, forget)
-        if (again == first) return file(rows, first, outcomes, forget)
-        val reopened = runCatching { openBatch(again.batch) }.getOrNull() ?: return oneAtATime(rows, replace, forget)
-        file(rows, again, reopened, forget)
+        synchronized(familyCopiesLock) {
+            // Filed only as opened under what this vault holds now: a listing or a write meanwhile may have opened one of these
+            // rows (newer than this copy: kept) or a folder above them. Then opened again here, never under keys since replaced.
+            val again = plan(rows, replace, forget, parallelism) ?: return oneAtATime(rows, replace, forget)
+            if (again == first) return file(rows, first, outcomes, forget)
+            val reopened = runCatching { openBatch(again.batch) }.getOrNull() ?: return oneAtATime(rows, replace, forget)
+            file(rows, again, reopened, forget)
+        }
     }
 }
 
