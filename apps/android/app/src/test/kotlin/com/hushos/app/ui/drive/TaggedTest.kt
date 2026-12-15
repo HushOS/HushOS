@@ -41,16 +41,27 @@ class TaggedTest {
             androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
             shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
         }
+        // Waits on what is shown, not on one pass: a new look's answer is a snapshot write of its own, applied on a later pass
+        // than the change that started it (whatever an earlier test left Compose's process-wide snapshot manager doing).
+        fun showing(expected: List<String>, what: String) {
+            val until = System.currentTimeMillis() + 5_000
+            while (true) {
+                main()
+                if (shown == expected) return
+                if (System.currentTimeMillis() > until) throw AssertionError("$what: expected $expected, still $shown after 5 s")
+            }
+        }
         main()
         assertEquals("its list isn't here yet", null, shown)
-        carrying = setOf("a", "b"); main()
-        assertEquals(listOf("a", "b"), shown)
+        carrying = setOf("a", "b")
+        showing(listOf("a", "b"), "the tag's files once it is chosen")
         answer = CompletableDeferred()
-        carrying = setOf("b"); main()
-        assertEquals(listOf("b"), shown)
+        carrying = setOf("b")
+        // The new look hasn't answered (its answer is still pending): only the file that lost the tag leaving shows "b".
+        showing(listOf("b"), "a file that lost the tag leaves at once")
         answer.complete(listOf(row("b"))); main()
         answer = CompletableDeferred(listOf(row("b"), row("c")))
-        carrying = setOf("b", "c"); main()
-        assertEquals(listOf("b", "c"), shown)
+        carrying = setOf("b", "c")
+        showing(listOf("b", "c"), "a file that got the tag comes in")
     }
 }
