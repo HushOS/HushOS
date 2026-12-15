@@ -15,11 +15,11 @@ import Testing
 extension OnFakeDrive {
 @Suite struct CatalogueFeedTests {
     /* A vault on the feed server with a mirror of its own, pulling `page` rows at a time. */
-    func vault(_ feed: FeedServer, page: Int = 2, at file: URL = Self.newMirror()) async throws -> Vault {
+    func vault(_ feed: FeedServer, page: Int = 2, at file: URL = Self.newMirror(), account: CopyEpoch = CopyEpoch()) async throws -> Vault {
         FakeDrive.current = feed.drive
         FeedServer.current = feed
         let server = feed.drive
-        let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session)
+        let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session, account: account)
         await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]), key: server.workspaceKey)
         await vault.adopt(identity: server.identity)
         await vault.adopt(signers: try server.ownerTrusts())
@@ -616,7 +616,7 @@ extension OnFakeDrive {
     }
 
     /* A launch's vault: nothing of the workspace set by hand, so it reads the copy saved on this device. */
-    func launched(_ drive: Granted, account: CopyEpoch = .process) async throws -> Vault {
+    func launched(_ drive: Granted, account: CopyEpoch = CopyEpoch()) async throws -> Vault {
         let server = drive.feed.drive
         let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session, account: account)
         await vault.adopt(accountKey: drive.accountKey)
@@ -680,6 +680,341 @@ extension OnFakeDrive {
             #expect(await vault.catalogueChildren(of: server.root) == nil)
             #expect(await vault.contentsFromDevice(of: server.root) == nil)
             #expect(await listed(vault).isEmpty)
+        }
+    }
+
+    /* `body` with this test's own record of what was heard of sessions, as the app group's would be. */
+    func sessions<T>(_ body: () async throws -> T) async throws -> T {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("sessions-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        return try await SessionVerdicts.$home.withValue(home) { try await body() }
+    }
+
+    /*
+     * The drive drew from this device's copy; then another process (Files or Finder asking the session route, or meeting a 401)
+     * records that the session ended, that this phone was removed, or that it is suspended. Whichever read the screens make
+     * next, a folder listed from the catalogue or one from the device, the catalogue answers nothing more (the listings,
+     * search's pool, Recent, the Trash, the reads from the device) and the screens are told once to let go of what they drew.
+     * Fails if the catalogue goes on answering under a session that is out, or if a read from the device refuses without
+     * withdrawing what was drawn.
+     */
+    @Test(arguments: [SessionVerdict.ended, .removed, .suspended], [false, true])
+    func aSessionOutInAnyProcessTakesBackWhatTheDeviceDrew(heard: SessionVerdict, fromDevice: Bool) async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let vault = try await vault(feed)
+            #expect(try await vault.buildCatalogue())
+            #expect(await vault.catalogueChildren(of: server.root) != nil)
+            #expect(await !vault.catalogueAll().isEmpty)
+            #expect(await vault.catalogueRecents() != nil)
+            #expect(await vault.catalogueTrash() != nil)
+            #expect(await !vault.takeCatalogueWithdrawn())
+
+            if heard == .suspended { SessionVerdicts.suspend(server.session) } else { SessionVerdicts.record(heard, server.session) }
+            if fromDevice {
+                #expect(await vault.contentsFromDevice(of: server.root) == nil)
+            } else {
+                #expect(await vault.catalogueChildren(of: server.root) == nil)
+            }
+            #expect(await vault.takeCatalogueWithdrawn(), "the first read after the end let it pass without withdrawing")
+            #expect(await vault.catalogueChildren(of: server.root) == nil)
+            #expect(await vault.catalogueAll().isEmpty)
+            #expect(await vault.catalogueRecents() == nil)
+            #expect(await vault.catalogueTrash() == nil)
+            #expect(await vault.contentsFromDevice(of: server.root) == nil)
+            #expect(await vault.recentsFromDevice() == nil)
+            #expect(await !vault.takeCatalogueWithdrawn(), "told more than once")
+        }
+    }
+
+    /*
+     * Signed out while this device's copy is still opening, after Recent's rows picked from it have opened: Recent answers
+     * nothing after that, and what was drawn is withdrawn, once: the build that then hears the same end doesn't tell the
+     * screens again. Fails if the early Recent outlives the session, or if the screens are told twice (they cleared their
+     * lists a second time, over whatever they drew since from the server).
+     */
+    @Test func aSignOutWhileTheCopyOpensStopsTheEarlyRecent() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            for (index, id) in [server.f, server.g, server.a, server.b, server.root].enumerated() {
+                server.nodes[id] = server.nodes[id]!.stamped("2026-12-0\(9 - index)T10:00:00.000Z")
+            }
+            let file = Self.newMirror()
+            #expect(try await vault(feed, at: file).buildCatalogue())
+            let account = CopyEpoch()
+            let vault = try await vault(feed, at: file, account: account)
+            await vault.pickRecent(2)
+            let seen = HookLog<String>()
+            await vault.setAfterOpenBatch {
+                guard seen.all.isEmpty, await vault.catalogueState == .building, await vault.wantedRecents(limit: 2) != nil else { return }
+                TemporaryCopies.endAccount(account)
+                let recent = await vault.recentsFromDevice(limit: 2)
+                seen.add("recent \(recent == nil ? "none" : "shown"), withdrawn \(await vault.takeCatalogueWithdrawn())")
+            }
+            _ = await vault.buildCatalogue()
+            #expect(seen.all == ["recent none, withdrawn true"])
+            #expect(await !vault.takeCatalogueWithdrawn(), "the build told the same withdrawal again")
+        }
+    }
+
+    /*
+     * The session ended here (a sign-out, another session adopted: `TemporaryCopies.endAccount`), with nothing recorded for the
+     * other processes. A folder (the own drive's, or one named by its workspace, which would ask for the workspace first), the
+     * Trash and Recent, which the catalogue no longer answers, are refused, never asked of the server: its gate knows only the
+     * recorded verdicts, so a fallback would go out under the ended vault. They are given up as cancelled, never said as a
+     * 401: during an adoption the store still holds this vault, and a 401 would suspend the session being adopted (the Trash
+     * refreshed then sent the new session to sign-in). Fails if any of them sends a request, or is refused as a session's end.
+     */
+    @Test func aVaultWhoseSessionEndedHereAsksTheServerNothing() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let account = CopyEpoch()
+            let vault = try await vault(feed, account: account)
+            #expect(try await vault.buildCatalogue())
+            let sent = HookLog<String>()
+            server.intercept = { method, parts, _ in
+                sent.add("\(method) \(parts.joined(separator: "/"))")
+                return nil
+            }
+            let pages = feed.asked.count
+            TemporaryCopies.endAccount(account)
+            await #expect(throws: CancellationError.self) { _ = try await vault.contents(of: server.root) }
+            await #expect(throws: CancellationError.self) { _ = try await vault.contents(of: server.root, in: server.workspace) }
+            await #expect(throws: CancellationError.self) { _ = try await vault.trash() }
+            await #expect(throws: CancellationError.self) { _ = try await vault.recents() }
+            #expect(sent.all.isEmpty, "\(sent.all)")
+            #expect(feed.asked.count == pages, "the feed was asked")
+            #expect(SessionVerdicts.of(server.session) == nil)
+        }
+    }
+
+    /*
+     * The adoption interleaving: Files signed the same account in again after its old session was suspended, and the app is
+     * adopting the new session, its store still on the old vault (its copies ended, a 401 recorded against its session).
+     * A Trash refresh, a folder and Recent on the old vault are given up as cancelled, never said as the session's end,
+     * which would suspend the session being adopted. Fails if what is recorded of the old session outranks its supersession.
+     */
+    @Test func aSupersededVaultsReadsAreCancelledWhateverItsSessionRecorded() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let account = CopyEpoch()
+            let vault = try await vault(feed, account: account)
+            #expect(try await vault.buildCatalogue())
+            SessionVerdicts.suspend(server.session)
+            TemporaryCopies.endAccount(account)
+            await #expect(throws: CancellationError.self) { _ = try await vault.trash() }
+            await #expect(throws: CancellationError.self) { _ = try await vault.contents(of: server.root) }
+            await #expect(throws: CancellationError.self) { _ = try await vault.recents() }
+        }
+    }
+
+    /*
+     * The adoption interleaving again: the old vault's copies ended here, a read withdrew its catalogue, and a refresh still
+     * on it then syncs, with a change waiting on the server. Nothing is asked, nothing built, and nothing written to the
+     * mirror, which is the next session's: the sync is given up as cancelled. Fails if a superseded vault starts a build,
+     * asks for a page or commits one.
+     */
+    @Test func aSupersededVaultsSyncSendsAndWritesNothing() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let file = Self.newMirror()
+            let account = CopyEpoch()
+            let vault = try await vault(feed, at: file, account: account)
+            #expect(try await vault.buildCatalogue())
+            let workspace = server.workspace
+            let cursor = try #require(Mirror(url: file)).state(workspace)?.cursor
+            feed.trash(server.f, at: 50)
+            let sent = HookLog<String>()
+            server.intercept = { method, parts, _ in
+                sent.add("\(method) \(parts.joined(separator: "/"))")
+                return nil
+            }
+            let pages = feed.asked.count
+            TemporaryCopies.endAccount(account)
+            #expect(await vault.catalogueChildren(of: server.root) == nil)
+            await #expect(throws: CancellationError.self) { _ = try await vault.sync() }
+            #expect(sent.all.isEmpty, "\(sent.all)")
+            #expect(feed.asked.count == pages, "the feed was asked")
+            #expect(try #require(Mirror(url: file)).state(workspace)?.cursor == cursor)
+        }
+    }
+
+    /*
+     * The old vault's copies end here (another session adopted) with its catalogue ready, and the first thing asked of it is
+     * the store's sync. It is given up as cancelled, and what the screens drew from the catalogue is withdrawn first, so the
+     * store lets go of the old listings, Recent and search. Fails if the sync is cancelled with the catalogue still answering
+     * for the screens.
+     */
+    @Test func aSupersededVaultsFirstSyncWithdrawsWhatWasDrawn() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let account = CopyEpoch()
+            let vault = try await vault(feed, account: account)
+            #expect(try await vault.buildCatalogue())
+            #expect(await !vault.takeCatalogueWithdrawn())
+            TemporaryCopies.endAccount(account)
+            await #expect(throws: CancellationError.self) { _ = try await vault.sync() }
+            #expect(await vault.takeCatalogueWithdrawn(), "cancelled with the catalogue still drawn")
+        }
+    }
+
+    /*
+     * The store's first sync on a new vault waits for the build, whose first batch is about to be written when the vault is
+     * superseded here (another session adopted). The sync is cancelled, never refused as the session's end: the store would
+     * report the stored session ended and stop polling. Fails if a build that lost its copies leaves a 401 for the sync.
+     */
+    @Test func aSyncWaitingOnASupersededBuildIsCancelled() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let account = CopyEpoch()
+            let vault = try await vault(feed, account: account)
+            let raced = HookLog<Int>()
+            await vault.setBeforeMirrorCommit {
+                guard raced.all.isEmpty else { return }
+                raced.add(1)
+                TemporaryCopies.endAccount(account)
+            }
+            await #expect(throws: CancellationError.self) { _ = try await vault.sync() }
+            #expect(raced.all.count == 1)
+        }
+    }
+
+    /*
+     * A first build's batch is about to be written to the mirror when the account ends (another session adopted) and the
+     * mirror is wiped for the next one. The batch is not written after the wipe: the mirror stays empty. Fails if a batch
+     * whose session ended between its check and its write puts the old account's rows back.
+     */
+    @Test func aBatchRacingTheAccountsEndWritesNothingBack() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let file = Self.newMirror()
+            let account = CopyEpoch()
+            let vault = try await vault(feed, at: file, account: account)
+            let raced = HookLog<Int>()
+            await vault.setBeforeMirrorCommit {
+                guard raced.all.isEmpty else { return }
+                raced.add(1)
+                TemporaryCopies.endAccount(account)
+                Mirror(url: file)?.wipe()
+            }
+            _ = await vault.buildCatalogue()
+            #expect(raced.all.count == 1)
+            let mirror = try #require(Mirror(url: file))
+            #expect(mirror.state(server.workspace)?.cursor == 0)
+            #expect(mirror.workspaces().isEmpty, "\(mirror.workspaces())")
+        }
+    }
+
+    /*
+     * Recent from the server's feed, before the catalogue: each row resolved by listing its folder. Files hears a 401 while
+     * the first of those listings is out. Recent is refused as the session's end, with nothing more resolved after it.
+     * Fails if the refusal is taken for one row that didn't open and a shorter Recent is answered as whole.
+     */
+    @Test func aSessionEndWhileRecentResolvesItsRowsEndsTheRead() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let vault = try await vault(feed)
+            let listings = HookLog<Int>()
+            await vault.listingPage {
+                listings.add(1)
+                SessionVerdicts.suspend(server.session)
+            }
+            await #expect(throws: DriveAPIError.self) { _ = try await vault.recents() }
+            #expect(listings.all.count == 1, "\(listings.all.count) listings")
+        }
+    }
+
+    /*
+     * A folder's only page is on its way when Files hears a 401 (the session suspended). What it brings is neither opened nor
+     * indexed, and the listing is refused as the session's end. Fails if a page that landed after the session went out is
+     * taken in (a withdrawn folder drawn again under a suspended session).
+     */
+    @Test func aPageThatLandsAfterTheSessionWentOutIsNotTakenIn() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let vault = try await vault(feed)
+            await vault.listingPage { SessionVerdicts.suspend(server.session) }
+            await #expect(throws: DriveAPIError.self) { _ = try await vault.contents(of: server.root) }
+            #expect(await vault.openedItem(server.a) == nil)
+            #expect(await vault.openedItem(server.b) == nil)
+        }
+    }
+
+    /*
+     * A folder named by its workspace, on a vault that hasn't read its workspace yet, after the session ended here: the
+     * workspace isn't asked for either (finding whether the folder is the own drive's would ask). Fails if anything is sent.
+     */
+    @Test func aFolderNamedByItsWorkspaceAsksNothingUnderAnEndedSession() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            FakeDrive.current = server
+            FeedServer.current = feed
+            let account = CopyEpoch()
+            let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session, account: account)
+            let sent = HookLog<String>()
+            server.intercept = { method, parts, _ in
+                sent.add("\(method) \(parts.joined(separator: "/"))")
+                return nil
+            }
+            TemporaryCopies.endAccount(account)
+            await #expect(throws: CancellationError.self) { _ = try await vault.contents(of: server.root, in: server.workspace) }
+            #expect(sent.all.isEmpty, "\(sent.all)")
+        }
+    }
+
+    /*
+     * A folder listed from the server a page at a time; the session ends here after the first page (another session adopted).
+     * The next page isn't asked for: the listing is given up. Fails if a listing begun under the session goes on asking after
+     * it ended.
+     */
+    @Test func aListingStopsAtThePageItsSessionEndedOn() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            server.childrenPage = 1
+            let account = CopyEpoch()
+            let vault = try await vault(feed, account: account)
+            let pages = HookLog<String>()
+            server.intercept = { method, parts, _ in
+                if method == "GET", parts.contains("children") { pages.add(parts.joined(separator: "/")) }
+                return nil
+            }
+            await vault.listingPage { TemporaryCopies.endAccount(account) }
+            await #expect(throws: CancellationError.self) { _ = try await vault.contents(of: server.root) }
+            #expect(pages.all.count == 1, "\(pages.all)")
+        }
+    }
+
+    /*
+     * A 401 suspended the session and a read withdrew this device's copy, so the screens let go of every row; the session route
+     * then lifts it (something in front of the server had answered) and nothing changed on the server. The sync that builds
+     * again returns every row, so the screens draw them again, and only that once. Fails if it returns nothing new and the
+     * listings, Recent and search stay empty.
+     */
+    @Test func aLiftedSuspensionRedrawsWhatTheWithdrawalTookAway() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let vault = try await vault(feed)
+            #expect(try await vault.buildCatalogue())
+            _ = try await vault.sync()
+            SessionVerdicts.suspend(server.session)
+            #expect(await vault.catalogueChildren(of: server.root) == nil)
+            #expect(await vault.takeCatalogueWithdrawn())
+            SessionVerdicts.lift(SessionVerdicts.suspensions(server.session), server.session)
+            let touched = try #require(try await vault.sync())
+            #expect(touched.isSuperset(of: [server.a, server.b, server.f, server.g]), "\(touched)")
+            #expect(await vault.catalogueChildren(of: server.root) != nil)
+            #expect(try await vault.sync()?.isEmpty == true, "owed again after it was told")
         }
     }
 

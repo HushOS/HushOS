@@ -59,7 +59,9 @@ struct RootView: View {
                 SignInView()
             case .signedIn:
                 // A new account's words (or a recovery's) this phone made come first, until they are checked.
-                if model.wordsWaiting { FirstKitView() } else { MainView() }
+                // Keyed by account: another account's sign-in (from Files) gets a new store, never the last one's rows and
+                // places, however SwiftUI groups the changes on the way there. The same account's new session is adopted.
+                if model.wordsWaiting { FirstKitView() } else { MainView().id(model.shownOwner) }
             case .deleted:
                 AccountDeletedView()
             }

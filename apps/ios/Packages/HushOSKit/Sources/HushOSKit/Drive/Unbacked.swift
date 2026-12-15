@@ -215,6 +215,31 @@ public enum LastEmail {
     public static func load() -> String? { Unbacked.read(String.self, file) }
 
     public static func save(_ email: String?) { Unbacked.write(email?.isEmpty == false ? email : nil, file) }
+
+    /*
+     * The email the server last confirmed, and whose: what `save` keeps fills sign-in, and may be any account's. In `state`, so
+     * a sign-out or a removal's wipe takes it with the account (AccountStore.accountFiles).
+     */
+    static let confirmedFile = "last-email-confirmed.json"
+    private struct Confirmed: Codable {
+        let email: String
+        let owner: AccountOwner
+    }
+
+    public static func confirm(_ email: String, for owner: AccountOwner, in folder: URL? = nil) {
+        guard !email.isEmpty else { return }
+        Unbacked.write(Confirmed(email: email, owner: owner), confirmedFile, in: folder)
+    }
+
+    /*
+     * The email a drive opened before the server answers shows for `session`: the one the server last confirmed for that
+     * account, while the session was last said to be good; else none. Never another account's (a sign-in from Files to
+     * another account that is followed before its check answers).
+     */
+    public static func placeholder(for session: SharedKeychain.Session, verdict: SessionVerdict?, in folder: URL? = nil) -> String {
+        guard verdict == .good, let kept = Unbacked.read(Confirmed.self, confirmedFile, in: folder), kept.owner == AccountOwner(session) else { return "" }
+        return kept.email
+    }
 }
 
 /*

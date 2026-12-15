@@ -53,6 +53,8 @@ final class DriveStore {
     /* A folder's listing, as the vault just gave it: its rows and the ones that don't open, together. */
     func show(_ contents: FolderContents, in id: String) {
         folders[id] = contents.items
+        // Listed again: whatever a withdrawal took away is back (`withdrawnFolders`).
+        withdrawnFolders.remove(id)
         unreadable[id] = contents.unreadable.isEmpty ? nil : contents.unreadable
     }
 
@@ -138,6 +140,8 @@ final class DriveStore {
     var offline = false
     /* Folder ids being fetched right now. */
     var loading: Set<String> = []
+    /* The own drive's folders a withdrawal of the catalogue took off the screens, until a listing puts each back (`pull`). */
+    @ObservationIgnored private var withdrawnFolders: Set<String> = []
     /* A key rotation in progress (after a link is turned off or someone is removed): listings wait for it. */
     private var rotation: Task<Void, Never>?
     /* Folders with nothing to show and a reason: the request failed, or the phone is offline and never listed them. */
@@ -671,7 +675,8 @@ final class DriveStore {
         await refreshFamilies(force: true, session: session)
         // Every folder on screen, and every one whose first listing the last session's end dropped (still `loading`, never
         // listed): listed again under the new session, so none stays a skeleton.
-        let pending = Set(folders.keys).union(loading)
+        // Those a withdrawal took away too; each stays owed until its listing lands (`show`) or it is gone.
+        let pending = Set(folders.keys).union(loading).union(withdrawnFolders)
         loading = []
         if rootId == nil { _ = await loadRoot() }
         for id in pending {
@@ -869,15 +874,31 @@ final class DriveStore {
         // The family folders' feeds on every tick, whether or not the own drive changed: another member's upload is news
         // while this drive is idle. In the background, after the own drive's lists (`indexFamilies` runs one at a time).
         Task { await indexFamilies(session) }
-        if touched.isEmpty { return touched }
-        // Changes from other devices reach the Files location too, not only this device's own writes.
-        FilesDomain.signal()
         // The own drive's folders only (the feed is the own drive's): a family folder is listed through refresh(folder:) alone.
-        for id in folders.keys where !isFamilyFolder(id) && (touched.contains(id) || folders[id]?.contains(where: { touched.contains($0.id) }) == true) {
+        // Those a withdrawal took away are listed again whatever changed (FolderRelist). Nothing changed and nothing owed:
+        // nothing to look through.
+        if touched.isEmpty, withdrawnFolders.isEmpty { return touched }
+        let relist = touched.isEmpty ? withdrawnFolders
+            : FolderRelist.after(touched, shown: folders.filter { !isFamilyFolder($0.key) }.mapValues { $0.map(\.id) }, withdrawn: withdrawnFolders)
+        // Changes from other devices reach the Files location too, not only this device's own writes.
+        if !touched.isEmpty { FilesDomain.signal() }
+        for id in relist {
             let mark = familyListings.mark(familyGroup(ofFolder: id))
             let ticket = listingOrder.begin()
             let within = workspace(ofFolder: id)
-            guard let listed = try? await inSession(session, { try await $0.contents(of: id, in: within) }), current(session) else { continue }
+            let found: FolderContents?
+            do { found = try await inSession(session, { try await $0.contents(of: id, in: within) }) } catch {
+                // A withdrawn folder gone or trashed since has nothing to put back: said so (a screen still on it, the Move
+                // picker, leaves it); any other failure is asked again next pull.
+                switch error {
+                case DriveAPIError.notFound, DriveAPIError.trashed:
+                    withdrawnFolders.remove(id)
+                    if folders[id] == nil { folderProblems[id] = .failed }
+                default: break
+                }
+                continue
+            }
+            guard let listed = found, current(session) else { continue }
             // A family clear that landed meanwhile stands, and a listing begun since that showed first is never covered.
             guard familyListings.admits(mark, states: familyStates), listingOrder.admits(ticket, of: id) else { continue }
             show(listed, in: id)
@@ -905,7 +926,10 @@ final class DriveStore {
         latest = []
         for id in Array(folders.keys) where !isFamilyFolder(id) {
             let drive = workspace(ofFolder: id)
-            if drive == nil || drive?.lowercased() == myWorkspace?.lowercased() { folders[id] = nil }
+            if drive == nil || drive?.lowercased() == myWorkspace?.lowercased() {
+                folders[id] = nil
+                withdrawnFolders.insert(id)
+            }
         }
         catalogueVersion += 1
     }

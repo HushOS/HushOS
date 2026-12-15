@@ -27,6 +27,8 @@ final class AppModel {
     private(set) var vault: Vault?
     /* The account this model shows (user id and server), to notice a sign-in to another one from the Files sheet. */
     private var owner: AccountOwner?
+    /* Whose drive the signed-in screens show: they are made afresh for another account, never adopted (RootView). */
+    var shownOwner: AccountOwner? { owner }
     var origin: String = SharedKeychain.config?.origin ?? AppModel.defaultOrigin
     /* The last address signed in with, so a sign-in after the session ended starts filled; out of backups (the defaults are not). */
     var lastEmail = LastEmail.load() ?? UserDefaults.standard.string(forKey: "lastEmail") ?? "" {
@@ -83,7 +85,7 @@ final class AppModel {
             case let .open(session, user, device):
                 guard SharedKeychain.session == session else { continue }
                 guard let user else {
-                    guard openDrive(as: SessionUser(id: session.userId, name: "", email: SessionVerdicts.of(session) == .good ? lastEmail : "", credentialVersion: 0, role: "member")) else { continue }
+                    guard openDrive(as: SessionUser(id: session.userId, name: "", email: LastEmail.placeholder(for: session, verdict: SessionVerdicts.of(session)), credentialVersion: 0, role: "member")) else { continue }
                     if SessionVerdicts.of(session) == .good { Task { await sessionWatch.ask(session) } } else { sessionWatch.keep(session) }
                     return
                 }
@@ -121,8 +123,11 @@ final class AppModel {
                 guard let self, state != .signedIn || driveStore?.error != DriveStore.sessionEnded || SessionVerdicts.of(session) != .ended else { return }
                 sessionLost(ended: session)
             },
-            removed: { [weak self] session in await self?.forgetRemoved(session) }
+            removed: { [weak self] session in await self?.forgetRemoved(session) },
+            // Files stored another session while the launch's question was out: followed as coming back on screen follows it.
+            replaced: { [weak self] _ in Task { await self?.checkAccount() } }
         ))
+        accountChecks = OneAtATime { [weak self] in await self?.checkAccountOnce() }
         NetworkWatch.shared.observe { [weak self] online in
             if online { Task { @MainActor [weak self] in await self?.sessionWatch.again() } }
         }
@@ -136,7 +141,7 @@ final class AppModel {
         guard SharedKeychain.sessionInUse == session else { return }
         if state == .signedIn, vault?.api.session == session {
             AccountStore.shared.adopt(AccountOwner(session))
-            confirmed(user)
+            confirmed(user, at: session.origin, of: session)
             if let device { Task { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) } }
             if driveStore?.error == DriveStore.sessionEnded { driveStore?.error = nil }
             sessionCheck = .none
@@ -275,7 +280,8 @@ final class AppModel {
         if let version = ownChange.signedIn(userId: user.id, origin: origin) {
             Task { try? await Auth.confirmRecovery(recoveryVersion: version) }
         }
-        confirmed(user)
+        // The session this sign-in stored, unless Files stored another since: `confirmed` keeps to this server's account.
+        confirmed(user, at: origin, of: SharedKeychain.session)
         return true
     }
 
@@ -301,11 +307,11 @@ final class AppModel {
         return true
     }
 
-    /* The server said who the stored session is. */
-    private func confirmed(_ user: SessionUser) {
+    /* The server at `origin` said who `session` is: said good, and the address kept for it, only while it is that account's (`SessionVerdicts.confirm`). */
+    private func confirmed(_ user: SessionUser, at origin: String, of session: SharedKeychain.Session?) {
         self.user = user
         if !user.email.isEmpty { lastEmail = user.email }
-        if let session = SharedKeychain.session { SessionVerdicts.record(.good, session) }
+        SessionVerdicts.confirm(user, at: origin, for: session)
         if let owner { Task { await FilesDomain.register(for: owner) } }
         // Notifications this account turned on here: the token again, in case iOS replaced it, then what no push showed.
         Task {
@@ -320,7 +326,15 @@ final class AppModel {
      * sign-in), or the session went. `SessionChange` decides; the same account's new session
      * is adopted in place, another account's start stops the last one's queue and notices.
      */
-    func checkAccount() async {
+    func checkAccount() async { await accountChecks.run() }
+
+    /*
+     * One at a time (`accountChecks`): coming back on screen, a session's end that names one no longer stored, and the session
+     * question's report that Files stored another (`SessionWatch`, `replaced`) can all ask, and two at once each forgot the last session, so one could end the vault the other went on to install.
+     */
+    @ObservationIgnored private var accountChecks: OneAtATime!
+
+    private func checkAccountOnce() async {
         guard state == .signedIn || state == .signedOut, wiping == nil else { return }
         let shown = state == .signedIn ? vault?.api.session : nil
         let change = SessionChange.decide(shown: shown, last: owner ?? lastOwner, stored: SharedKeychain.session, declined: declinedToken)
@@ -348,7 +362,9 @@ final class AppModel {
             guard let next = Vault.fromKeychain() else { break }
             let check = try? await Auth.checkSession(next.api.session)
             // Read again after the wait: another session stored since is followed instead, and this one may be out.
-            guard SharedKeychain.session == next.api.session else { return await checkAccount() }
+            guard SharedKeychain.session == next.api.session else { return await checkAccountOnce() }
+            // Ended meanwhile (a sign-out, a session lost): never installed; looked at again with a vault that stands.
+            guard next.copySession.stands else { return await checkAccountOnce() }
             if SharedKeychain.sessionInUse == nil { break }
             if case let .signedIn(fresh, _)? = check { setUser(fresh) } else { sessionWatch.keep(next.api.session) }
             vault = next
@@ -357,6 +373,8 @@ final class AppModel {
         case .another:
             await BackgroundTransfers.shared.cancelAll()
             TransferNotices.shared.clear()
+            // The last account's address fills nothing of the next one's (LastEmail.placeholder keeps to its own account).
+            lastEmail = ""
         case .restart:
             break
         }
@@ -480,13 +498,21 @@ final class AppModel {
      * why; still signed in (something in front of the server had answered), the drive goes on. Without an answer it closes to
      * sign-in, nothing on the phone touched, and the question stays open.
      */
-    func sessionEnded() async {
+    /* `refused`: the session the refused request went under, when known; another one stored since is never suspended for it. */
+    func sessionEnded(refused: SharedKeychain.Session? = nil) async {
         // A rotation of this phone's own is under way, or its new words are on screen (ownChange): "You've been signed out" would take them away, and the
         // sign-in that follows them is already planned. The check stays unanswered, so its alert never shows.
         guard !ownChange.mutesSessionEnd else { return }
         guard !checkingRemoval else { return }
         guard let ended = SharedKeychain.session else {
             sessionCheck = .kept
+            return
+        }
+        // Refused under a session no longer stored (the old vault while another session is adopted): nothing of the stored
+        // one is suspended for it; the account is looked at again instead.
+        if let refused, refused != ended {
+            sessionCheck = .none
+            Task { await checkAccount() }
             return
         }
         checkingRemoval = true

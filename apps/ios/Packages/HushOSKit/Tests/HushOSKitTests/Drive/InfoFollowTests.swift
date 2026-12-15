@@ -42,7 +42,7 @@ struct InfoFollowTests {
     func drive() async throws -> Drive {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [DriveStub.self]
-        let vault = Vault(api: DriveAPI(session: session, configuration: configuration), session: session)
+        let vault = Vault(api: DriveAPI(session: session, configuration: configuration), session: session, account: CopyEpoch())
         let workspaceKey = try randomBytes(length: 32), rootKey = try randomBytes(length: 32)
         let folderKey = try randomBytes(length: 32), fileKey = try randomBytes(length: 32)
         let root = try row(rootId, parent: nil, kind: "folder", parentKey: workspaceKey, key: rootKey, name: "Files")

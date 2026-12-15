@@ -211,7 +211,8 @@ struct MainView: View {
                     // Marked before the question goes out, so the alert below never shows ahead of the answer.
                     if error == DriveStore.sessionEnded {
                         model.sessionCheck = .checking
-                        Task { await model.sessionEnded() }
+                        let refused = store.vault.api.session
+                        Task { await model.sessionEnded(refused: refused) }
                     }
                 }
                 .alert("You’ve been signed out", isPresented: Binding(get: { store.error == DriveStore.sessionEnded && model.sessionCheck == .kept }, set: { if !$0 { store.error = nil } })) {

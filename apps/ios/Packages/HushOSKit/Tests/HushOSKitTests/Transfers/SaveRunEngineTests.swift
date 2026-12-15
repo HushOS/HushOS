@@ -117,7 +117,7 @@ extension OnFakeDrive {
         static func setUp(_ plan: EnginePlan?) async throws -> Setup {
             let server = try FakeDrive()
             FakeDrive.current = server
-            let vault = Vault(api: DriveAPI(session: server.session, configuration: FakeDrive.configuration), session: server.session)
+            let vault = Vault(api: DriveAPI(session: server.session, configuration: FakeDrive.configuration), session: server.session, account: CopyEpoch())
             await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]),
                               key: server.workspaceKey)
             await vault.adopt(identity: server.identity)

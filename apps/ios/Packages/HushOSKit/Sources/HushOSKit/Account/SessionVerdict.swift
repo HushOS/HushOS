@@ -55,6 +55,22 @@ public enum SessionVerdicts {
     static func heard(_ status: Int, _ session: SharedKeychain.Session) { if status == 401 { suspend(session) } }
 }
 
+extension SessionVerdicts {
+    /*
+     * The server at `origin` said who a session is (`user`): the session is good, and the address is kept for its account
+     * (`LastEmail.placeholder`). Only for a session of that account, the server and the user id both: one Files stored for
+     * another account while the answer was on its way (the same id on another server included) is never said good on it,
+     * nor given its address. False when it wasn't.
+     */
+    @discardableResult
+    public static func confirm(_ user: SessionUser, at origin: String, for session: SharedKeychain.Session?, emails: URL? = nil) -> Bool {
+        guard let session, AccountOwner(session) == AccountOwner(userId: user.id, origin: origin) else { return false }
+        record(.good, session)
+        LastEmail.confirm(user.email, for: AccountOwner(session), in: emails)
+        return true
+    }
+}
+
 extension SharedKeychain {
     /* The stored session while it is neither over nor suspended: what opens the drive, in the app and in its extensions. */
     public static var sessionInUse: Session? { session.flatMap(inUse) }
@@ -105,7 +121,10 @@ public enum SessionLaunch: Equatable, Sendable {
  * The app's question to the server whether a session still stands, asked behind a drive already open, or at sign-in about one
  * that is suspended. It stays open until the server answers: again when the network is back, and when the app comes to the
  * front. The first answer is the one that counts, and is acted on at once, unless someone signed in since or a 401 came
- * while it was on its way. A session that is out under an open editor closes the drive as the editor leaves (its draft kept, as ever).
+ * while it was on its way. An end or a removal another process recorded (Files or Finder asked too, and the server answered
+ * them) counts over an older answer, and over none: it is read after every request, answered or not, and closes the drive
+ * at once, the app's end of a session then doing what it does with a recorded removal. A session that is out under an open
+ * editor closes the drive as the editor leaves (its draft kept, as ever).
  */
 @MainActor public final class SessionWatch {
     @MainActor public struct Acts {
@@ -118,12 +137,15 @@ public enum SessionLaunch: Equatable, Sendable {
         let stands: (SharedKeychain.Session, SessionUser, SessionDevice?) -> Void
         let ended: (SharedKeychain.Session) -> Void
         let removed: @MainActor (SharedKeychain.Session) async -> Void
+        /* Another session was stored while the question was out (a sign-in from Files): the app looks at that one, never with this answer. */
+        let replaced: @MainActor (SharedKeychain.Session) -> Void
 
         public init(check: @escaping @MainActor (SharedKeychain.Session) async throws -> Auth.SessionCheck, stored: @escaping () -> SharedKeychain.Session?,
                     verdict: @escaping (SharedKeychain.Session) -> SessionVerdict? = SessionVerdicts.of, signIns: @escaping () -> Int, editorOpen: @escaping () -> Bool, stands: @escaping (SharedKeychain.Session, SessionUser, SessionDevice?) -> Void,
-                    ended: @escaping (SharedKeychain.Session) -> Void, removed: @escaping @MainActor (SharedKeychain.Session) async -> Void) {
+                    ended: @escaping (SharedKeychain.Session) -> Void, removed: @escaping @MainActor (SharedKeychain.Session) async -> Void,
+                    replaced: @escaping @MainActor (SharedKeychain.Session) -> Void = { _ in }) {
             (self.check, self.stored, self.verdict, self.signIns, self.editorOpen) = (check, stored, verdict, signIns, editorOpen)
-            (self.stands, self.ended, self.removed) = (stands, ended, removed)
+            (self.stands, self.ended, self.removed, self.replaced) = (stands, ended, removed, replaced)
         }
     }
 
@@ -164,23 +186,42 @@ public enum SessionLaunch: Equatable, Sendable {
             askAgain = false
             guard let session = open else { return }
             let signIns = acts.signIns()
-            guard let answer = try? await acts.check(session) else { continue }
+            let answer = try? await acts.check(session)
             guard open == session else { continue }
-            open = nil
-            guard signIns == acts.signIns(), acts.stored().map({ $0 == session }) ?? true else { continue }
-            switch answer {
-            case let .signedIn(user, device):
-                if acts.verdict(session) == .suspended {
+            let stored = acts.stored()
+            guard signIns == acts.signIns(), stored.map({ $0 == session }) ?? true else {
+                // Someone signed in meanwhile: this answer is about nobody. Without one the question stays, as ever.
+                if answer != nil { open = nil }
+                // Stored by another process (a sign-in from Files), under a drive that may still show this session's account:
+                // the app is told, whatever the answer was, and looks at the stored one itself.
+                if signIns == acts.signIns(), let stored, stored != session {
+                    open = nil
+                    acts.replaced(session)
+                }
+                continue
+            }
+            // An end or a removal another process recorded while this was out outranks an older answer, and stands without one:
+            // the drive closes now (`end`; the app's end of a session wipes a recorded removal, as ever).
+            let verdict = acts.verdict(session)
+            switch (answer, verdict) {
+            case (.removed?, _):
+                open = nil
+                await acts.removed(session)
+            case (.ended?, _), (_, .ended?), (_, .removed?):
+                open = nil
+                end(session)
+            case (nil, _):
+                continue
+            case let (.signedIn(user, device)?, verdict):
+                if verdict == .suspended {
                     // Refused again while the answer was on its way: asked once more now, then when there is reason to.
-                    open = session
                     askAgain = askAgain || !again
                     again = true
                     continue
                 }
+                open = nil
                 leaving = nil
                 acts.stands(session, user, device)
-            case .ended: end(session)
-            case .removed: await acts.removed(session)
             }
         } while askAgain
     }

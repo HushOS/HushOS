@@ -196,6 +196,49 @@ extension OnFakeDrive {
             #expect(good == .open(session, nil, nil))
         }
 
+        /*
+         * Files signs another account in and the app follows it before that account's check answers, its session last said to be
+         * good (Files asked). The drive opens with that account's own address as the server last confirmed it, or none, never
+         * the last account's. A session not said to be good shows none. Fails if Ben's drive shows
+         * Anna's address (the app's last email went to whichever account opened next).
+         */
+        @Test func aDriveOpenedBeforeTheCheckShowsOnlyItsOwnAccountsAddress() throws {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("last-email-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let anna = SharedKeychain.Session(origin: "https://h.test", token: "a", userId: "a")
+            let annaAgain = SharedKeychain.Session(origin: "https://h.test", token: "a2", userId: "a")
+            let ben = SharedKeychain.Session(origin: "https://h.test", token: "b", userId: "b")
+            LastEmail.confirm("anna@example.com", for: AccountOwner(anna), in: folder)
+            #expect(LastEmail.placeholder(for: ben, verdict: .good, in: folder) == "")
+            #expect(LastEmail.placeholder(for: annaAgain, verdict: .good, in: folder) == "anna@example.com")
+            #expect(LastEmail.placeholder(for: anna, verdict: nil, in: folder) == "")
+        }
+
+        /*
+         * Anna signs in; before the app takes her answer in, Files stores Ben's session, or a session for the same user id on
+         * another server (another account). Her answer says nothing of that session: it isn't said good, and her address isn't
+         * kept as its account's (its next drive opened from the device would show it). Her own session is. Fails if the
+         * answer is filed under whatever session is stored when it lands, or matched by user id alone.
+         */
+        @Test func anAnswerAboutOneAccountIsNeverKeptForAnotherStoredMeanwhile() {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("confirm-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            SessionVerdicts.$home.withValue(folder.appendingPathComponent("sessions", isDirectory: true)) {
+                let anna = SessionUser(id: "A", name: "Anna", email: "anna@example.com", credentialVersion: 1, role: "member")
+                let annas = SharedKeychain.Session(origin: "https://h.test", token: "a", userId: "a")
+                let bens = SharedKeychain.Session(origin: "https://h.test", token: "b", userId: "b")
+                let elsewhere = SharedKeychain.Session(origin: "https://other.test", token: "c", userId: "a")
+                for other in [bens, elsewhere] {
+                    #expect(!SessionVerdicts.confirm(anna, at: "https://h.test/", for: other, emails: folder))
+                    #expect(SessionVerdicts.of(other) == nil)
+                    #expect(LastEmail.placeholder(for: other, verdict: .good, in: folder) == "")
+                }
+                #expect(SessionVerdicts.confirm(anna, at: "https://h.test/", for: annas, emails: folder))
+                #expect(SessionVerdicts.of(annas) == .good)
+                #expect(LastEmail.placeholder(for: annas, verdict: .good, in: folder) == "anna@example.com")
+            }
+        }
+
         // MARK: The question
 
         @MainActor final class Phone {
@@ -226,7 +269,8 @@ extension OnFakeDrive {
                     stored: { [unowned self] in stored }, verdict: { [unowned self] _ in verdict }, signIns: { [unowned self] in signIns }, editorOpen: { [unowned self] in editorOpen },
                     stands: { [unowned self] _, user, _ in done.append("stands \(user.name)") },
                     ended: { [unowned self] _ in done.append("ended") },
-                    removed: { [unowned self] _ in done.append("removed") }
+                    removed: { [unowned self] _ in done.append("removed") },
+                    replaced: { [unowned self] _ in done.append("replaced") }
                 ))
             }
         }
@@ -317,6 +361,41 @@ extension OnFakeDrive {
             phone.editorOpen = false
             phone.watch.editorLeft()
             #expect(phone.done == ["stands Maya"])
+        }
+
+        /*
+         * The drive is open and the app asks behind it; while the question is out, Files or Finder asks too and records that the
+         * session ended, or that this phone was removed. The app's own request then says it is signed in, or gets no answer at
+         * all. The recorded end closes the drive at once, either way (the app's end of a session then does what it always did
+         * with a recorded removal). Fails if the older answer is taken (the app's stands() refuses a session that is out, so the
+         * drive stayed open on it with nobody left to close it), or if a request that failed leaves the drive open on it.
+         */
+        @Test(arguments: [SessionVerdict.ended, .removed], [true, false]) @MainActor func anEndAnotherProcessHeardClosesTheDriveAtOnce(heard: SessionVerdict, answered: Bool) async {
+            let phone = Phone([answered ? Self.maya : nil])
+            phone.meanwhile = { [weak phone] in phone?.verdict = heard }
+            await phone.watch.ask(Self.session())
+            #expect(phone.done == ["ended"])
+        }
+
+        /*
+         * The drive is open and the app asks behind it; before the answer comes, Files stores another session (a sign-in there).
+         * Whatever the answer, or none, it is about nobody: it signs nothing in and ends nothing, and the app is told, once, so
+         * the drive still showing the last account follows the stored session now rather than the next time the app comes to
+         * the front. Signed out instead (nothing stored), there is nothing to follow. Fails if a replacement goes unsaid, or if
+         * an answer about the last session is acted on.
+         */
+        @Test(arguments: [true, false], [Self.maya, .ended, .removed, nil] as [Auth.SessionCheck?]) @MainActor func aSessionFilesStoredMeanwhileIsFollowedAtOnce(replaced: Bool, answer: Auth.SessionCheck?) async {
+            let phone = Phone([answer])
+            phone.meanwhile = { [weak phone] in phone?.stored = replaced ? Self.session("next") : nil }
+            await phone.watch.ask(Self.session())
+            if replaced {
+                #expect(phone.done == ["replaced"])
+                // Done with: coming back on screen asks nothing more about the last session.
+                await phone.watch.again()
+                #expect(phone.asked == 1 && phone.done == ["replaced"])
+            } else {
+                #expect(!phone.done.contains("replaced"))
+            }
         }
 
         /* A sign-in begun while the question was out: whatever it answers is about nobody any more. */

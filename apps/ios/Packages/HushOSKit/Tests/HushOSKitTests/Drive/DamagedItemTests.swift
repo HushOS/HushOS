@@ -39,7 +39,7 @@ extension OnFakeDrive {
     /* A vault on the server that has listed A while everything in it opened, then nothing of A's files held. */
     private func vault(_ server: FakeDrive) async throws -> Vault {
         FakeDrive.current = server
-        let vault = Vault(api: DriveAPI(session: server.session, configuration: FakeDrive.configuration), session: server.session)
+        let vault = Vault(api: DriveAPI(session: server.session, configuration: FakeDrive.configuration), session: server.session, account: CopyEpoch())
         await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]), key: server.workspaceKey)
         await vault.adopt(identity: server.identity)
         await vault.adopt(signers: try server.ownerTrusts())
@@ -108,7 +108,7 @@ extension OnFakeDrive {
         var found = try await vault.contents(of: server.a)
         #expect(found.items.map(\.id) == [server.f2] && found.unreadable.map(\.id.nodeId) == [server.f])
         // Built again from the phone's own copy of the tree, as at the next launch.
-        let later = Vault(api: vault.api, session: server.session)
+        let later = Vault(api: vault.api, session: server.session, account: CopyEpoch())
         await later.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]), key: server.workspaceKey)
         await later.useMirror(try #require(Mirror(url: tree)), page: 2)
         _ = await later.buildCatalogue()

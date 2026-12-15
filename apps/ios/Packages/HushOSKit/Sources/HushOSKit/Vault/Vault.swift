@@ -219,13 +219,26 @@ public actor Vault {
             if catalogueState != oldValue { tellOpening() }
             // Stopped after the screens may have drawn from it (this device's copy, then a refusal, a sign-out, a server too
             // old): they let go of what they drew (`takeCatalogueWithdrawn`).
-            if case .failed = catalogueState, oldValue == .ready || oldValue == .building { catalogueWithdrawn = true }
+            if case .failed = catalogueState, oldValue == .ready || oldValue == .building {
+                catalogueWithdrawn = true
+                catalogueRedrawOwed = true
+                catalogueWithdrawalTold = true
+            }
+            // Building or ready again: the screens may draw from it, so its next withdrawal is news.
+            if catalogueState == .building || catalogueState == .ready { catalogueWithdrawalTold = false }
         }
     }
     /* The catalogue stopped answering since the screens last asked (`takeCatalogueWithdrawn`). */
     var catalogueWithdrawn = false
     /* Moves on with every withdrawal (`withdrawCatalogue`): a build or pull under way checks it before it says ready. */
     var catalogueWithdrawals: UInt64 = 0
+    /* Withdrawn since the catalogue was last ready: the next build that is owes the screens every row (`performBuild`). */
+    var catalogueRedrawOwed = false
+    /*
+     * The screens were told of a withdrawal and nothing has built since, so nothing was drawn from the catalogue since either:
+     * another withdrawal of the same (a read withdrew it, then the build under way heard the same end) isn't told again.
+     */
+    var catalogueWithdrawalTold = false
 
     /* Whether the catalogue stopped answering since this was last asked: the screens drop what they drew from it. Once. */
     public func takeCatalogueWithdrawn() -> Bool {
@@ -253,6 +266,9 @@ public actor Vault {
     /* Tests: runs after each batch of rows the catalogue opens, before the build goes on (a screen asking meanwhile). */
     var afterOpenBatch: (@Sendable () async -> Void)?
     func setAfterOpenBatch(_ hook: (@Sendable () async -> Void)?) { afterOpenBatch = hook }
+    /* A test's turn just before a feed batch is written to the mirror, after the session was last looked at. */
+    var beforeMirrorCommit: (@Sendable () async -> Void)?
+    func setBeforeMirrorCommit(_ hook: (@Sendable () async -> Void)?) { beforeMirrorCommit = hook }
     /* Why the build's pull of the server failed, for the syncs that waited for it (`sync`). */
     var catalogueBuildError: Error?
     /*
@@ -1143,6 +1159,7 @@ public actor Vault {
 
     /* The same, with the children that didn't open here: the listing names them, and whoever reads it must not take them for gone. */
     func openListing(of folderId: String, in workspace: String? = nil) async throws -> OpenedListing {
+        try refuseEndedSession()
         let workspaceId: String
         if let workspace { workspaceId = workspace } else { workspaceId = try await self.workspaceId(of: folderId) }
         var after: String? = nil
@@ -1150,8 +1167,11 @@ public actor Vault {
         var closed: [NodeRef: ClosedRow] = [:]
         var first: Listing? = nil
         repeat {
+            try refuseEndedSession()
             let page = try await api.children(of: folderId, workspaceId: workspaceId, after: after)
             if let afterListingPage { await afterListingPage() }
+            // Out while the page was on its way: nothing of it is opened or indexed.
+            try refuseEndedSession()
             closed.merge(try openChain(page)) { _, latest in latest }
             remember(page)
             all.append(contentsOf: page.children)
@@ -1169,7 +1189,9 @@ public actor Vault {
 
     /* The same with the children that don't open here, for a screen to show and for a walk to say it left out. */
     public func contents(of folderId: String, in workspace: String? = nil) async throws -> FolderContents {
-        // The catalogue (the own drive's) answers first when it can, so a folder draws before the server is asked.
+        // The catalogue (the own drive's) answers first when it can, so a folder draws before the server is asked. Not even the
+        // workspace is asked for under a session that is out.
+        try refuseEndedSession()
         let own = workspace == nil ? true : workspace?.lowercased() == (try await displayWorkspace()).workspaceId.lowercased()
         if own, let fast = catalogueChildren(of: folderId) { return FolderContents(items: fast, unreadable: catalogueUnreadable(of: folderId)) }
         let found = try await openListing(of: folderId, in: workspace)
@@ -1385,12 +1407,15 @@ public actor Vault {
 
     private func trashRead() async throws -> (rows: [(item: Opened, parentTrashed: Bool)], unread: [UnreadTrash]) {
         if let fast = catalogueTrash() { return (fast, catalogueUnreadTrash()) }
+        try refuseEndedSession()
         let workspace = try await loadWorkspace()
         var after: String? = nil
         var result: [(Opened, Bool)] = []
         var unread: [UnreadTrash] = []
         repeat {
+            try refuseEndedSession()
             let page = try await api.trashListing(workspaceId: workspace.workspaceId, after: after)
+            try refuseEndedSession()
             // Another workspace's row is none of this Trash's, whatever the server lists: deleting it from here would delete
             // it there (a family's file, for everyone in it).
             for entry in page.items where ([entry.node] + entry.ancestors).allSatisfy({ $0.workspaceId.lowercased() == workspace.workspaceId.lowercased() }) {
@@ -1453,9 +1478,12 @@ public actor Vault {
     /* What changed lately (`Recents`); from the tail of the change feed until the catalogue can answer. */
     public func recents(limit: Int = 60) async throws -> Recents {
         if let fast = catalogueRecents(limit: limit) { return fast }
+        try refuseEndedSession()
         let workspace = try await loadWorkspace()
         let seq = workspace.changeSeq ?? 0
+        try refuseEndedSession()
         let feed = try await api.changes(workspaceId: workspace.workspaceId, since: max(0, seq - 400), limit: 400)
+        try refuseEndedSession()
         var latest: [String: NodeView] = [:]
         for change in feed.changes where change.kind == "node" {
             // Folders included, as the catalogue and the other clients list them; the top folder is not a recent item.
@@ -1467,9 +1495,16 @@ public actor Vault {
         }
         var items: [Opened] = []
         for node in latest.values {
+            // Out while an earlier row was resolved: nothing more is remembered or asked.
+            try refuseEndedSession()
             if let parent = node.parentId { rememberParent(node.id, parent: parent) }
             forget(node.id)
-            if let opened = try? await resolve(node.id) { items.append(opened) }
+            do { items.append(try await resolve(node.id)) } catch {
+                // A row that doesn't open is left out; the session's end, or the read given up, ends the read, never a
+                // shorter Recent answered as whole.
+                try refuseEndedSession()
+                if ErrorWords.isCancellation(error) { throw error }
+            }
         }
         return Recents(items, limit: limit) { self.opened[$0]?.node.parentId ?? self.parents[$0] }
     }
