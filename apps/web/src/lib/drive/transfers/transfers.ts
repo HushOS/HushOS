@@ -218,8 +218,30 @@ async function keyChangePause(target: DriveNode, attempt: number) {
 // that still names one is reported lost, as when its stash is gone.
 if (stashAvailable()) void uploadStash.dropPlaintext();
 
+/*
+ * This tab's hold on an upload while its rows are on disk: a Web Lock per upload, let go when the
+ * rows go or the tab closes. Another tab's restore asks for it without waiting and, refused, leaves
+ * the upload to the tab sending it. Without Web Locks, every tab takes up every row, as before.
+ */
+function claimUpload(id: string) {
+    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+    if (!locks) return { held: Promise.resolve(true), release: () => {} };
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const held = new Promise<boolean>((resolve) => {
+        locks
+            .request(`hushos-upload:${id}`, { ifAvailable: true }, (lock) => {
+                resolve(lock !== null);
+                return lock ? released : undefined;
+            })
+            .catch(() => resolve(true));
+    });
+    return { held, release };
+}
+
 export const transfers = createTransferManager({
     rpc: authClient.rpc,
+    claim: claimUpload,
     // Each destination's own client confirms it first (DriveClient.ready): one's own drive, a
     // share's (through one's own client), or a family folder's.
     writable: (workspaceId) => clientFor(workspaceId).ready(workspaceId),

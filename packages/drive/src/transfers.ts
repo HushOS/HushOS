@@ -378,10 +378,19 @@ export type TransferManagerOptions = {
     offline?: () => boolean;
     /* Mints an id and its seed in a workspace; @hushos/crypto's newId unless a test pins it. */
     newId?: (kind: IdKind, workspaceId: string) => Promise<{ id: string; seed: string }>;
+    /*
+     * Holds an upload for this tab while its rows are on disk. The journal and the stash are the
+     * device's, read by every tab: without a hold, a second tab opening Drive restored an upload
+     * the first was still sending, and with stashed bytes sent it again, a second file. `held`
+     * is false when another tab has it; `release` lets it go. Without it, every tab restores all.
+     */
+    claim?: (id: string) => { held: Promise<boolean>; release: () => void };
 };
 
 type Internal = {
     item: UploadItem;
+    /* Lets go of this tab's hold on it (TransferManagerOptions.claim), once its rows are gone. */
+    release: (() => void) | null;
     /* What it sends. After a reload only once proven the file it was (attachFile): until then `unverified`. */
     file: UploadFile | null;
     /* The file chosen again for it, not yet proven; kept by a check that failed, for Retry to check again. */
@@ -1226,6 +1235,9 @@ export function createTransferManager(options: TransferManagerOptions) {
             await options.stash.remove(u.stash).catch(() => {});
             u.stash = null;
         }
+        // Nothing of it is left on disk for another tab to take up.
+        u.release?.();
+        u.release = null;
     }
     /*
      * A copy whose bytes this device no longer has: there is no file to ask for,
@@ -2348,6 +2360,7 @@ export function createTransferManager(options: TransferManagerOptions) {
     ): Internal {
         return {
             item,
+            release: null,
             file,
             unverified: null,
             checking: null,
@@ -2471,6 +2484,8 @@ export function createTransferManager(options: TransferManagerOptions) {
                 updatedAt: now(),
             };
             u.produced = input.produced ?? null;
+            // Asked for before its row is written, so no other tab's restore finds the row free.
+            u.release = options.claim?.(id).release ?? null;
             void journalOf(u)
                 ?.putQueued(u.queued)
                 .catch(() => {});
@@ -3012,9 +3027,19 @@ export function createTransferManager(options: TransferManagerOptions) {
             if (u.stash) stashed.push(u.item.id);
             options.onEvent?.({ type: 'restored', item: u.item });
         };
+        /* This tab's hold on a row it may take up; null when another tab is sending it now. */
+        const take = async (id: string) => {
+            const claim = options.claim?.(id);
+            if (!claim) return () => {};
+            if (await claim.held) return claim.release;
+            claim.release();
+            return null;
+        };
         for (const entry of entries) {
             queuedById.delete(entry.id);
             if (uploads.has(entry.id)) continue;
+            const release = await take(entry.id);
+            if (!release) continue;
             const queued = waiting.find((row) => row.id === entry.id) ?? null;
             // Expired, or begun under the previous suite, which nothing here can
             // resume: the server's side is aborted and the file goes back to the person.
@@ -3027,6 +3052,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 if (queued) await journal.removeQueued(entry.id).catch(() => {});
                 if (entry.stash && options.stash)
                     await options.stash.remove(entry.stash).catch(() => {});
+                release();
                 continue;
             }
             const done = Object.values(entry.parts).filter((part) => part.etag);
@@ -3086,11 +3112,14 @@ export function createTransferManager(options: TransferManagerOptions) {
                     });
             }
             u.completedBytes = u.item.loaded;
+            u.release = release;
             restoredItem(u);
         }
         // Files that were waiting and never began: the server holds nothing for them.
         for (const queued of queuedById.values()) {
             if (uploads.has(queued.id)) continue;
+            const release = await take(queued.id);
+            if (!release) continue;
             const u = makeInternal(
                 {
                     id: queued.id,
@@ -3128,6 +3157,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 u.nodeId = queued.replacesId;
                 u.expected = queued.expectedVersionId;
             }
+            u.release = release;
             restoredItem(u);
         }
         emit();

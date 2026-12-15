@@ -1570,6 +1570,97 @@ describe('a key change this device has not heard of (409 rotating)', () => {
     });
 });
 
+/*
+ * The device's Web Locks as the app takes them (transfers.ts claimUpload): one tab holds an
+ * upload at a time, until it lets go or closes.
+ */
+function deviceLocks() {
+    const holders = new Map<string, symbol>();
+    return () => {
+        const tab = Symbol('tab');
+        return {
+            claim: (id: string) => {
+                if (holders.has(id)) return { held: Promise.resolve(false), release: () => {} };
+                holders.set(id, tab);
+                return {
+                    held: Promise.resolve(true),
+                    release: () => {
+                        if (holders.get(id) === tab) holders.delete(id);
+                    },
+                };
+            },
+            close: () => {
+                for (const [id, holder] of holders) if (holder === tab) holders.delete(id);
+            },
+        };
+    };
+}
+
+describe('two tabs on one device', () => {
+    /* Copies from a link page, their bytes stashed; the first tab is still sending them. */
+    async function sending() {
+        const stash = fakeStash();
+        const tab = deviceLocks();
+        const firstTab = tab();
+        let finish!: () => void;
+        const held = new Promise<void>((resolve) => (finish = resolve));
+        const first = harness({
+            stash,
+            claim: firstTab.claim,
+            send: async (_objectId, index) => {
+                await held;
+                return { ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 };
+            },
+        });
+        const names = ['payload.bin', 'notes.txt', 'photo.jpg'];
+        for (const name of names) stash.files.set(`copy-${name}`, fakeFile(CHUNK, name));
+        const ids = first.manager.enqueue(
+            names.map((name) => ({
+                file: fakeFile(CHUNK, name),
+                parent: node('root', null),
+                origin: 'copy' as const,
+                stash: `copy-${name}`,
+            })),
+        );
+        await settle(50);
+        // Two are on their way (the active-file limit); the third has only its queued row.
+        expect(ids.map((id) => first.item(id).status)).toEqual([
+            'uploading',
+            'uploading',
+            'queued',
+        ]);
+        const secondTab = tab();
+        const second = harness({ journal: first.journal, stash, claim: secondTab.claim });
+        second.server.uploads = first.server.uploads;
+        return { first, firstTab, second, ids, finish };
+    }
+
+    test('another tab opening Drive leaves the uploads this one is sending to it: none is sent twice', async () => {
+        const { first, second, ids, finish } = await sending();
+        const restored = await second.manager.restore('ws');
+        await settle(500);
+        expect(restored).toEqual([]);
+        expect(second.manager.getState().uploads).toEqual([]);
+        expect(second.calls).not.toContain('driveUploadPrepare');
+        finish();
+        await settle(2_000);
+        expect(ids.map((id) => first.item(id).status)).toEqual(['done', 'done', 'done']);
+        // One begin each, all from the tab that sent them: no second file of any.
+        expect(first.server.begins).toHaveLength(3);
+        expect(first.journal.entries.size).toBe(0);
+        expect(first.journal.queued.size).toBe(0);
+    });
+
+    test('once the tab sending them closes, the next tab to open Drive takes them up', async () => {
+        const { firstTab, second, ids } = await sending();
+        firstTab.close();
+        const restored = await second.manager.restore('ws');
+        expect([...restored].sort()).toEqual([...ids].sort());
+        await settle(2_000);
+        expect(ids.map((id) => second.item(id).status)).toEqual(['done', 'done', 'done']);
+    });
+});
+
 describe('queued rows and stashed copies', () => {
     test('files still waiting when the page went away come back and start once their file is attached', async () => {
         const first = harness();
