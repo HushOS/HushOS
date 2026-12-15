@@ -1,0 +1,39 @@
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/WritesShownTest.kt
+  s_4677cab5ae2f49::t_37818713aa9696 1-177
+  s_4677cab5ae2f49::t_67fef84b0d11cd 178-184
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/NewNodeEpochsTest.kt
+  s_4677cab5ae2f49::t_25ce123a0dd477 19-94
+  s_4677cab5ae2f49::t_f3eaff82a3721d 1-18,95-96
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/WriteMarks.kt
+  s_4677cab5ae2f49::t_34394a468858e4 1-41
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_bf2af82bef71a0 185-193
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_0a63f2d59cb56c 97-100,616,632-634,1179,1198
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_26d43d43eadc90 476-485,580-582,2578,2737,3217
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_836d436227d56e 72,159-165,188-191,294-302,573-576,647-657,663,673-701,3024-3026,3029,3032-3033,3041,3053-3075
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_4677cab5ae2f49::t_0dc2c0d5ef243b 335-336,560,597-600
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/NodeRow.kt
+  s_4677cab5ae2f49::t_b60c8f7d2786e7 223-241
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/NodeTile.kt
+  s_4677cab5ae2f49::t_7e6102e6f480fe 161-172
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d6ee436602ffda182c8c0982a7b285f623c6d450",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
