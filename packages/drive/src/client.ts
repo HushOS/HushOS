@@ -1922,6 +1922,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 if (attempt < 2) continue;
                 return;
             }
+            // Past it: another tab's later pull, maybe partway, and what it committed may wait on a
+            // page it hasn't (files wrapped again under a folder's new key, the folder's own row on
+            // the next page). This pull goes on to where the mirror stands first, a few times at
+            // most, before anything is filed from it.
+            if (snapshot.cursor > cursor && attempt < 2) continue;
             const { ordered, hidden, orphans } = parentsFirst(snapshot.rows, snapshot.purged);
             // What changed is filed over what was held, so answers stay whole meanwhile; so is
             // what would not open before, which may have been for want of its folder's key.

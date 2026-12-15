@@ -1098,6 +1098,64 @@ describe('a reload whose pull breaks off between a folder’s files and its new 
     });
 });
 
+describe('a recovery that finds another tab partway through a newer pull', () => {
+    test('pulls on through it, so files waiting on their folder’s new key open', async () => {
+        const s = shelves();
+        const base = createMemoryMirror();
+        const other = tab(s.api, base);
+        await other.buildCatalogue(WS);
+
+        // This tab's reload: the device's rows open, then its pull fails.
+        let offline = true;
+        let partway = false;
+        const changes = s.api.changes.bind(s.api);
+        const api = {
+            ...s.api,
+            changes: async (ws: string, since: number, limit?: number) => {
+                if (offline) throw new Error('Failed to fetch');
+                return changes(ws, since, limit);
+            },
+        } as DriveApi;
+        const mirror: TreeMirror = {
+            ...base,
+            snapshot: async (ws) => {
+                if (partway) {
+                    partway = false;
+                    // Meanwhile Docs is re-keyed, its files wrapped again and Docs renamed, and the
+                    // other tab's pull of that commits the files' page but not Docs'.
+                    s.rekey('docs');
+                    for (let index = 0; index < 498; index++) s.file(`f${index}`, 'root');
+                    s.rewrap('a.md');
+                    s.rewrap('b.md');
+                    s.rename('docs', 'Docs');
+                    breakAfterOnePage(s.api);
+                    await other.catchUp().catch(() => {});
+                }
+                return base.snapshot(ws);
+            },
+        };
+        const client = tab(api, mirror, keyedWorker());
+        await client.buildCatalogue(WS);
+        expect(client.catalogueState.phase).toBe('failed');
+
+        offline = false;
+        partway = true;
+        await client.catchUp();
+        await client.catchUp();
+        expect(client.catalogueState.phase).toBe('ready');
+        const docs = client.localListing('docs')!;
+        expect(docs.folder.name).toBe('Docs');
+        expect(
+            docs.children
+                .map((node) => [node.id, node.name, node.openError])
+                .sort(([a], [b]) => (a! < b! ? -1 : 1)),
+        ).toEqual([
+            ['a.md', 'a.md', null],
+            ['b.md', 'b.md', null],
+        ]);
+    });
+});
+
 describe('a first sync that broke off before a folder’s row came', () => {
     test('resumes where it stopped at the next load rather than pull the tree again', async () => {
         const s = server();
