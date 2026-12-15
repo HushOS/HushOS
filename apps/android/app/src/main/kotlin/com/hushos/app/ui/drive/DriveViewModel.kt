@@ -69,6 +69,7 @@ import com.hushos.app.data.drive.openFromDevice
 import com.hushos.app.data.drive.openRecentFromDevice
 import com.hushos.app.data.drive.notReplaceableIn
 import com.hushos.app.data.drive.requireAtHead
+import com.hushos.app.data.drive.takenIn
 import com.hushos.app.data.drive.recentFromDevice
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.account.SessionUser
@@ -4323,8 +4324,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             notify(if (names.size == 1) "“${names[0]}” wasn’t replaced: it changed since you chose. Add it again to choose what to do."
                 else "${names.size} files weren’t replaced: they changed since you chose. Add them again to choose what to do.")
         }
+        // A name taken as free was judged by the same rows: once the feed is read, a file of that name may be there. It isn't
+        // added beside it unasked; it is said, to be added again and asked about. Unchecked (no connection), they go as named.
+        val fresh = items.filter { it.replacing == null }.map { it.name }
+        val taken = if (fresh.isEmpty() || !ownDrive(folder)) emptySet() else quietly { v -> v.takenIn(folder, fresh) }.orEmpty()
+        if (taken.isNotEmpty()) {
+            val names = items.filter { it.replacing == null && it.name.lowercase() in taken }.map { it.name }
+            notify(if (names.size == 1) "“${names[0]}” wasn’t added: a file of that name is there now. Add it again to choose what to do."
+                else "${names.size} files weren’t added: files of their names are there now. Add them again to choose what to do.")
+        }
         for (item in items) {
             if (item.replacing?.id in changed) continue
+            if (item.replacing == null && item.name.lowercase() in taken) continue
             val staged = withContext(Dispatchers.IO) { stage(item.uri) } ?: continue
             // A family folder's: queued too, its job opening the family itself (FamilyUploads), so it finishes after the app closes.
             val family = familyFolderOf(folder)

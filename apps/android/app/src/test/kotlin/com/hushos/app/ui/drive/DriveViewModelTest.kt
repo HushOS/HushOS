@@ -382,6 +382,43 @@ class DriveViewModelTest {
     }
 
     /*
+     * Another device added Notes.txt to Trips before this start. The next start draws Trips from the device, without it, and
+     * the person picks a file named Notes.txt: on those rows its name looks free. Once the feed is read it isn't, so nothing
+     * is queued to sit beside the other Notes.txt unasked, and the person is told. Fails if a name judged free on the
+     * device's rows is uploaded without checking it against the feed.
+     */
+    @Test
+    fun aNameFreeOnTheDevicesRowsIsCheckedAgainstTheFeed() {
+        server.file(trips, "Notes.txt", "theirs".toByteArray())
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        val held = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) held.await(20, java.util.concurrent.TimeUnit.SECONDS) }
+        val next = DriveViewModel(app)
+        try {
+            until(next, "signed in") { next.state.value.gate == Gate.SIGNED_IN }
+            next.loadRoot()
+            next.refresh(trips)
+            until(next, "Trips drawn from the device") { next.state.value.folders[trips]?.map { it.name } == listOf("Trip.txt") }
+            val picked = android.net.Uri.parse("content://picked/Notes.txt")
+            shadowOf(app.contentResolver).registerInputStream(picked, java.io.ByteArrayInputStream("mine".toByteArray()))
+            val children = next.state.value.folders.getValue(trips)
+            val (free, asked) = next.sortPicked(listOf(picked to "Notes.txt"), trips, "Trips", children, children.map { it.name.lowercase() }.toMutableSet())
+            assertEquals("free on the device's rows", listOf("Notes.txt"), free.map { it.name })
+            assertEquals(emptyList<DriveViewModel.Clash>(), asked)
+            val upload = next.upload(free, trips)
+            held.countDown()
+            until(next, "the upload decided") { upload.isCompleted }
+            val queued = androidx.work.WorkManager.getInstance(app).getWorkInfosByTag(com.hushos.app.data.TransferQueue.TAG).get()
+            assertEquals("nothing queued beside the Notes.txt there now", emptyList<androidx.work.WorkInfo>(), queued)
+        } finally {
+            held.countDown()
+            server.beforeAnswer = null
+            next.viewModelScope.cancel()
+        }
+    }
+
+    /*
      * The app and a file picker open the same stored session; the app's request meets a 401 and ends it, then the picker's
      * own check answers late that it is signed in. The picker follows the phone, which holds no session: signed out, not
      * signed in under a session nobody holds. Fails if a late success is applied by this model's vault alone.

@@ -177,6 +177,7 @@ The same four tabs as iOS: Home, Files, Shared and Account.
 - Selection shows a contextual bar for copy, cut, move and trash.
 - A paste bar shows while the clipboard holds items. It refuses a cross-drive paste.
 - Same-name uploads ask: replace, keep both, or skip.
+    - Names are judged on the rows on screen, which may be the device's own from before the feed. Once it is read (`requireAtHead`), a Replace whose file moved or changed (`notReplaceableIn`) and a name taken as free that a file there has now (`takenIn`) are left out and said, to be added again and asked about. Tests: `DriveViewModelTest` (`aReplaceChosenFromDeviceRowsIsCheckedAgainstTheFeed`, `aNameFreeOnTheDevicesRowsIsCheckedAgainstTheFeed`).
 - Keep downloaded lives in `data/drive/Offline.kt` (private storage, one folder per version), with an Offline section on Home.
     - The item sheet scrolls; Keep downloaded sits right under Rename, so it is reachable without scrolling.
     - On this phone lists a kept folder's files as kept (one flat list, from their records) when the session can't open the folder in the tree: a family's or a share's without a connection.

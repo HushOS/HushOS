@@ -325,6 +325,17 @@ fun Vault.notReplaceableIn(folderId: String, chosen: List<Opened>): Set<String> 
     }.mapTo(HashSet()) { it.id }
 }
 
+/*
+ * Of the names an upload into `folderId` takes as free (judged against the rows on screen, which may be the device's own
+ * from before the feed was read), the ones, lower case, a row there has once the feed is read to its head (requireAtHead):
+ * a file of that name added elsewhere meanwhile would get a second of its name beside it, never asked about.
+ */
+fun Vault.takenIn(folderId: String, names: Collection<String>): Set<String> {
+    requireAtHead()
+    val there = listChildren(folderId).mapTo(HashSet()) { it.name.lowercase() }
+    return names.mapTo(HashSet()) { it.lowercase() }.filterTo(HashSet()) { it in there }
+}
+
 /* A folder as this device holds it, its chain and children opened first while the tree isn't whole; null when the catalogue can't answer for it. */
 fun Vault.listFromDevice(folderId: String): Listed? {
     if (catalogueState != CatalogueState.READY) wantFolder(folderId)
