@@ -1,0 +1,45 @@
+apps/web/src/components/drive/tags/tag-view.test.tsx
+  s_4677cab5ae2f49::t_20c02542a57531 15-16,21,109,135-143
+apps/web/src/components/drive/tags/tag-view.tsx
+  s_4677cab5ae2f49::t_a96e0603a5415e 136-138,391-394
+apps/web/src/lib/drive/runs/save-run-sends.ts
+  s_4677cab5ae2f49::t_537a84db14fd21 18-28,31-33,49-54,67-71,74-75,77,89
+apps/web/src/lib/drive/trash-place.test.ts
+  s_4677cab5ae2f49::t_911a4a94b3257c 79-83,122-124,240-253
+apps/web/src/lib/drive/trash-place.ts
+  s_4677cab5ae2f49::t_da6aad7be95658 139-140,142,144
+docs/fast-open-design.md
+  s_4677cab5ae2f49::t_6a5b773f5c95b2 115,117
+packages/drive/src/client.catalogue.test.ts
+  s_4677cab5ae2f49::t_c464b44ef6c081 1811-1818,2250-2365
+packages/drive/src/client.open.test.ts
+  s_4677cab5ae2f49::t_bde8c014bc12ab 988-1024
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_91e5bab50d90ae 74-81,1390,1405-1410,1598,1614-1618,1623,1636,1655-1657,1665-1666,1919-1921,1956-1966,1968-1979,1998-2003,2006-2010,2012-2018,2021-2025,2028-2038,2089-2092,2094-2099,2101-2102,2104,2109-2122,2145,2277-2282,2284,3133,3278-3280,3283-3292,3295-3297,3300,3642,3726-3727,3730-3739,3742,4565-4570,4582-4584,4594-4596,4598-4601,4604-4605,4823-4824
+packages/drive/src/save-runs.test.ts
+  s_4677cab5ae2f49::t_32eac984419455 68,1616-1640
+packages/drive/src/save-runs.ts
+  s_4677cab5ae2f49::t_5ba430543b2f85 1348-1359
+packages/drive/src/transfers.test.ts
+  s_4677cab5ae2f49::t_00d773d83a3e78 5,71-82
+packages/drive/src/transfers.ts
+  s_4677cab5ae2f49::t_0b7b23e613b563 21,660-661
+packages/drive/src/write-gate.ts
+  s_4677cab5ae2f49::t_fa6a53f406f819 29-37,175-178,200-202,204-205,212,214,216,222,226-230,235,237,256-259,273-283,285,299-302,304-307
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1bada9d783ec2f7b4469fcc8f09abd029d13beea",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
