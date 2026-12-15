@@ -1,0 +1,76 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Devices.swift
+  s_4677cab5ae2f49::t_e8a53bb9cfeb79 175-249,257-280
+  s_4677cab5ae2f49::t_011ccc88f99f64 250-256
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Auth.swift
+  s_4677cab5ae2f49::t_4f5c1485f64232 352-355
+  s_4677cab5ae2f49::t_f691655e0402c0 351
+  s_de0e5293e39e1a::t_37f49c6530eac8 416-420
+  s_4677cab5ae2f49::t_7792cb369c653d 356-358
+  s_4677cab5ae2f49::t_7ba79a682b6382 362,380-400,408-411
+  s_de0e5293e39e1a::t_30722a8012d6ba 404,415,421-422
+  s_de0e5293e39e1a::t_60c5aa2049cc6e 401-403
+  s_de0e5293e39e1a::t_e6ea02f3ee66e2 405-407,412-414
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyFiles.swift
+  s_4677cab5ae2f49::t_0c59da0944a517 585-587,589-591,601,605-611
+  s_4677cab5ae2f49::t_6ef288bafe2840 621-629
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/SessionChange.swift
+  s_4677cab5ae2f49::t_3ce8cc9a469341 34
+  s_4677cab5ae2f49::t_5cbc32cf277a94 35-42
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_8f200275cbf2cb 116-117,306-338,369
+  s_7c0f424aad5a1e::t_d825ca0f5456a6 650
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/RemovalWipeTests.swift
+  s_4677cab5ae2f49::t_a995e52d7e2051 395
+  s_4677cab5ae2f49::t_d418558b05443a 7-9,15,21,43,55-102,104-111,113-122,126-130,132-133,136,143,147,149,151-152,162,166-167,171-172,176,183-185,188,193-194,196,201,205,208-236,242-245,248-250,257,260-309,315-317,319-321,326-358,360-361,364-365,370-373,375-383,386-387,390-394,396-397,399-411,416-418,421-428,430-431,434-436,438-439,442,446,450-474
+  s_4677cab5ae2f49::t_8eafb789acf8d3 384-385,388-389
+  s_4677cab5ae2f49::t_9b4b6aadd6a71b 1-6,10-14,16-20,22-42,44-54,103,112,123-125,131,134-135,137-142,144-146,148,150,153-161,163-165,168-170,173-175,177-182,186-187,189-192,195,197-200,202-204,206-207,237-241,246-247,251-256,258-259,310-314,318,322-325,359,362-363,366-369,374,398,412-415,419-420,429,432-433,437,440-441,443-445,447-449,475-476
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/SessionChangeTests.swift
+  s_4677cab5ae2f49::t_414116af5dc52b 45-57
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/FilesDomain.swift
+  s_4677cab5ae2f49::t_de1054312bbf48 202-208,210-217,221-226
+  s_4677cab5ae2f49::t_d24c8567aff351 227
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_db24292730d569 89-94
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/SessionLock.swift
+  s_4677cab5ae2f49::t_20a0c96afa8908 1-195
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_64b1e3e0fa75b2 82-94,550-552,556-558,560-566,573-575,577,579-590,593-602,607
+  s_4677cab5ae2f49::t_58b0748bc3bdb4 385,398-403
+  s_de0e5293e39e1a::t_94a5af55a0780e 404-405
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/TwoStep.swift
+  s_4677cab5ae2f49::t_a537a4c354e9a7 359-362
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/TwoStepTests.swift
+  s_4677cab5ae2f49::t_d6eb6b55b6c189 39-48
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "61037aca74f002c53191467489fe315dece72168",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_7c0f424aad5a1e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "066e0597-a3d8-4afa-aee3-223b44357bd3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_de0e5293e39e1a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cc9ae66-6c00-42a8-9efa-1d3a01d04093",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
