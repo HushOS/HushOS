@@ -201,14 +201,15 @@ public enum FilesDomain {
     /*
      * Sign-out and account deletion: the location goes, and with it every copy Files kept of
      * the account's files. The record goes only with it: a location that failed to go stays
-     * its account's, refused to anyone else.
+     * its account's, refused to anyone else. `still`: a removal's wipe asks before each location goes whether the session
+     * stored is still the removed one (`Devices.forgetRemoved`).
      */
-    public static func remove(record: FilesDomainOwner = .shared, families: FamilyFilesDomains = .shared) async {
+    public static func remove(record: FilesDomainOwner = .shared, families: FamilyFilesDomains = .shared, while still: @escaping @Sendable () -> Bool = { true }) async {
         // Whose location this removes: a sign-in that registered meanwhile (its record written) keeps its own.
         let leaving = record.read()
         // The families' locations first, each record only once its location went: one that stays is refused to anyone else.
-        await families.removeAll()
-        guard record.read() == leaving else { return }
+        await families.removeAll(while: still)
+        guard still(), record.read() == leaving else { return }
         if await removeAll(NSFileProviderDomain(identifier: identifier, displayName: name)), record.read() == leaving { record.clear() }
     }
 

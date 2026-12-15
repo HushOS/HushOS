@@ -531,7 +531,7 @@ final class AppModel {
      * after finds the wipe and waits for it rather than racing it.
      */
     private func forgetRemoved(_ ended: SharedKeychain.Session) async {
-        let still = { Devices.mayForgetRemoved(ended: ended, current: SharedKeychain.session, owner: AccountStore.shared.owner()) }
+        let still: @Sendable () -> Bool = { Devices.mayForgetRemoved(ended: ended, current: SharedKeychain.session, owner: AccountStore.shared.owner()) }
         guard wiping == nil, still() else { return }
         let wipe = Task { await forgetRemovedDevice(still: still) }
         wiping = Task { _ = await wipe.value }
@@ -550,18 +550,21 @@ final class AppModel {
      * (kept files, the mirror, the remembered account key, the device key), as on sign-out, without
      * asking the server for anything more. Housekeeping, not a guarantee: whatever was copied off
      * the phone before stays where it went. `still`: whether the stored session is still the removed one, asked before every
-     * step that waits and before the wipe (`Devices.forgetRemoved`); false, and the keychain and the account's data are left
-     * as they are, when Files stored another meanwhile.
+     * step, and inside the Files locations' removal before each location; the destructive steps hold `SessionLock`, as a
+     * sign-in does (`Devices.forgetRemoved`). False, and nothing more removed, when Files stored another meanwhile.
      */
-    private func forgetRemovedDevice(still: @escaping () -> Bool) async -> Bool {
+    private func forgetRemovedDevice(still: @escaping @Sendable () -> Bool) async -> Bool {
         sessionClosed()
-        let wiped = await Devices.forgetRemoved(while: still, waits: [{ await BackgroundTransfers.shared.cancelAll() }, { await FilesDomain.remove() }]) {
-            SharedKeychain.delete(SharedKeychain.sessionAccount)
+        let wiped = await Devices.forgetRemoved(while: still, waits: [{ await BackgroundTransfers.shared.cancelAll() }], steps: [
+            { await FilesDomain.remove(while: still) },
+            { SharedKeychain.delete(SharedKeychain.sessionAccount) },
             // Everything of the account, the families' join checks included, as on sign-out (AccountStore).
-            AccountStore.shared.wipeAfterRemoval()
-            TransferNotices.shared.clear()
-            LastEmail.forgetConfirmed()
-        }
+            { AccountStore.shared.wipeAfterRemoval() },
+            {
+                TransferNotices.shared.clear()
+                LastEmail.forgetConfirmed()
+            },
+        ])
         guard wiped else { return false }
         // The old session's sync and the ledger keys it held leave memory.
         FamilySync.forget()

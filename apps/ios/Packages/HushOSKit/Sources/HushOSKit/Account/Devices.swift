@@ -174,18 +174,27 @@ public enum Devices {
     }
 
     /*
-     * The wipe after a removal: `waits` in turn (the queue cancelled, the Files location removed), then `wipe` (the keychain's
-     * session and the account's data). Files can store another session while the app waits, and the app's own `wiping`
-     * can't hold it back, so `still` is asked before every step: once it doesn't hold, nothing more is done (a Files location
-     * removed then, or a keychain deleted, would be the new session's). False when it stopped.
+     * The wipe after a removal: `waits` in turn (the queue cancelled), then the destructive `steps` (the Files locations, the
+     * keychain's session, the account's data). Files can store another session at any moment, and the app's own `wiping`
+     * can't hold it back, so `still` is asked before every step, and the steps run holding `SessionLock`, which a sign-in
+     * holds from its account claim to its session stored: a sign-in lands before the last look, which then stops, or after
+     * the wipe, which never touches it. False when it stopped (nothing more done) or the lock wasn't had.
      */
-    @MainActor public static func forgetRemoved(while still: () -> Bool, waits: [@MainActor () async -> Void], wipe: @MainActor () -> Void) async -> Bool {
+    @MainActor public static func forgetRemoved(while still: () -> Bool, waits: [@MainActor () async -> Void], steps: [@MainActor () async -> Void]) async -> Bool {
         for wait in waits {
             guard still() else { return false }
             await wait()
         }
-        guard still() else { return false }
-        wipe()
-        return true
+        do {
+            return try await SessionLock.hold {
+                for step in steps {
+                    guard still() else { return false }
+                    await step()
+                }
+                return true
+            }
+        } catch {
+            return false
+        }
     }
 }
