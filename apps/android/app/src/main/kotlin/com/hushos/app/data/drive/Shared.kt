@@ -75,9 +75,23 @@ object Shared {
         prefs(context).edit().putString(account, value.toString()).apply()
     }
 
-    fun session(context: Context): Session? = read(context, SESSION)?.let {
-        Session(it.getString("origin"), it.getString("token"), it.getString("userId"), it.optString("email"))
+    /*
+     * The stored session, with the account generation it was read under: taken before the read, and the read made again
+     * if a wipe moved it meanwhile, so credentials read before a wipe never carry the generation after it.
+     */
+    fun session(context: Context): Session? {
+        while (true) {
+            val generation = com.hushos.app.data.transfers.Reservations.generation
+            val session = read(context, SESSION)?.let {
+                Session(it.getString("origin"), it.getString("token"), it.getString("userId"), it.optString("email"), generation)
+            }
+            whileSessionReads?.invoke()
+            if (com.hushos.app.data.transfers.Reservations.generation == generation) return session
+        }
     }
+
+    /* Tests: runs once a session's preferences are read, before its generation is checked again. */
+    @Volatile internal var whileSessionReads: (() -> Unit)? = null
 
     /*
      * The session is stored or dropped here, and the file pickers are told here: wherever it happens (the app, a

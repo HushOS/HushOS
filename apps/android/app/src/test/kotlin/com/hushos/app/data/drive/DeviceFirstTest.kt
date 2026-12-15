@@ -218,6 +218,28 @@ class DeviceFirstTest {
     }
 
     /*
+     * The account signs out (its session cleared, then the wipe) just as the session is read: the credentials were read
+     * before the wipe. The snapshot never carries the generation after it with them: the read goes again and finds no
+     * session, so nothing opens a vault for the ended account. Fails if the generation is taken after the read, which gives
+     * the old credentials the new generation and lets their vault write after the wipe.
+     */
+    @Test
+    fun aSessionReadAcrossAWipeIsReadAgain() {
+        lastStart()
+        var wiped = false
+        Shared.whileSessionReads = {
+            if (!wiped) {
+                wiped = true
+                Shared.clearSession(context)
+                AccountStore(context.filesDir, context.cacheDir, context.noBackupFilesDir) { Mirror.shared(context).clear() }.wipe()
+            }
+        }
+        val read = try { Shared.session(context) } finally { Shared.whileSessionReads = null }
+        assertTrue("the wipe ran during the read", wiped)
+        assertTrue("no snapshot opens a vault for the ended account: $read", read == null || Vault.of(context, read) == null)
+    }
+
+    /*
      * The account signs out while a build's feed page is on its way: the page lands after the wipe, and nothing of it is
      * written, nor anything the vault goes on to do (a listing, whose rows it would index). The phone then holds no row of
      * the mirror and no file of the account. Fails if any write to the device store lands after the wipe, or if the wipe
