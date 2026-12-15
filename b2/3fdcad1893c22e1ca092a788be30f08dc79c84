@@ -1,0 +1,21 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/UploadNames.kt
+  s_53b8b294cd68de::t_dcf4f38a359cf8 47-53,57-68
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/UploadNamesTest.kt
+  s_53b8b294cd68de::t_db7f5a7696e4a4 47-62
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b23fdcad1893c22e1ca092a788be30f08dc79c84",
+  "prompts": {},
+  "sessions": {
+    "s_53b8b294cd68de": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27ba1-6d33-7ee1-9e68-9b30fb89f2c8",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
