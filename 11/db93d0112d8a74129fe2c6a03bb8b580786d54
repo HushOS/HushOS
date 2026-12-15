@@ -1,0 +1,21 @@
+packages/drive/src/client.catalogue.test.ts
+  s_4677cab5ae2f49::t_2d824a13f49369 1101-1158
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_3ebff10f5827fd 1958-1962
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "11db93d0112d8a74129fe2c6a03bb8b580786d54",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
