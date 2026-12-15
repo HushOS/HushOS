@@ -27,6 +27,8 @@ final class AppModel {
     private(set) var vault: Vault?
     /* The account this model shows (user id and server), to notice a sign-in to another one from the Files sheet. */
     private var owner: AccountOwner?
+    /* Whose drive the signed-in screens show: they are made afresh for another account, never adopted (RootView). */
+    var shownOwner: AccountOwner? { owner }
     var origin: String = SharedKeychain.config?.origin ?? AppModel.defaultOrigin
     /* The last address signed in with, so a sign-in after the session ended starts filled; out of backups (the defaults are not). */
     var lastEmail = LastEmail.load() ?? UserDefaults.standard.string(forKey: "lastEmail") ?? "" {
