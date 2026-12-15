@@ -730,7 +730,9 @@ extension OnFakeDrive {
 
     /*
      * Signed out while this device's copy is still opening, after Recent's rows picked from it have opened: Recent answers
-     * nothing after that, and what was drawn is withdrawn. Fails if the early Recent outlives the session.
+     * nothing after that, and what was drawn is withdrawn, once: the build that then hears the same end doesn't tell the
+     * screens again. Fails if the early Recent outlives the session, or if the screens are told twice (they cleared their
+     * lists a second time, over whatever they drew since from the server).
      */
     @Test func aSignOutWhileTheCopyOpensStopsTheEarlyRecent() async throws {
         try await sessions {
@@ -753,6 +755,7 @@ extension OnFakeDrive {
             }
             _ = await vault.buildCatalogue()
             #expect(seen.all == ["recent none, withdrawn true"])
+            #expect(await !vault.takeCatalogueWithdrawn(), "the build told the same withdrawal again")
         }
     }
 

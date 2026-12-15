@@ -222,7 +222,10 @@ public actor Vault {
             if case .failed = catalogueState, oldValue == .ready || oldValue == .building {
                 catalogueWithdrawn = true
                 catalogueRedrawOwed = true
+                catalogueWithdrawalTold = true
             }
+            // Building or ready again: the screens may draw from it, so its next withdrawal is news.
+            if catalogueState == .building || catalogueState == .ready { catalogueWithdrawalTold = false }
         }
     }
     /* The catalogue stopped answering since the screens last asked (`takeCatalogueWithdrawn`). */
@@ -231,6 +234,11 @@ public actor Vault {
     var catalogueWithdrawals: UInt64 = 0
     /* Withdrawn since the catalogue was last ready: the next build that is owes the screens every row (`performBuild`). */
     var catalogueRedrawOwed = false
+    /*
+     * The screens were told of a withdrawal and nothing has built since, so nothing was drawn from the catalogue since either:
+     * another withdrawal of the same (a read withdrew it, then the build under way heard the same end) isn't told again.
+     */
+    var catalogueWithdrawalTold = false
 
     /* Whether the catalogue stopped answering since this was last asked: the screens drop what they drew from it. Once. */
     public func takeCatalogueWithdrawn() -> Bool {

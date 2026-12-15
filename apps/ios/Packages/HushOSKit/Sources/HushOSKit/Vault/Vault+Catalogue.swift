@@ -225,7 +225,9 @@ extension Vault {
         if Self.failure(error) == .outdated || Self.outdated(error) { catalogueBlocked = ErrorWords.say(error) ?? ErrorWords.generic }
         savedWorkspace = nil
         catalogueState = .failed(ErrorWords.say(error) ?? ErrorWords.generic)
-        catalogueWithdrawn = true
+        // Told once for each time the catalogue could be drawn from: a second withdrawal before anything built again is the same one.
+        if !catalogueWithdrawalTold { catalogueWithdrawn = true }
+        catalogueWithdrawalTold = true
         catalogueRedrawOwed = true
     }
 
