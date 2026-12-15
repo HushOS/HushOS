@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.hushos.app.data.transfers.Reservations
 import org.json.JSONObject
 
 /*
@@ -14,30 +15,66 @@ import org.json.JSONObject
  * the cursor it advances to are written in one transaction, so the cursor
  * never claims a page that was not kept. Thumbnail trailers are kept beside
  * the rows, still sealed, so a list draws its pictures without a round trip.
+ *
+ * Nothing of an account stays on the phone after it leaves (a sign-out, the device removed). A session's work holds a
+ * handle made with the account generation it began in (`forAccount`, the upload ledger's, which every wipe moves before
+ * it clears the mirror), and every write goes through `write`, which checks that generation inside its own transaction on
+ * the one connection the wipe's clear takes too: a write either commits before the clear, which then removes it, or is
+ * refused with NotAuthenticated, so a build or sync still running at a sign-out writes nothing after the wipe.
  */
-class Mirror private constructor(context: Context) : SQLiteOpenHelper(context, "mirror.db", null, 1) {
+class Mirror private constructor(private val store: Store, val accountGeneration: Long?) {
+    private class Store(context: Context) : SQLiteOpenHelper(context, "mirror.db", null, 1) {
+        /* Mirror.feedLock: one for every handle. */
+        val feedLock = Any()
+
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL("CREATE TABLE nodes (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, json TEXT NOT NULL)")
+            db.execSQL("CREATE INDEX nodes_workspace ON nodes (workspace_id)")
+            db.execSQL("CREATE TABLE cursors (workspace_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE thumbnails (version_id TEXT PRIMARY KEY, bytes BLOB NOT NULL)")
+        }
+
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+
+        /* Sealed documents the app needs before it can ask the server: the workspace view, the tags registry. */
+        override fun onOpen(db: SQLiteDatabase) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS documents (key TEXT PRIMARY KEY, json TEXT NOT NULL)")
+            // Folders deleted for good whose contents may still be here (`purged`).
+            db.execSQL("CREATE TABLE IF NOT EXISTS purged (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS resets (workspace_id TEXT PRIMARY KEY, generation INTEGER NOT NULL, refilling INTEGER NOT NULL)")
+        }
+    }
+
     companion object {
-        @Volatile private var instance: Mirror? = null
+        @Volatile private var instance: Store? = null
 
         /* One helper per process: the app and the documents provider share its connection, so their writes never lock each other out. */
-        fun shared(context: Context): Mirror = instance ?: synchronized(this) { instance ?: Mirror(context.applicationContext).also { instance = it } }
+        private fun store(context: Context): Store = instance ?: synchronized(this) { instance ?: Store(context.applicationContext).also { instance = it } }
+
+        /* The whole store, unfenced: the wipe that clears it, and reads that belong to no session. */
+        fun shared(context: Context): Mirror = Mirror(store(context), null)
+
+        /* A session's handle: its writes land only while no wipe has happened since `generation` (Reservations.generation). */
+        fun forAccount(context: Context, generation: Long): Mirror = Mirror(store(context), generation)
     }
 
-    override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE nodes (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, json TEXT NOT NULL)")
-        db.execSQL("CREATE INDEX nodes_workspace ON nodes (workspace_id)")
-        db.execSQL("CREATE TABLE cursors (workspace_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL)")
-        db.execSQL("CREATE TABLE thumbnails (version_id TEXT PRIMARY KEY, bytes BLOB NOT NULL)")
-    }
+    private val readableDatabase: SQLiteDatabase get() = store.readableDatabase
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
-
-    /* Sealed documents the app needs before it can ask the server: the workspace view, the tags registry. */
-    override fun onOpen(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE IF NOT EXISTS documents (key TEXT PRIMARY KEY, json TEXT NOT NULL)")
-        // Folders deleted for good whose contents may still be here (`purged`).
-        db.execSQL("CREATE TABLE IF NOT EXISTS purged (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL)")
-        db.execSQL("CREATE TABLE IF NOT EXISTS resets (workspace_id TEXT PRIMARY KEY, generation INTEGER NOT NULL, refilling INTEGER NOT NULL)")
+    /*
+     * Every write, in one transaction that first checks this handle's account is still the one on the phone. Nested in an
+     * outer one, it joins it.
+     */
+    private fun <T> write(body: (SQLiteDatabase) -> T): T {
+        val db = store.writableDatabase
+        db.beginTransaction()
+        try {
+            if (accountGeneration != null && accountGeneration != Reservations.generation) throw NotAuthenticated()
+            val out = body(db)
+            db.setTransactionSuccessful()
+            return out
+        } finally {
+            db.endTransaction()
+        }
     }
 
     /*
@@ -46,7 +83,7 @@ class Mirror private constructor(context: Context) : SQLiteOpenHelper(context, "
      * mirror no longer stands on must not land beside another's reset. Never the helper itself, whose monitor
      * SQLiteOpenHelper takes for every read.
      */
-    val feedLock = Any()
+    val feedLock: Any get() = store.feedLock
 
     /*
      * Where a workspace's mirror stands: its cursor; its generation, which every clear bumps, so a cursor a Vault took
@@ -55,25 +92,23 @@ class Mirror private constructor(context: Context) : SQLiteOpenHelper(context, "
      */
     data class FeedState(val cursor: Int, val generation: Long, val refilling: Boolean)
 
-    fun state(workspaceId: String): FeedState {
-        val db = writableDatabase
+    fun state(workspaceId: String): FeedState = write { db ->
         db.execSQL("INSERT OR IGNORE INTO resets (workspace_id, generation, refilling) VALUES (?, 1, 0)", arrayOf(workspaceId))
-        return db.rawQuery("SELECT generation, refilling FROM resets WHERE workspace_id = ?", arrayOf(workspaceId)).use {
+        db.rawQuery("SELECT generation, refilling FROM resets WHERE workspace_id = ?", arrayOf(workspaceId)).use {
             it.moveToFirst()
             FeedState(cursor(workspaceId), it.getLong(0), it.getInt(1) != 0)
         }
     }
 
     /* A first fill begins (nothing here yet): like a refill, unfinished until it reaches the head of the feed. */
-    fun filling(workspaceId: String) {
-        val db = writableDatabase
+    fun filling(workspaceId: String) = write { db ->
         db.execSQL("INSERT OR IGNORE INTO resets (workspace_id, generation, refilling) VALUES (?, 1, 0)", arrayOf(workspaceId))
         db.execSQL("UPDATE resets SET refilling = 1 WHERE workspace_id = ?", arrayOf(workspaceId))
     }
 
     /* A refill reached the head of the feed: the mirror holds the whole workspace again. */
-    fun refilled(workspaceId: String) {
-        writableDatabase.execSQL("UPDATE resets SET refilling = 0 WHERE workspace_id = ?", arrayOf(workspaceId))
+    fun refilled(workspaceId: String) = write { db ->
+        db.execSQL("UPDATE resets SET refilling = 0 WHERE workspace_id = ?", arrayOf(workspaceId))
     }
 
     /* A new generation, a refill owed (in the clear's own transaction). */
@@ -89,7 +124,7 @@ class Mirror private constructor(context: Context) : SQLiteOpenHelper(context, "
     }
 
     fun putDocument(key: String, json: String) {
-        writableDatabase.insertWithOnConflict("documents", null, ContentValues().apply { put("key", key); put("json", json) }, SQLiteDatabase.CONFLICT_REPLACE)
+        write { db -> db.insertWithOnConflict("documents", null, ContentValues().apply { put("key", key); put("json", json) }, SQLiteDatabase.CONFLICT_REPLACE) }
     }
 
     /* The last change sequence applied for this workspace; 0 when nothing has been. */
@@ -98,30 +133,23 @@ class Mirror private constructor(context: Context) : SQLiteOpenHelper(context, "
     }
 
     /* Applies a page and advances the cursor to `nextCursor`, atomically. */
-    fun apply(workspaceId: String, changes: List<NodeChange>, nextCursor: Int) {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            for (change in changes) {
-                when (change.kind) {
-                    "node" -> change.node?.let { node ->
-                        db.insertWithOnConflict("nodes", null, ContentValues().apply {
-                            put("id", node.id); put("workspace_id", node.workspaceId); put("json", node.rawJson)
-                        }, SQLiteDatabase.CONFLICT_REPLACE)
-                    }
-                    "tombstone" -> change.nodeId?.let {
-                        // A folder, or one never held here: what was inside keeps its rows until its own tombstones.
-                        if (!holdsFile(it)) db.execSQL("INSERT OR IGNORE INTO purged (id, workspace_id) VALUES (?, ?)", arrayOf(it, workspaceId))
-                        db.delete("nodes", "id = ?", arrayOf(it))
-                    }
+    fun apply(workspaceId: String, changes: List<NodeChange>, nextCursor: Int) = write { db ->
+        for (change in changes) {
+            when (change.kind) {
+                "node" -> change.node?.let { node ->
+                    db.insertWithOnConflict("nodes", null, ContentValues().apply {
+                        put("id", node.id); put("workspace_id", node.workspaceId); put("json", node.rawJson)
+                    }, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+                "tombstone" -> change.nodeId?.let {
+                    // A folder, or one never held here: what was inside keeps its rows until its own tombstones.
+                    if (!holdsFile(it)) db.execSQL("INSERT OR IGNORE INTO purged (id, workspace_id) VALUES (?, ?)", arrayOf(it, workspaceId))
+                    db.delete("nodes", "id = ?", arrayOf(it))
                 }
             }
-            val current = cursor(workspaceId)
-            db.insertWithOnConflict("cursors", null, ContentValues().apply { put("workspace_id", workspaceId); put("cursor", maxOf(current, nextCursor)) }, SQLiteDatabase.CONFLICT_REPLACE)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
+        val current = cursor(workspaceId)
+        db.insertWithOnConflict("cursors", null, ContentValues().apply { put("workspace_id", workspaceId); put("cursor", maxOf(current, nextCursor)) }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     /* Whether this account's own drive (what the mirror keeps) holds a node with this id. */
@@ -147,14 +175,7 @@ class Mirror private constructor(context: Context) : SQLiteOpenHelper(context, "
     fun prunePurged(workspaceId: String, rows: List<NodeView>) {
         val empty = purged(workspaceId) - rows.mapNotNullTo(HashSet()) { it.parentId }
         if (empty.isEmpty()) return
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            for (id in empty) db.delete("purged", "id = ?", arrayOf(id))
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
+        write { db -> for (id in empty) db.delete("purged", "id = ?", arrayOf(id)) }
     }
 
     fun rows(workspaceId: String): List<NodeView> = readableDatabase.rawQuery("SELECT json FROM nodes WHERE workspace_id = ?", arrayOf(workspaceId)).use { cursor ->
@@ -207,33 +228,23 @@ class Mirror private constructor(context: Context) : SQLiteOpenHelper(context, "
     }
 
     /*
-     * Forgets everything about `workspaceId`, or every workspace when none is named. Each one cleared moves to a new
-     * generation with a refill owed (kept across the clear, so no Vault's cursor from before it counts again).
+     * Forgets everything about `workspaceId`, which moves to a new generation with a refill owed (kept across the clear, so
+     * no Vault's cursor from before it counts again). With none named, the account leaves the phone (AccountStore's wipe):
+     * every row goes, the workspaces' generations too, since every handle of that account is refused from now on.
      */
     fun clear(workspaceId: String? = null) {
-        val db = writableDatabase
         if (workspaceId == null) {
-            db.beginTransaction()
-            try {
-                db.delete("nodes", null, null); db.delete("cursors", null, null); db.delete("thumbnails", null, null); db.delete("documents", null, null)
-                db.delete("purged", null, null)
-                db.execSQL("UPDATE resets SET generation = generation + 1, refilling = 1")
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
+            write { db ->
+                for (table in listOf("nodes", "cursors", "thumbnails", "documents", "purged", "resets")) db.delete(table, null, null)
             }
             // An account leaving the phone: its rows don't linger in the file's free pages either.
-            db.execSQL("VACUUM")
+            store.writableDatabase.execSQL("VACUUM")
             return
         }
-        db.beginTransaction()
-        try {
+        write { db ->
             db.delete("nodes", "workspace_id = ?", arrayOf(workspaceId)); db.delete("cursors", "workspace_id = ?", arrayOf(workspaceId))
             db.delete("purged", "workspace_id = ?", arrayOf(workspaceId))
             reset(db, workspaceId)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -248,13 +259,12 @@ class Mirror private constructor(context: Context) : SQLiteOpenHelper(context, "
     }
 
     fun putThumbnail(versionId: String, sealed: ByteArray) {
-        writableDatabase.insertWithOnConflict("thumbnails", null, ContentValues().apply { put("version_id", versionId); put("bytes", sealed) }, SQLiteDatabase.CONFLICT_REPLACE)
+        write { db -> db.insertWithOnConflict("thumbnails", null, ContentValues().apply { put("version_id", versionId); put("bytes", sealed) }, SQLiteDatabase.CONFLICT_REPLACE) }
     }
 
     /* The thumbnails kept for these versions, gone (a family folder let go of: what was opened of it keeps nothing here). */
     fun dropThumbnails(versionIds: Collection<String>) {
         if (versionIds.isEmpty()) return
-        val db = writableDatabase
-        for (id in versionIds) db.delete("thumbnails", "version_id = ?", arrayOf(id))
+        write { db -> for (id in versionIds) db.delete("thumbnails", "version_id = ?", arrayOf(id)) }
     }
 }

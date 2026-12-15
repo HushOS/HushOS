@@ -78,7 +78,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             // A load begun for the vault dropped here neither lands nor is joined by the next one's requests.
             trustLoad.reset(null) { trust = TrustState.Loading }
             session ?: throw authenticationRequired()
-            val created = Vault(ctx, com.hushos.app.data.drive.DriveApi(session))
+            // A session read before a wipe this request then waited through opens nothing: the account is gone.
+            val created = Vault.of(ctx, session) ?: throw authenticationRequired()
             // The tree on the phone first: listings answer from it, and without a network they still answer.
             runCatching { created.buildCatalogue() }
             trustLoad.reset(created)

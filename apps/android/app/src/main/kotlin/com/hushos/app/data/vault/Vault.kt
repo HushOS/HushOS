@@ -379,11 +379,15 @@ private const val MADE_AT = 1L
 enum class CopyRemoval { REMOVED, CHANGED, LEFT }
 
 class Vault(internal val context: Context, val api: DriveApi) {
+    // A session read before the account was wiped (a sign-out since) opens no vault: whatever it did would be the ended
+    // account's, after its wipe. First, before anything here reads or writes.
+    init { if (api.session.generation != Reservations.generation) throw NotAuthenticated() }
+
     private var accountKey: ByteArray? = null
     private var workspace: WorkspaceView? = null
     private var workspaceKey: ByteArray? = null
-    /* The tree mirror on disk and the catalogue built from it (see Catalogue.kt). */
-    internal val mirror = Mirror.shared(context)
+    /* The tree mirror on disk and the catalogue built from it (see Catalogue.kt); nothing is written once the account left (Mirror.write). */
+    internal val mirror = Mirror.forAccount(context, api.session.generation)
     @Volatile internal var catalogueState: CatalogueState = CatalogueState.IDLE
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
     internal var rotationPartBytes = ROTATION_REQUEST_BYTES
@@ -395,6 +399,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
     @Volatile internal var catalogueGeneration = 0L
     /* What the catalogue held before a rebuild that hasn't succeeded yet (Catalogue.kt, rebuildCatalogue): Files is owed the difference. */
     @Volatile internal var owedFiled: Map<String, Pair<String, Int?>>? = null
+    /*
+     * What a write's preflight sync filed (requireAtHead) that the screens haven't redrawn yet, each with the stamp it was
+     * filed under (`owedStamps`), so an acknowledgement (Catalogue.kt, redrawn) never takes one filed again since.
+     */
+    internal val owedTouched = ConcurrentHashMap<String, Long>()
+    internal val owedStamps = java.util.concurrent.atomic.AtomicLong()
     /* One sync or build at a time; the maps below are read from many threads while one of them writes. */
     internal val syncLock = Any()
     internal val catalogueChildren = ConcurrentHashMap<String, MutableSet<String>>()
@@ -420,7 +430,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val catalogueAnswers: MutableSet<String> = ConcurrentHashMap.newKeySet()
     internal val catalogueEarly: MutableSet<String> = ConcurrentHashMap.newKeySet()
     @Volatile internal var catalogueRecent: com.hushos.app.data.drive.RecentCut? = null
-    internal val earlyLock = Any()
+    /* Fair, so a folder asked for while Recent's rows open takes the next turn between their parts (openRecentFromDevice). */
+    internal val earlyLock = java.util.concurrent.locks.ReentrantLock(true)
     /*
      * Held by every batch of rows the catalogue opens, from its plan to its filing (Batch.kt), and by a rotation from its first
      * staged key to its last commit (`rotate`), so neither ever meets the other's keys half changed. Taken after `syncLock`
@@ -432,6 +443,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     @Volatile internal var earlyAtHead = false
     /* Tests: runs as a build is about to put the whole tree in place of what opened early (an early open landing there). */
     internal var beforeHandoff: (() -> Unit)? = null
+    /* Tests: runs in the handoff once each row's parent was read, before the index is put in place. */
+    internal var whileHandingOff: (() -> Unit)? = null
 
     /*
      * Every write of this vault: the top-level `writing` (VaultFamilies.kt), after `requireAtHead` for the outermost one, so
@@ -536,7 +549,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     internal val jobFamilies: FamilySync by lazy { FamilySync(this, sweeps = false) }
     /* The upload ledger's generation this vault was made in: once the account is wiped, its uploads add nothing to the ledger. */
-    internal val ledgerGeneration = Reservations.generation
+    internal val ledgerGeneration: Long = mirror.accountGeneration!!
 
     /*
      * The contact guard (ContactGuard.kt), sealed under the settings key as the rollback marks find theirs: the envelope
@@ -563,16 +576,24 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     companion object {
-        fun fromShared(context: Context): Vault? = Shared.session(context)?.let { Vault(context, DriveApi(it)) }
+        fun fromShared(context: Context): Vault? = Shared.session(context)?.let { of(context, it) }
+
+        /* The vault of `session`, or null when the account was wiped since that snapshot was read. */
+        fun of(context: Context, session: Shared.Session): Vault? = try {
+            Vault(context, DriveApi(session))
+        } catch (_: NotAuthenticated) {
+            null
+        }
 
         /* How long one settings read serves the readers that only look (settingsToLook): one open, one family sync. */
         const val SETTINGS_REUSE_MS = 10_000L
     }
 
+    /* Written only while the account it is of is still on the phone, as the mirror is: a wipe deletes it after or not at all. */
     private fun saveIndex() {
         val json = JSONObject()
         for ((k, v) in parents) json.put(k, v)
-        runCatching { indexFile.writeText(json.toString()) }
+        runCatching { Reservations.whileAccount(ledgerGeneration) { indexFile.writeText(json.toString()) } }
     }
 
     /* Ids no longer this device's to remember where they sit (a family folder forgotten): out of the index on disk too. */
@@ -617,7 +638,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val key = "workspace:${api.session.userId}"
         var served = false
         val json = try {
-            api.workspaceJson().also { mirror.putDocument(key, it.toString()); served = true }
+            api.workspaceJson().also { keepDocument(key, it.toString()); served = true }
         } catch (error: Unreachable) {
             mirror.document(key)?.let { JSONObject(it) } ?: throw error
         }
@@ -635,7 +656,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 val sealed = metadataSeal(MetadataContext(ws, id, 1uL), key, NodeMetadata(ROOT_NAME, null, null, null, emptyMap()))
                 SealedRoot(base64urlEncode(wrapped), base64urlEncode(sealed), signMetadata(ws, id, NodeKind.FOLDER, 1uL, sealed))
             })
-            runCatching { mirror.putDocument(key, api.workspaceJson().toString()) }
+            runCatching { keepDocument(key, api.workspaceJson().toString()) }
         }
         workspace = view
         workspaceConfirmed = served
@@ -678,13 +699,25 @@ class Vault(internal val context: Context, val api: DriveApi) {
             if (view.root == null) return
             val grant = view.grant ?: return
             val key = runCatching { workspaceOpen(api.session.userId, unlockAccount(), grant.grant) }.getOrNull() ?: return
-            mirror.putDocument("workspace:${api.session.userId}", json.toString())
+            // The account left the phone while this was asked (a sign-out's wipe): nothing of it is kept, nor taken in.
+            if (!keepDocument("workspace:${api.session.userId}", json.toString())) return
             // Another workspace than the one this drive opened from is the next start's: the tree on screen is this one's.
             if (workspace?.workspaceId?.equals(view.workspaceId, ignoreCase = true) == false) return
             workspaceKey = key
             workspace = view
             workspaceConfirmed = true
         }
+    }
+
+    /*
+     * A sealed document of this account kept in the mirror, only while the account is still on the phone (Mirror.write): a
+     * wipe (sign-out, the device removed) after the request it answers keeps nothing of it. False when the account left.
+     */
+    internal fun keepDocument(key: String, json: String): Boolean = try {
+        mirror.putDocument(key, json)
+        true
+    } catch (_: NotAuthenticated) {
+        false
     }
 
     val rootId: String get() = loadWorkspace().root?.id ?: throw NotFound("This drive has no root yet.")

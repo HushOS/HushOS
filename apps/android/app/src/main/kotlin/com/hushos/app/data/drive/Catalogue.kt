@@ -9,6 +9,7 @@ import com.hushos.app.data.vault.UnreadTrash
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.openAll
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.concurrent.withLock
 
 /*
  * The catalogue, as the web builds one from its mirror: the whole workspace
@@ -190,7 +191,7 @@ internal class RecentCut(val ids: Set<String>, val from: Long?)
  * place. Nothing when the device holds no whole tree (a first open, a first fill or refill not finished) or the catalogue
  * is already built. Returns whether it read the device's copy.
  */
-fun Vault.openFromDevice(folderId: String): Boolean = synchronized(earlyLock) {
+fun Vault.openFromDevice(folderId: String): Boolean = earlyLock.withLock {
     if (catalogueState == CatalogueState.READY || catalogueDevice != null) return false
     val ws = workspaceId
     val at = mirror.state(ws)
@@ -226,7 +227,8 @@ internal fun Vault.requireAtHead() {
     try {
         if (!workspaceConfirmed) confirmWorkspace()
         if (earlyOpened && !earlyAtHead) {
-            if (sync() == null) throw Unreachable()
+            // What it brings is owed to the next sync's caller, which redraws it: the screens never heard of it here.
+            synchronized(syncLock) { syncOnce()?.forEach { owedTouched[it] = owedStamps.incrementAndGet() } } ?: throw Unreachable()
             earlyAtHead = true
         }
     } catch (error: Exception) {
@@ -238,6 +240,9 @@ internal fun Vault.requireAtHead() {
 /* The most of Recent's candidates opened from the device's copy before Recent waits for the whole tree instead. */
 internal const val RECENT_EARLY_MOST = 2_000
 
+/* How many of Recent's rows open in one turn of the early lock: a folder opened meanwhile waits for one part at most. */
+internal const val RECENT_PART = 64
+
 /*
  * Recent's rows from the device's copy without opening the rest (docs/fast-open-design.md, rule 8): the newest candidates
  * by the server's plain updated time, every one tied with the last taken, so collapseRecents walks exactly the start of the
@@ -245,9 +250,12 @@ internal const val RECENT_EARLY_MOST = 2_000
  * them are. A walk that still hasn't filled it past `most` (a folder changed lately holding thousands of what changed just
  * before it) stops there, and Recent waits for the build. Returns whether Recent answers from the device now.
  */
-fun Vault.openRecentFromDevice(limit: Int = 60, most: Int = RECENT_EARLY_MOST): Boolean = synchronized(earlyLock) {
-    val tree = catalogueDevice ?: return false
-    if (catalogueRecent != null) return true
+fun Vault.openRecentFromDevice(limit: Int = 60, most: Int = RECENT_EARLY_MOST): Boolean {
+    val tree = earlyLock.withLock {
+        val tree = catalogueDevice ?: return false
+        if (catalogueRecent != null) return true
+        tree
+    }
     val candidates = tree.recentCandidates()
     var take = limit * 2
     var answers = false
@@ -258,12 +266,20 @@ fun Vault.openRecentFromDevice(limit: Int = 60, most: Int = RECENT_EARLY_MOST): 
         // Each with the folders above it, top down: a key opens only under its parent's.
         val rows = LinkedHashSet<String>()
         for ((row, _) in picked) for (step in tree.chain(row.id).orEmpty()) rows.add(step.id)
-        openEarly(tree.rows(rows), workspaceId)
-        catalogueRecent = RecentCut(picked.mapTo(HashSet()) { it.first.id }, cut)
-        answers = cut == null || earlyRecents(limit, { true }, families = false) != null
-        if (!answers) { catalogueRecent = null; take *= 4 }
+        // In parts, each in its own turn of the lock: a folder the person opens meanwhile (wantFolder) opens between two
+        // parts, never after all of Recent's rows. The build may put the whole tree in place between them: then that answers.
+        for (part in tree.rows(rows).chunked(RECENT_PART)) earlyLock.withLock {
+            if (catalogueDevice !== tree) return false
+            openEarly(part, workspaceId)
+        }
+        earlyLock.withLock {
+            if (catalogueDevice !== tree) return false
+            catalogueRecent = RecentCut(picked.mapTo(HashSet()) { it.first.id }, cut)
+            answers = cut == null || earlyRecents(limit, { true }, families = false) != null
+            if (!answers) { catalogueRecent = null; take *= 4 }
+        }
     }
-    answers
+    return answers
 }
 
 /*
@@ -271,7 +287,7 @@ fun Vault.openRecentFromDevice(limit: Int = 60, most: Int = RECENT_EARLY_MOST): 
  * opened (opening another folder puts it first). False when there is no such copy (the catalogue is whole, or was never
  * read from the device) or it doesn't hold the folder: then it lists as before, from the catalogue or the server.
  */
-fun Vault.wantFolder(folderId: String): Boolean = synchronized(earlyLock) {
+fun Vault.wantFolder(folderId: String): Boolean = earlyLock.withLock {
     val tree = catalogueDevice ?: return false
     if (folderId in catalogueAnswers) return true
     val chain = tree.chain(folderId)?.takeIf { it.last().isFolder } ?: return false
@@ -370,39 +386,57 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
         }
         beforeHandoff?.invoke()
         // The whole tree in place of what opened early, each folder in one step, so none lists half its rows.
-        synchronized(earlyLock) {
-            // Opened early from the device's copy and gone from the mirror since: a tombstone this pull applied, the head
-            // reached or not (a pull cut off after a page). Nothing that answers (Recent, search, a folder) keeps it. Under
-            // the lock every early open takes, so none lands between this and the handoff.
-            // And one opened early after the build filed its row (an early open landing late, from a device's copy read
-            // before the pull) is put back as the build has it: the row the build held back stays out, and the row the
-            // build couldn't open stays unread, never the older copy that opened.
-            if (catalogueEarly.isNotEmpty()) {
-                val kept = held.associateBy { it.id }
-                val placed = ordered.mapTo(HashSet()) { it.id }
-                for (id in catalogueEarly) {
-                    val row = kept[id]
-                    when {
-                        row == null -> if (at.refilling) forget(workspaceId, id) else remove(workspaceId, id)
-                        id !in placed -> forget(workspaceId, id)
-                        // Only an early copy older than the build's is opened again: a row held newer (a listing that re-keyed
-                        // it while the build opened) stays, as the build's batch kept it and opened what is under it under its key.
-                        nodes.row(workspaceId, id)?.node.let { held -> held?.rawJson != row.rawJson && (held == null || !row.olderThan(held)) } -> {
-                            forget(workspaceId, id)
-                            runCatching { open(row, replace = true) }.onFailure { nodes.putUnread(row) }
+        // Under the locks a row's change commits under too (`open` the vault's, `adopt` the copies lock, a batch the open turn,
+        // in the documented order), so none lands between the parents read below and the index put in place.
+        earlyLock.withLock {
+            synchronized(openTurn) {
+                synchronized(this) {
+                    synchronized(familyCopiesLock) {
+                        // Opened early from the device's copy and gone from the mirror since: a tombstone this pull applied, the head
+                        // reached or not (a pull cut off after a page). Nothing that answers (Recent, search, a folder) keeps it. Under
+                        // the lock every early open takes, so none lands between this and the handoff.
+                        // And one opened early after the build filed its row (an early open landing late, from a device's copy read
+                        // before the pull) is put back as the build has it: the row the build held back stays out, and the row the
+                        // build couldn't open stays unread, never the older copy that opened.
+                        if (catalogueEarly.isNotEmpty()) {
+                            val kept = held.associateBy { it.id }
+                            val placed = ordered.mapTo(HashSet()) { it.id }
+                            for (id in catalogueEarly) {
+                                val row = kept[id]
+                                when {
+                                    row == null -> if (at.refilling) forget(workspaceId, id) else remove(workspaceId, id)
+                                    id !in placed -> forget(workspaceId, id)
+                                    // Only an early copy older than the build's is opened again: a row held newer (a listing that re-keyed
+                                    // it while the build opened) stays, as the build's batch kept it and opened what is under it under its key.
+                                    nodes.row(workspaceId, id)?.node.let { held -> held?.rawJson != row.rawJson && (held == null || !row.olderThan(held)) } -> {
+                                        forget(workspaceId, id)
+                                        runCatching { open(row, replace = true) }.onFailure { nodes.putUnread(row) }
+                                    }
+                                }
+                            }
                         }
+                        // A row moved after its batch was filed (a listing's newer row, a write's answer) is indexed where the row held
+                        // now is: the folder it left wouldn't list it, and the one it is in would miss it until the next sync.
+                        for ((parent, children) in filed.entries.toList()) for (id in children.toList()) {
+                            val now = heldNode(workspaceId, id)?.parentId ?: continue
+                            if (now == parent) continue
+                            children.remove(id)
+                            filed.getOrPut(now) { ConcurrentHashMap.newKeySet() }.add(id)
+                            catalogueParents[id] = now
+                        }
+                        whileHandingOff?.invoke()
+                        for ((parent, children) in filed) catalogueChildren[parent] = children
+                        catalogueChildren.keys.retainAll(filed.keys)
+                        catalogueState = CatalogueState.READY
+                        // Every row filed from a mirror the feed was read to the head of: writes need not wait any more.
+                        if (pulled && !at.refilling) earlyAtHead = true
+                        catalogueDevice = null
+                        catalogueAnswers.clear()
+                        catalogueEarly.clear()
+                        catalogueRecent = null
                     }
                 }
             }
-            for ((parent, children) in filed) catalogueChildren[parent] = children
-            catalogueChildren.keys.retainAll(filed.keys)
-            catalogueState = CatalogueState.READY
-            // Every row filed from a mirror the feed was read to the head of: writes need not wait any more.
-            if (pulled && !at.refilling) earlyAtHead = true
-            catalogueDevice = null
-            catalogueAnswers.clear()
-            catalogueEarly.clear()
-            catalogueRecent = null
         }
         pulled
     } catch (error: Exception) {
@@ -418,6 +452,23 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
  * phone alone. Files is told of every folder whose children changed.
  */
 fun Vault.sync(): Set<String>? = synchronized(syncLock) {
+    val touched = syncOnce() ?: return null
+    // And what a write's preflight filed that the screens haven't redrawn (requireAtHead): named by every sync until a
+    // caller says it has redrawn it (`redrawn`), so a redraw cancelled after the sync answered loses nothing.
+    if (owedTouched.isEmpty()) return touched
+    return touched + owedTouched.keys
+}
+
+/* What a write's preflight filed that the screens haven't redrawn, as it stands now: taken before a sync, and handed to `redrawn`. */
+fun Vault.owedNow(): Map<String, Long> = HashMap(owedTouched)
+
+/* The screens redrew what a sync named, `owed` (owedNow, taken before it) among it: owed no more, unless filed again since. */
+fun Vault.redrawn(owed: Map<String, Long>) {
+    for ((id, stamp) in owed) owedTouched.remove(id, stamp)
+}
+
+/* One sync, under `syncLock`: what it filed, as `sync` says, without what a preflight owes. */
+private fun Vault.syncOnce(): Set<String>? {
     // Not ready with a catalogue already filed (a rebuild threw, or a sync found rows under a folder it never saw):
     // built again against what was filed, so Files hears what changed, as from any sync. A first build tells nobody,
     // since nothing was listed from it yet.

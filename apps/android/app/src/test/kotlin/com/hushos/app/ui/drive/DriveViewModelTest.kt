@@ -14,6 +14,7 @@ import com.hushos.app.data.freshMirror
 import com.hushos.app.data.account.SessionUser
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.sync
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import kotlinx.coroutines.async
@@ -216,6 +217,55 @@ class DriveViewModelTest {
     }
 
     /*
+     * Signed out, the model keeps nothing that reaches the session's vault, which holds the account's keys and its opened
+     * tree. Fails if anything the model holds (the drive's load among them) still reaches it once the session ended.
+     */
+    @Test
+    fun aSignedOutModelHoldsNoVault() {
+        val ended = java.lang.ref.WeakReference(model.currentVault!!)
+        model.signOut()
+        eventually("signed out") { model.state.value.gate == Gate.SIGNED_OUT }
+        val until = System.currentTimeMillis() + 10_000
+        while (ended.get() != null && System.currentTimeMillis() < until) {
+            System.gc()
+            main()
+            Thread.sleep(50)
+        }
+        assertEquals("the ended session's vault is still reachable", null, ended.get())
+    }
+
+    /*
+     * An earlier refresh found a folder gone (the server's 404), then the network drops and a shared folder on screen is
+     * refreshed: its listing fails for the network alone, and its rows stay. Fails if a folder's rows are removed on an
+     * earlier request's 404 rather than its own listing's answer.
+     */
+    @Test
+    fun anOfflineRefreshKeepsRowsAfterAnEarlierNotFound() {
+        val s = server.folder(server.graceRoot, "S")
+        server.file(s, "t.txt", "theirs".toByteArray())
+        server.shareWithMe(s)
+        server.pinGrace()
+        model.refreshShares()
+        eventually("the share is mounted") { model.state.value.shares?.isNotEmpty() == true }
+        model.refresh(s)
+        eventually("the share is listed") { model.state.value.folders[s]?.map { it.name } == listOf("t.txt") }
+        // An earlier request's answer: Trips is gone.
+        model.refresh(trips)
+        eventually("Trips is listed") { model.state.value.folders[trips]?.size == 1 }
+        server.bury(trips)
+        model.refresh(trips)
+        eventually("Trips went") { model.state.value.folders[trips] == null && trips !in model.state.value.loading }
+        server.dropReply = { _, _ -> true }
+        try {
+            model.refresh(s)
+            eventually("the refresh ended") { s !in model.state.value.loading && model.state.value.unreachable }
+        } finally {
+            server.dropReply = null
+        }
+        assertEquals("rows kept through a lost network", listOf("t.txt"), model.state.value.folders[s]?.map { it.name })
+    }
+
+    /*
      * A folder on screen is deleted for good on another device: once the feed says so, its rows go rather than staying drawn
      * with an alert. Fails if what was drawn of a folder the server says is gone is kept.
      */
@@ -226,6 +276,33 @@ class DriveViewModelTest {
         server.bury(trips)
         model.refresh(trips)
         eventually("its rows went") { model.state.value.folders[trips] == null }
+    }
+
+    /*
+     * A write's preflight pulled the feed and learned Trips was deleted; the change is owed to the screens. The redraw that
+     * follows must ask the server for Trips (the catalogue no longer has it), and the network is gone: Trips stays drawn,
+     * and the change stays owed, so the next sync that reaches the server redraws it and Trips goes. Fails if a change is
+     * taken off what is owed although its redraw failed, which leaves the deleted folder on screen for good.
+     */
+    @Test
+    fun aChangeWhoseRedrawFailedStaysOwed() {
+        val listed = model.refresh(trips)
+        eventually("Trips is listed, and its refresh's own sync done") { listed.isCompleted && model.state.value.folders[trips]?.size == 1 }
+        val vault = model.currentVault!!
+        server.bury(trips)
+        assertTrue("the preflight's pull names Trips", trips in vault.sync().orEmpty())
+        vault.owedTouched[trips] = vault.owedStamps.incrementAndGet()
+        server.dropReply = { _, path -> path.contains("children") }
+        try {
+            val first = model.viewModelScope.launch { model.liveSync() }
+            eventually("the sync whose redraw fails") { first.isCompleted }
+        } finally {
+            server.dropReply = null
+        }
+        assertTrue("Trips is still drawn", model.state.value.folders[trips] != null)
+        val second = model.viewModelScope.launch { model.liveSync() }
+        eventually("the next sync") { second.isCompleted }
+        assertEquals("redrawn once the server answered", null, model.state.value.folders[trips])
     }
 
     /*
@@ -337,6 +414,35 @@ class DriveViewModelTest {
         }
     }
 
+    /*
+     * Another model wipes the account just after this start read the stored session (the session itself stays stored, as
+     * when a picker's sign-in claimed the phone for it). That snapshot opens no vault, so the start reads the session again
+     * and opens the drive under it, never showing the drive signed in without a vault. Fails if a refused snapshot is
+     * published as signed in, which leaves the drive unable to load and its session pending for good.
+     */
+    @Test
+    fun aSnapshotTheAccountWasWipedAfterIsReadAgain() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        StartHooks.afterSessionRead = { StartHooks.afterSessionRead = null; com.hushos.app.data.transfers.Reservations.wipe(app.filesDir) }
+        val next = DriveViewModel(app)
+        try {
+            val until = System.currentTimeMillis() + 15_000
+            while (true) {
+                main()
+                val now = next.state.value
+                assertTrue("signed in without a vault", !(now.gate == Gate.SIGNED_IN && next.currentVault == null))
+                if (now.gate == Gate.SIGNED_IN && !now.sessionPending) break
+                if (System.currentTimeMillis() > until) throw AssertionError("${now.gate} pending=${now.sessionPending} vault=${next.currentVault}")
+                Thread.sleep(20)
+            }
+            assertTrue("the drive opened under the session read again", next.currentVault != null)
+        } finally {
+            StartHooks.afterSessionRead = null
+            next.viewModelScope.cancel()
+        }
+    }
+
     private fun until(model: DriveViewModel, what: String, check: () -> Boolean) {
         val until = System.currentTimeMillis() + 15_000
         while (!check()) {
@@ -410,6 +516,80 @@ class DriveViewModelTest {
             server.extraRoutes = null
             app0.viewModelScope.cancel()
             picker.viewModelScope.cancel()
+        }
+    }
+
+    /*
+     * A link followed as the app starts, while the stored session is still being checked, waits for the answer. Confirmed,
+     * it opens; ended, nothing of it opens and it waits for the next sign-in. Fails if a link is acted on under a session the
+     * server hasn't confirmed (an invitation taken up, a share opened, under one that has ended), or if a confirmed start
+     * drops it.
+     */
+    @Test
+    fun aLinkWaitsForTheSessionCheck() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        fun startWith(answer: org.json.JSONObject, check: (DriveViewModel) -> Unit) {
+            val release = java.util.concurrent.CountDownLatch(1)
+            server.beforeAnswer = { _, path -> if (path == "auth/session") release.await(15, java.util.concurrent.TimeUnit.SECONDS) }
+            server.extraRoutes = { _, segments, _, _ -> if (segments == listOf("auth", "session")) 200 to answer else null }
+            val next = DriveViewModel(app)
+            try {
+                next.openLink("hushos://app/trash")
+                until(next, "opened from the stored session") { next.state.value.gate == Gate.SIGNED_IN && next.state.value.sessionPending }
+                repeat(20) { main(); Thread.sleep(20) }
+                assertEquals("nothing opened before the answer", null, next.state.value.request)
+                release.countDown()
+                until(next, "the answer applied") { !next.state.value.sessionPending }
+                check(next)
+            } finally {
+                release.countDown()
+                server.beforeAnswer = null
+                server.extraRoutes = null
+                next.viewModelScope.cancel()
+            }
+        }
+        startWith(org.json.JSONObject().put("user", org.json.JSONObject().put("id", server.userId).put("name", "").put("email", ""))) { next ->
+            assertEquals("opened once confirmed", "trash", next.state.value.request)
+        }
+        startWith(org.json.JSONObject()) { next ->
+            until(next, "signed out") { next.state.value.gate == Gate.SIGNED_OUT }
+            assertEquals("nothing opened under an ended session", null, next.state.value.request)
+            assertTrue("it waits for a sign-in", next.state.value.linkWaiting)
+        }
+    }
+
+    /*
+     * A link followed as the app starts waits for the session check; the person signs out before it answers. Signing in
+     * again (the same account here) opens nothing of the last session's link. Fails if a sign-out the person chose keeps a
+     * waiting link for the next sign-in, which would open it unasked.
+     */
+    @Test
+    fun aSignOutDropsALinkWaitingForTheSessionCheck() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        val first = Shared.session(app)!!
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path == "auth/session") release.await(15, java.util.concurrent.TimeUnit.SECONDS) }
+        val next = DriveViewModel(app)
+        try {
+            next.openLink("hushos://app/trash")
+            until(next, "opened from the stored session") { next.state.value.gate == Gate.SIGNED_IN && next.state.value.sessionPending }
+            next.signOut()
+            until(next, "signed out") { next.state.value.gate == Gate.SIGNED_OUT && Shared.session(app) == null }
+            repeat(50) { main(); Thread.sleep(20) }
+            release.countDown()
+            assertTrue("no link said to wait", !next.state.value.linkWaiting)
+            val again = first.copy(token = "again-" + java.util.UUID.randomUUID())
+            server.renewed.add(again.token)
+            Shared.writeSession(app, again)
+            DriveViewModel::class.java.getDeclaredMethod("signedIn", SessionUser::class.java).apply { isAccessible = true }.invoke(next, SessionUser(first.userId, "", "", 0uL))
+            repeat(20) { main(); Thread.sleep(20) }
+            assertEquals("nothing of the last session's link opened", null, next.state.value.request)
+        } finally {
+            release.countDown()
+            server.beforeAnswer = null
+            next.viewModelScope.cancel()
         }
     }
 

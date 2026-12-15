@@ -2,6 +2,7 @@ package com.hushos.app.data.drive
 
 import android.content.Context
 import com.hushos.app.data.FakeDrive
+import com.hushos.app.data.account.AccountStore
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.deviceRemember
 import org.junit.After
@@ -177,6 +178,102 @@ class DeviceFirstTest {
     }
 
     /*
+     * The account signs out while the server's workspace is on its way to a start that drew from the saved one: the wipe
+     * clears the mirror, and the answer that lands after it keeps nothing. Fails if the workspace is written back after the
+     * wipe, which leaves the account's sealed workspace on a phone it signed out of.
+     */
+    @Test
+    fun aWorkspaceAnsweredAfterASignOutIsNotKept() {
+        lastStart()
+        val mirror = Mirror.shared(context)
+        val key = "workspace:${server.userId}"
+        assertNotNull("the last start saved it", mirror.document(key))
+        val vault = vault().also { it.savedWorkspaceFirst = true }
+        assertNotNull(vault.loadSavedWorkspace())
+        server.beforeAnswer = { _, path ->
+            if (path == "drive/workspace") {
+                server.beforeAnswer = null
+                AccountStore(context.filesDir, context.cacheDir, context.noBackupFilesDir) { mirror.clear() }.wipe()
+            }
+        }
+        vault.refreshWorkspace()
+        assertNull("nothing of the account is back on the phone", mirror.document(key))
+    }
+
+    /*
+     * A request read the session, then waited (the Files app's, for its vault's lock) while the account signed out, and
+     * builds its vault after the wipe. That vault is refused, and nothing of the ended account is written. Fails if a vault
+     * takes its write allowance from when it is built rather than from its session, which lets a late request put the
+     * account's workspace back after the wipe.
+     */
+    @Test
+    fun aSessionReadBeforeAWipeOpensNoVault() {
+        lastStart()
+        val read = Shared.session(context)!!
+        AccountStore(context.filesDir, context.cacheDir, context.noBackupFilesDir) { Mirror.shared(context).clear() }.wipe()
+        val late = runCatching { Vault(context, DriveApi(read)).also { it.refreshWorkspace() } }
+        assertTrue("refused: ${late.exceptionOrNull()}", late.exceptionOrNull() is NotAuthenticated)
+        assertNull(Vault.of(context, read))
+        assertNull("nothing of the account written back", Mirror.shared(context).document("workspace:${server.userId}"))
+    }
+
+    /*
+     * The account signs out (its session cleared, then the wipe) just as the session is read: the credentials were read
+     * before the wipe. The snapshot never carries the generation after it with them: the read goes again and finds no
+     * session, so nothing opens a vault for the ended account. Fails if the generation is taken after the read, which gives
+     * the old credentials the new generation and lets their vault write after the wipe.
+     */
+    @Test
+    fun aSessionReadAcrossAWipeIsReadAgain() {
+        lastStart()
+        var wiped = false
+        Shared.whileSessionReads = {
+            if (!wiped) {
+                wiped = true
+                Shared.clearSession(context)
+                AccountStore(context.filesDir, context.cacheDir, context.noBackupFilesDir) { Mirror.shared(context).clear() }.wipe()
+            }
+        }
+        val read = try { Shared.session(context) } finally { Shared.whileSessionReads = null }
+        assertTrue("the wipe ran during the read", wiped)
+        assertTrue("no snapshot opens a vault for the ended account: $read", read == null || Vault.of(context, read) == null)
+    }
+
+    /*
+     * The account signs out while a build's feed page is on its way: the page lands after the wipe, and nothing of it is
+     * written, nor anything the vault goes on to do (a listing, whose rows it would index). The phone then holds no row of
+     * the mirror and no file of the account. Fails if any write to the device store lands after the wipe, or if the wipe
+     * leaves rows that name the account's workspace.
+     */
+    @Test
+    fun aBuildAcrossASignOutLeavesNothingOfTheAccount() {
+        val folder = server.folder(server.root, "Folder")
+        repeat(3) { server.file(folder, "f$it.txt", "$it".toByteArray()) }
+        val vault = vault()
+        server.changesPage = 2
+        var pages = 0
+        server.beforeAnswer = { _, path ->
+            if (path.contains("changes") && ++pages == 2) {
+                AccountStore(context.filesDir, context.cacheDir, context.noBackupFilesDir) { Mirror.shared(context).clear() }.wipe()
+            }
+        }
+        val built = runCatching { vault.buildCatalogue() }
+        server.beforeAnswer = null
+        server.changesPage = null
+        assertTrue("the first page was answered before the wipe, the second after", pages >= 2)
+        assertTrue("the build ends with the account: ${built.exceptionOrNull()}", built.exceptionOrNull() is NotAuthenticated)
+        runCatching { vault.list(folder, fresh = true) }
+        val mirror = android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath("mirror.db").path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
+        val left = mirror.use { db ->
+            listOf("nodes", "cursors", "thumbnails", "documents", "purged", "resets").associateWith { table ->
+                db.rawQuery("SELECT COUNT(*) FROM $table", null).use { it.moveToFirst(); it.getInt(0) }
+            }.filterValues { it > 0 }
+        }
+        assertEquals("rows of the account left in the mirror", emptyMap<String, Int>(), left)
+        assertTrue("the index of where rows sit is still here", !java.io.File(context.filesDir, "files-parents.json").exists())
+    }
+
+    /*
      * A row opened from the device that the feed then deleted, the pull cut off after that page: the build files from the
      * mirror as far as it got, and the row is not kept either. Fails if Recent or search still find a file deleted for
      * good once the build is ready.
@@ -223,6 +320,40 @@ class DeviceFirstTest {
         assertNull("Recent waits for the build", vault.catalogueRecents(2))
         assertTrue("no more than the bound opened", inside.count { vault.nodes.row(vault.workspaceId, it) != null } <= 4)
         assertEquals("Files still lists from the device", listOf("Renamed"), names(vault, server.root))
+    }
+
+    /*
+     * Recent's rows open from the device's copy, many of them, and the person opens another folder meanwhile: it opens
+     * between two parts of Recent's, never after all of them. Fails if a folder on screen waits for Recent to finish opening.
+     */
+    @Test
+    fun aFolderOpenedWhileRecentOpensDoesNotWaitForIt() {
+        val photos = server.folder(server.root, "Photos")
+        (0 until 150).forEach { i ->
+            server.file(photos, "p$i.txt", "$i".toByteArray()).also { server.changedAt(it, "2026-11-30T00:%02d:%02dZ".format(i / 60, i % 60)) }
+        }
+        val other = server.folder(server.root, "Other")
+        server.file(other, "inside.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.openFromDevice(server.root)
+        val recentParts = java.util.concurrent.atomic.AtomicInteger()
+        var partsBeforeFolder = -1
+        var folder: Thread? = null
+        vault.whileBatchOpens = {
+            if (Thread.currentThread() === folder) partsBeforeFolder = recentParts.get()
+            else if (recentParts.incrementAndGet() == 1) {
+                // The person opens Other while Recent's first part is opening.
+                folder = Thread { vault.wantFolder(other) }.also { it.start() }
+                Thread.sleep(300)
+            }
+        }
+        assertTrue(vault.openRecentFromDevice())
+        folder!!.join(10_000)
+        vault.whileBatchOpens = null
+        assertTrue("the folder opened after part $partsBeforeFolder of ${recentParts.get()}", partsBeforeFolder in 1 until recentParts.get())
+        assertEquals(listOf("inside.txt"), names(vault, other))
     }
 
     /*
@@ -336,6 +467,55 @@ class DeviceFirstTest {
     }
 
     /*
+     * Another device moves a file from A into B after the build filed it, and a listing of B from the server lands before
+     * the build hands its tree over, so the row held is the listing's, in B. The handoff indexes it there: B lists it, and A
+     * doesn't. Fails if the handoff files a row by where its batch found it, when the row held has moved since (it would
+     * then be listed nowhere until the next sync).
+     */
+    @Test
+    fun theHandoffIndexesARowMovedDuringTheBuildWhereItIsNow() {
+        val a = server.folder(server.root, "A")
+        val b = server.folder(server.root, "B")
+        val file = server.file(a, "moved.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        vault.beforeHandoff = {
+            vault.beforeHandoff = null
+            server.moveAs(file, b)
+            vault.list(b, fresh = true)
+        }
+        vault.buildCatalogue()
+        assertEquals("the row held is the listing's", b, vault.nodes.row(vault.workspaceId, file)?.node?.parentId)
+        assertEquals(listOf("moved.txt"), names(vault, b))
+        assertEquals(emptyList<String>(), names(vault, a))
+    }
+
+    /*
+     * A move of a file from A into B lands while the build hands its tree over, after each row's parent was read for the
+     * index. It waits for the index to be in place, then files itself there: B lists it, A doesn't. Fails if a row's change
+     * can commit between the handoff's reading of parents and its putting the index in place.
+     */
+    @Test
+    fun aMoveLandingDuringTheHandoffIsIndexedWhereItLands() {
+        val a = server.folder(server.root, "A")
+        val b = server.folder(server.root, "B")
+        val file = server.file(a, "moved.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        var mover: Thread? = null
+        vault.whileHandingOff = {
+            vault.whileHandingOff = null
+            mover = Thread { vault.move(file, b) }.also { it.start() }
+            Thread.sleep(1_500)
+        }
+        vault.buildCatalogue()
+        mover!!.join(10_000)
+        assertEquals("the move went through", b, server.node(file).parentId)
+        assertEquals(listOf("moved.txt"), names(vault, b))
+        assertEquals(emptyList<String>(), names(vault, a))
+    }
+
+    /*
      * A rotation of folder A (a share revoked on this phone) is asked for, on another thread, while the build's batch holding
      * A and its file opens outside the vault's lock. The rotation gives A a fresh key and drops A's row, so nothing newer is
      * held in its place: were it to run then, the batch would open the feed's older row of A and file its key over the
@@ -438,6 +618,56 @@ class DeviceFirstTest {
         assertTrue(outcomes.single().exceptionOrNull() is NotCaughtUp)
         assertTrue("nothing trashed", server.requests.drop(asked).none { it.startsWith("POST") || it.startsWith("DELETE") })
         assertNull(server.node(file).trashedAt)
+    }
+
+    /*
+     * The drive opened from the device with the feed out of reach, and another device renamed a file meanwhile. The first
+     * write catches up first and files the rename; the next sync still names it, so the screens drawing the old name redraw.
+     * Fails if the changes a write's preflight read are swallowed, which leaves the device's old rows on screen.
+     */
+    @Test
+    fun aWritesPreflightLeavesItsChangesForTheNextSync() {
+        val folder = server.folder(server.root, "Folder")
+        val file = server.file(folder, "old.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.workspaceConfirmed = true
+        vault.openFromDevice(server.root)
+        server.dropReply = { _, path -> path.contains("changes") }
+        assertEquals("built from the device alone", false, vault.buildCatalogue())
+        server.dropReply = null
+        server.renameAs(file, "new.txt")
+        vault.createFolder(server.root, "New")
+        val touched = vault.sync()
+        assertTrue("the rename is named: $touched", touched != null && file in touched && folder in touched)
+        assertEquals(listOf("new.txt"), names(vault, folder))
+    }
+
+    /*
+     * As above, but the screen that asked goes away before it redraws (the app sent to the back mid-sync): the next sync
+     * names the rename again, and only one whose redraw finished takes it off what is owed. Fails if owed changes are let go
+     * of as a sync hands them out, before anything has drawn them.
+     */
+    @Test
+    fun aPreflightsChangesStayOwedUntilRedrawn() {
+        val folder = server.folder(server.root, "Folder")
+        val file = server.file(folder, "old.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.workspaceConfirmed = true
+        vault.openFromDevice(server.root)
+        server.dropReply = { _, path -> path.contains("changes") }
+        vault.buildCatalogue()
+        server.dropReply = null
+        server.renameAs(file, "new.txt")
+        vault.createFolder(server.root, "New")
+        val owed = vault.owedNow()
+        assertTrue("named, its redraw then cancelled", file in vault.sync().orEmpty())
+        assertTrue("named again", file in vault.sync().orEmpty())
+        vault.redrawn(owed)
+        assertTrue("redrawn, owed no more", file !in vault.sync().orEmpty())
     }
 
     /*
