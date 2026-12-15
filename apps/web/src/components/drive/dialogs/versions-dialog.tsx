@@ -171,8 +171,12 @@ function VersionList({
         }
     }
 
-    const current = versions.data?.find((version) => version.current);
-    const earlier = versions.data?.find((version) => !version.current);
+    // Only a list that came since the dialog opened: the cache may still hold one from an earlier
+    // opening, before a restore or a save elsewhere, and a Download, Restore or Delete pressed on
+    // it would act on a version the file no longer has where it was shown.
+    const listed = versions.isFetchedAfterMount ? versions.data : undefined;
+    const current = listed?.find((version) => version.current);
+    const earlier = listed?.find((version) => !version.current);
     // The earlier version goes 30 days after it was replaced, that is, after the current one landed.
     const replacedAt = current ? Date.parse(current.readyAt ?? current.createdAt) : NaN;
     // Never more than 30: the dialog may have opened before the current version landed (an upload
@@ -194,7 +198,7 @@ function VersionList({
                 <DialogTitle>Versions of “{node.name}”</DialogTitle>
             </DialogHeader>
             <div className="flex flex-col rounded-xl border border-rule">
-                {versions.isPending && (
+                {!listed && !versions.isError && (
                     <div className="flex h-[136px] items-center justify-center text-muted-foreground">
                         <Spinner />
                     </div>
@@ -230,7 +234,7 @@ function VersionList({
                         </Button>
                     </div>
                 )}
-                {versions.data &&
+                {listed &&
                     (earlier ? (
                         <div className="flex min-h-[68px] flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2">
                             <FileMark node={node} size="list" className="opacity-70" />
