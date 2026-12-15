@@ -1,0 +1,43 @@
+apps/web/src/components/drive/dialogs/compress-dialog.tsx
+  s_4677cab5ae2f49::t_d7da5dd423aa15 13,111-112,126-131,166-170
+apps/web/src/components/drive/dialogs/convert-images-dialog.tsx
+  s_4677cab5ae2f49::t_14f18a73718994 13,92-93,144-149,222-226
+apps/web/src/components/drive/dialogs/extract-dialog.tsx
+  s_4677cab5ae2f49::t_25750dc1e0284b 13,73-74,108-113,151-155
+apps/web/src/components/drive/dialogs/images-pdf-dialog.tsx
+  s_4677cab5ae2f49::t_986970f9223f47 15,99-100,144-149,275-279
+apps/web/src/components/drive/dialogs/pdf-pages-dialog.tsx
+  s_4677cab5ae2f49::t_653c72ea677407 21,140-141,392-393,653-657
+apps/web/src/components/drive/folder-view.test.tsx
+  s_4677cab5ae2f49::t_21866e15d7a695 2,14-15,43,51,87-94,96,98,123,126
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_c804205b10da73 109,123,714,793,1058,1144,1629,1984-1985,2005,2030,2053,2076
+apps/web/src/components/drive/sharing/share-dialog.test.tsx
+  s_4677cab5ae2f49::t_3662b3325ad25e 187-188
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_4677cab5ae2f49::t_1e9fd6d3d0f2fb 88,420-421
+apps/web/src/components/drive/tags/tag-dialog.tsx
+  s_4677cab5ae2f49::t_b5cdd662c34f3c 13,179-180
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_3ccc1e4f5a37e9 6,93-117,435
+apps/web/src/lib/drive/transfers/uploads.test.ts
+  s_4677cab5ae2f49::t_daf24538704234 32-33
+apps/web/src/lib/drive/transfers/uploads.ts
+  s_4677cab5ae2f49::t_64348863395712 10,35-36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e319b2fa60d39e442cd34e16d5de5f77e370774d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
