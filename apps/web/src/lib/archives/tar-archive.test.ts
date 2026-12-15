@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { deflateRawSync, gzipSync } from 'node:zlib';
+import { deflateRawSync, gzipSync, inflateRawSync } from 'node:zlib';
 import { Gunzip } from 'fflate';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import table from '../../../../../e2e/fixtures/archives/tar/tar.json';
@@ -194,6 +194,38 @@ describe('a tar.gz of several gzip members', () => {
             const cut = new Uint8Array(35);
             cut.set([0x1f, 0x8b, 8]);
             await expect(open(cut)).rejects.toMatchObject({ code: 'damaged' });
+        } finally {
+            globalThis.DecompressionStream = real;
+        }
+    });
+
+    it('refuses padding where the runtime’s raw inflater takes bytes after a stream', async () => {
+        const real = globalThis.DecompressionStream;
+        // Node 22's deflate-raw: whatever follows the stream's end is dropped, never refused.
+        // Called with `new`, the stream it returns is what `new` gives.
+        function Lenient(format: CompressionFormat) {
+            if (format !== 'deflate-raw') return new real(format);
+            const parts: Uint8Array[] = [];
+            return new TransformStream<Uint8Array, Uint8Array>({
+                transform: (chunk) => void parts.push(chunk),
+                flush: (out) =>
+                    out.enqueue(
+                        new Uint8Array(inflateRawSync(Buffer.concat(parts), { finishFlush: 2 })),
+                    ),
+            });
+        }
+        globalThis.DecompressionStream = Lenient as unknown as typeof DecompressionStream;
+        try {
+            const padded = new Uint8Array(readFileSync(pathOf('empty-member-padded.tar.gz')));
+            for (const engines of [undefined, ['fflate'] as GzipEngine[]])
+                await expect(open(padded, engines)).rejects.toMatchObject({ code: 'damaged' });
+            // An archive that ends where it should still opens through the fallback.
+            const archive = await open(new Uint8Array(readFileSync(pathOf('multi.tar.gz'))), [
+                'fflate',
+            ]);
+            expect(archive.entries.map((entry) => entry.path)).toEqual(
+                (cases['multi.tar.gz']!.list as Item[]).map((item) => item.path),
+            );
         } finally {
             globalThis.DecompressionStream = real;
         }

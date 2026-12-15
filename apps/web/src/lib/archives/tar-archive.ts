@@ -251,7 +251,7 @@ async function* fflateGunzip(source: Source, counter: GzipCounter): AsyncGenerat
  * drops up to three bytes after a member unread, so the trailer test alone can't tell a trailer
  * from padding that happens to match it (an empty member's trailer is all zeros). The member's
  * header is read again; its deflate data then goes through the browser's raw inflater where there
- * is one, else is checked by framing with fflate alone (the fallback may run with no browser
+ * is one that refuses bytes after a stream, else is checked by framing with fflate alone (the fallback may run with no browser
  * decoder at all): its deflate data up to the trailer must decode to its end, to `isize` bytes, and
  * without the last byte before the trailer must NOT. A stream that ends exactly there needs that
  * byte (it holds the final block's last bits); one that ends sooner, with anything after it,
@@ -284,8 +284,8 @@ async function lastMemberEndsAtTrailer(source: Source, start: number, isize: num
     for (const flag of [8, 16]) if (flags & flag) while ((await byte()) !== 0);
     if (flags & 2) for (let k = 0; k < 2; k++) await byte();
     if (at >= end) throw new GzipDamage();
-    // The browser's raw inflater where there is one: it refuses anything after the stream.
-    const native = rawInflater();
+    // The browser's raw inflater where there is one that refuses anything after the stream.
+    const native = await rawInflater();
     if (native) return nativeEndsAt(native, source, at, end, isize);
     // Else by framing with fflate.
     // The deflate data to the trailer, pushed as final: it must end, having brought out `isize`.
@@ -324,12 +324,46 @@ async function lastMemberEndsAtTrailer(source: Source, start: number, isize: num
     if (ended) throw new GzipDamage();
 }
 
-/* The browser's raw deflate decoder, or null where it has none (or no DecompressionStream at all). */
-function rawInflater() {
+/*
+ * Whether this runtime's raw deflate decoder refuses bytes after the end of a stream, as browsers
+ * and Node 24 do and Node 22 doesn't: an empty final block (03 00) and one byte more. Asked once
+ * per DecompressionStream, since the end check depends on it.
+ */
+const strictness = new WeakMap<object, Promise<boolean>>();
+function refusesTrailing(Decoder: typeof DecompressionStream) {
+    let known = strictness.get(Decoder);
+    if (!known) {
+        known = (async () => {
+            const stream = new Decoder('deflate-raw');
+            const writer = stream.writable.getWriter();
+            const reader = stream.readable.getReader();
+            const draining = (async () => {
+                while (!(await reader.read()).done);
+            })();
+            try {
+                await writer.write(Uint8Array.of(3, 0, 0));
+                await writer.close();
+                await draining;
+                return false;
+            } catch {
+                void draining.catch(() => {});
+                return true;
+            }
+        })().catch(() => false);
+        strictness.set(Decoder, known);
+    }
+    return known;
+}
+
+/*
+ * The browser's raw deflate decoder, or null where it has none (or no DecompressionStream at all),
+ * or where it takes bytes after a stream's end and so can't tell where the stream ends.
+ */
+async function rawInflater() {
     try {
-        return typeof DecompressionStream === 'function'
-            ? new DecompressionStream('deflate-raw')
-            : null;
+        if (typeof DecompressionStream !== 'function') return null;
+        if (!(await refusesTrailing(DecompressionStream))) return null;
+        return new DecompressionStream('deflate-raw');
     } catch {
         return null;
     }
