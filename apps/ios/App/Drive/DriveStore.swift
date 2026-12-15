@@ -1774,13 +1774,6 @@ final class DriveStore {
         return pendingFolders.rows(in: folder) + PendingRow.uploads(queue, in: folder, listed: folders[folder] ?? [])
     }
 
-    /* A writable family folder on screen: its next key epochs drawn behind it, so a new folder or upload there waits for none. */
-    func drawEpochs(in folder: String) {
-        guard isFamilyFolder(folder) || familyGroup(ofFolder: folder) != nil, familyFolderWritable(folder) else { return }
-        let vault = vault
-        Task { await vault.drawEpochs(forFolder: folder) }
-    }
-
     func rename(_ item: Opened, to name: String) async {
         let top = isShareTop(item)
         // The top of a share received sits in its owner's folder, which this account can't list: Shared shows it instead.

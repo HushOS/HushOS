@@ -332,8 +332,6 @@ struct FolderView: View {
             guard searchFocused else { return }
             Task { searchFocused = true }
         }
-        // A family folder this device may add to: its next key epochs drawn now, so a new folder or upload waits for none.
-        .task(id: "\(folderId)-\(can.newFolder || can.upload)") { if can.newFolder || can.upload { store.drawEpochs(in: folderId) } }
         // Keyed on the session too: a first listing a new session's adoption dropped is asked again under it.
         .task(id: store.sessionKey) {
             // A family folder checks its family again while browsing when the last check is a few minutes old.

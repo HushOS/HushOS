@@ -61,11 +61,12 @@ extension OnFakeDrive {
         }
 
         /*
-         * A family folder holds a new node to epochs its counter reached, so they are drawn, but a few at once: two new
-         * folders take one draw between them, each its own epoch from it, each key wrapped under that epoch. Fails if
-         * every create draws again, or two nodes are handed the same epoch.
+         * A family folder holds a new node to epochs its counter reached, and a key change another device starts draws its
+         * target above them: so each new folder there allocates its own epoch right before it is made, never one drawn ahead,
+         * and seals under the epoch it was handed. Fails if a family create skips the allocation, reuses an earlier one, or
+         * takes the own drive's epoch 1.
          */
-        @Test func aFamilyFolderDrawsItsEpochsAFewAtATime() async throws {
+        @Test func aFamilyFolderAllocatesItsEpochForEachCreate() async throws {
             let family = try FamilyFixture()
             let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
             let phone = try await family.phone(server)
@@ -76,8 +77,8 @@ extension OnFakeDrive {
             let trips = try await phone.vault.createFolder(in: family.rootId, name: "Trips")
             let plans = try await phone.vault.createFolder(in: family.rootId, name: "Plans")
             let draws = server.sent("/api/drive/workspaces/\(family.workspaceId)/epochs")
-            #expect(draws.count == 1)
-            #expect((draws.first?["count"] as? NSNumber)?.intValue == EpochPools.size)
+            #expect(draws.count == 2)
+            #expect(draws.allSatisfy { ($0["count"] as? NSNumber)?.intValue == 1 })
             let sent = server.sent("/api/drive/folders").compactMap { ($0["folders"] as? [[String: Any]])?.first }
             #expect(sent.count == 2)
             var epochs: [UInt64] = []
@@ -89,22 +90,7 @@ extension OnFakeDrive {
                 #expect(opened.count == 32)
             }
             #expect(Set(epochs).count == 2)
-        }
-
-        /*
-         * A pooled epoch at or below one the folder already carries may have been drawn before a key change's target: it is
-         * never handed out, and the pool is drawn again. Fails if a stale epoch is handed out.
-         */
-        @Test func aPooledEpochNoFresherThanTheFolderIsNotHandedOut() {
-            var pools = EpochPools()
-            pools.keep("W", from: 5, to: 8)
-            #expect(pools.take("w", above: 4) == 5)
-            #expect(pools.take("w", above: 6) == 7)
-            #expect(pools.take("w", above: 9) == nil)
-            #expect(!pools.holds("w"))
-            pools.keep("w", from: 10, to: 10)
-            #expect(pools.take("w", above: 0) == 10)
-            #expect(pools.take("w", above: 0) == nil)
+            #expect(!epochs.contains(1))
         }
 
         /*

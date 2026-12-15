@@ -109,7 +109,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
     - Look up a parent by `NodeRef(node.workspaceId, parentId)`. Id-only lookups prefer the own workspace.
     - A share into the own workspace, or whose node names another workspace, is refused before anything opens (`Vault.checkReceived`).
     - A write's reply is adopted only for the workspace written into.
-- A new node's key epoch (`Vault+Epochs.swift`): 1 in the own drive, with no request (the server takes any epoch to LOW_EPOCH_MAX there, and hands out 1 when asked). A family folder's come from a pool of four drawn ahead (when a writable family folder opens, and when the pool runs out), never one at or below an epoch the folder already carries, nor one drawn over a minute ago. A share received asks each time: its drive may be a family's.
+- A new node's key epoch (`Vault+Epochs.swift`): 1 in the own drive, with no request (the server takes any epoch to LOW_EPOCH_MAX there, and hands out 1 when asked). A family folder allocates one right before each create or upload, never ahead: an epoch drawn before a key change another device started could leave a new node under the old key once the walk has passed its folder. A share received asks too: its drive may be a family's.
 
 ### One account at a time
 
