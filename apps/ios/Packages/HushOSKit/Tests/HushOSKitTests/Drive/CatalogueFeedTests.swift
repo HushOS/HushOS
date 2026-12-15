@@ -792,6 +792,44 @@ extension OnFakeDrive {
     }
 
     /*
+     * The adoption interleaving: Files signed the same account in again after its old session was suspended, and the app is
+     * adopting the new session, its store still on the old vault (its copies ended, a 401 recorded against its session).
+     * A Trash refresh, a folder and Recent on the old vault are given up as cancelled, never said as the session's end,
+     * which would suspend the session being adopted. Fails if what is recorded of the old session outranks its supersession.
+     */
+    @Test func aSupersededVaultsReadsAreCancelledWhateverItsSessionRecorded() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let account = CopyEpoch()
+            let vault = try await vault(feed, account: account)
+            #expect(try await vault.buildCatalogue())
+            SessionVerdicts.suspend(server.session)
+            TemporaryCopies.endAccount(account)
+            await #expect(throws: CancellationError.self) { _ = try await vault.trash() }
+            await #expect(throws: CancellationError.self) { _ = try await vault.contents(of: server.root) }
+            await #expect(throws: CancellationError.self) { _ = try await vault.recents() }
+        }
+    }
+
+    /*
+     * A folder's only page is on its way when Files hears a 401 (the session suspended). What it brings is neither opened nor
+     * indexed, and the listing is refused as the session's end. Fails if a page that landed after the session went out is
+     * taken in (a withdrawn folder drawn again under a suspended session).
+     */
+    @Test func aPageThatLandsAfterTheSessionWentOutIsNotTakenIn() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let vault = try await vault(feed)
+            await vault.listingPage { SessionVerdicts.suspend(server.session) }
+            await #expect(throws: DriveAPIError.self) { _ = try await vault.contents(of: server.root) }
+            #expect(await vault.openedItem(server.a) == nil)
+            #expect(await vault.openedItem(server.b) == nil)
+        }
+    }
+
+    /*
      * A folder named by its workspace, on a vault that hasn't read its workspace yet, after the session ended here: the
      * workspace isn't asked for either (finding whether the folder is the own drive's would ask). Fails if anything is sent.
      */

@@ -501,13 +501,21 @@ final class AppModel {
      * why; still signed in (something in front of the server had answered), the drive goes on. Without an answer it closes to
      * sign-in, nothing on the phone touched, and the question stays open.
      */
-    func sessionEnded() async {
+    /* `refused`: the session the refused request went under, when known; another one stored since is never suspended for it. */
+    func sessionEnded(refused: SharedKeychain.Session? = nil) async {
         // A rotation of this phone's own is under way, or its new words are on screen (ownChange): "You've been signed out" would take them away, and the
         // sign-in that follows them is already planned. The check stays unanswered, so its alert never shows.
         guard !ownChange.mutesSessionEnd else { return }
         guard !checkingRemoval else { return }
         guard let ended = SharedKeychain.session else {
             sessionCheck = .kept
+            return
+        }
+        // Refused under a session no longer stored (the old vault while another session is adopted): nothing of the stored
+        // one is suspended for it; the account is looked at again instead.
+        if let refused, refused != ended {
+            sessionCheck = .none
+            Task { await checkAccount() }
             return
         }
         checkingRemoval = true

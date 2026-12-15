@@ -1167,6 +1167,8 @@ public actor Vault {
             try refuseEndedSession()
             let page = try await api.children(of: folderId, workspaceId: workspaceId, after: after)
             if let afterListingPage { await afterListingPage() }
+            // Out while the page was on its way: nothing of it is opened or indexed.
+            try refuseEndedSession()
             closed.merge(try openChain(page)) { _, latest in latest }
             remember(page)
             all.append(contentsOf: page.children)
@@ -1410,6 +1412,7 @@ public actor Vault {
         repeat {
             try refuseEndedSession()
             let page = try await api.trashListing(workspaceId: workspace.workspaceId, after: after)
+            try refuseEndedSession()
             // Another workspace's row is none of this Trash's, whatever the server lists: deleting it from here would delete
             // it there (a family's file, for everyone in it).
             for entry in page.items where ([entry.node] + entry.ancestors).allSatisfy({ $0.workspaceId.lowercased() == workspace.workspaceId.lowercased() }) {
@@ -1477,6 +1480,7 @@ public actor Vault {
         let seq = workspace.changeSeq ?? 0
         try refuseEndedSession()
         let feed = try await api.changes(workspaceId: workspace.workspaceId, since: max(0, seq - 400), limit: 400)
+        try refuseEndedSession()
         var latest: [String: NodeView] = [:]
         for change in feed.changes where change.kind == "node" {
             // Folders included, as the catalogue and the other clients list them; the top folder is not a recent item.
