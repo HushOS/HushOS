@@ -139,7 +139,9 @@ export function DriveRuntime({ user }: { user: SessionUser }) {
         const resume = () =>
             void driveClient.ready().then(
                 () => {
-                    if (stopped) return;
+                    // The server answered with another drive than the one drawn: its own effect
+                    // restores what is its.
+                    if (stopped || driveClient.workspace?.workspaceId !== workspaceId) return;
                     void restoreTransfers(workspaceId);
                     void restoreSharedTransfers();
                     // A tool's save a closed tab left behind: offered to delete or keep.

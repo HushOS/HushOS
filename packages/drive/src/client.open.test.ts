@@ -4,7 +4,7 @@ import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { createIdentity } from '@hushos/crypto/identity';
 import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
 import { DriveApiError, type ChangeFeed, type DriveApi, type NodeView } from './api';
-import { createDriveClient, type DriveNode, type Rpc } from './client';
+import { createDriveClient, type DriveClientOptions, type DriveNode, type Rpc } from './client';
 import { createMemoryMirror } from './mirror';
 import { emptyRegistry } from './tags';
 
@@ -62,7 +62,14 @@ function deferred<T = void>() {
 }
 
 /* A device that kept the workspace with grant `saved`, a server whose answer the test holds, and a worker that records each call. */
-async function setup(saved = 'saved') {
+async function setup(
+    saved = 'saved',
+    extra: {
+        api?: Record<string, unknown>;
+        signers?: () => Promise<never>;
+        trustGranter?: DriveClientOptions['trustGranter'];
+    } = {},
+) {
     const mirror = createMemoryMirror();
     await mirror.keepWorkspace!(USER, view(saved));
     const server = deferred<ReturnType<typeof view>>();
@@ -82,6 +89,7 @@ async function setup(saved = 'saved') {
         document: async () => ({ document: null }),
         putDocument: async () => ({ document: { version: 1 } }),
         rename: async () => ({ node: { ...root, metadataVersion: 2 } }),
+        ...extra.api,
     } as unknown as DriveApi;
     const worker = (async (operation: string, input: Record<string, unknown>) => {
         calls.push({ operation, input });
@@ -112,7 +120,8 @@ async function setup(saved = 'saved') {
     }) as unknown as Rpc;
     const client = createDriveClient(worker, api, {
         mirror,
-        signers: async () => ({}),
+        signers: extra.signers ?? (async () => ({})),
+        trustGranter: extra.trustGranter,
         openIdentity: () => identity.promise,
     });
     const opened = (tag: string) =>
@@ -352,5 +361,105 @@ describe('the server’s grant at the version the kept one opened', () => {
         expect(d.operations).toContain('driveSealDocument');
         expect(d.told).toEqual([]);
         expect(d.client.workspace?.workspaceId).toBe(REAL_WS);
+    });
+});
+
+/*
+ * What is asked of the server, not the worker, waits for the server's workspace too: a check that
+ * failed (Couldn't check) settles a row as surely as one that passed, and a settled row offers
+ * Trash. A refusal heard on the feed while the workspace is asked for stands over that answer.
+ */
+describe('changes asked of the server', () => {
+    const child: NodeView = { ...root, id: 'notes', parentId: 'root', kind: 'file', changeSeq: 2 };
+    const feed = (changes: NodeView[]): ChangeFeed => ({
+        changes: changes.map((node) => ({ kind: 'node', changeSeq: node.changeSeq!, node })),
+        nextCursor: 2,
+        hasMore: false,
+        resync: false,
+        head: 2,
+        droppedThrough: 0,
+    });
+
+    test('a trash of a row the feed settled waits for the server’s workspace', async () => {
+        const trashed: string[][] = [];
+        const h = await setup('saved', {
+            api: {
+                changes: async () => feed([root, child]),
+                trashBatch: async (_ws: string, ids: string[]) => {
+                    trashed.push(ids);
+                    return { results: [] };
+                },
+            },
+            // The people she trusts don't load: every row reads Couldn't check, and settles.
+            signers: async () => {
+                throw new Error('HushOS couldn’t load the people you trust.');
+            },
+        });
+        await h.client.open(USER);
+        h.identity.resolve();
+        void h.client.buildCatalogue(WS);
+        await vi.waitFor(() => expect(h.client.rowSettled('notes')).toBe(true));
+        const trashing = h.client.trashMany(WS, ['notes']);
+        await new Promise((done) => setTimeout(done, 20));
+        expect(trashed).toEqual([]);
+        h.server.resolve(view('saved'));
+        await trashing;
+        expect(trashed).toEqual([['notes']]);
+    });
+
+    test('a refusal on the feed while the workspace is asked for stands over its late answer', async () => {
+        let asked = 0;
+        const later = deferred<ReturnType<typeof view>>();
+        const refusal = new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+        const h = await setup('saved', {
+            api: {
+                workspace: () => (++asked === 1 ? later.promise : Promise.reject(refusal)),
+                changes: async () => {
+                    throw refusal;
+                },
+            },
+        });
+        await h.client.open(USER);
+        h.identity.resolve();
+        await h.client.buildCatalogue(WS);
+        await vi.waitFor(async () => expect(await h.mirror.savedWorkspace!(USER)).toBeNull());
+        // The workspace asked for before the refusal answers now, as if all were well.
+        later.resolve(view('saved'));
+        await new Promise((done) => setTimeout(done, 20));
+        expect(h.client.workspace).toBeUndefined();
+        expect(await h.mirror.savedWorkspace!(USER)).toBeNull();
+        // Writes ask afresh, and are refused with it.
+        await expect(h.client.ready()).rejects.toBe(refusal);
+        expect(asked).toBe(2);
+    });
+
+    test('shares sent to this account are not opened, nor their senders pinned, before it', async () => {
+        const pinned: string[] = [];
+        const h = await setup('saved', {
+            api: {
+                sharedWithMe: async () => ({
+                    shares: [
+                        {
+                            id: 's1',
+                            workspaceId: 'theirs',
+                            node: { ...child, workspaceId: 'theirs' },
+                            granter: { id: 'maya' },
+                        },
+                    ],
+                }),
+            },
+            trustGranter: async (granter) => {
+                pinned.push(granter.id);
+                throw new Error('Not pinned in this test.');
+            },
+        });
+        await h.client.open(USER);
+        h.identity.resolve();
+        const mounting = h.client.mountShares();
+        await new Promise((done) => setTimeout(done, 20));
+        expect(pinned).toEqual([]);
+        h.server.resolve(view('saved'));
+        await mounting;
+        expect(pinned).toEqual(['maya']);
     });
 });

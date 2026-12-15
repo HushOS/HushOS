@@ -635,8 +635,30 @@ export type OpenedDrive = { workspaceId: string; root: NodeView; changeSeq: numb
 
 /* What the worker is asked to draw with: the workspace's grant and the rows. Nothing else runs before `ready`. */
 const DRAWING: ReadonlySet<string> = new Set(['driveOpenWorkspace', 'driveOpenNodes']);
+/*
+ * The server's answers that only read: everything else the client asks of the server changes
+ * something, and waits for `ready` (a request this list doesn't know of waits too).
+ */
+const READS: ReadonlySet<string> = new Set([
+    'capabilities',
+    'changes',
+    'children',
+    'document',
+    'nodeLinks',
+    'nodeShares',
+    'rekeysDue',
+    'reportOperators',
+    'shareChanges',
+    'sharedByMe',
+    'sharedWithMe',
+    'storageBreakdown',
+    'trashListing',
+    'versions',
+    'workspace',
+    'workspaceGrants',
+]);
 
-export function createDriveClient(worker: Rpc, api: DriveApi, options: DriveClientOptions = {}) {
+export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveClientOptions = {}) {
     /*
      * The workspace as the server serves it this session: the only one anything but the first draw
      * uses (docs/fast-open-design.md, rule 9). `kept` is the copy this device kept, drawn from
@@ -656,6 +678,11 @@ export function createDriveClient(worker: Rpc, api: DriveApi, options: DriveClie
     /* Bumped by close(): an answer that lands after a lock is nobody's. */
     let session = 0;
     /*
+     * Bumped when this account's own drive is withdrawn (a refused feed, a refused workspace): a
+     * confirmation asked before then is nobody's either, and writes wait for a fresh one.
+     */
+    let confirmations = 0;
+    /*
      * Every call to the worker but drawing waits until the server's workspace is open in it and the
      * identity is too (`ready`): a write wraps and signs only under what the server confirmed this
      * session, and a check or a share needs the identity. Drawing never waits for either.
@@ -664,6 +691,22 @@ export function createDriveClient(worker: Rpc, api: DriveApi, options: DriveClie
         if (!DRAWING.has(operation)) await ready();
         return worker(operation, input, rpcOptions);
     };
+    /*
+     * The same for what is asked of the server: a change (a trash, a restore, a move, a share)
+     * waits for `ready` whatever went before it, so no verdict, failed or not, and no row drawn
+     * from the device can make a drive the server hasn't confirmed writable.
+     */
+    const api = new Proxy(server, {
+        get(target, property, receiver) {
+            const value: unknown = Reflect.get(target, property, receiver);
+            if (typeof value !== 'function') return value;
+            if (typeof property === 'string' && READS.has(property)) return value.bind(target);
+            return async (...args: unknown[]) => {
+                await ready();
+                return (value as (...args: unknown[]) => unknown).apply(target, args);
+            };
+        },
+    });
     /*
      * Nodes whose keys the worker holds since the workspace was last opened, at the epoch each was
      * opened at and, mid-rotation, the previous one: a key from the device's copy may be older
@@ -1000,15 +1043,18 @@ export function createDriveClient(worker: Rpc, api: DriveApi, options: DriveClie
         const userId = currentUserId;
         if (!userId) throw new Error('Open Drive first.');
         const startedIn = session;
+        const round = confirmations;
         let view: WorkspaceView;
         try {
-            view = await api.workspace();
+            view = await server.workspace();
         } catch (error) {
             if (session === startedIn && accessRefused(error)) await refused(userId, error);
             throw error;
         }
         const ended = () => {
             if (session !== startedIn) throw new Error('Unlock your account first.');
+            if (confirmations !== round)
+                throw new Error('This drive was withdrawn while it opened. Try again.');
         };
         ended();
         if (!view.grant) {
@@ -1029,7 +1075,7 @@ export function createDriveClient(worker: Rpc, api: DriveApi, options: DriveClie
             // Signed by the identity: the only part of opening that waits for it.
             await openIdentity();
             ended();
-            const { from } = await api.allocateEpochs(view.workspaceId, 1);
+            const { from } = await server.allocateEpochs(view.workspaceId, 1);
             const { id, seed } = await newId('node', view.workspaceId);
             const { nodes } = await worker('driveCreateNodes', {
                 workspaceId: view.workspaceId,
@@ -1044,7 +1090,7 @@ export function createDriveClient(worker: Rpc, api: DriveApi, options: DriveClie
                     },
                 ],
             });
-            const result = await api.createRoot(view.workspaceId, {
+            const result = await server.createRoot(view.workspaceId, {
                 id,
                 idSeed: seed,
                 keyEpoch: from,
@@ -1541,6 +1587,13 @@ export function createDriveClient(worker: Rpc, api: DriveApi, options: DriveClie
     }
     async function withdrawNow(workspaceId: string, error: unknown) {
         const pulling = feedChain;
+        // This account's own drive: neither its confirmation nor one on its way stands any more.
+        if (ownDrive && (workspace ?? kept)?.workspaceId === workspaceId) {
+            confirmations++;
+            workspace = undefined;
+            kept = undefined;
+            confirming = undefined;
+        }
         resetCatalogue({
             phase: 'failed',
             error: error instanceof Error ? error.message : 'Please try again.',
@@ -3800,6 +3853,9 @@ export function createDriveClient(worker: Rpc, api: DriveApi, options: DriveClie
         if (!currentUserId) return Promise.reject(new Error('Open Drive first.'));
         if (refresh || explicit !== undefined) mounts = undefined;
         mounts ??= (async () => {
+            // Opening a share may pin its granter (trustGranter): never for a drive the server
+            // hasn't confirmed.
+            await ready();
             const { shares } = await api.sharedWithMe();
             const granteeUserId = currentUserId;
             const out: ShareMount[] = [];
