@@ -94,6 +94,10 @@ object TransferQueue {
 
     private fun constraints() = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
+    /* An upload job's tags: the folder it lands in, and that it adds a new file there (not a new version). */
+    const val INTO = "into:"
+    const val ADDING = "adding"
+
     /* A queued upload's or keep's family folder: its family and workspace (FamilyUploads, FamilyKeeps open the family in the job). */
     data class Family(val groupId: String, val workspaceId: String)
 
@@ -609,6 +613,7 @@ object TransferQueue {
         val request = uploadRequest(id, file, mime, folderId, replacingId, family, ledger, Shared.session(context)?.let(::accountTag))
         JobNames.of(context).put(id.toString(), name)
         WorkManager.getInstance(context).enqueueUniqueWork("upload-$id", ExistingWorkPolicy.KEEP, request)
+        com.hushos.app.data.platform.WriteMarks.began(com.hushos.app.data.platform.WriteMarks.UPLOAD, id.toString())
         return id
     }
 
@@ -624,6 +629,9 @@ object TransferQueue {
                 "family" to family?.groupId?.lowercase(), "familyWorkspace" to family?.workspaceId?.lowercase(), "ledger" to ledger))
             // The panel reads these: a job's input is not visible once it is queued. The name is the app's (JobNames).
             .addTag(TAG).addTag("kind:$UPLOAD").addTag("file:${file.path}").addTag("ledger:$ledger")
+            // The folder it lands in (an id, never a name), and whether it adds a file there: the panel's pending row and the
+            // refresh after it landed read them.
+            .addTag(INTO + folderId).apply { if (replacingId == null) addTag(ADDING) }
             .apply { if (family != null) addTag("family:${family.groupId.lowercase()}") }
             // The account that queued it (TransferQueue.accountTag): only that account runs it, ends it or shows it.
             .apply { if (session != null) addTag(session) }
@@ -1168,6 +1176,7 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                         runCatching { setForegroundAsync(TransferQueue.foreground(applicationContext, id.hashCode(), fraction)) }
                     }
                 }
+                com.hushos.app.data.platform.WriteMarks.mark(com.hushos.app.data.platform.WriteMarks.UPLOAD, "begin", this@UploadWorker.id.toString())
                 TransferQueue.runUpload(applicationContext, vault, ledger, file, name, mime, folder, inputData.getString("replacing"),
                     if (family != null && familyWorkspace != null) TransferQueue.Family(family, familyWorkspace) else null, waits,
                     pause = { ms -> var left = ms; while (left > 0) { checkStop(); Thread.sleep(minOf(left, 1_000L)); left -= 1_000L } },
@@ -1186,6 +1195,7 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                         // Its landed row (written at the completion) goes last: a death before here ends a rerun as uploaded.
                         Reservations.forgetLanded(applicationContext, ledger)
                     }
+                    com.hushos.app.data.platform.WriteMarks.ended(com.hushos.app.data.platform.WriteMarks.UPLOAD, "completed", this@UploadWorker.id.toString())
                     Result.success()
                 }
                 // Nothing said, nothing recorded: WorkManager drops a cancelled job and reschedules one whose constraint went.

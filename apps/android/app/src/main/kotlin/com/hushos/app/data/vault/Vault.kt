@@ -487,6 +487,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* The area ledger: this session's families, their chains and the family folders' keys (FamilySync, VaultFamilies.kt). */
     internal val areaLedger = com.hushos.core.AreaLedger()
     /*
+     * The key epoch a new node is made at (packages/db/src/drive.ts: allocateKeyEpochs, epochWasAllocated). This account's
+     * own drive is personal, and a personal drive hands out 1 to n to anyone and takes any epoch to LOW_EPOCH_MAX, raising
+     * its counter to cover it: asked for one, it always answered 1. So a node there is made at 1 without asking, and what is
+     * sealed and sent is exactly what it was, one round trip fewer. Two nodes may share an epoch: each context binds its own
+     * id. Anywhere else (a family folder, a share) the epoch is the server's, asked for just before the node is made, as
+     * before: one held ahead could predate a key change another device has started.
+     */
+    private fun newEpoch(ws: String, family: Boolean): ULong =
+        if (!family && ws.equals(workspace?.workspaceId, ignoreCase = true) && !isFamilyWorkspace(ws)) OWN_DRIVE_EPOCH else api.allocateEpoch(ws)
+    /*
      * This session's family state, shared with every other vault of the session in this process (FamilySessions): the
      * Files app's and each transfer job's see the same proofs, holds, invalidations and end as this one.
      */
@@ -587,6 +597,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
         /* How long one settings read serves the readers that only look (settingsToLook): one open, one family sync. */
         const val SETTINGS_REUSE_MS = 10_000L
+
+        /* A new node's key epoch in this account's own drive (newEpoch). */
+        const val OWN_DRIVE_EPOCH: ULong = 1uL
     }
 
     /* Written only while the account it is of is still on the phone, as the mirror is: a wipe deletes it after or not at all. */
@@ -2595,7 +2608,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // (`moving` carries copyInside's too); a copy into one from anywhere else isn't offered.
         val family = if (copy != null && !moving && !result) { refuseFamilyWrite(ws); false } else familyTarget(ws)
         if (!family) nodes.key(parent) ?: throw ApiError(500, "Open the containing folder first.")
-        val epoch = api.allocateEpoch(ws)
+        val epoch = newEpoch(ws, family)
         val made = IdField.NODE.mint(ws)
         val id = made.id
         val (key, wrapped) = newNodeKey(id, parent, epoch, family)
@@ -2754,7 +2767,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
         val version = source.node.currentVersion ?: throw NotFound("This file has no content yet.")
         val opened = openVersion(source)
-        val epoch = api.allocateEpoch(ws)
+        val epoch = newEpoch(ws, family)
         val madeNode = IdField.NODE.mint(ws)
         val madeVersion = IdField.VERSION.mint(ws)
         val newId = madeNode.id
@@ -3234,7 +3247,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             val parent = destination()
             if (parent.node.workspaceId != ws) throw ApiError(400, "Upload it within one drive.")
             if (!family) nodes.key(parent) ?: throw ApiError(500, "Open the containing folder first.")
-            val epoch = api.allocateEpoch(ws)
+            val epoch = newEpoch(ws, family)
             val madeNode = IdField.NODE.mint(ws)
             nodeId = madeNode.id
             val made = newNodeKey(nodeId, parent, epoch, family)

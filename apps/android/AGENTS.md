@@ -182,6 +182,15 @@ The same four tabs as iOS: Home, Files, Shared and Account.
     - On this phone lists a kept folder's files as kept (one flat list, from their records) when the session can't open the folder in the tree: a family's or a share's without a connection.
     - Family folders: [Kept files of family folders](#kept-files-of-family-folders).
 
+### New folders and uploads on screen
+
+- A new folder and a queued new file are drawn at once in their folder as a `PendingRow` (`DriveState.creating`, `adding`; `PendingNodeRow`, `PendingTile`): dimmed, "Creating" or "Uploading", no tap, selection or menu, never in `folders`.
+    - A folder's row is replaced by the create's own answer before the feed is pulled (`write(answered =)`); a refusal removes it and the alert says why.
+    - An upload's comes from its job's tags (`TransferQueue.INTO`, `ADDING`, ids only) and stays until its folder is listed again after it landed; a failure removes it and the panel's failed row says why.
+- A landed upload pulls the feed once and lists only the folders its jobs name (`afterLanding`). A job without the tag (a keep, a save from another app, one queued by an earlier version) still redraws every folder.
+- New nodes' key epochs (`Vault.newEpoch`): 1 in this account's own drive, without a request (a personal drive answers 1 to n and takes any epoch to `LOW_EPOCH_MAX`); a family folder or a share still asks just before each node is made. No pool: an epoch held ahead could predate a key change another device has begun. Tests: `NewNodeEpochsTest`, `WritesShownTest`.
+- `adb logcat -s HushOS.write` (`WriteMarks`): `create:submitted`, `create:row-shown`, `create:confirmed`; `upload:queued`, `upload:row-shown`, `upload:begin`, `upload:completed`, each with the time since the first.
+
 ### Items that don't open
 
 - One item whose envelope doesn't open (damaged, sealed by a changed client, a later format) is that row's problem. `Vault.list` and `LinkVault.list` open each row by itself and answer `Listed`: `rows`, and `unread`, the ones that didn't as they were served. `strict` (Compress) still refuses the whole listing.
