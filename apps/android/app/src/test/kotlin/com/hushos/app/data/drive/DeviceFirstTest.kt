@@ -606,6 +606,32 @@ class DeviceFirstTest {
     }
 
     /*
+     * As above, but the screen that asked goes away before it redraws (the app sent to the back mid-sync): the next sync
+     * names the rename again, and only one whose redraw finished takes it off what is owed. Fails if owed changes are let go
+     * of as a sync hands them out, before anything has drawn them.
+     */
+    @Test
+    fun aPreflightsChangesStayOwedUntilRedrawn() {
+        val folder = server.folder(server.root, "Folder")
+        val file = server.file(folder, "old.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.workspaceConfirmed = true
+        vault.openFromDevice(server.root)
+        server.dropReply = { _, path -> path.contains("changes") }
+        vault.buildCatalogue()
+        server.dropReply = null
+        server.renameAs(file, "new.txt")
+        vault.createFolder(server.root, "New")
+        val owed = vault.owedNow()
+        assertTrue("named, its redraw then cancelled", file in vault.sync().orEmpty())
+        assertTrue("named again", file in vault.sync().orEmpty())
+        vault.redrawn(owed)
+        assertTrue("redrawn, owed no more", file !in vault.sync().orEmpty())
+    }
+
+    /*
      * The workspace saved on the phone draws the drive, but a write needs the server's: its grant may be one a key change
      * replaced. With the server out of reach, a new folder is refused before anything is sent, as refused, not as a
      * request that may have landed. Fails if a write goes out under the saved workspace alone.

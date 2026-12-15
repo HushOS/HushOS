@@ -36,6 +36,8 @@ import com.hushos.app.data.drive.keptCopy
 import com.hushos.app.data.drive.catalogueAll
 import com.hushos.app.data.drive.indexedAreas
 import com.hushos.app.data.drive.saveFromLink
+import com.hushos.app.data.drive.owedNow
+import com.hushos.app.data.drive.redrawn
 import com.hushos.app.data.transfers.openArchive
 import com.hushos.app.data.transfers.toolReader
 import com.hushos.app.data.account.BillingSummary
@@ -1528,6 +1530,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * and always a restore (SharingRefresh holds changes to one load per 10 s).
      */
     private suspend fun sync(quiet: Boolean = false, restored: Boolean = false) {
+        // What a write's preflight filed that the screens haven't redrawn: named by this sync, and acknowledged only once it is
+        // redrawn below. A cancel before then (the screen left) leaves it for the next sync.
+        val from = vault
+        val owed = from?.owedNow().orEmpty()
         // Null: the server was not asked (no network, or the tree opened from the phone), so the offline line stays.
         val touched = if (quiet) quietly { it.sync() } else io { it.sync() }
         if (touched != null) {
@@ -1537,6 +1543,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 redraw(state.value.folders.filter { (id, children) -> id in touched || children.any { it.id in touched } }.keys)
                 refreshKept(touched)
             }
+            if (vault === from) from?.redrawn(owed)
         }
         if (state.value.gate != Gate.SIGNED_IN) return
         viewModelScope.launch { sharingLoads.afterSync(touched, restored) }

@@ -228,7 +228,7 @@ internal fun Vault.requireAtHead() {
         if (!workspaceConfirmed) confirmWorkspace()
         if (earlyOpened && !earlyAtHead) {
             // What it brings is owed to the next sync's caller, which redraws it: the screens never heard of it here.
-            synchronized(syncLock) { syncOnce()?.let(owedTouched::addAll) } ?: throw Unreachable()
+            synchronized(syncLock) { syncOnce()?.forEach { owedTouched[it] = owedStamps.incrementAndGet() } } ?: throw Unreachable()
             earlyAtHead = true
         }
     } catch (error: Exception) {
@@ -466,11 +466,18 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
  */
 fun Vault.sync(): Set<String>? = synchronized(syncLock) {
     val touched = syncOnce() ?: return null
-    // And what a write's preflight filed since the last caller was told (requireAtHead).
+    // And what a write's preflight filed that the screens haven't redrawn (requireAtHead): named by every sync until a
+    // caller says it has redrawn it (`redrawn`), so a redraw cancelled after the sync answered loses nothing.
     if (owedTouched.isEmpty()) return touched
-    val owed = owedTouched.toSet()
-    owedTouched.removeAll(owed)
-    return touched + owed
+    return touched + owedTouched.keys
+}
+
+/* What a write's preflight filed that the screens haven't redrawn, as it stands now: taken before a sync, and handed to `redrawn`. */
+fun Vault.owedNow(): Map<String, Long> = HashMap(owedTouched)
+
+/* The screens redrew what a sync named, `owed` (owedNow, taken before it) among it: owed no more, unless filed again since. */
+fun Vault.redrawn(owed: Map<String, Long>) {
+    for ((id, stamp) in owed) owedTouched.remove(id, stamp)
 }
 
 /* One sync, under `syncLock`: what it filed, as `sync` says, without what a preflight owes. */

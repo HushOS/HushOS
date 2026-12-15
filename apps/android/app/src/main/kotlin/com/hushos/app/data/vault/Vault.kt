@@ -395,8 +395,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
     @Volatile internal var catalogueGeneration = 0L
     /* What the catalogue held before a rebuild that hasn't succeeded yet (Catalogue.kt, rebuildCatalogue): Files is owed the difference. */
     @Volatile internal var owedFiled: Map<String, Pair<String, Int?>>? = null
-    /* What a write's preflight sync filed (requireAtHead), not yet handed to a caller of `sync` to redraw. Under `syncLock`. */
-    internal val owedTouched: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /*
+     * What a write's preflight sync filed (requireAtHead) that the screens haven't redrawn yet, each with the stamp it was
+     * filed under (`owedStamps`), so an acknowledgement (Catalogue.kt, redrawn) never takes one filed again since.
+     */
+    internal val owedTouched = ConcurrentHashMap<String, Long>()
+    internal val owedStamps = java.util.concurrent.atomic.AtomicLong()
     /* One sync or build at a time; the maps below are read from many threads while one of them writes. */
     internal val syncLock = Any()
     internal val catalogueChildren = ConcurrentHashMap<String, MutableSet<String>>()
