@@ -2238,20 +2238,46 @@ class SaveResultTest {
         assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
     }
 
-    /* Every file on this device's disk the app can write to that holds `bytes`. */
-    private fun holding(bytes: ByteArray): List<File> {
-        val needle = String(bytes, Charsets.ISO_8859_1)
-        val roots = listOf(context.cacheDir, context.filesDir, context.noBackupFilesDir, File(System.getProperty("java.io.tmpdir")!!))
-        return roots.flatMap { root -> root.walkTopDown().filter { it.isFile && it.length() < 64L shl 20 }.toList() }
-            .filter { file -> runCatching { String(file.readBytes(), Charsets.ISO_8859_1).contains(needle) }.getOrDefault(false) }
+    /*
+     * Every file on this device's disk the app can write to that holds `bytes`. The JVM's temp folder is shared with
+     * everything else on the machine (gigabytes, a million files), so there only files written since the test began
+     * are read; a staged copy would be one of them. Each file is searched a piece at a time, never read whole.
+     */
+    private fun holding(bytes: ByteArray, since: Long): List<File> {
+        val own = listOf(context.cacheDir, context.filesDir, context.noBackupFilesDir)
+            .flatMap { root -> root.walkTopDown().filter { it.isFile }.toList() }
+        val temp = File(System.getProperty("java.io.tmpdir")!!).walkTopDown()
+            .onFail { _, _ -> }
+            .filter { it.isFile && it.lastModified() >= since }
+            .toList()
+        return (own + temp).distinct().filter { file -> runCatching { contains(file, bytes) }.getOrDefault(false) }
+    }
+
+    /* Whether `file` holds `needle` anywhere, read in pieces that overlap by the needle's length. */
+    private fun contains(file: File, needle: ByteArray): Boolean {
+        val piece = ByteArray(1 shl 16)
+        var kept = 0
+        file.inputStream().use { input ->
+            while (true) {
+                val read = input.read(piece, kept, piece.size - kept)
+                if (read <= 0) return false
+                val end = kept + read
+                for (at in 0..end - needle.size)
+                    if ((needle.indices).all { piece[at + it] == needle[it] }) return true
+                kept = minOf(needle.size - 1, end)
+                System.arraycopy(piece, end - kept, piece, 0, kept)
+            }
+        }
     }
 
     /* Fails if the result is staged in a file on its way (plaintext on disk while its parts go up), or what lands is not the bytes given. */
     @Test
     fun aResultUploadsFromMemoryNeverTouchingTheDiskAndLandsAsItsBytes() {
         val bytes = "tool output ${UUID.randomUUID()}, never on disk".toByteArray()
+        // Two seconds back, for file systems that keep modification times to the second or coarser.
+        val since = System.currentTimeMillis() - 2_000
         var onDisk: List<File>? = null
-        server.beforeAnswer = { method, path -> if (method == "PUT" && path.startsWith("/store/")) onDisk = holding(bytes) }
+        server.beforeAnswer = { method, path -> if (method == "PUT" && path.startsWith("/store/")) onDisk = holding(bytes, since) }
         val landed = vault.uploadResult(bytes, "out.txt", "text/plain", server.root, null, null, copy = null)
         server.beforeAnswer = null
         assertEquals(emptyList<File>(), onDisk)
