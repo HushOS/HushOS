@@ -142,7 +142,7 @@ final class AppModel {
         guard SharedKeychain.sessionInUse == session else { return }
         if state == .signedIn, vault?.api.session == session {
             AccountStore.shared.adopt(AccountOwner(session))
-            confirmed(user)
+            confirmed(user, of: session)
             if let device { Task { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) } }
             if driveStore?.error == DriveStore.sessionEnded { driveStore?.error = nil }
             sessionCheck = .none
@@ -281,7 +281,8 @@ final class AppModel {
         if let version = ownChange.signedIn(userId: user.id, origin: origin) {
             Task { try? await Auth.confirmRecovery(recoveryVersion: version) }
         }
-        confirmed(user)
+        // The session this sign-in stored, unless Files stored another since: `confirmed` keeps to the user's own.
+        confirmed(user, of: SharedKeychain.session)
         return true
     }
 
@@ -307,14 +308,11 @@ final class AppModel {
         return true
     }
 
-    /* The server said who the stored session is. */
-    private func confirmed(_ user: SessionUser) {
+    /* The server said who `session` is: said good, and the address kept for it, only while it is `user`'s (`SessionVerdicts.confirm`). */
+    private func confirmed(_ user: SessionUser, of session: SharedKeychain.Session?) {
         self.user = user
         if !user.email.isEmpty { lastEmail = user.email }
-        if let session = SharedKeychain.session {
-            SessionVerdicts.record(.good, session)
-            LastEmail.confirm(user.email, for: AccountOwner(session))
-        }
+        SessionVerdicts.confirm(user, for: session)
         if let owner { Task { await FilesDomain.register(for: owner) } }
         // Notifications this account turned on here: the token again, in case iOS replaced it, then what no push showed.
         Task {

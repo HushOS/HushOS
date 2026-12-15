@@ -216,6 +216,27 @@ extension OnFakeDrive {
             #expect(LastEmail.placeholder(for: anna, verdict: .good, in: folder) == "")
         }
 
+        /*
+         * Anna signs in; before the app takes her answer in, Files stores Ben's session. Her answer says nothing of Ben's
+         * session: it isn't said good, and her address isn't kept as Ben's (his next drive opened from the device would show
+         * it). Her own session is. Fails if the answer is filed under whatever session is stored when it lands.
+         */
+        @Test func anAnswerAboutOneAccountIsNeverKeptForAnotherStoredMeanwhile() {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("confirm-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            SessionVerdicts.$home.withValue(folder.appendingPathComponent("sessions", isDirectory: true)) {
+                let anna = SessionUser(id: "A", name: "Anna", email: "anna@example.com", credentialVersion: 1, role: "member")
+                let annas = SharedKeychain.Session(origin: "https://h.test", token: "a", userId: "a")
+                let bens = SharedKeychain.Session(origin: "https://h.test", token: "b", userId: "b")
+                #expect(!SessionVerdicts.confirm(anna, for: bens, emails: folder))
+                #expect(SessionVerdicts.of(bens) == nil)
+                #expect(LastEmail.placeholder(for: bens, verdict: .good, in: folder) == "")
+                #expect(SessionVerdicts.confirm(anna, for: annas, emails: folder))
+                #expect(SessionVerdicts.of(annas) == .good)
+                #expect(LastEmail.placeholder(for: annas, verdict: .good, in: folder) == "anna@example.com")
+            }
+        }
+
         // MARK: The question
 
         @MainActor final class Phone {
