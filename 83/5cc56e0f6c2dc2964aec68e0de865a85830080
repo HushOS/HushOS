@@ -1,0 +1,21 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_e02cb9e817890d 4408-4419,4436-4437,4489,4564,4621,4647-4649,4656,4709,4716,4719-4720,4773,4775
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/UploadStagingTest.kt
+  s_4677cab5ae2f49::t_aa26fd2f063bcb 627-650,704
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "835cc56e0f6c2dc2964aec68e0de865a85830080",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
