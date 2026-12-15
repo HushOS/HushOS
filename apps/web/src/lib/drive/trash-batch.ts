@@ -29,7 +29,7 @@ export type TrashParts = {
     purge: (workspaceId: string, nodeIds: string[]) => Promise<{ results: PurgeBatchItem[] }>;
     /* The folders an item sits in, as far as this device knows; any order. */
     ancestorsOf: (node: DriveNode) => { id: string }[];
-    /* Waits before a request is sent again (purgeBatch); a timer unless tests say otherwise. */
+    /* Waits before a request is sent again after a busy answer; a timer unless tests say otherwise. */
     pause?: (ms: number) => Promise<void>;
     /*
      * Why nothing in a workspace may be changed on this device now (a family folder it may no
@@ -39,8 +39,18 @@ export type TrashParts = {
     refuse?: (workspaceId: string) => string | null;
 };
 
-/* How long a delete waits before it asks once more after the workspace was busy (409). */
-export const PURGE_RETRY_MS = 1_000;
+/* How long a request waits before it is sent again after the workspace was busy (409). */
+export const BUSY_RETRY_MS = 1_000;
+/*
+ * How many times a move to the trash or back, turned away whole as busy, is halved and sent again
+ * (sendEach): 200 items go at most as eight requests of 25 before the error stands.
+ */
+export const BUSY_HALVINGS = 3;
+
+/* The server turned the request away whole: the workspace was busy (409), and nothing in it moved. */
+const isBusy = (error: unknown) => error instanceof DriveApiError && error.status === 409;
+const pauseOf = (parts: Pick<TrashParts, 'pause'>) =>
+    parts.pause ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
 type Item = TrashBatchItem | RestoreBatchItem | PurgeBatchItem;
 /* What the server said about one item: its answer, or why there is none (`error`). */
@@ -64,55 +74,69 @@ const REFUSAL_CODES: Record<TrashRefusal | RestoreRefusal | PurgeRefusal, DriveA
  * only queue there). `onLanded` hears each request's answers as it lands.
  * Every item is tried: a request that fails as a whole fails only its own
  * items, with its error, and an item the server refused, or left out of its
- * answer, carries the error that says why. This is the one place that decides
- * how a batch reaches the server. Answers keep the order given.
+ * answer, carries the error that says why. With `pause`, a request turned away
+ * whole because the workspace was busy (409) is sent again after BUSY_RETRY_MS
+ * as two requests of half as many, up to BUSY_HALVINGS times: the server gives
+ * a batch two seconds under the workspace's lock, and on a loaded server a
+ * full one may need longer. This is the one place that decides how a batch
+ * reaches the server. Answers keep the order given.
  */
 async function sendEach<T extends Item>(
     nodes: DriveNode[],
     send: (workspaceId: string, nodeIds: string[]) => Promise<{ results: T[] }>,
     onLanded: (landed: Answer<T>[]) => void,
     refuse: TrashParts['refuse'],
+    pause?: (ms: number) => Promise<void>,
 ) {
     const answers: Answer<T>[] = nodes.map((node) => ({ node, item: null, error: null }));
     const byWorkspace = new Map<string, number[]>();
     for (const [index, node] of nodes.entries())
         byWorkspace.set(node.workspaceId, [...(byWorkspace.get(node.workspaceId) ?? []), index]);
-    for (const [workspaceId, indexes] of byWorkspace)
-        for (let start = 0; start < indexes.length; start += MAX_TRASH_BATCH) {
-            const chunk = indexes.slice(start, start + MAX_TRASH_BATCH).map((i) => answers[i]!);
-            const refused = refuse?.(workspaceId);
-            if (refused) {
-                for (const answer of chunk) answer.error = new Error(refused);
-                onLanded(chunk);
-                continue;
-            }
-            try {
-                const { results } = await send(
-                    workspaceId,
-                    chunk.map(({ node }) => node.id),
-                );
-                const byId = new Map(results.map((item) => [item.id, item]));
-                for (const answer of chunk) {
-                    const item = byId.get(answer.node.id) ?? null;
-                    answer.item = item;
-                    if (!item)
-                        answer.error = new DriveApiError(
-                            'The server didn’t say what happened to this item.',
-                            'unavailable',
-                            502,
-                        );
-                    else if (item.status === 'refused')
-                        answer.error = new DriveApiError(
-                            item.message,
-                            REFUSAL_CODES[item.reason],
-                            409,
-                        );
-                }
-            } catch (cause) {
-                for (const answer of chunk) answer.error = cause;
-            }
+    async function sendChunk(workspaceId: string, chunk: Answer<T>[], halvings: number) {
+        const refused = refuse?.(workspaceId);
+        if (refused) {
+            for (const answer of chunk) answer.error = new Error(refused);
             onLanded(chunk);
+            return;
         }
+        try {
+            const { results } = await send(
+                workspaceId,
+                chunk.map(({ node }) => node.id),
+            );
+            const byId = new Map(results.map((item) => [item.id, item]));
+            for (const answer of chunk) {
+                const item = byId.get(answer.node.id) ?? null;
+                answer.item = item;
+                if (!item)
+                    answer.error = new DriveApiError(
+                        'The server didn’t say what happened to this item.',
+                        'unavailable',
+                        502,
+                    );
+                else if (item.status === 'refused')
+                    answer.error = new DriveApiError(item.message, REFUSAL_CODES[item.reason], 409);
+            }
+        } catch (cause) {
+            if (pause && halvings > 0 && isBusy(cause)) {
+                await pause(BUSY_RETRY_MS);
+                const half = Math.ceil(chunk.length / 2);
+                await sendChunk(workspaceId, chunk.slice(0, half), halvings - 1);
+                if (chunk.length > half)
+                    await sendChunk(workspaceId, chunk.slice(half), halvings - 1);
+                return;
+            }
+            for (const answer of chunk) answer.error = cause;
+        }
+        onLanded(chunk);
+    }
+    for (const [workspaceId, indexes] of byWorkspace)
+        for (let start = 0; start < indexes.length; start += MAX_TRASH_BATCH)
+            await sendChunk(
+                workspaceId,
+                indexes.slice(start, start + MAX_TRASH_BATCH).map((i) => answers[i]!),
+                BUSY_HALVINGS,
+            );
     return answers;
 }
 
@@ -169,7 +193,7 @@ function nesting(nodes: DriveNode[], parts: Pick<TrashParts, 'ancestorsOf' | 're
  */
 export async function trashBatch(
     nodes: DriveNode[],
-    parts: Pick<TrashParts, 'trash' | 'ancestorsOf' | 'refuse'>,
+    parts: Pick<TrashParts, 'trash' | 'ancestorsOf' | 'refuse' | 'pause'>,
     onMoved?: (ids: string[]) => void,
 ) {
     const { roots, wentWith } = nesting(nodes, parts);
@@ -187,6 +211,7 @@ export async function trashBatch(
             if (ids.length) onMoved?.(ids);
         },
         parts.refuse,
+        pauseOf(parts),
     );
     const moved = answers.flatMap(({ node, item }) =>
         item?.status === 'trashed'
@@ -213,9 +238,10 @@ export async function trashBatch(
  */
 export async function restoreBatch(
     nodes: DriveNode[],
-    parts: Pick<TrashParts, 'restore' | 'ancestorsOf' | 'refuse'>,
+    parts: Pick<TrashParts, 'restore' | 'ancestorsOf' | 'refuse' | 'pause'>,
     onBack?: (back: DriveNode[]) => void,
 ) {
+    const pause = pauseOf(parts);
     const back = (answers: Answer<RestoreBatchItem>[]) =>
         answers.flatMap(({ node, item }) =>
             item?.status === 'restored'
@@ -237,7 +263,7 @@ export async function restoreBatch(
     const depth = new Map(nodes.map((node) => [node.id, inside(node)]));
     const ordered = [...nodes].sort((a, b) => depth.get(a.id)! - depth.get(b.id)!);
     const latest = new Map(
-        (await sendEach(ordered, parts.restore, tell, parts.refuse)).map((answer) => [
+        (await sendEach(ordered, parts.restore, tell, parts.refuse, pause)).map((answer) => [
             answer.node.id,
             answer,
         ]),
@@ -252,6 +278,7 @@ export async function restoreBatch(
             parts.restore,
             tell,
             parts.refuse,
+            pause,
         );
         for (const answer of again) latest.set(answer.node.id, answer);
         if (!again.some(({ item }) => item?.status === 'restored')) break;
@@ -277,7 +304,7 @@ export async function restoreBatch(
  * A row the server no longer has (`not-found`: deleted from another tab, or
  * by a request whose answer never arrived) is gone too, not a failure. A
  * request turned away whole because the workspace was busy (409: another
- * write held its lock) is sent once more after PURGE_RETRY_MS. Too many
+ * write held its lock) is sent once more after BUSY_RETRY_MS. Too many
  * requests (429) is not: its window runs a minute from the first, so a
  * second later would be turned away again. `error` is the first refusal that
  * stands. `onGone` hears the same ids as each request lands.
@@ -294,15 +321,13 @@ export async function purgeBatch(
         (item?.status === 'refused' && item.reason === 'not-found');
     const went = (answers: Answer<PurgeBatchItem>[]) =>
         new Set(answers.filter(({ item }) => isGone(item)).map(({ node }) => node.id));
-    const pause =
-        parts.pause ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    const pause = pauseOf(parts);
     const send: TrashParts['purge'] = async (workspaceId, nodeIds) => {
         try {
             return await parts.purge(workspaceId, nodeIds);
         } catch (error) {
-            const busy = error instanceof DriveApiError && error.status === 409;
-            if (!busy) throw error;
-            await pause(PURGE_RETRY_MS);
+            if (!isBusy(error)) throw error;
+            await pause(BUSY_RETRY_MS);
             return parts.purge(workspaceId, nodeIds);
         }
     };

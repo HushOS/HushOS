@@ -9,7 +9,7 @@ import { MAX_TRASH_BATCH } from '@hushos/drive/protocol';
 import { describe, expect, test } from 'vitest';
 import { createSpaceRegistry, FOLDER_GONE } from '@/lib/drive/space-registry';
 import {
-    PURGE_RETRY_MS,
+    BUSY_RETRY_MS,
     purgeBatch,
     restoreBatch,
     trashBatch,
@@ -494,7 +494,7 @@ describe('deleting Trash rows the server no longer has, or turned away whole', (
             ['a', 'b'],
             ['a', 'b'],
         ]);
-        expect(paused).toEqual([PURGE_RETRY_MS]);
+        expect(paused).toEqual([BUSY_RETRY_MS]);
         expect(result.gone).toEqual(['a', 'b']);
         expect(result.error).toBeNull();
         expect(['a', 'b'].every(isPurged)).toBe(true);
@@ -508,7 +508,7 @@ describe('deleting Trash rows the server no longer has, or turned away whole', (
         await trashEach(['a', 'b']);
         const result = await purgeBatch([node('a'), node('b')], parts);
         expect(sent.purge).toHaveLength(2);
-        expect(paused).toEqual([PURGE_RETRY_MS]);
+        expect(paused).toEqual([BUSY_RETRY_MS]);
         expect(result.gone).toEqual([]);
         expect(result.error).toMatchObject({ status: 409 });
         expect(['a', 'b'].some(isPurged)).toBe(false);
