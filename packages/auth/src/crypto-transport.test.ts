@@ -428,3 +428,138 @@ test('an answer with a place left empty is no answer, though its length and the 
         expect(helper!.terminated()).toBe(true);
     }
 });
+
+/*
+ * A pooled check is one unit in the keyed worker's order, as one driveVerify is on a single worker:
+ * what is asked after it reaches the keyed worker only once every part of it is back.
+ */
+async function opened(helpers: number) {
+    const made = pool(helpers);
+    const opening = made.transport.request('driveOpenWorkspace' as never, {} as never);
+    const primary = made.workers[0]!;
+    primary.answer(primary.posted[0]!.id, {});
+    await opening;
+    return { ...made, primary, helpers: made.workers.slice(1) };
+}
+const many = (count: number) => Array.from({ length: count }, (_, index) => record(index));
+const SELF = { userId: 'me', current: 'k', retired: [] };
+
+test('a check asked after a pooled one waits for it, so verdicts land in the order asked', async () => {
+    const { transport, primary, helpers } = await opened(1);
+    const landed: string[] = [];
+    const first = transport
+        .request('driveVerify', { workspaceId: 'ws', signers: {}, nodes: many(60) } as never)
+        .then(() => landed.push('first'));
+    primary.answer(primary.posted.at(-1)!.id, SELF);
+    await vi.waitFor(() => expect(helpers[0]!.posted).toHaveLength(1));
+    // A recheck under a smaller trust set, small enough for the keyed worker alone.
+    const second = transport
+        .request('driveVerify', { workspaceId: 'ws', signers: {}, nodes: many(1) } as never)
+        .then(() => landed.push('second'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(primary.posted.map((posted) => posted.operation)).toEqual([
+        'driveOpenWorkspace',
+        'driveOwnSigner',
+    ]);
+    // The slow helper answers; only then does the recheck reach the keyed worker.
+    helpers[0]!.answer(helpers[0]!.posted[0]!.id, verdicts(helpers[0]!.posted[0] as Asked, HELPER));
+    await first;
+    await vi.waitFor(() => expect(primary.posted.at(-1)!.operation).toBe('driveVerify'));
+    primary.answer(primary.posted.at(-1)!.id, verdicts(primary.posted.at(-1) as Asked, KEYED));
+    await second;
+    expect(landed).toEqual(['first', 'second']);
+});
+
+test('an open asked after a pooled listing reaches the keyed worker after it, in the order asked', async () => {
+    const { transport, primary, helpers } = await opened(1);
+    const listing = transport.request('driveVerify', {
+        workspaceId: 'ws',
+        signers: {},
+        nodes: many(60),
+    } as never);
+    primary.answer(primary.posted.at(-1)!.id, SELF);
+    await vi.waitFor(() => expect(helpers[0]!.posted).toHaveLength(1));
+    const open = transport.request('driveOpenNodes' as never, { newer: true } as never);
+    const share = transport.request('driveOpenShare' as never, { newer: true } as never);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(primary.posted.map((posted) => posted.operation)).not.toContain('driveOpenNodes');
+    helpers[0]!.answer(helpers[0]!.posted[0]!.id, verdicts(helpers[0]!.posted[0] as Asked, HELPER));
+    await listing;
+    await vi.waitFor(() =>
+        expect(primary.posted.slice(-2).map((posted) => posted.operation)).toEqual([
+            'driveOpenNodes',
+            'driveOpenShare',
+        ]),
+    );
+    primary.answer(primary.posted.at(-2)!.id, {});
+    primary.answer(primary.posted.at(-1)!.id, {});
+    await Promise.all([open, share]);
+});
+
+test('a family forgotten after a refused preflight is forgotten only after the keyed retry', async () => {
+    const { transport, primary, helpers } = await opened(1);
+    const checking = transport.request('driveVerify', {
+        workspaceId: 'family-folder',
+        signers: {},
+        nodes: many(60),
+    } as never);
+    checking.catch(() => {});
+    // Asked while the preflight is out.
+    const forgetting = transport.request('groupForget' as never, {} as never);
+    primary.worker.onmessage?.({
+        data: {
+            id: primary.posted.at(-1)!.id,
+            error: 'A family folder is checked only with the family’s member list.',
+        },
+    } as MessageEvent);
+    // The retry is the keyed worker's next, ahead of the forget.
+    await vi.waitFor(() => expect(primary.posted.at(-1)!.operation).toBe('driveVerify'));
+    expect(primary.posted.map((posted) => posted.operation)).not.toContain('groupForget');
+    primary.worker.onmessage?.({
+        data: {
+            id: primary.posted.at(-1)!.id,
+            error: 'A family folder is checked only with the family’s member list.',
+        },
+    } as MessageEvent);
+    await expect(checking).rejects.toThrow(/family’s member list/);
+    await vi.waitFor(() => expect(primary.posted.at(-1)!.operation).toBe('groupForget'));
+    primary.answer(primary.posted.at(-1)!.id, {});
+    await forgetting;
+    expect(helpers[0]!.posted).toEqual([]);
+});
+
+test('a draft sealed as the lock comes is not held behind a pooled check', async () => {
+    const { transport, primary, helpers } = await opened(1);
+    const checking = transport.request('driveVerify', {
+        workspaceId: 'ws',
+        signers: {},
+        nodes: many(60),
+    } as never);
+    checking.catch(() => {});
+    primary.answer(primary.posted.at(-1)!.id, SELF);
+    await vi.waitFor(() => expect(helpers[0]!.posted).toHaveLength(1));
+    const sealing = transport.request('driveDraftSeal' as never, {} as never, {
+        drainOnLock: true,
+    });
+    const seal = primary.posted.at(-1)!;
+    expect(seal.operation).toBe('driveDraftSeal');
+    transport.lock();
+    primary.answer(seal.id, { sealed: true });
+    await expect(sealing).resolves.toEqual({ sealed: true });
+    await expect(checking).rejects.toThrow('locked');
+});
+
+test('the preflight keeps the caller’s idle timeout', async () => {
+    const { transport, primary } = await opened(1);
+    vi.useFakeTimers();
+    const checking = transport.request(
+        'driveVerify',
+        { workspaceId: 'ws', signers: {}, nodes: many(60) } as never,
+        { idleTimeoutMs: 5 },
+    );
+    checking.catch(() => {});
+    expect(primary.posted.at(-1)!.operation).toBe('driveOwnSigner');
+    await vi.advanceTimersByTimeAsync(5);
+    expect(primary.terminated()).toBe(true);
+    await expect(checking).rejects.toThrow('locked');
+});

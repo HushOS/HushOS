@@ -253,6 +253,40 @@ export function createBrowserCryptoTransport(
         for (const helper of helpers ?? []) helper.lock();
         helpers = [];
     });
+    /*
+     * A pooled check is one unit in the keyed worker's order, as one driveVerify is on a single
+     * worker: from its preflight until every share, fallback and re-keyed part is back and merged,
+     * nothing else is sent to the keyed worker, and what is asked meanwhile waits behind it, in
+     * the order it was asked. Only the work inside the check runs in parallel. So nothing can land
+     * between its preflight and a retry (a family forgotten), between its checks and a fallback
+     * (another identity opened), or between it and the opens and checks asked after it.
+     * `waiting` counts the pooled checks under way and what waits behind them; `tail` is when the
+     * last of those may go.
+     */
+    let waiting = 0;
+    let tail: Promise<unknown> = Promise.resolve();
+    function inTurn<T>(post: () => Promise<T>): Promise<T> {
+        if (waiting === 0) return post();
+        waiting++;
+        let result!: Promise<T>;
+        // Posted in its turn, then the next may be: the keyed worker queues them as it always has.
+        const posted = tail.then(() => {
+            waiting--;
+            result = post();
+        });
+        tail = posted;
+        return posted.then(() => result);
+    }
+    function asOne<T>(run: () => Promise<T>): Promise<T> {
+        // With nothing ahead it starts at once, its preflight posted now, as a request would be.
+        const done = waiting === 0 ? run() : tail.then(run);
+        waiting++;
+        const finished = () => {
+            waiting--;
+        };
+        tail = done.then(finished, finished);
+        return done;
+    }
     /* The helpers, started once Drive is about to need them. */
     function pool() {
         if (closed || wanted === 0) return [];
@@ -273,12 +307,11 @@ export function createBrowserCryptoTransport(
         }
         return helpers;
     }
-    async function verify(
+    /* A driveVerify: in the keyed worker, or, when it is large enough, across the pool as one unit. */
+    function verify(
         input: CryptoRequests['driveVerify'],
         options: RequestOptions,
     ): Promise<CryptoResults['driveVerify']> {
-        const keyed = (nodes: CryptoRequests['driveVerify']['nodes']) =>
-            primary.request('driveVerify', { ...input, nodes }, options);
         const plain: number[] = [];
         const rekeyed: number[] = [];
         input.nodes.forEach((node, index) =>
@@ -287,15 +320,30 @@ export function createBrowserCryptoTransport(
                 : plain
             ).push(index),
         );
+        if (!pool().length || plain.length < POOL_MIN_RECORDS)
+            return inTurn(() => primary.request('driveVerify', input, options));
+        return asOne(() => pooled(input, options, plain, rekeyed));
+    }
+    async function pooled(
+        input: CryptoRequests['driveVerify'],
+        options: RequestOptions,
+        plain: number[],
+        rekeyed: number[],
+    ): Promise<CryptoResults['driveVerify']> {
+        const keyed = (nodes: CryptoRequests['driveVerify']['nodes']) =>
+            primary.request('driveVerify', { ...input, nodes }, options);
+        // The helpers that are still there now that its turn came.
         const available = [...pool()];
-        if (!available.length || plain.length < POOL_MIN_RECORDS) return keyed(input.nodes);
+        if (!available.length) return keyed(input.nodes);
         let self: CryptoResults['driveOwnSigner'];
         try {
-            // Refused (a family folder, a trust set that doesn't read): the keyed check answers.
-            self = await primary.request('driveOwnSigner', {
-                workspaceId: input.workspaceId,
-                signers: input.signers,
-            });
+            // Refused (a family folder, a trust set that doesn't read): the keyed check answers,
+            // with nothing run in the keyed worker in between.
+            self = await primary.request(
+                'driveOwnSigner',
+                { workspaceId: input.workspaceId, signers: input.signers },
+                { idleTimeoutMs: options.idleTimeoutMs },
+            );
         } catch {
             return keyed(input.nodes);
         }
@@ -358,7 +406,12 @@ export function createBrowserCryptoTransport(
                 return verify(input as CryptoRequests['driveVerify'], options) as Promise<
                     CryptoResults[K]
                 >;
-            return primary.request(operation, input, options);
+            // Never held behind a pooled check: a draft sealed as the lock comes, which the lock
+            // lets finish only if it was sent (drainOnLock), and an upload's cancel, which the
+            // worker takes at once. Neither reads what a check reads.
+            if (options.drainOnLock || operation === 'driveUploadCancel')
+                return primary.request(operation, input, options);
+            return inTurn(() => primary.request(operation, input, options));
         },
     };
 }
