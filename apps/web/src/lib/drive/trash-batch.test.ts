@@ -9,9 +9,11 @@ import { MAX_TRASH_BATCH } from '@hushos/drive/protocol';
 import { describe, expect, test } from 'vitest';
 import { createSpaceRegistry, FOLDER_GONE } from '@/lib/drive/space-registry';
 import {
-    PURGE_RETRY_MS,
+    BUSY_RETRY_MS,
+    heldToSession,
     purgeBatch,
     restoreBatch,
+    SESSION_OVER,
     trashBatch,
     type TrashParts,
 } from '@/lib/drive/trash-batch';
@@ -55,6 +57,11 @@ function server({
     failStatus = 0,
     /* Ids the server leaves out of its answer. */
     leaveOut = [] as string[],
+    /*
+     * The most items a move to the trash or back gets through under the workspace's lock in
+     * time: a larger request is turned away whole as busy (409), with nothing moved.
+     */
+    busyAbove = Infinity,
 } = {}) {
     const trashed = new Set<string>();
     const purged = new Set<string>();
@@ -72,6 +79,12 @@ function server({
         return up;
     };
     const inTrash = (id: string) => trashed.has(id) || chain(id).some((up) => trashed.has(up));
+    const busy = () =>
+        new DriveApiError(
+            'Too many changes are being made here at once. Please try again.',
+            'conflict',
+            409,
+        );
     const request = async () => {
         const index = requests++;
         await new Promise((resolve) => setTimeout(resolve, 1));
@@ -84,6 +97,7 @@ function server({
         trash: async (ws, ids) => {
             sent.trash.push({ ws, ids });
             await request();
+            if (ids.length > busyAbove) throw busy();
             const passed = new Set(ids.filter((id) => !refuseTrash.includes(id) && !inTrash(id)));
             const results = ids.map((id): TrashBatchItem => {
                 if (refuseTrash.includes(id))
@@ -107,6 +121,7 @@ function server({
         restore: async (_ws, ids) => {
             sent.restore.push(ids);
             await request();
+            if (ids.length > busyAbove) throw busy();
             return {
                 results: ids.map((id): RestoreBatchItem => {
                     if (refuseRestore.includes(id) || !trashed.has(id))
@@ -287,6 +302,48 @@ describe('a selection to the trash', () => {
         expect(all.filter(inTrash)).toEqual(went);
     });
 
+    test('a request turned away as busy (409) goes again in halves after a pause, and all of it moves', async () => {
+        const all = many('n', MAX_TRASH_BATCH);
+        const { parts, sent, inTrash, paused } = server({ busyAbove: MAX_TRASH_BATCH / 2 });
+        const told: number[] = [];
+        const result = await trashBatch(
+            all.map((id) => node(id)),
+            parts,
+            (landed) => told.push(landed.length),
+        );
+        expect(sent.trash.map((request) => request.ids.length)).toEqual([
+            MAX_TRASH_BATCH,
+            MAX_TRASH_BATCH / 2,
+            MAX_TRASH_BATCH / 2,
+        ]);
+        expect(paused).toEqual([BUSY_RETRY_MS]);
+        // Each half is heard as it lands; the request turned away is not.
+        expect(told).toEqual([MAX_TRASH_BATCH / 2, MAX_TRASH_BATCH / 2]);
+        expect(result.gone).toEqual(all);
+        expect(ids(result.moved)).toEqual(all);
+        expect(result.error).toBeNull();
+        expect(all.filter(inTrash)).toEqual(all);
+    });
+
+    test('busy whatever its size: halved three times at most, then it says so and nothing moved', async () => {
+        const all = many('n', MAX_TRASH_BATCH);
+        const { parts, sent, inTrash, paused } = server({ busyAbove: 0 });
+        const result = await trashBatch(
+            all.map((id) => node(id)),
+            parts,
+        );
+        // 200, then two of 100, four of 50 and eight of 25: never smaller.
+        expect(sent.trash).toHaveLength(1 + 2 + 4 + 8);
+        expect(Math.min(...sent.trash.map((request) => request.ids.length))).toBe(
+            MAX_TRASH_BATCH / 8,
+        );
+        expect(paused).toHaveLength(1 + 2 + 4);
+        expect(result.gone).toEqual([]);
+        expect(result.moved).toEqual([]);
+        expect(result.error).toMatchObject({ status: 409 });
+        expect(all.filter(inTrash)).toEqual([]);
+    });
+
     test('a selection across workspaces goes as one request for each, with only its own items', async () => {
         const { parts, sent } = server();
         const picked = [node('a', 'mine'), node('b', 'family'), node('x', 'mine')];
@@ -372,6 +429,26 @@ describe('Undo', () => {
         expect(undone.back).toEqual([]);
         expect(undone.error).toMatchObject({ code: 'parent-trashed' });
         expect(inTrash('c')).toBe(true);
+    });
+
+    test('a request turned away as busy (409) goes again in halves, and all of it comes back', async () => {
+        const all = many('n', MAX_TRASH_BATCH);
+        const { parts, sent, inTrash, paused } = server({ busyAbove: MAX_TRASH_BATCH / 2 });
+        const { moved } = await trashBatch(
+            all.map((id) => node(id)),
+            parts,
+        );
+        paused.length = 0;
+        const result = await restoreBatch(moved, parts);
+        expect(sent.restore.map((request) => request.length)).toEqual([
+            MAX_TRASH_BATCH,
+            MAX_TRASH_BATCH / 2,
+            MAX_TRASH_BATCH / 2,
+        ]);
+        expect(paused).toEqual([BUSY_RETRY_MS]);
+        expect(ids(result.back)).toEqual(all);
+        expect(result.error).toBeNull();
+        expect(all.filter(inTrash)).toEqual([]);
     });
 
     test('says what came back when some of it cannot', async () => {
@@ -494,7 +571,7 @@ describe('deleting Trash rows the server no longer has, or turned away whole', (
             ['a', 'b'],
             ['a', 'b'],
         ]);
-        expect(paused).toEqual([PURGE_RETRY_MS]);
+        expect(paused).toEqual([BUSY_RETRY_MS]);
         expect(result.gone).toEqual(['a', 'b']);
         expect(result.error).toBeNull();
         expect(['a', 'b'].every(isPurged)).toBe(true);
@@ -508,7 +585,7 @@ describe('deleting Trash rows the server no longer has, or turned away whole', (
         await trashEach(['a', 'b']);
         const result = await purgeBatch([node('a'), node('b')], parts);
         expect(sent.purge).toHaveLength(2);
-        expect(paused).toEqual([PURGE_RETRY_MS]);
+        expect(paused).toEqual([BUSY_RETRY_MS]);
         expect(result.gone).toEqual([]);
         expect(result.error).toMatchObject({ status: 409 });
         expect(['a', 'b'].some(isPurged)).toBe(false);
@@ -625,5 +702,51 @@ describe('a workspace this device may no longer change', () => {
         const again = await trashBatch([node('a', 'family'), node('x')], parts);
         expect(again.gone).toEqual(['x']);
         expect(again.error).toMatchObject({ message: FOLDER_GONE });
+    });
+});
+
+describe('a selection held to the session it began in', () => {
+    /* Busy at full size; the session ends during the pause before the halves go. */
+    function endingInThePause() {
+        const world = server({ busyAbove: MAX_TRASH_BATCH / 2 });
+        let live = true;
+        const parts = heldToSession(
+            {
+                ...world.parts,
+                pause: async (ms: number) => {
+                    world.paused.push(ms);
+                    live = false;
+                },
+            },
+            () => live,
+        );
+        return { ...world, parts };
+    }
+
+    test('a busy move to the trash is not sent again once the session has ended', async () => {
+        const all = many('n', MAX_TRASH_BATCH);
+        const { parts, sent, inTrash } = endingInThePause();
+        const result = await trashBatch(
+            all.map((id) => node(id)),
+            parts,
+        );
+        expect(sent.trash.map((request) => request.ids.length)).toEqual([MAX_TRASH_BATCH]);
+        expect(result.gone).toEqual([]);
+        expect((result.error as Error).message).toBe(SESSION_OVER);
+        expect(all.filter(inTrash)).toEqual([]);
+    });
+
+    test('a busy Undo is not sent again once the session has ended', async () => {
+        const all = many('n', MAX_TRASH_BATCH);
+        const { parts, sent, inTrash, trashEach } = endingInThePause();
+        await trashEach(all);
+        const result = await restoreBatch(
+            all.map((id) => node(id)),
+            parts,
+        );
+        expect(sent.restore.map((request) => request.length)).toEqual([MAX_TRASH_BATCH]);
+        expect(result.back).toEqual([]);
+        expect((result.error as Error).message).toBe(SESSION_OVER);
+        expect(all.filter(inTrash)).toEqual(all);
     });
 });

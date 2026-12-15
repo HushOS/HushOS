@@ -614,10 +614,10 @@ test('a range that was never drawn together goes to the Trash whole', async () =
     await scrollToRow(page, 245);
     await expect(row(page, 250)).toBeVisible();
     await row(page, 250).click({ ...grip, modifiers: ['Shift'] });
-    const label = (await selection(page).innerText()).match(/(\d+) selected/)!;
-    const picked = Number(label[1]);
-    // From row-002 to row-250, less the row the drag moved away.
-    expect(picked).toBe(249 - 1);
+    // From row-002 to row-250, less the row the drag moved away. Read once the bar has the range,
+    // not as it stood the moment the click returned.
+    const picked = 249 - 1;
+    await expect(selection(page)).toContainText(`${picked} selected`);
     await page.keyboard.press('Delete');
     await expect(page.getByText(`${picked} items moved to Trash`)).toBeVisible({
         timeout: 60_000,

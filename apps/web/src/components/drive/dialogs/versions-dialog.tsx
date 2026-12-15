@@ -69,6 +69,9 @@ function versionIssues(version: {
     return recordIssues('version', version.integrity, version.signer ?? null, version.rekeyed);
 }
 
+/* Counts the dialog's openings, each with its own list (VersionList). */
+let openings = 0;
+
 export function VersionsDialog({
     node,
     open,
@@ -107,10 +110,14 @@ function VersionList({
     const [pending, setPending] = useState<'restore' | 'discard' | null>(null);
     const [confirming, setConfirming] = useState<string | null>(null);
     const [viewing, setViewing] = useState(false);
+    // Its own entry for each opening: what an earlier opening listed, or a request it left on its
+    // way, never stands in for this one's. Invalidating the file's versions reaches it all the same.
+    const [opening] = useState(() => ++openings);
     const versions = useQuery({
-        queryKey: driveKeys.versions(node.id),
+        queryKey: [...driveKeys.versions(node.id), opening],
         queryFn: () => clientFor(node.workspaceId).versions(node),
         staleTime: 0,
+        gcTime: 0,
     });
 
     async function refresh() {
@@ -171,8 +178,12 @@ function VersionList({
         }
     }
 
-    const current = versions.data?.find((version) => version.current);
-    const earlier = versions.data?.find((version) => !version.current);
+    // Only while this opening's last request answered: a list from before a restore or a save
+    // elsewhere, kept beside an error, would have Download, Restore or Delete act on a version the
+    // file no longer has where it was shown.
+    const listed = versions.isSuccess ? versions.data : undefined;
+    const current = listed?.find((version) => version.current);
+    const earlier = listed?.find((version) => !version.current);
     // The earlier version goes 30 days after it was replaced, that is, after the current one landed.
     const replacedAt = current ? Date.parse(current.readyAt ?? current.createdAt) : NaN;
     // Never more than 30: the dialog may have opened before the current version landed (an upload
@@ -194,7 +205,7 @@ function VersionList({
                 <DialogTitle>Versions of “{node.name}”</DialogTitle>
             </DialogHeader>
             <div className="flex flex-col rounded-xl border border-rule">
-                {versions.isPending && (
+                {!listed && !versions.isError && (
                     <div className="flex h-[136px] items-center justify-center text-muted-foreground">
                         <Spinner />
                     </div>
@@ -230,7 +241,7 @@ function VersionList({
                         </Button>
                     </div>
                 )}
-                {versions.data &&
+                {listed &&
                     (earlier ? (
                         <div className="flex min-h-[68px] flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2">
                             <FileMark node={node} size="list" className="opacity-70" />
