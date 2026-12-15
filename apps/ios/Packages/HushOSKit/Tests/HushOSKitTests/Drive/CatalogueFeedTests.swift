@@ -15,11 +15,11 @@ import Testing
 extension OnFakeDrive {
 @Suite struct CatalogueFeedTests {
     /* A vault on the feed server with a mirror of its own, pulling `page` rows at a time. */
-    func vault(_ feed: FeedServer, page: Int = 2, at file: URL = Self.newMirror()) async throws -> Vault {
+    func vault(_ feed: FeedServer, page: Int = 2, at file: URL = Self.newMirror(), account: CopyEpoch = .process) async throws -> Vault {
         FakeDrive.current = feed.drive
         FeedServer.current = feed
         let server = feed.drive
-        let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session)
+        let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session, account: account)
         await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]), key: server.workspaceKey)
         await vault.adopt(identity: server.identity)
         await vault.adopt(signers: try server.ownerTrusts())
@@ -680,6 +680,79 @@ extension OnFakeDrive {
             #expect(await vault.catalogueChildren(of: server.root) == nil)
             #expect(await vault.contentsFromDevice(of: server.root) == nil)
             #expect(await listed(vault).isEmpty)
+        }
+    }
+
+    /* `body` with this test's own record of what was heard of sessions, as the app group's would be. */
+    func sessions<T>(_ body: () async throws -> T) async throws -> T {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("sessions-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        return try await SessionVerdicts.$home.withValue(home) { try await body() }
+    }
+
+    /*
+     * The drive drew from this device's copy; then another process (Files or Finder asking the session route, or meeting a 401)
+     * records that the session ended, that this phone was removed, or that it is suspended. Whichever read the screens make
+     * next, a folder listed from the catalogue or one from the device, the catalogue answers nothing more (the listings,
+     * search's pool, Recent, the Trash, the reads from the device) and the screens are told once to let go of what they drew.
+     * Fails if the catalogue goes on answering under a session that is out, or if a read from the device refuses without
+     * withdrawing what was drawn.
+     */
+    @Test(arguments: [SessionVerdict.ended, .removed, .suspended], [false, true])
+    func aSessionOutInAnyProcessTakesBackWhatTheDeviceDrew(heard: SessionVerdict, fromDevice: Bool) async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let vault = try await vault(feed)
+            #expect(try await vault.buildCatalogue())
+            #expect(await vault.catalogueChildren(of: server.root) != nil)
+            #expect(await !vault.catalogueAll().isEmpty)
+            #expect(await vault.catalogueRecents() != nil)
+            #expect(await vault.catalogueTrash() != nil)
+            #expect(await !vault.takeCatalogueWithdrawn())
+
+            if heard == .suspended { SessionVerdicts.suspend(server.session) } else { SessionVerdicts.record(heard, server.session) }
+            if fromDevice {
+                #expect(await vault.contentsFromDevice(of: server.root) == nil)
+            } else {
+                #expect(await vault.catalogueChildren(of: server.root) == nil)
+            }
+            #expect(await vault.takeCatalogueWithdrawn(), "the first read after the end let it pass without withdrawing")
+            #expect(await vault.catalogueChildren(of: server.root) == nil)
+            #expect(await vault.catalogueAll().isEmpty)
+            #expect(await vault.catalogueRecents() == nil)
+            #expect(await vault.catalogueTrash() == nil)
+            #expect(await vault.contentsFromDevice(of: server.root) == nil)
+            #expect(await vault.recentsFromDevice() == nil)
+            #expect(await !vault.takeCatalogueWithdrawn(), "told more than once")
+        }
+    }
+
+    /*
+     * Signed out while this device's copy is still opening, after Recent's rows picked from it have opened: Recent answers
+     * nothing after that, and what was drawn is withdrawn. Fails if the early Recent outlives the session.
+     */
+    @Test func aSignOutWhileTheCopyOpensStopsTheEarlyRecent() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            for (index, id) in [server.f, server.g, server.a, server.b, server.root].enumerated() {
+                server.nodes[id] = server.nodes[id]!.stamped("2026-12-0\(9 - index)T10:00:00.000Z")
+            }
+            let file = Self.newMirror()
+            #expect(try await vault(feed, at: file).buildCatalogue())
+            let account = CopyEpoch()
+            let vault = try await vault(feed, at: file, account: account)
+            await vault.pickRecent(2)
+            let seen = HookLog<String>()
+            await vault.setAfterOpenBatch {
+                guard seen.all.isEmpty, await vault.catalogueState == .building, await vault.wantedRecents(limit: 2) != nil else { return }
+                TemporaryCopies.endAccount(account)
+                let recent = await vault.recentsFromDevice(limit: 2)
+                seen.add("recent \(recent == nil ? "none" : "shown"), withdrawn \(await vault.takeCatalogueWithdrawn())")
+            }
+            _ = await vault.buildCatalogue()
+            #expect(seen.all == ["recent none, withdrawn true"])
         }
     }
 

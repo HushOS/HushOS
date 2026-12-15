@@ -252,6 +252,18 @@ extension Vault {
         copySession.stands && !SessionVerdicts.isOut(session) ? nil : .notAuthenticated(session: session.tag)
     }
 
+    /*
+     * Whether the catalogue may answer a read now. Not once the session is out, however that was heard: ended, removed or
+     * suspended in any process (the app's session check, Files' or Finder's, a 401 anywhere), or signed out here. The first
+     * read after it withdraws what was drawn (`withdrawCatalogue`), so the screens let go of it (docs/fast-open-design.md,
+     * rule 9).
+     */
+    private func catalogueStands() -> Bool {
+        guard let ended = sessionEnded() else { return true }
+        if catalogueState == .ready || catalogueState == .building { withdrawCatalogue(because: ended) }
+        return false
+    }
+
     private static func failure(_ error: Error) -> HushOSClient.Failure {
         switch error {
         case DriveAPIError.notAuthenticated: .signedOut
@@ -666,7 +678,7 @@ extension Vault {
      */
     public func catalogueChildren(of folderId: String) -> [Opened]? {
         // An id a family row shared with the own drive's: the catalogue never answers for it (a family root would list the own folder).
-        guard let feed = listingFeed, !opened.isAmbiguous(folderId), own(folderId) != nil,
+        guard catalogueStands(), let feed = listingFeed, !opened.isAmbiguous(folderId), own(folderId) != nil,
               let ids = feed.children(folder: folderId), let ws = shownWorkspace?.workspaceId else { return nil }
         var items: [Opened] = []
         for id in ids {
@@ -689,11 +701,11 @@ extension Vault {
      * partial tree, or the build stopped first): the caller lists it the usual way.
      */
     public func contentsFromDevice(of folderId: String) async -> FolderContents? {
-        guard !SessionVerdicts.isOut(session) else { return nil }
+        guard catalogueStands() else { return nil }
         want(folderId)
         if catalogueState == .idle { _ = startBuild() }
         let found: FolderContents?? = await whileOpening {
-            if SessionVerdicts.isOut(session) { return .some(nil) }
+            if !catalogueStands() { return .some(nil) }
             if let items = catalogueChildren(of: folderId) { return .some(FolderContents(items: items, unreadable: catalogueUnreadable(of: folderId))) }
             // Not a folder this drive's tree shows (a share's, or gone): nothing to wait for.
             if feedHasTree, let feed = feedClient, feed.place(id: folderId)?.standing.isShown != true { return .some(nil) }
@@ -707,10 +719,10 @@ extension Vault {
      * is (`wantedRecents`). Nil when it can't say yet and the build stopped first.
      */
     public func recentsFromDevice(limit: Int = 60) async -> Recents? {
-        guard !SessionVerdicts.isOut(session) else { return nil }
+        guard catalogueStands() else { return nil }
         if catalogueState == .idle { _ = startBuild() }
         let found = await whileOpening { wantedRecents(limit: limit) }
-        return SessionVerdicts.isOut(session) ? nil : found
+        return catalogueStands() ? found : nil
     }
 
     /*
@@ -720,6 +732,7 @@ extension Vault {
      * don't fill Recent (many in one folder, or trashed): the whole catalogue answers then.
      */
     func wantedRecents(limit: Int) -> Recents? {
+        guard catalogueStands() else { return nil }
         if catalogueState == .ready { return catalogueRecents(limit: limit) }
         guard catalogueState == .building, feedHasTree, let feed = feedClient, let picked = recentPicked,
               let ws = shownWorkspace?.workspaceId, feedClientWorkspace?.lowercased() == ws.lowercased() else { return nil }
@@ -749,7 +762,7 @@ extension Vault {
 
     /* Everything live in this workspace, for Recent, search and tags: the crate's answer, the top folder included. */
     public func catalogueAll() -> [Opened] {
-        guard let feed = catalogueFeed else { return [] }
+        guard catalogueStands(), let feed = catalogueFeed else { return [] }
         return feed.all(standing: .live).compactMap { own($0) }
     }
 
@@ -759,7 +772,7 @@ extension Vault {
      * a folder stands in for what it holds by the same rules on either side.
      */
     public func catalogueRecents(limit: Int = 60) -> Recents? {
-        guard catalogueState == .ready else { return nil }
+        guard catalogueStands(), catalogueState == .ready else { return nil }
         let found = (catalogueAll() + familyIndexed()).filter { $0.node.parentId != nil && ($0.isFolder || $0.node.currentVersion != nil) }
         return Recents(found, limit: limit) { own($0)?.node.parentId ?? self.familyParent(of: $0) }
     }
@@ -772,7 +785,7 @@ extension Vault {
         // Not from a partial tree, nor from this device's copy before a pull reached the end of the feed (`catalogueCaughtUp`):
         // Empty Trash asks about what it counted, and deletes everything the server holds.
         // Nor while a session's rows are still opening: one newly trashed may wait for its batch.
-        guard catalogueWhole, catalogueCaughtUp, !catalogueOpening, let feed = catalogueFeed else { return nil }
+        guard catalogueStands(), catalogueWhole, catalogueCaughtUp, !catalogueOpening, let feed = catalogueFeed else { return nil }
         return feed.all(standing: .trashed).compactMap { own($0) }.sorted(by: Opened.byTrashed).map { item in
             (item, item.node.parentId.flatMap { feed.place(id: $0) }?.standing == .trashed)
         }
