@@ -1,0 +1,23 @@
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_068ce5305a308a 33,75-78
+apps/web/src/lib/drive/listing-cache.test.ts
+  s_4677cab5ae2f49::t_6689567f2527fd 4-10,98,100-104,118-167
+apps/web/src/lib/drive/listing-cache.ts
+  s_4677cab5ae2f49::t_59cbef39e7d184 15-16,70-74,82-83,88-93,97-100,115-119,135-143,145-146,148-163,165-171
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0c7ce5f6fd890daf47f3c7c5d30befacafb9a93c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
