@@ -845,6 +845,52 @@ extension OnFakeDrive {
     }
 
     /*
+     * The old vault's copies end here (another session adopted) with its catalogue ready, and the first thing asked of it is
+     * the store's sync. It is given up as cancelled, and what the screens drew from the catalogue is withdrawn first, so the
+     * store lets go of the old listings, Recent and search. Fails if the sync is cancelled with the catalogue still answering
+     * for the screens.
+     */
+    @Test func aSupersededVaultsFirstSyncWithdrawsWhatWasDrawn() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let account = CopyEpoch()
+            let vault = try await vault(feed, account: account)
+            #expect(try await vault.buildCatalogue())
+            #expect(await !vault.takeCatalogueWithdrawn())
+            TemporaryCopies.endAccount(account)
+            await #expect(throws: CancellationError.self) { _ = try await vault.sync() }
+            #expect(await vault.takeCatalogueWithdrawn(), "cancelled with the catalogue still drawn")
+        }
+    }
+
+    /*
+     * A first build's batch is about to be written to the mirror when the account ends (another session adopted) and the
+     * mirror is wiped for the next one. The batch is not written after the wipe: the mirror stays empty. Fails if a batch
+     * whose session ended between its check and its write puts the old account's rows back.
+     */
+    @Test func aBatchRacingTheAccountsEndWritesNothingBack() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let file = Self.newMirror()
+            let account = CopyEpoch()
+            let vault = try await vault(feed, at: file, account: account)
+            let raced = HookLog<Int>()
+            await vault.setBeforeMirrorCommit {
+                guard raced.all.isEmpty else { return }
+                raced.add(1)
+                TemporaryCopies.endAccount(account)
+                Mirror(url: file)?.wipe()
+            }
+            _ = await vault.buildCatalogue()
+            #expect(raced.all.count == 1)
+            let mirror = try #require(Mirror(url: file))
+            #expect(mirror.state(server.workspace)?.cursor == 0)
+            #expect(mirror.workspaces().isEmpty, "\(mirror.workspaces())")
+        }
+    }
+
+    /*
      * Recent from the server's feed, before the catalogue: each row resolved by listing its folder. Files hears a 401 while
      * the first of those listings is out. Recent is refused as the session's end, with nothing more resolved after it.
      * Fails if the refusal is taken for one row that didn't open and a shorter Recent is answered as whole.

@@ -324,8 +324,9 @@ extension Vault {
                     case .readState:
                         step = try feed.answer(answer: mirror.state(workspaceId).map { .state($0) } ?? .failed(.storage))
                     case .ask(let since, let limit):
-                        // Superseded here (another session adopted, a sign-out): nothing more is asked under it.
-                        guard copySession.stands else { throw CancellationError() }
+                        // Superseded here (another session adopted, a sign-out): nothing more is asked under it, and what was
+                        // drawn is withdrawn (`refuseEndedSession`).
+                        if !copySession.stands { try refuseEndedSession() }
                         let pulling = catalogueMarks.beginInterval("Pull feed", id: mark, "from \(since)")
                         let answer: FeedAnswer
                         do {
@@ -344,9 +345,15 @@ extension Vault {
                             step = try feed.answer(answer: .failed(.malformed))
                             continue
                         }
-                        // Nor kept: the mirror is the next session's now.
-                        guard copySession.stands else { throw CancellationError() }
-                        switch mirror.commit(workspaceId, batch) {
+                        // Nor kept: the mirror is the next session's now. Written under the copies' lock while the session stands,
+                        // so an account's end, and the wipe after it, come before or after the batch, never between its check
+                        // and its write.
+                        if let beforeMirrorCommit { await beforeMirrorCommit() }
+                        guard let committed = copySession.whileOpen({ mirror.commit(workspaceId, batch) }) else {
+                            try refuseEndedSession()
+                            throw CancellationError()
+                        }
+                        switch committed {
                         case .committed: step = try feed.answer(answer: .committed)
                         case .moved: step = try feed.answer(answer: .moved)
                         case .failed: step = try feed.answer(answer: .failed(.storage))
@@ -507,8 +514,12 @@ extension Vault {
     /* The build, begun once: callers that arrive meanwhile wait for the same one. Building from here, so they wait. */
     private func startBuild() -> Task<Bool, Never> {
         if let running = catalogueBuilding { return running }
-        // A vault superseded here builds nothing: no request, nothing written to the mirror the next session reads.
-        guard copySession.stands else { return Task { false } }
+        // A vault superseded here builds nothing: no request, nothing written to the mirror the next session reads; what was
+        // drawn from it is withdrawn.
+        guard copySession.stands else {
+            _ = catalogueStands()
+            return Task { false }
+        }
         if mirror != nil { catalogueState = .building }
         let build = Task {
             let pulled = await self.performBuild()
@@ -540,13 +551,16 @@ extension Vault {
             catalogueState = .failed(ErrorWords.say(error) ?? ErrorWords.generic)
             return false
         }
-        // Superseded while the workspace was read: the mirror is the next session's, and nothing of it is cleared from here.
-        guard copySession.stands else {
+        // One workspace per device: another account's tree is not kept beside this one. Not from a vault superseded while the
+        // workspace was read: the mirror is the next session's, and nothing of it is cleared from here (under the copies'
+        // lock, so the account's end comes before or after, never between).
+        let cleared: Void? = copySession.whileOpen {
+            for other in mirror.workspaces() where other != workspaceId { mirror.clear(other) }
+        }
+        guard cleared != nil else {
             catalogueState = .failed(ErrorWords.generic)
             return false
         }
-        // One workspace per device: another account's tree is not kept beside this one.
-        for other in mirror.workspaces() where other != workspaceId { mirror.clear(other) }
         // Built before, and stopped since (a key change dropped rows it had opened): those are opened again, and owed to the screens.
         let feed = clientFeed(workspaceId)
         if feedHasTree {
@@ -664,8 +678,9 @@ extension Vault {
     @discardableResult
     public func sync() async throws -> Set<String>? {
         guard mirror != nil else { return nil }
-        // Superseded here: given up, as cancelled, before anything is asked or built (`refuseEndedSession`).
-        guard copySession.stands else { throw CancellationError() }
+        // Superseded here: given up, as cancelled, before anything is asked or built, what was drawn withdrawn first
+        // (`refuseEndedSession`).
+        if !copySession.stands { try refuseEndedSession() }
         // Only this device's workspace copy has answered so far: asked again, in the background (a reconnect brings this here).
         _ = confirmWorkspace()
         if let running = catalogueBuilding ?? (catalogueState == .ready ? nil : startBuild()) {

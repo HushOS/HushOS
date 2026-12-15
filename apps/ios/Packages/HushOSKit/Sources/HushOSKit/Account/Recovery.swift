@@ -203,6 +203,11 @@ public struct RecoveredAccount: Sendable {
      * shown all the same (they may be the account's only way back), and the old ones are kept.
      */
     public let certain: Bool
+
+    /* The same reset with no sign-in after it: one that didn't stand (another account's session stored meanwhile). */
+    public func signedOut() -> RecoveredAccount {
+        RecoveredAccount(userId: userId, email: email, user: nil, phrase: phrase, recoveryVersion: recoveryVersion, recovery: recovery, certain: certain)
+    }
 }
 
 /*

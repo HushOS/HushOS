@@ -266,6 +266,9 @@ public actor Vault {
     /* Tests: runs after each batch of rows the catalogue opens, before the build goes on (a screen asking meanwhile). */
     var afterOpenBatch: (@Sendable () async -> Void)?
     func setAfterOpenBatch(_ hook: (@Sendable () async -> Void)?) { afterOpenBatch = hook }
+    /* A test's turn just before a feed batch is written to the mirror, after the session was last looked at. */
+    var beforeMirrorCommit: (@Sendable () async -> Void)?
+    func setBeforeMirrorCommit(_ hook: (@Sendable () async -> Void)?) { beforeMirrorCommit = hook }
     /* Why the build's pull of the server failed, for the syncs that waited for it (`sync`). */
     var catalogueBuildError: Error?
     /*

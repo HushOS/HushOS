@@ -297,8 +297,9 @@ final class AppModel {
     }
 
     /*
-     * The stored session's drive on screen, for `user` as far as they are known: only with a vault for it in hand, and, given
-     * `account`, only a vault of that account's (the keychain read again as the vault is made): `user` is published after.
+     * The stored session's drive on screen, for `user` as far as they are known: only with a vault for it in hand, made for
+     * the session still in use once it is made (the keychain read again: Files may have stored another while the vault
+     * opened), and, given `account`, a vault of that account's. Its owner, the vault and `user` are published only then.
      */
     private func openDrive(as user: SessionUser, for account: AccountOwner? = nil) -> Bool {
         // A step left waiting (answered now, or passed over by a sign-in from the Files sheet) is done with.
@@ -308,17 +309,23 @@ final class AppModel {
         lastOwner = nil
         // The queue opens its own vault from the keychain until the drive hands it the new one.
         BackgroundTransfers.shared.vault = nil
-        owner = AccountOwner.signedIn
+        let claimed = AccountOwner.signedIn
         // Decrypted copies this process kept for another account go before this one opens anything, and before its
         // vault is made: a claim ends the copies' session, and a vault keeps to the session it was made in.
-        TemporaryCopies.claim(owner)
-        vault = Vault.fromKeychain()
-        guard let made = vault else { return false }
-        if let account, AccountOwner(made.api.session) != account {
+        TemporaryCopies.claim(claimed)
+        guard let made = Vault.fromKeychain() else {
             vault = nil
-            Task { await checkAccount() }
             return false
         }
+        guard SharedKeychain.sessionInUse == made.api.session, AccountOwner(made.api.session) == claimed,
+              account.map({ AccountOwner(made.api.session) == $0 }) ?? true else {
+            // Replaced while the vault opened, or not the account signed in: the stored session is followed instead.
+            vault = nil
+            if account != nil { Task { await checkAccount() } }
+            return false
+        }
+        owner = claimed
+        vault = made
         self.user = user
         // A new account (or a recovery) whose words this phone made and nobody checked yet: they come before the drive.
         wordsWaiting = WordsWaiting.isWaiting(for: user.id)
@@ -757,7 +764,13 @@ final class AppModel {
         // held until they are saved (`recoveredSignedOut`).
         if let user = account.user {
             await anotherAccount(since: previous)
-            signedIn(user, at: enrollment.origin)
+            // Files stored another account's session meanwhile: nothing of this sign-in stands (`signedIn` follows the stored
+            // one). The words are shown as for a reset that left the app signed out, and checked here only, never confirmed
+            // under that account; nothing is held for a sign-in of this one's that didn't happen.
+            guard signedIn(user, at: enrollment.origin) else {
+                ownChange.released()
+                return account.signedOut()
+            }
         } else {
             ownChange.hold()
         }
