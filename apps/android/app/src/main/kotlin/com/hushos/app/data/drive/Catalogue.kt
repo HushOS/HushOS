@@ -325,19 +325,6 @@ fun Vault.notReplaceableIn(folderId: String, chosen: List<Opened>): Set<String> 
     }.mapTo(HashSet()) { it.id }
 }
 
-/* A folder's names as the feed has them, lower case: its files' (what a name clashes with) and all of them, folders too. */
-class FolderNames(val files: Set<String>, val all: Set<String>)
-
-/*
- * `folderId`'s names once the feed is read to its head (requireAtHead), for an upload whose names were decided on the rows on
- * screen, which may be the device's own from before the feed (UploadNames.settle).
- */
-fun Vault.namesNowIn(folderId: String): FolderNames {
-    requireAtHead()
-    val rows = listChildren(folderId)
-    return FolderNames(rows.filter { !it.isFolder }.mapTo(HashSet()) { it.name.lowercase() }, rows.mapTo(HashSet()) { it.name.lowercase() })
-}
-
 /* A folder as this device holds it, its chain and children opened first while the tree isn't whole; null when the catalogue can't answer for it. */
 fun Vault.listFromDevice(folderId: String): Listed? {
     if (catalogueState != CatalogueState.READY) wantFolder(folderId)

@@ -33,17 +33,6 @@ object UploadNames {
         }
     }
 
-    /*
-     * Names decided on rows that may have been out of date (the device's own, before the feed was read), settled against the
-     * folder as it is now (lower case): one a file there has takes the next free name, clear of every name there and in this
-     * batch, as Keep both would; one only a folder has stays, as `place` lets it. Never a question: nothing is asked after
-     * the choice was made.
-     */
-    fun settle(names: List<String>, files: Set<String>, all: Set<String>): List<String> {
-        val taken = (all + names.map { it.lowercase() }).toMutableSet()
-        return names.map { name -> if (name.lowercase() !in files) name else freeName(name, taken).also { taken.add(it.lowercase()) } }
-    }
-
     /* "report.pdf" becomes "report (2).pdf", then "(3)", until the name is free; `taken` is lower case. */
     fun freeName(name: String, taken: Set<String>): String {
         if (name.lowercase() !in taken) return name
