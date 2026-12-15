@@ -123,6 +123,7 @@ final class AppModel {
             },
             removed: { [weak self] session in await self?.forgetRemoved(session) }
         ))
+        accountChecks = OneAtATime { [weak self] in await self?.checkAccountOnce() }
         NetworkWatch.shared.observe { [weak self] online in
             if online { Task { @MainActor [weak self] in await self?.sessionWatch.again() } }
         }
@@ -320,7 +321,15 @@ final class AppModel {
      * sign-in), or the session went. `SessionChange` decides; the same account's new session
      * is adopted in place, another account's start stops the last one's queue and notices.
      */
-    func checkAccount() async {
+    func checkAccount() async { await accountChecks.run() }
+
+    /*
+     * One at a time (`accountChecks`): coming back on screen and a session's end that names one no longer stored can both ask,
+     * and two at once each forgot the last session, so one could end the vault the other went on to install.
+     */
+    @ObservationIgnored private var accountChecks: OneAtATime!
+
+    private func checkAccountOnce() async {
         guard state == .signedIn || state == .signedOut, wiping == nil else { return }
         let shown = state == .signedIn ? vault?.api.session : nil
         let change = SessionChange.decide(shown: shown, last: owner ?? lastOwner, stored: SharedKeychain.session, declined: declinedToken)
@@ -348,7 +357,9 @@ final class AppModel {
             guard let next = Vault.fromKeychain() else { break }
             let check = try? await Auth.checkSession(next.api.session)
             // Read again after the wait: another session stored since is followed instead, and this one may be out.
-            guard SharedKeychain.session == next.api.session else { return await checkAccount() }
+            guard SharedKeychain.session == next.api.session else { return await checkAccountOnce() }
+            // Ended meanwhile (a sign-out, a session lost): never installed; looked at again with a vault that stands.
+            guard next.copySession.stands else { return await checkAccountOnce() }
             if SharedKeychain.sessionInUse == nil { break }
             if case let .signedIn(fresh, _)? = check { setUser(fresh) } else { sessionWatch.keep(next.api.session) }
             vault = next
