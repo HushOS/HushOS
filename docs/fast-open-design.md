@@ -73,6 +73,12 @@ Traced through the code on 2026-12-14, and timed on an iPhone. No client draws f
 
 4. **Background work never gets in the way.**
     - On the web, the worker serves the screen first: listings and the rows on screen go ahead of the catalogue batches and the share mounts. Thumbnail downloads move out of the worker, which only decrypts them.
+
+    As built on the web (2026-12-15): not built.
+    - Web step 4 was built: background requests held in the page behind the screen's, share mounts and catalogue batches in that background lane, the feed's checks queued, and thumbnails fetched on the page.
+    - It was measured, and gave no gain on a reopen. `open:catalogue-ready` was 3.6–3.8 s with it against 3.6–3.7 s on main, and the first rows didn't change; the whole gain was rule 6's pool.
+    - It was dropped because its reordering caused races in four review rounds, all of the same kind. A late background batch, share mount or listing put an older key back. A check queued before a trust change published a verdict under the old trust set. A queued share mount opened after its granter was removed. The fix tried, the worker refusing an older key epoch plus a trust revision on every check, in turn broke the older snapshots that reports open.
+    - Request order and thumbnail fetching stay as before. A future web step 4 needs that ordering solved first.
     - On the phones and the Mac, the background opening runs at utility priority and gives way to the visible folder.
 
 5. **Names stay sealed on disk.** Nothing decrypted is written to disk. Each launch opens the visible folder again, which is cheap; only the background work opens the rest. A sealed snapshot of the opened names, one bulk decrypt instead of 10,000 key unwraps, is held back (question 1).
@@ -81,7 +87,20 @@ Traced through the code on 2026-12-14, and timed on an iPhone. No client draws f
     - Today each row is three or four separate calls into the core, plus a JSON decode in Swift. On the iPhone that is about 29 µs a row, and the cipher itself is a microsecond or two of it.
     - Instead, one core call opens a batch of rows and spreads them over the cores. The app files the results in one pass.
     - The folder on screen gets the fast cores. The background batches run on the efficiency cores, so a launch doesn't cost battery and heat.
-    - On the web, a pool of two to four workers. Each worker holds its own copy of the keys, which stays inside the page.
+    - On the web, a pool of two to four workers.
+
+    As built on the web (step 5, 2026-12-15): the pool checks signatures and holds no keys at all.
+    - Measured in Chromium, a batch of 400 rows takes about 20 ms to open and about 100 ms to verify. Opening rows is not worth spreading; checking the Ed25519 signatures is.
+    - Checking needs no secret. It needs public keys and public records, except for a re-keyed record, whose origin opens under the node's key.
+    - So the worker that holds the keys stays the only one that does. Next to it run helper workers, up to four workers in all with one core left to the page (`hardwareConcurrency`): three helpers at most, none on a two-core device. They start when Drive opens.
+    - A driveVerify of 48 records or more is split across the helpers (`driveVerifyAs`, `packages/auth/src/crypto-transport.ts`), one share per 48 records and no more than there are helpers, when at least two checks would then run at once. A check that would run in one place goes to the keyed worker whole: one helper's share alone is only a preflight and a round trip more. Each is told this account's own public signing keys, which the keyed worker reads from the identity it opened (`driveOwnSigner`). A key the page passes for this account never stands in for them.
+    - Before it says whose records are this account's own, the keyed worker runs every check driveVerify makes before the signatures (`verifyPreflight`). It refuses a family folder, whose records are judged only by the family's member list, and a trust set that doesn't read. A helper's ledger is empty, so it can't tell a family folder from any other workspace. On a refusal the keyed worker is asked the whole question, and its refusal is the answer.
+    - Re-keyed records stay with the keyed worker, and a helper refuses them.
+    - A pooled check is one unit in the keyed worker's order, as one driveVerify is on a single worker. From its preflight until every share, fallback and re-keyed part is back and merged, nothing else goes to the keyed worker, and what is asked meanwhile waits behind it in order. Only the work inside the check runs in parallel. So verdicts land in the order they were asked, an open asked after a listing lands after its checks, nothing runs between a refused preflight and its retry, and one identity answers for the whole check. The turn is held until every part has settled, and once a part has failed no fallback goes out for it. A request held meanwhile takes its buffers at once, as a post would, so a caller letting go of them (a tool's outputs dropped on cancel) can't make the later post fail and lock the account. Only a draft sealed as the lock comes, and an upload's cancel, go straight through; neither reads what a check reads. A cancel that passes the page answers the part sends it names that still wait there, as the worker answers a send it overtook, so none of them reaches the worker after it and is taken for a resume.
+    - Security: no account, workspace, node or content key is ever sent to a helper. A helper receives nothing the page doesn't already hold, so a helper adds nothing for an attacker to take, and has nothing to forget. Helpers still end with the keyed worker: on a lock, on sign-out, or when it fails.
+    - A helper that errs, stops answering or answers with anything malformed is dropped, and the keyed worker checks its share. So is one whose answer doesn't hold, at every place asked, a verdict from the Integrity contract for exactly that record and version. An `unchecked` from a helper counts as a failed share too: it is a check that couldn't run there, which the keyed worker may run. A failure costs time, never a verdict.
+    - Measured on the 10,021-item drive (a local production build, Chromium on the Mac, 8 reloads of Home and of Files each, interleaved with origin/main): `open:catalogue-ready` after `open:drive-opened`, median 3.6–3.7 s on main and 1.8–2.2 s with the pool. `open:first-rows` is unchanged at about 0.2 s after the drive opens: the first rows' batch is small.
+    - Not done: opening and checking still run one after the other within a batch, and batch after batch. Overlapping them belongs with step 3's change to when checks run.
 
 7. **A row shown from the device can disappear.** An item deleted elsewhere may show for the moment until the feed arrives, then go. Every sync app does this.
 
@@ -123,7 +142,8 @@ Traced through the code on 2026-12-14, and timed on an iPhone. No client draws f
     - The workspace the server last served is kept in the mirror's database, per account (`workspace:<user>`, beside the phones' `workspace:<user>` document). A reload opens its grant and draws; the server's is asked behind it, and a different grant or top folder draws the drive again. Everything but drawing (writes, documents, checks, shares, uploads, the upgrade and rotation passes) waits for the server's workspace and the identity (`DriveClient.ready`). A refusal deletes the kept copy with the rest.
     - The first draw files catalogue rows as they open, their signature checks pending: a pending row shows no mark and takes no action until its verdict is in. What the feed brings after is filed checked, so a row once settled never goes back to waiting.
     - The settings are fetched once: the trust set's read under the guard's lock is the one the settings query holds. The rollback marks open with the settings key kept beside them, and the server's is compared when the settings arrive.
-    - The worker gets a priority queue, and thumbnail fetches leave it.
+    - The worker gets a priority queue, and thumbnail fetches leave it. (Not built: see rule 4.)
+    - A pool of helper workers checks signatures (rule 6).
     - User Timing marks: `open:unlocked`, `open:drive-opened`, `open:first-rows` (the page shown with its rows) and `open:catalogue-ready`.
 
 ## 4. The order of the work

@@ -13,6 +13,7 @@ export {
     type DriveSignedNode,
     type DriveSignedVersion,
     type DriveSigners,
+    type DriveOwnSigner,
     type DriveVerifiedNode,
     type RekeyCheck,
     type RekeyOut,
