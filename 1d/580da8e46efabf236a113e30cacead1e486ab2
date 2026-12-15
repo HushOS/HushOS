@@ -1,0 +1,23 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/Captures.kt
+  s_67cd6580727af5::t_e2cb712479a171 26-38,44,50-51,58,66-67
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_67cd6580727af5::t_f8249996dec049 772-778,4508-4509,4518-4524,4533,4579,4750-4751,4753,4757,4776
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/UploadStagingTest.kt
+  s_67cd6580727af5::t_e7e4cba089806e 216-236
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1d580da8e46efabf236a113e30cacead1e486ab2",
+  "prompts": {},
+  "sessions": {
+    "s_67cd6580727af5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27573-5e37-77d2-b638-baa0b181a5c2",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
