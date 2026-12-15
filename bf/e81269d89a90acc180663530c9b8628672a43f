@@ -1,0 +1,23 @@
+docs/fast-open-design.md
+  s_4677cab5ae2f49::t_af1ca3de83751f 96,99,101
+packages/auth/src/crypto-transport.test.ts
+  s_4677cab5ae2f49::t_81ff354acb61fb 16-19,294-295,297-298,300-302,304,338-345,347,359-360,372-373,387-388,403,405,408,419-420,437,443-444,465,472-474,494,502-504,523,551,555,564-566,579,594,602-604,633-730
+packages/auth/src/crypto-transport.ts
+  s_4677cab5ae2f49::t_00dcd27beae9d9 211-218,374,378-387,398,413-420,428-447,453,455-460,492-508
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "bfe81269d89a90acc180663530c9b8628672a43f",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
