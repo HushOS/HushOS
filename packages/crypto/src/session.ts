@@ -1,5 +1,6 @@
 import { guardRowId, openGuardRow, sealGuardRow, type GuardRowKind } from './trust/contact-guard';
 import { CryptoError, RefusedError } from './primitives/errors';
+import { sameBytes } from './primitives/canonical';
 import { recoveryStepKey, signTwoStepPhrase } from './account/two-step';
 import { checkPassword, normalizePassword } from './primitives/password';
 import {
@@ -1099,6 +1100,10 @@ export type WorkspaceSetup = { id: string; grant: WorkspaceKeyEnvelope };
 type Message = {
     [K in keyof CryptoRequests]: { id: number; operation: K; input: CryptoRequests[K] };
 }[keyof CryptoRequests];
+
+/* A workspace grant that opens to another key than the one already held at its version: never taken. */
+const WORKSPACE_GRANT_CHANGED =
+    'Your drive’s key isn’t the one this browser opened. Nothing was changed. Reload, and tell your operator if it keeps happening.';
 
 /* A part's PUT is given up after this long with no byte of it moving (then tried again). */
 export const PART_SILENCE_MS = 10 * 60_000;
@@ -2897,14 +2902,22 @@ export function createCryptoSession() {
                 if (ledger.openedByFamily(grant.workspaceId)) throw new CryptoError(FAMILY_FOLDER);
                 // Opened under the account root as a personal grant, a context no family's key opens
                 // under: the account's own workspace, never an area, whatever a family's roster lists.
-                if (ledger.workspaceKey(grant.workspaceId, grant.workspaceKeyVersion))
-                    return {
-                        workspaceId: grant.workspaceId,
-                        workspaceKeyVersion: grant.workspaceKeyVersion,
-                    };
+                // Opened every time, also at a version already held (a grant kept on the device opens
+                // first, the server's after it): an envelope that does not open is refused, and one
+                // that opens to another key than the one held at its version is too, never taken.
+                const held = ledger.workspaceKey(grant.workspaceId, grant.workspaceKeyVersion);
                 const root = accountKey.slice();
                 try {
                     const key = await openWorkspaceKey(root, unlockedUserId, grant);
+                    if (held) {
+                        const same = sameBytes(held, key);
+                        key.fill(0);
+                        if (!same) throw new CryptoError(WORKSPACE_GRANT_CHANGED);
+                        return {
+                            workspaceId: grant.workspaceId,
+                            workspaceKeyVersion: grant.workspaceKeyVersion,
+                        };
+                    }
                     ledger.openPersonalWorkspace(
                         grant.workspaceId,
                         grant.workspaceKeyVersion,

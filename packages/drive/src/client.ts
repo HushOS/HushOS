@@ -647,6 +647,12 @@ export function createDriveClient(worker: Rpc, api: DriveApi, options: DriveClie
     let opening: Promise<OpenedDrive> | undefined;
     let confirming: Promise<WorkspaceView> | undefined;
     let identity: Promise<unknown> | undefined;
+    /*
+     * Whether this client opened this account's own drive (`open`, not a family folder's view): then
+     * nothing but drawing goes before the server's workspace is confirmed, whatever became of the
+     * copy drawn from. A client never opened (a link visitor's) waits for none.
+     */
+    let ownDrive = false;
     /* Bumped by close(): an answer that lands after a lock is nobody's. */
     let session = 0;
     /*
@@ -930,6 +936,7 @@ export function createDriveClient(worker: Rpc, api: DriveApi, options: DriveClie
                 await openIdentity();
                 return opened(view, view.root);
             }
+            ownDrive = true;
             void openIdentity().catch(() => {});
             const saved = await savedWorkspace(userId);
             if (saved) {
@@ -1009,7 +1016,14 @@ export function createDriveClient(worker: Rpc, api: DriveApi, options: DriveClie
             await refused(userId, error);
             throw error;
         }
-        await worker('driveOpenWorkspace', { userId, grant: view.grant });
+        try {
+            // Opened, so authenticated, also at a version the copy drawn from already opened: one
+            // that opens to another key than the copy's, or not at all, is refused (the worker).
+            await worker('driveOpenWorkspace', { userId, grant: view.grant });
+        } catch (error) {
+            if (session === startedIn) await refused(userId, error);
+            throw error;
+        }
         let root = view.root;
         if (!root) {
             // Signed by the identity: the only part of opening that waits for it.
@@ -1079,6 +1093,8 @@ export function createDriveClient(worker: Rpc, api: DriveApi, options: DriveClie
      * told, so it draws the server's (`subscribeWorkspace`).
      */
     function redraw(drawn: WorkspaceView, served: WorkspaceView) {
+        // A later open answers with the server's, never the copy's again.
+        opening = Promise.resolve(opened(served, served.root!));
         if (drawn.workspaceId !== served.workspaceId)
             void withdraw(drawn.workspaceId, new Error('Your drive changed. Opening it again.'));
         else {
@@ -1101,18 +1117,18 @@ export function createDriveClient(worker: Rpc, api: DriveApi, options: DriveClie
         };
     }
     /*
-     * What anything but drawing waits for: the server's workspace open in the worker (when the drive
-     * was drawn from the device's copy) and the identity. At once for a client never opened (a link
-     * visitor's).
+     * What anything but drawing waits for: the identity, and for this account's own drive the
+     * server's workspace confirmed and open in the worker this session, asked again while it isn't
+     * (refused, out of reach). At once for a client never opened (a link visitor's).
      */
     async function ready() {
         await openIdentity();
-        if (!workspace && (kept || confirming)) await confirm();
+        if (ownDrive && !workspace) await confirm();
     }
     /* The server's workspace, for writes and documents (rule 9): waits for it when drawn from the device. */
     async function serverWorkspace() {
         if (workspace) return workspace;
-        if (!kept && !confirming) throw new Error('Open Drive first.');
+        if (!ownDrive) throw new Error('Open Drive first.');
         return confirm();
     }
 
@@ -1529,8 +1545,14 @@ export function createDriveClient(worker: Rpc, api: DriveApi, options: DriveClie
             phase: 'failed',
             error: error instanceof Error ? error.message : 'Please try again.',
         });
-        // Nor is the workspace drawn from the copy kept here again (`savedWorkspace`).
-        if (currentUserId) await options.mirror?.forgetWorkspace?.(currentUserId).catch(() => {});
+        // Nor is the workspace drawn from the copy kept here again (`savedWorkspace`), when the copy
+        // is of this one: not another the server has answered with since (`redraw`).
+        const userId = currentUserId;
+        const saved = userId
+            ? await options.mirror?.savedWorkspace?.(userId).catch(() => null)
+            : null;
+        if (userId && saved?.workspaceId === workspaceId)
+            await options.mirror?.forgetWorkspace?.(userId).catch(() => {});
         // Cleared once a pull on its way has stopped, so none of it is written back after.
         await pulling;
         await options.mirror?.clear(workspaceId).catch(() => {});
@@ -4044,6 +4066,9 @@ export function createDriveClient(worker: Rpc, api: DriveApi, options: DriveClie
     function close() {
         workspace = undefined;
         kept = undefined;
+        // A link opened after a lock or a sign-out is a visitor's: it waits for no account.
+        currentUserId = null;
+        ownDrive = false;
         opening = undefined;
         confirming = undefined;
         identity = undefined;

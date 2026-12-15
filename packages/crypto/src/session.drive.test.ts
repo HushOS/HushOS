@@ -2737,3 +2737,41 @@ describe('keys from links, shares and reports', () => {
         ).rejects.toThrow();
     });
 });
+
+/*
+ * A browser opens the workspace grant it kept before the server's arrives (docs/fast-open-design.md,
+ * rule 1), so the server's comes at a version already held. It is opened all the same: one that
+ * opens to another key, or doesn't open, is refused, never taken for the one held.
+ */
+describe('a workspace grant at a version already held', () => {
+    test('opens again when it is the same grant', async () => {
+        const { call, grant } = await unlockedSession();
+        await call('driveOpenWorkspace', { userId: USER, grant });
+        await expect(call('driveOpenWorkspace', { userId: USER, grant })).resolves.toEqual({
+            workspaceId: WS,
+            workspaceKeyVersion: 1,
+        });
+    });
+
+    test('is refused when it opens to another key', async () => {
+        const { call, grant, root } = await unlockedSession();
+        await call('driveOpenWorkspace', { userId: USER, grant });
+        const other = await createWorkspaceGrant(root, USER, WS, 1);
+        await expect(call('driveOpenWorkspace', { userId: USER, grant: other })).rejects.toThrow(
+            /isn’t the one this browser opened/,
+        );
+    });
+
+    test('is refused when it is damaged', async () => {
+        const { call, grant } = await unlockedSession();
+        await call('driveOpenWorkspace', { userId: USER, grant });
+        const bytes = decode(grant.encryptedKey);
+        bytes[0]! ^= 1;
+        await expect(
+            call('driveOpenWorkspace', {
+                userId: USER,
+                grant: { ...grant, encryptedKey: encode(bytes) },
+            }),
+        ).rejects.toThrow();
+    });
+});

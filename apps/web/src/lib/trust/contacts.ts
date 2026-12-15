@@ -109,6 +109,7 @@ authClient.store.subscribe((state, previous) => {
         consentBackfilled = undefined;
         // The worker forgot the settings it opened: they are fetched and opened again.
         forgetSettingsRead();
+        settingsChanges++;
         if (state.unlockedUserId) sealOlderGuard(state.unlockedUserId);
     }
 });
@@ -375,6 +376,13 @@ function requireUnlocked(userId: string) {
  */
 const SETTINGS_REUSE_MS = 10_000;
 let settingsGeneration = 0;
+/*
+ * Bumped by whatever may have changed the stored settings or the guard behind a reader's back: a
+ * settings save from this tab (landed, refused or of unknown outcome), another tab's word that it
+ * moved the guard or saved, and a lock or an unlock. Not by the guard writes a trust set's own read
+ * makes under the lock (guardedView), which are of the settings it read.
+ */
+let settingsChanges = 0;
 let settingsRead:
     | {
           userId: string;
@@ -625,6 +633,7 @@ export async function compareAndSetSettings(
     } finally {
         // Landed, refused or unknown: the next reader reads the settings again.
         forgetSettingsRead();
+        settingsChanges++;
     }
 }
 
@@ -672,6 +681,7 @@ export async function saveSettings(
         } finally {
             // Landed, refused or unknown: the next reader reads the settings again.
             forgetSettingsRead();
+            settingsChanges++;
         }
     }
     throw new Error('Your settings keep changing on another device. Try again.');
@@ -779,6 +789,7 @@ const guardChannel =
 guardChannel?.addEventListener('message', (event: MessageEvent) => {
     const data = event.data as { userId?: unknown; contactId?: unknown } | null;
     guardWrites++;
+    settingsChanges++;
     // Before the queries below fetch again: they must not be handed the copy read before it.
     forgetSettingsRead();
     if (typeof data?.userId !== 'string') return;
@@ -2092,14 +2103,20 @@ export async function trustGranter(
  * listing does not fetch them again. Callers that ask while it is worked out
  * share it.
  */
-const signersCache = new WeakMap<object, { writes: number; signers: Promise<DriveSigners> }>();
+const signersCache = new WeakMap<
+    object,
+    { generation: number; writes: number; signers: Promise<DriveSigners> }
+>();
 let signersLoading:
     | { userId: string; generation: number; writes: number; signers: Promise<DriveSigners> }
     | undefined;
+/* How many times a trust set superseded while it was worked out is worked out again before it fails. */
+const SIGNERS_TRIES = 3;
 export async function trustedSigners(userId: string) {
     const current = heldSettings(userId);
     const held = current && signersCache.get(current.settings);
-    if (held && held.writes === guardWrites) return held.signers;
+    if (held && held.generation === settingsGeneration && held.writes === guardWrites)
+        return held.signers;
     const loading = signersLoading;
     if (
         loading?.userId === userId &&
@@ -2107,37 +2124,57 @@ export async function trustedSigners(userId: string) {
         loading.writes === guardWrites
     )
         return loading.signers;
-    const writes = guardWrites;
     const signers = (async () => {
-        // Judged only from pins and entries read under the lock, acts left pending settled first.
-        const { loaded, contacts, entries } = await guardedView(userId);
-        const effective: Record<string, Pin> = {};
-        for (const [key, pin] of Object.entries(contacts)) {
-            const entry = entries.get(pin.userId.toLowerCase()) ?? null;
-            if ((await agreement(entry, pin)) !== 'changed') effective[key] = pin;
-            else if (entry)
-                effective[key] = {
-                    userId: pin.userId,
-                    email: pin.email,
-                    name: pin.name,
-                    pinnedAt: pin.pinnedAt,
-                    keyVersion: entry.keyVersion,
-                    encryptionPublicKey: entry.encryptionPublicKey,
-                    signingPublicKey: entry.signingPublicKey,
-                    mlDsaPublicKeyHash: entry.mlDsaPublicKeyHash,
-                    kemPublicKeyHash: entry.kemPublicKeyHash,
-                    fingerprint: '',
-                    previousSigningKeys: entry.previousSigningKeys,
-                };
+        for (let attempt = 1; ; attempt++) {
+            const changes = settingsChanges;
+            // Judged only from pins and entries read under the lock, acts left pending settled first.
+            const { loaded, contacts, entries } = await guardedView(userId);
+            // What the read's own guard writes moved is counted in, never taken for news.
+            const generation = settingsGeneration;
+            const writes = guardWrites;
+            const effective: Record<string, Pin> = {};
+            for (const [key, pin] of Object.entries(contacts)) {
+                const entry = entries.get(pin.userId.toLowerCase()) ?? null;
+                if ((await agreement(entry, pin)) !== 'changed') effective[key] = pin;
+                else if (entry)
+                    effective[key] = {
+                        userId: pin.userId,
+                        email: pin.email,
+                        name: pin.name,
+                        pinnedAt: pin.pinnedAt,
+                        keyVersion: entry.keyVersion,
+                        encryptionPublicKey: entry.encryptionPublicKey,
+                        signingPublicKey: entry.signingPublicKey,
+                        mlDsaPublicKeyHash: entry.mlDsaPublicKeyHash,
+                        kemPublicKeyHash: entry.kemPublicKeyHash,
+                        fingerprint: '',
+                        previousSigningKeys: entry.previousSigningKeys,
+                    };
+            }
+            // A settings save (a removal among them), another tab's guard move or save, a guard write
+            // or a lock since the read began: what was read may be older than what is stored now,
+            // and is neither used nor published over it. Worked out again; failing that, nothing is
+            // checked against a guess.
+            const published =
+                changes === settingsChanges &&
+                generation === settingsGeneration &&
+                writes === guardWrites
+                    ? holdSettings(userId, loaded)
+                    : null;
+            if (!published) {
+                if (attempt < SIGNERS_TRIES) continue;
+                throw new Error('HushOS couldn’t load the people you trust. Try again.');
+            }
+            const set = signersFromPins(effective);
+            signersCache.set(published.settings, {
+                generation,
+                writes,
+                signers: Promise.resolve(set),
+            });
+            return set;
         }
-        const set = signersFromPins(effective);
-        signersCache.set(holdSettings(userId, loaded).settings, {
-            writes,
-            signers: Promise.resolve(set),
-        });
-        return set;
     })();
-    const record = { userId, generation: settingsGeneration, writes, signers };
+    const record = { userId, generation: settingsGeneration, writes: guardWrites, signers };
     signersLoading = record;
     const done = () => {
         if (signersLoading === record) signersLoading = undefined;
@@ -2152,11 +2189,17 @@ function heldSettings(userId: string): LoadedSettings | undefined {
     if (!state?.data || state.isInvalidated) return undefined;
     return Date.now() - state.dataUpdatedAt < SETTINGS_STALE_MS ? state.data : undefined;
 }
-/* A read made under the lock, handed to the settings query, so its readers don't fetch them again; what it holds after. */
-function holdSettings(userId: string, loaded: LoadedSettings): LoadedSettings {
+/*
+ * A read made under the lock, handed to the settings query, so its readers don't fetch them again;
+ * what it holds after. Null when the query already holds later settings (a save landed since).
+ */
+function holdSettings(userId: string, loaded: LoadedSettings): LoadedSettings | null {
     if (!boundQueryClient) return loaded;
-    boundQueryClient.setQueryData(contactKeys.settings(userId), loaded);
-    return boundQueryClient.getQueryData<LoadedSettings>(contactKeys.settings(userId)) ?? loaded;
+    const key = contactKeys.settings(userId);
+    const held = boundQueryClient.getQueryData<LoadedSettings>(key);
+    if (held && held.version > loaded.version) return null;
+    boundQueryClient.setQueryData(key, loaded);
+    return boundQueryClient.getQueryData<LoadedSettings>(key) ?? loaded;
 }
 
 /* The settings as the query layer holds them, so a listing does not open them again. */

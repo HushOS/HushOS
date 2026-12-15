@@ -1055,6 +1055,30 @@ describe('listing what was shared, and opening it', () => {
         expect((await w.stored()).contacts[MAYA]!.signingPublicKey).toBe(w.maya.signingPublicKey);
     });
 
+    test('a removal saved while the trust set is worked out leaves them out of it', async () => {
+        const w = await world();
+        await addContact(query, ME, MAYA_EMAIL);
+        expect((await trustedSigners(ME))[MAYA]).toBeDefined();
+        // The trust set's read opens the settings that still hold her; the removal lands meanwhile.
+        let release!: () => void;
+        const paused = new Promise<void>((done) => (release = done));
+        let reached = false;
+        auth.rpc.mockImplementation(async (operation, input) => {
+            const result = await w.device.call(operation, input);
+            if (operation === 'settingsOpen' && !reached) {
+                reached = true;
+                await paused;
+            }
+            return result;
+        });
+        const judged = trustedSigners(ME);
+        await vi.waitFor(() => expect(reached).toBe(true));
+        auth.rpc.mockImplementation((operation, input) => w.device.call(operation, input));
+        await removeContact(query, ME, MAYA);
+        release();
+        expect((await judged)[MAYA]).toBeUndefined();
+    });
+
     test('a removed contact is never added back by listing, on any device, until the person opens it', async () => {
         const w = await world();
         await addContact(query, ME, MAYA_EMAIL);

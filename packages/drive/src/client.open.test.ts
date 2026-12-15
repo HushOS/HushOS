@@ -1,4 +1,8 @@
 import { describe, expect, test, vi } from 'vitest';
+import { createCryptoSession } from '@hushos/crypto';
+import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
+import { createIdentity } from '@hushos/crypto/identity';
+import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
 import { DriveApiError, type ChangeFeed, type DriveApi, type NodeView } from './api';
 import { createDriveClient, type DriveNode, type Rpc } from './client';
 import { createMemoryMirror } from './mirror';
@@ -202,6 +206,24 @@ describe('a reload with the workspace kept on the device', () => {
         expect((await h.mirror.savedWorkspace!(USER))?.grant).toEqual(grant('server', 2));
     });
 
+    test('another drive from the server is kept for the next load, and the next open answers with it', async () => {
+        const h = await setup();
+        const told: unknown[] = [];
+        h.client.subscribeWorkspace((news) => told.push(news));
+        await h.client.open(USER);
+        h.identity.resolve();
+        const other = { ...view('other'), workspaceId: 'ws-2', root: { ...root, id: 'root-2' } };
+        h.server.resolve(other as never);
+        await vi.waitFor(() => expect(told).toHaveLength(1));
+        // Withdrawing the copy's drive leaves the server's kept.
+        await vi.waitFor(async () =>
+            expect((await h.mirror.savedWorkspace!(USER))?.workspaceId).toBe('ws-2'),
+        );
+        await new Promise((done) => setTimeout(done, 20));
+        expect((await h.mirror.savedWorkspace!(USER))?.workspaceId).toBe('ws-2');
+        expect((await h.client.open(USER)).root.id).toBe('root-2');
+    });
+
     test('the same grant from the server draws nothing again', async () => {
         const h = await setup();
         const told: unknown[] = [];
@@ -232,5 +254,103 @@ describe('a reload with the workspace kept on the device', () => {
         h.server.reject(new TypeError('Failed to fetch'));
         await expect(h.client.ready()).rejects.toThrow('Failed to fetch');
         expect((await h.mirror.savedWorkspace!(USER))?.grant).toEqual(grant('saved'));
+    });
+});
+
+describe('a server that refuses what was drawn', () => {
+    test('before the identity opens: writes stay shut, though the identity opens after', async () => {
+        const h = await setup();
+        await h.client.open(USER);
+        h.server.reject(new DriveApiError('Not found.', 'not-found' as never, 404));
+        await vi.waitFor(async () => expect(await h.mirror.savedWorkspace!(USER)).toBeNull());
+        h.identity.resolve();
+        await expect(h.client.ready()).rejects.toThrow('Not found.');
+        await expect(
+            h.client.rename({ ...root, name: 'Drive' } as DriveNode, 'Mine'),
+        ).rejects.toThrow();
+        expect(h.index('driveSealMetadata')).toBe(-1);
+        expect(h.index('driveVerify')).toBe(-1);
+    });
+});
+
+/*
+ * The grant kept on the device opens first, and the server's arrives at the same key version. The
+ * real worker opens it all the same: a grant that opens to another key at that version is
+ * refused, never taken for the one the copy opened, and nothing is sealed under either.
+ */
+describe('the server’s grant at the version the kept one opened', () => {
+    const REAL_USER = '11111111-1111-4111-8111-111111111111';
+    const REAL_WS = '22222222-2222-4222-8222-222222222222';
+
+    async function realDevice() {
+        const account = crypto.getRandomValues(new Uint8Array(32));
+        const deviceKey = await createDeviceKey();
+        const bundle = await rememberAccountKey(account, deviceKey, {
+            userId: REAL_USER,
+            keyVersion: 1,
+            credentialVersion: 1,
+            deviceKeyId: 'device',
+        });
+        const session = createCryptoSession();
+        let id = 0;
+        const operations: string[] = [];
+        const call = ((operation: string, input: unknown) => {
+            operations.push(operation);
+            return session.handle({ id: ++id, operation, input } as Parameters<
+                typeof session.handle
+            >[0]);
+        }) as unknown as Rpc;
+        await call('restore', { deviceKey, bundle });
+        const identity = await createIdentity(account, REAL_USER);
+        return { account, call, operations, identity };
+    }
+
+    async function drawnWith(served: (account: Uint8Array<ArrayBuffer>, kept: unknown) => unknown) {
+        const d = await realDevice();
+        const kept = await createWorkspaceGrant(d.account, REAL_USER, REAL_WS, 1);
+        const view = (grant: unknown) => ({
+            workspaceId: REAL_WS,
+            changeSeq: 1,
+            grant,
+            root: { ...root, workspaceId: REAL_WS },
+            rotation: null,
+        });
+        const mirror = createMemoryMirror();
+        await mirror.keepWorkspace!(REAL_USER, view(kept) as never);
+        const answer = view(await served(d.account, kept));
+        const api = {
+            workspace: async () => answer,
+            document: async () => ({ document: null }),
+            putDocument: async () => ({ document: { version: 1 } }),
+        } as unknown as DriveApi;
+        const told: unknown[] = [];
+        const client = createDriveClient(d.call, api, {
+            mirror,
+            openIdentity: () => d.call('identityOpen', { userId: REAL_USER, identity: d.identity }),
+        });
+        client.subscribeWorkspace((news) => told.push(news));
+        await client.open(REAL_USER);
+        return { ...d, client, mirror, told };
+    }
+
+    test('another key at that version is refused: the copy goes, and nothing is sealed', async () => {
+        const d = await drawnWith((account) =>
+            createWorkspaceGrant(account, REAL_USER, REAL_WS, 1),
+        );
+        await expect(d.client.saveTags(emptyRegistry())).rejects.toThrow(
+            /isn’t the one this browser opened/,
+        );
+        expect(d.operations).not.toContain('driveSealDocument');
+        expect(d.told).toHaveLength(1);
+        expect(await d.mirror.savedWorkspace!(REAL_USER)).toBeNull();
+        expect(d.client.workspace).toBeUndefined();
+    });
+
+    test('the same grant is confirmed, and a write goes', async () => {
+        const d = await drawnWith((_account, kept) => kept);
+        await d.client.saveTags(emptyRegistry());
+        expect(d.operations).toContain('driveSealDocument');
+        expect(d.told).toEqual([]);
+        expect(d.client.workspace?.workspaceId).toBe(REAL_WS);
     });
 });

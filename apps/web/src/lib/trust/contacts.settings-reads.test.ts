@@ -340,6 +340,35 @@ describe('the trust set Drive checks writers against', () => {
     });
 });
 
+describe('a trust set read before a save lands', () => {
+    test('is worked out again, and never puts the older settings back over the saved ones', async () => {
+        const w = await world();
+        const queries = new QueryClient();
+        bindContactsToQueries(queries);
+        const held = await readSettingsForFamilies(USER);
+        // The trust set's read opens the settings as they were; this tab saves before it is done.
+        let release!: () => void;
+        const paused = new Promise<void>((done) => (release = done));
+        let first = true;
+        auth.rpc.mockImplementation(async (operation, input) => {
+            const result = await w.device.call(operation, input);
+            if (operation === 'settingsOpen' && first) {
+                first = false;
+                await paused;
+            }
+            return result;
+        });
+        const judged = trustedSigners(USER);
+        await vi.waitFor(() => expect(first).toBe(false));
+        expect(await compareAndSetSettings(USER, held.version, withName('saved'))).toBe(true);
+        release();
+        await judged;
+        const now = queries.getQueryData(settingsQueryOptions(USER).queryKey)!;
+        expect(now.version).toBe(w.server.version);
+        expect(named(now)).toEqual(['saved']);
+    });
+});
+
 describe('the rollback marks’ key', () => {
     /* A first read here keeps the marks, and the settings key's envelope beside them; then a new unlock. */
     async function marked() {
