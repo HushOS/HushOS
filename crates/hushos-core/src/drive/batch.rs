@@ -270,8 +270,11 @@ pub fn open_batch(batch: OpenBatch) -> CoreResult<Vec<BatchOutcome>> {
         landed.1.notify_all();
     };
     std::thread::scope(|scope| {
+        // A thread the system won't start leaves its rows to the others: the caller's own works through all of them.
         for _ in 1..threads {
-            scope.spawn(work);
+            if std::thread::Builder::new().spawn_scoped(scope, work).is_err() {
+                break;
+            }
         }
         work();
     });
