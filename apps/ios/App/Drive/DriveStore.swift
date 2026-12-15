@@ -53,6 +53,8 @@ final class DriveStore {
     /* A folder's listing, as the vault just gave it: its rows and the ones that don't open, together. */
     func show(_ contents: FolderContents, in id: String) {
         folders[id] = contents.items
+        // Listed again: whatever a withdrawal took away is back (`withdrawnFolders`).
+        withdrawnFolders.remove(id)
         unreadable[id] = contents.unreadable.isEmpty ? nil : contents.unreadable
     }
 
@@ -673,8 +675,8 @@ final class DriveStore {
         await refreshFamilies(force: true, session: session)
         // Every folder on screen, and every one whose first listing the last session's end dropped (still `loading`, never
         // listed): listed again under the new session, so none stays a skeleton.
+        // Those a withdrawal took away too; each stays owed until its listing lands (`show`) or it is gone.
         let pending = Set(folders.keys).union(loading).union(withdrawnFolders)
-        withdrawnFolders = []
         loading = []
         if rootId == nil { _ = await loadRoot() }
         for id in pending {
@@ -873,10 +875,11 @@ final class DriveStore {
         // while this drive is idle. In the background, after the own drive's lists (`indexFamilies` runs one at a time).
         Task { await indexFamilies(session) }
         // The own drive's folders only (the feed is the own drive's): a family folder is listed through refresh(folder:) alone.
-        // Those a withdrawal took away are listed again whatever changed (FolderRelist).
-        let own = folders.filter { !isFamilyFolder($0.key) }.mapValues { $0.map(\.id) }
-        let relist = FolderRelist.after(touched, shown: own, withdrawn: withdrawnFolders)
-        if touched.isEmpty, relist.isEmpty { return touched }
+        // Those a withdrawal took away are listed again whatever changed (FolderRelist). Nothing changed and nothing owed:
+        // nothing to look through.
+        if touched.isEmpty, withdrawnFolders.isEmpty { return touched }
+        let relist = touched.isEmpty ? withdrawnFolders
+            : FolderRelist.after(touched, shown: folders.filter { !isFamilyFolder($0.key) }.mapValues { $0.map(\.id) }, withdrawn: withdrawnFolders)
         // Changes from other devices reach the Files location too, not only this device's own writes.
         if !touched.isEmpty { FilesDomain.signal() }
         for id in relist {
@@ -896,7 +899,6 @@ final class DriveStore {
             // A family clear that landed meanwhile stands, and a listing begun since that showed first is never covered.
             guard familyListings.admits(mark, states: familyStates), listingOrder.admits(ticket, of: id) else { continue }
             show(listed, in: id)
-            withdrawnFolders.remove(id)
         }
         guard current(session) else { return nil }
         try? await loadRecents(session)
