@@ -78,9 +78,8 @@ final class AppModel {
                 }
                 return
             case .wipe(let session):
-                // Wiped only while the stored session is still the removed one, checked after every wait: a sign-in from
-                // Files meanwhile is looked at instead.
-                guard await forgetRemovedDevice(still: { SharedKeychain.session == session }) else { continue }
+                guard SharedKeychain.session == session else { continue }
+                await forgetRemovedDevice()
                 removedNotice = true
                 return
             case let .open(session, user, device):
@@ -348,8 +347,8 @@ final class AppModel {
             // Heard of while the app was away (Files met a 401): over, the drive closes now; suspended, the server is asked.
             // Else what is still unanswered is asked again.
             if let shown, !ownChange.mutesSessionEnd, driveStore?.error != DriveStore.sessionEnded, let verdict = SessionVerdicts.of(shown), verdict != .good {
+                // Removed, as another process heard it: asked here too, and wiped only on this app's own answer (SessionWatch).
                 switch verdict {
-                case .removed: await forgetRemoved(shown)
                 case .ended: sessionWatch.end(shown)
                 default: await settle(shown)
                 }
@@ -426,7 +425,6 @@ final class AppModel {
         // The families' sync and its ledger keys go with the session.
         FamilySync.forget()
         lastEmail = ""
-        LastEmail.forgetConfirmed()
         lastOwner = nil
         user = nil
         vault = nil
@@ -448,7 +446,6 @@ final class AppModel {
         vault = nil
         owner = nil
         lastEmail = ""
-        LastEmail.forgetConfirmed()
         state = .deleted
     }
 
@@ -482,7 +479,10 @@ final class AppModel {
         case .ended:
             SharedKeychain.delete(SharedKeychain.sessionAccount)
         case .removed:
-            Task { await forgetRemoved(over) }
+            // Heard by another process, or this app's answer not acted on yet: the phone is wiped only on this app's own answer.
+            // Until it comes the question stays open, asked again on reconnecting, coming to the front and launching.
+            declinedToken = over.token
+            sessionWatch.keep(over)
         default:
             // Coming back on screen never follows it by itself.
             declinedToken = over.token
@@ -529,41 +529,28 @@ final class AppModel {
      * after finds the wipe and waits for it rather than racing it.
      */
     private func forgetRemoved(_ ended: SharedKeychain.Session) async {
-        let still: @Sendable () -> Bool = { Devices.mayForgetRemoved(ended: ended, current: SharedKeychain.session, owner: AccountStore.shared.owner()) }
-        guard wiping == nil, still() else { return }
-        let wipe = Task { await forgetRemovedDevice(still: still) }
-        wiping = Task { _ = await wipe.value }
-        let wiped = await wipe.value
+        guard wiping == nil, Devices.mayForgetRemoved(ended: ended, current: SharedKeychain.session, owner: AccountStore.shared.owner()) else { return }
+        let wipe = Task { await forgetRemovedDevice() }
+        wiping = wipe
+        await wipe.value
         wiping = nil
-        if wiped {
-            removedNotice = true
-        } else {
-            // Files stored another session while the wipe waited: nothing of it was touched, and the app follows it.
-            Task { await checkAccount() }
-        }
+        removedNotice = true
     }
 
     /*
      * The server says this phone was removed from the account: what it kept for the account goes
      * (kept files, the mirror, the remembered account key, the device key), as on sign-out, without
      * asking the server for anything more. Housekeeping, not a guarantee: whatever was copied off
-     * the phone before stays where it went. `still`: whether the stored session is still the removed one, asked before every
-     * step, and inside the Files locations' removal before each location; the destructive steps hold `SessionLock`, as a
-     * sign-in does (`Devices.forgetRemoved`). False, and nothing more removed, when Files stored another meanwhile.
+     * the phone before stays where it went.
      */
-    private func forgetRemovedDevice(still: @escaping @Sendable () -> Bool) async -> Bool {
+    private func forgetRemovedDevice() async {
         sessionClosed()
-        let wiped = await Devices.forgetRemoved(while: still, waits: [{ await BackgroundTransfers.shared.cancelAll() }], steps: [
-            { await FilesDomain.remove(while: still) },
-            { SharedKeychain.delete(SharedKeychain.sessionAccount) },
-            // Everything of the account, the families' join checks included, as on sign-out (AccountStore).
-            { AccountStore.shared.wipeAfterRemoval() },
-            {
-                TransferNotices.shared.clear()
-                LastEmail.forgetConfirmed()
-            },
-        ])
-        guard wiped else { return false }
+        await BackgroundTransfers.shared.cancelAll()
+        await FilesDomain.remove()
+        SharedKeychain.delete(SharedKeychain.sessionAccount)
+        // Everything of the account, the families' join checks included, as on sign-out (AccountStore).
+        AccountStore.shared.wipeAfterRemoval()
+        TransferNotices.shared.clear()
         // The old session's sync and the ledger keys it held leave memory.
         FamilySync.forget()
         lastOwner = nil
@@ -571,7 +558,6 @@ final class AppModel {
         vault = nil
         owner = nil
         state = .signedOut
-        return true
     }
 
     /* Universal links, hushos:// links, and hushos://node/<id>: kept until the drive can open them. */

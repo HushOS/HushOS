@@ -584,8 +584,7 @@ public final class FamilyFilesDomains: @unchecked Sendable {
      * it moves first refuses every acceptance begun before it; one begun after loses its record with
      * its location here, and the next sync adds both.
      */
-    public func removeAll(while still: @escaping @Sendable () -> Bool = { true }) async {
-        guard still() else { return }
+    public func removeAll() async {
         // At once, before any queued call: every acceptance begun before this (in any process) is refused from here.
         var moved: UInt64?
         _ = (0 ..< 3).contains { _ in
@@ -598,11 +597,7 @@ public final class FamilyFilesDomains: @unchecked Sendable {
         await enqueue { [self] in
             guard let identifiers = (try? await manager.domains()).map({ Array($0.keys) }) else { return }
             var present = Set(identifiers)
-            for identifier in identifiers {
-                // A removal's wipe that no longer stands (another session stored) removes nothing more.
-                guard still() else { break }
-                if (try? await manager.remove(identifier)) != nil { present.remove(identifier) }
-            }
+            for identifier in identifiers where (try? await manager.remove(identifier)) != nil { present.remove(identifier) }
             records.update { stored in
                 // A record written after the wipe began (the next account's acceptance, whose generation counts the account
                 // change) stays: what goes is every record from before it whose location went or never stood.

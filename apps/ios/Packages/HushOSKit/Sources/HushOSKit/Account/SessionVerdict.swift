@@ -79,7 +79,8 @@ extension SharedKeychain {
 /*
  * What a launch shows. Every wait may have seen another session stored (a sign-in from Files) or this one spoken of by another
  * process, so after each the session and its verdict are read again, and what stands then decides. A suspended session, and
- * one nothing is known of, are asked about first.
+ * one nothing is known of, are asked about first. So is one recorded as removed: the phone is wiped only on this launch's
+ * own answer, never on what another process heard; without one it shows sign-in, wipes nothing, and the question stays.
  */
 public enum SessionLaunch: Equatable, Sendable {
     /* Nobody stored, or a session that is over, or that nothing answered for: whatever is on the phone stays. */
@@ -88,7 +89,7 @@ public enum SessionLaunch: Equatable, Sendable {
     case open(SharedKeychain.Session, SessionUser?, SessionDevice?)
     case wipe(SharedKeychain.Session)
 
-    /* How long a launch waits on a suspended session. One nothing is known of opens what is on the phone without an answer, after the usual wait. */
+    /* How long a launch waits on a suspended or removed session. One nothing is known of opens what is on the phone without an answer, after the usual wait. */
     public static let patience: TimeInterval = 4
 
     @MainActor public static func decide(stored: () -> SharedKeychain.Session?, verdict: (SharedKeychain.Session) -> SessionVerdict? = SessionVerdicts.of,
@@ -97,18 +98,19 @@ public enum SessionLaunch: Equatable, Sendable {
             guard let session = stored() else { return .signIn(nil) }
             let before = verdict(session)
             switch before {
-            case .removed: return .wipe(session)
             case .ended: return .signIn(session)
             case .good: return .open(session, nil, nil)
-            case .suspended, nil: break
+            case .removed, .suspended, nil: break
             }
-            let answer = try? await check(session, before == .suspended ? patience : 20)
+            let answer = try? await check(session, before == nil ? 20 : patience)
             guard stored() == session else { continue }
             switch (verdict(session), answer) {
+            // This launch's own answer: the one thing that wipes.
+            case (_, .removed?): return .wipe(session)
             case (.good, .signedIn(let user, let device)?): return .open(session, user, device)
             // Nothing heard of it at all, the server not reached: as offline.
             case (nil, nil): return .open(session, nil, nil)
-            case (.suspended, nil): return .signIn(session)
+            case (.suspended, nil), (.removed, nil): return .signIn(session)
             default: continue
             }
         }
@@ -120,9 +122,10 @@ public enum SessionLaunch: Equatable, Sendable {
  * The app's question to the server whether a session still stands, asked behind a drive already open, or at sign-in about one
  * that is suspended. It stays open until the server answers: again when the network is back, and when the app comes to the
  * front. The first answer is the one that counts, and is acted on at once, unless someone signed in since or a 401 came
- * while it was on its way. An end another process recorded (Files or Finder asked too) counts over an older answer, and over
- * none: it is read after every request, answered or not. A session that is out under an open editor closes the drive as the
- * editor leaves (its draft kept, as ever).
+ * while it was on its way. An end or a removal another process recorded (Files or Finder asked too) counts over an older
+ * answer, and over none: it is read after every request, answered or not, and closes the drive. Only this app's own answer
+ * wipes a removed phone: a removal heard elsewhere keeps the question open until it comes. A session that is out under an
+ * open editor closes the drive as the editor leaves (its draft kept, as ever).
  */
 @MainActor public final class SessionWatch {
     @MainActor public struct Acts {
@@ -198,24 +201,30 @@ public enum SessionLaunch: Equatable, Sendable {
                 }
                 continue
             }
-            // An end another process recorded while this was out is final over an older answer, and over none: this request
-            // failing is no reason to leave a removal unwiped or an ended session's drive open.
+            // An end or a removal another process recorded while this was out outranks an older answer, and stands without one:
+            // the drive closes. Only this app's own answer wipes, so a removal heard elsewhere keeps the question open for it.
             let verdict = acts.verdict(session)
-            guard let decided = verdict == .removed ? .removed : verdict == .ended ? .ended : answer else { continue }
-            open = nil
-            switch decided {
-            case let .signedIn(user, device):
+            switch (answer, verdict) {
+            case (.removed?, _):
+                open = nil
+                await acts.removed(session)
+            case (.ended?, _), (_, .ended?):
+                open = nil
+                end(session)
+            case (_, .removed?):
+                end(session)
+            case (nil, _):
+                continue
+            case let (.signedIn(user, device)?, verdict):
                 if verdict == .suspended {
                     // Refused again while the answer was on its way: asked once more now, then when there is reason to.
-                    open = session
                     askAgain = askAgain || !again
                     again = true
                     continue
                 }
+                open = nil
                 leaving = nil
                 acts.stands(session, user, device)
-            case .ended: end(session)
-            case .removed: await acts.removed(session)
             }
         } while askAgain
     }

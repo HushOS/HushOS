@@ -216,7 +216,10 @@ public enum LastEmail {
 
     public static func save(_ email: String?) { Unbacked.write(email?.isEmpty == false ? email : nil, file) }
 
-    /* The email the server last confirmed, and whose: what `save` keeps fills sign-in, and may be any account's. */
+    /*
+     * The email the server last confirmed, and whose: what `save` keeps fills sign-in, and may be any account's. In `state`, so
+     * a sign-out or a removal's wipe takes it with the account (AccountStore.accountFiles).
+     */
     static let confirmedFile = "last-email-confirmed.json"
     private struct Confirmed: Codable {
         let email: String
@@ -227,8 +230,6 @@ public enum LastEmail {
         guard !email.isEmpty else { return }
         Unbacked.write(Confirmed(email: email, owner: owner), confirmedFile, in: folder)
     }
-
-    public static func forgetConfirmed(in folder: URL? = nil) { Unbacked.write(nil as Confirmed?, confirmedFile, in: folder) }
 
     /*
      * The email a drive opened before the server answers shows for `session`: the one the server last confirmed for that

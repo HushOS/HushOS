@@ -348,16 +348,12 @@ public enum Auth {
         // Another account's data on this phone goes before this one's session exists, and that account's session goes
         // first, so nothing still at work for it (a rollback mark, in this process or an extension) writes after the wipe.
         let owner = AccountOwner(userId: user.id, origin: origin)
-        // From the claim to the session stored, under the lock a removal's wipe holds (in the app, while this may be Files):
-        // the wipe either sees this session and stops, or is done before anything of it is written (`SessionLock`).
-        try await SessionLock.hold {
-            if AccountStore.shared.owner() != owner { SharedKeychain.delete(SharedKeychain.sessionAccount) }
-            AccountStore.shared.claim(owner)
-            // The session this one replaces (a re-sign-in after Change password or Rotate account key included) is closed first.
-            SessionChange.closeLastSession()
-            try SharedKeychain.write(SharedKeychain.configAccount, SharedKeychain.Config(origin: origin))
-            try SharedKeychain.write(SharedKeychain.sessionAccount, SharedKeychain.Session(origin: origin, token: token, userId: user.id))
-        }
+        if AccountStore.shared.owner() != owner { SharedKeychain.delete(SharedKeychain.sessionAccount) }
+        AccountStore.shared.claim(owner)
+        // The session this one replaces (a re-sign-in after Change password or Rotate account key included) is closed first.
+        SessionChange.closeLastSession()
+        try SharedKeychain.write(SharedKeychain.configAccount, SharedKeychain.Config(origin: origin))
+        try SharedKeychain.write(SharedKeychain.sessionAccount, SharedKeychain.Session(origin: origin, token: token, userId: user.id))
         // After the claim above, which wipes another account's state: this is the new session's.
         if let advertised { adverts.remember(advertised, for: origin) }
         // A device the proof did not bring back describes itself and gets a key; a failure waits for the next launch.
