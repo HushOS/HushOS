@@ -460,6 +460,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 
 - `data/drive/Mirror.kt` (SQLiteOpenHelper: nodes, cursors, thumbnails) and `data/drive/Catalogue.kt` mirror the web.
     - Pull the whole feed once, open rows parents first, then `sync()` pulls only changes.
+    - Rows open in batches through the core's `openBatch` (`data/vault/Batch.kt`, `Vault.openAll`; docs/fast-open-design.md, rules 4 and 6), as `open` would one at a time: the batch only opens, and the vault plans and files each batch under its lock. Early opens (a folder on screen, Recent's rows) use every core; the build and syncs use two threads at background priority (`OpenThreads`). A batch is planned again after it opened and opened again under the lock when what the vault holds changed meanwhile. Family rows and another account's never batch.
 - `listChildren`, `recents`, `trash` and `thumbnail` answer from the catalogue first.
 - `NodeView.rawJson` keeps the row as served, for the mirror.
 - The view model builds the catalogue after `loadRoot()` and syncs before every refresh.
