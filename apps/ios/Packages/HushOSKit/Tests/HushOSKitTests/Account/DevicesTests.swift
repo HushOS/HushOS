@@ -73,4 +73,39 @@ import Testing
         // The same user id on another server is another account.
         #expect(!Devices.mayForgetRemoved(ended: ended, current: nil, owner: AccountOwner(userId: user, origin: "https://other.example")))
     }
+
+    @MainActor final class Wipe {
+        var stored: SharedKeychain.Session?
+        var done: [String] = []
+        init(_ stored: SharedKeychain.Session) { self.stored = stored }
+    }
+
+    /*
+     * A removal's wipe waits on the queue's cancel and then on the Files location's removal; Files signs in again (another
+     * session stored) while it waits on either. Nothing after that runs: the Files location stays, and the keychain and the
+     * account's data aren't wiped. With nothing stored since, every step runs and the wipe last. Fails if the wipe goes on
+     * on the strength of the check made before it began (the new session and its data were deleted).
+     */
+    @Test(arguments: [nil, 0, 1] as [Int?]) @MainActor func aSessionFilesStoresDuringARemovalsWipeIsLeftAlone(storedDuring: Int?) async {
+        let ended = SharedKeychain.Session(origin: "https://hush.example", token: "old", userId: user)
+        let again = SharedKeychain.Session(origin: "https://hush.example", token: "new", userId: user)
+        let phone = Wipe(ended)
+        let wiped = await Devices.forgetRemoved(while: { Devices.mayForgetRemoved(ended: ended, current: phone.stored, owner: AccountOwner(ended)) }, waits: [
+            {
+                phone.done.append("queue")
+                await Task.yield()
+                if storedDuring == 0 { phone.stored = again }
+            },
+            {
+                phone.done.append("files")
+                await Task.yield()
+                if storedDuring == 1 { phone.stored = again }
+            },
+        ]) { phone.done.append("wipe") }
+        switch storedDuring {
+        case nil: #expect(wiped && phone.done == ["queue", "files", "wipe"])
+        case 0: #expect(!wiped && phone.done == ["queue"])
+        default: #expect(!wiped && phone.done == ["queue", "files"])
+        }
+    }
 }

@@ -172,4 +172,20 @@ public enum Devices {
     public static func mayForgetRemoved(ended: SharedKeychain.Session, current: SharedKeychain.Session?, owner: AccountOwner?) -> Bool {
         (current == nil || current == ended) && owner == AccountOwner(ended)
     }
+
+    /*
+     * The wipe after a removal: `waits` in turn (the queue cancelled, the Files location removed), then `wipe` (the keychain's
+     * session and the account's data). Files can store another session while the app waits, and the app's own `wiping`
+     * can't hold it back, so `still` is asked before every step: once it doesn't hold, nothing more is done (a Files location
+     * removed then, or a keychain deleted, would be the new session's). False when it stopped.
+     */
+    @MainActor public static func forgetRemoved(while still: () -> Bool, waits: [@MainActor () async -> Void], wipe: @MainActor () -> Void) async -> Bool {
+        for wait in waits {
+            guard still() else { return false }
+            await wait()
+        }
+        guard still() else { return false }
+        wipe()
+        return true
+    }
 }
