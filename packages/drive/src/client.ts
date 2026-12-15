@@ -1899,6 +1899,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         if (!options.mirror || !standing || catalogueWorkspace !== workspaceId) return;
         const startedIn = generation;
+        // After a build whose pull broke off, a row may have failed to open for want of its
+        // folder's key, which this pull brings with the folder and not with the row: it is
+        // opened again from the mirror, as a refile does.
+        const recovering = catalogueState.phase === 'failed';
         // A refile that met a mirror another tab cleared meanwhile pulls again at once, a few
         // times at most: the app pulls next only when the feed has news, which may be long.
         for (let attempt = 0; ; attempt++) {
@@ -1907,7 +1911,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const cameBack = arrived.some(
                 (change) => change.kind === 'node' && heldBack.has(change.node.id),
             );
-            if (!refile && !cameBack) return fileArrived(arrived, cursor, startedIn);
+            if (!refile && !cameBack && !recovering) return fileArrived(arrived, cursor, startedIn);
             // Deletions went by that no change names, or something held back has a place now: the
             // mirror's rows say what is left, and where. Only rows that stand at least where the
             // pull ended: a mirror another tab cleared since holds a part, and what is missing
@@ -1918,6 +1922,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 if (attempt < 2) continue;
                 return;
             }
+            // Past it: another tab's later pull, maybe partway, and what it committed may wait on a
+            // page it hasn't (files wrapped again under a folder's new key, the folder's own row on
+            // the next page). This pull goes on to where the mirror stands first, a few times at
+            // most, before anything is filed from it.
+            if (snapshot.cursor > cursor && attempt < 2) continue;
             const { ordered, hidden, orphans } = parentsFirst(snapshot.rows, snapshot.purged);
             // What changed is filed over what was held, so answers stay whole meanwhile; so is
             // what would not open before, which may have been for want of its folder's key.

@@ -18,6 +18,8 @@ const world = vi.hoisted(() => ({
     /* Whether My files' pull is at the server's head and taken in (DriveClient.rowSettled). */
     settled: true,
     acted: [] as string[],
+    /* The files the preview's arrows step through. */
+    previewFiles: [] as string[],
 }));
 vi.mock('@/lib/drive/drive-api', () => ({
     driveApi: { capabilities: async () => ({ groups: world.groups }) },
@@ -82,7 +84,12 @@ vi.mock('@/components/drive/node-actions', () => ({
 vi.mock('@/components/drive/sharing/unverified-mark', () => ({ UnverifiedMark: () => null }));
 vi.mock('@/components/drive/add-menu', () => ({ AddMenu: () => null }));
 vi.mock('@/components/drive/details-panel', () => ({ DetailsPanel: () => null }));
-vi.mock('@/components/drive/viewers/preview', () => ({ Preview: () => null }));
+vi.mock('@/components/drive/viewers/preview', () => ({
+    Preview: ({ files }: { files: { id: string }[] }) => {
+        world.previewFiles = files.map((file) => file.id);
+        return null;
+    },
+}));
 vi.mock('@/components/drive/dialogs/create-folder-dialog', () => ({
     CreateFolderDialog: () => null,
 }));
@@ -155,6 +162,7 @@ beforeEach(() => {
         phase: 'ready',
         settled: true,
         acted: [],
+        previewFiles: [],
     });
     forgetFamilyIndex();
 });
@@ -299,4 +307,56 @@ test('a family folder whose catalogue failed holds up only its own rows', async 
     // Both picked: only the settled row is in the selection, and so in the trash.
     expect(world.acted).toContain('trash mine');
     expect(world.acted.join(' ')).not.toContain('theirs');
+});
+
+test('a box drawn across the list picks only the settled rows', async () => {
+    world.families = [];
+    world.rows = [recentRow('mine', 'mine'), recentRow('theirs', 'family')];
+    await show();
+    const list = rowOf('mine').closest('table')!;
+    await act(async () => {
+        list.dispatchEvent(
+            new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: -10, clientY: -10 }),
+        );
+        window.dispatchEvent(new MouseEvent('pointermove', { clientX: 50, clientY: 50 }));
+        window.dispatchEvent(new MouseEvent('pointerup', { clientX: 50, clientY: 50 }));
+    });
+    expect(rowOf('mine')).toHaveAttribute('aria-selected', 'true');
+    expect(rowOf('theirs')).toHaveAttribute('aria-selected', 'false');
+});
+
+test('a row that settles while a box is being drawn is picked when the box reaches it', async () => {
+    world.families = [];
+    world.rows = [recentRow('notes', 'mine')];
+    world.settled = false;
+    const client = new QueryClient();
+    const tree = () => (
+        <QueryClientProvider client={client}>
+            <HomeView />
+        </QueryClientProvider>
+    );
+    const { rerender } = render(tree());
+    await vi.waitFor(() => expect(rowOf('notes')).toHaveAttribute('inert'));
+    const list = rowOf('notes').closest('table')!;
+    await act(async () => {
+        list.dispatchEvent(
+            new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: -10, clientY: -10 }),
+        );
+    });
+    // The pull is in while the pointer is still down.
+    world.settled = true;
+    rerender(tree());
+    await vi.waitFor(() => expect(rowOf('notes')).not.toHaveAttribute('inert'));
+    await act(async () => {
+        window.dispatchEvent(new MouseEvent('pointermove', { clientX: 50, clientY: 50 }));
+        window.dispatchEvent(new MouseEvent('pointerup', { clientX: 50, clientY: 50 }));
+    });
+    expect(rowOf('notes')).toHaveAttribute('aria-selected', 'true');
+});
+
+test('the preview’s arrows step only through settled files', async () => {
+    world.families = [];
+    world.rows = [recentRow('mine', 'mine'), recentRow('theirs', 'family')];
+    await show();
+    expect(world.previewFiles).toEqual(['mine']);
 });

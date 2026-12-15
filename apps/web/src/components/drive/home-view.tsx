@@ -632,8 +632,11 @@ export function HomeView() {
             )}
             {list.dialogs}
             <Preview
-                // One's own files: a family folder's open in their folder, never over Home.
-                files={rows.filter((row) => row.kind === 'file' && !inFamily(row))}
+                // One's own files: a family folder's open in their folder, never over Home. The
+                // arrows step only to settled ones, as only those open here.
+                files={rows.filter(
+                    (row) => row.kind === 'file' && !inFamily(row) && !unsettled.has(row.id),
+                )}
                 current={previewing}
                 onChange={(node) => showPreview(node, node !== null)}
                 onDownload={(node) => download([node])}

@@ -100,6 +100,11 @@ function server() {
         /* A key change: the node's key moves to a later epoch. */
         rekey: (id: string) =>
             write(id, rows.get(id)!.node.parentId, { keyEpoch: rows.get(id)!.node.keyEpoch + 1 }),
+        /* The node's key wrapped again under its folder's key as that now is (after a rekey). */
+        rewrap: (id: string) => {
+            const parentId = rows.get(id)!.node.parentId!;
+            write(id, parentId, { parentKeyEpoch: rows.get(parentId)!.node.keyEpoch });
+        },
         /* Delete forever: the node alone, as purgeNode does; its contents wait for the fan-out. */
         purge: (id: string) => {
             write(id, rows.get(id)!.node.parentId);
@@ -1024,6 +1029,130 @@ describe('a reload whose pull breaks off after a page', () => {
         expect(client.catalogueState.phase).toBe('ready');
         expect(childIds(client, 'root')).toContain('f599');
         expect(client.search('b.md')).toEqual([]);
+    });
+});
+
+/*
+ * A worker that keeps each node's key at the epoch it last opened, as the real one does: a row
+ * opens only under its folder's key at the epoch the row was wrapped under.
+ */
+function keyedWorker() {
+    const epochs = new Map<string, number>([[WS, 1]]);
+    return (async (
+        operation: string,
+        input: {
+            nodes: {
+                id: string;
+                parentId: string;
+                parentKeyEpoch: number;
+                keyEpoch: number;
+                metadataEnvelope: string;
+            }[];
+        },
+    ) => {
+        if (operation !== 'driveOpenNodes') throw new Error(`unexpected ${operation}`);
+        return {
+            nodes: input.nodes.map((n) => {
+                if (epochs.get(n.parentId) !== n.parentKeyEpoch)
+                    return { id: n.id, error: 'This item could not be opened.' };
+                epochs.set(n.id, n.keyEpoch);
+                return {
+                    id: n.id,
+                    metadata: { name: n.metadataEnvelope, mime: null, size: null, modified: null },
+                };
+            }),
+        };
+    }) as unknown as Rpc;
+}
+
+describe('a reload whose pull breaks off between a folder’s files and its new key', () => {
+    test('opens the files again once the folder’s key comes, rather than leave them unreadable', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+        // Docs re-keyed elsewhere, its files wrapped again under the new key, and Docs renamed
+        // since: the feed holds the files on the first page and Docs on the second.
+        s.rekey('docs');
+        for (let index = 0; index < 498; index++) s.file(`f${index}`, 'root');
+        s.rewrap('a.md');
+        s.rewrap('b.md');
+        s.rename('docs', 'Docs');
+        breakAfterOnePage(s.api);
+
+        const client = tab(s.api, mirror, keyedWorker());
+        await client.buildCatalogue(WS);
+        expect(client.catalogueState.phase).toBe('failed');
+
+        await client.catchUp();
+        expect(client.catalogueState.phase).toBe('ready');
+        const docs = client.localListing('docs')!;
+        expect(docs.folder.name).toBe('Docs');
+        expect(
+            docs.children
+                .map((node) => [node.id, node.name, node.openError])
+                .sort(([a], [b]) => (a! < b! ? -1 : 1)),
+        ).toEqual([
+            ['a.md', 'a.md', null],
+            ['b.md', 'b.md', null],
+        ]);
+    });
+});
+
+describe('a recovery that finds another tab partway through a newer pull', () => {
+    test('pulls on through it, so files waiting on their folder’s new key open', async () => {
+        const s = shelves();
+        const base = createMemoryMirror();
+        const other = tab(s.api, base);
+        await other.buildCatalogue(WS);
+
+        // This tab's reload: the device's rows open, then its pull fails.
+        let offline = true;
+        let partway = false;
+        const changes = s.api.changes.bind(s.api);
+        const api = {
+            ...s.api,
+            changes: async (ws: string, since: number, limit?: number) => {
+                if (offline) throw new Error('Failed to fetch');
+                return changes(ws, since, limit);
+            },
+        } as DriveApi;
+        const mirror: TreeMirror = {
+            ...base,
+            snapshot: async (ws) => {
+                if (partway) {
+                    partway = false;
+                    // Meanwhile Docs is re-keyed, its files wrapped again and Docs renamed, and the
+                    // other tab's pull of that commits the files' page but not Docs'.
+                    s.rekey('docs');
+                    for (let index = 0; index < 498; index++) s.file(`f${index}`, 'root');
+                    s.rewrap('a.md');
+                    s.rewrap('b.md');
+                    s.rename('docs', 'Docs');
+                    breakAfterOnePage(s.api);
+                    await other.catchUp().catch(() => {});
+                }
+                return base.snapshot(ws);
+            },
+        };
+        const client = tab(api, mirror, keyedWorker());
+        await client.buildCatalogue(WS);
+        expect(client.catalogueState.phase).toBe('failed');
+
+        offline = false;
+        partway = true;
+        await client.catchUp();
+        await client.catchUp();
+        expect(client.catalogueState.phase).toBe('ready');
+        const docs = client.localListing('docs')!;
+        expect(docs.folder.name).toBe('Docs');
+        expect(
+            docs.children
+                .map((node) => [node.id, node.name, node.openError])
+                .sort(([a], [b]) => (a! < b! ? -1 : 1)),
+        ).toEqual([
+            ['a.md', 'a.md', null],
+            ['b.md', 'b.md', null],
+        ]);
     });
 });
 

@@ -5,6 +5,7 @@ import {
     useContext,
     useEffect,
     useLayoutEffect,
+    useMemo,
     useRef,
     useState,
     useSyncExternalStore,
@@ -189,9 +190,11 @@ export function useListSelection(ids: string[], root: RefObject<HTMLElement | nu
         };
     }, [root]);
 
-    const latest = useRef({ ids, selected, select });
+    /* What may be picked as it is now: a row drawn but not in `ids` (Home's, not yet settled) is not. */
+    const selectable = useMemo(() => new Set(ids), [ids]);
+    const latest = useRef({ ids, selectable, selected, select });
     useEffect(() => {
-        latest.current = { ids, selected, select };
+        latest.current = { ids, selectable, selected, select };
     });
     useEffect(() => {
         const element = root.current;
@@ -260,13 +263,15 @@ export function useListSelection(ids: string[], root: RefObject<HTMLElement | nu
             });
             const hit = new Set(start.additive ? start.base : []);
             for (const row of element.querySelectorAll<HTMLElement>('[data-node-id]')) {
+                const id = row.dataset.nodeId!;
+                if (!latest.current.selectable.has(id)) continue;
                 const rect = row.getBoundingClientRect();
                 const inside =
                     rect.left < right &&
                     rect.right > left &&
                     rect.top < bottom &&
                     rect.bottom > top;
-                if (inside) hit.add(row.dataset.nodeId!);
+                if (inside) hit.add(id);
             }
             setSelected(hit);
             event.preventDefault();
