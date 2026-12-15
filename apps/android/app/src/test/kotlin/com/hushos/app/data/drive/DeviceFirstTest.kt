@@ -201,6 +201,40 @@ class DeviceFirstTest {
     }
 
     /*
+     * The account signs out while a build's feed page is on its way: the page lands after the wipe, and nothing of it is
+     * written, nor anything the vault goes on to do (a listing, whose rows it would index). The phone then holds no row of
+     * the mirror and no file of the account. Fails if any write to the device store lands after the wipe, or if the wipe
+     * leaves rows that name the account's workspace.
+     */
+    @Test
+    fun aBuildAcrossASignOutLeavesNothingOfTheAccount() {
+        val folder = server.folder(server.root, "Folder")
+        repeat(3) { server.file(folder, "f$it.txt", "$it".toByteArray()) }
+        val vault = vault()
+        server.changesPage = 2
+        var pages = 0
+        server.beforeAnswer = { _, path ->
+            if (path.contains("changes") && ++pages == 2) {
+                AccountStore(context.filesDir, context.cacheDir, context.noBackupFilesDir) { Mirror.shared(context).clear() }.wipe()
+            }
+        }
+        val built = runCatching { vault.buildCatalogue() }
+        server.beforeAnswer = null
+        server.changesPage = null
+        assertTrue("the first page was answered before the wipe, the second after", pages >= 2)
+        assertTrue("the build ends with the account: ${built.exceptionOrNull()}", built.exceptionOrNull() is NotAuthenticated)
+        runCatching { vault.list(folder, fresh = true) }
+        val mirror = android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath("mirror.db").path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
+        val left = mirror.use { db ->
+            listOf("nodes", "cursors", "thumbnails", "documents", "purged", "resets").associateWith { table ->
+                db.rawQuery("SELECT COUNT(*) FROM $table", null).use { it.moveToFirst(); it.getInt(0) }
+            }.filterValues { it > 0 }
+        }
+        assertEquals("rows of the account left in the mirror", emptyMap<String, Int>(), left)
+        assertTrue("the index of where rows sit is still here", !java.io.File(context.filesDir, "files-parents.json").exists())
+    }
+
+    /*
      * A row opened from the device that the feed then deleted, the pull cut off after that page: the build files from the
      * mirror as far as it got, and the row is not kept either. Fails if Recent or search still find a file deleted for
      * good once the build is ready.

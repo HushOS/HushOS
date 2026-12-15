@@ -382,8 +382,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private var accountKey: ByteArray? = null
     private var workspace: WorkspaceView? = null
     private var workspaceKey: ByteArray? = null
-    /* The tree mirror on disk and the catalogue built from it (see Catalogue.kt). */
-    internal val mirror = Mirror.shared(context)
+    /* The tree mirror on disk and the catalogue built from it (see Catalogue.kt); nothing is written once the account left (Mirror.write). */
+    internal val mirror = Mirror.forAccount(context, Reservations.generation)
     @Volatile internal var catalogueState: CatalogueState = CatalogueState.IDLE
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
     internal var rotationPartBytes = ROTATION_REQUEST_BYTES
@@ -539,7 +539,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     internal val jobFamilies: FamilySync by lazy { FamilySync(this, sweeps = false) }
     /* The upload ledger's generation this vault was made in: once the account is wiped, its uploads add nothing to the ledger. */
-    internal val ledgerGeneration = Reservations.generation
+    internal val ledgerGeneration: Long = mirror.accountGeneration!!
 
     /*
      * The contact guard (ContactGuard.kt), sealed under the settings key as the rollback marks find theirs: the envelope
@@ -572,10 +572,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
         const val SETTINGS_REUSE_MS = 10_000L
     }
 
+    /* Written only while the account it is of is still on the phone, as the mirror is: a wipe deletes it after or not at all. */
     private fun saveIndex() {
         val json = JSONObject()
         for ((k, v) in parents) json.put(k, v)
-        runCatching { indexFile.writeText(json.toString()) }
+        runCatching { Reservations.whileAccount(ledgerGeneration) { indexFile.writeText(json.toString()) } }
     }
 
     /* Ids no longer this device's to remember where they sit (a family folder forgotten): out of the index on disk too. */
@@ -692,12 +693,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /*
-     * A sealed document of this account kept in the mirror, only while the account is still on the phone: a wipe (sign-out,
-     * the device removed) after the request it answers keeps nothing of it, since the ledger's lock orders the two (a write
-     * before the wipe is cleared with the mirror). False when the account left.
+     * A sealed document of this account kept in the mirror, only while the account is still on the phone (Mirror.write): a
+     * wipe (sign-out, the device removed) after the request it answers keeps nothing of it. False when the account left.
      */
-    internal fun keepDocument(key: String, json: String): Boolean =
-        Reservations.whileAccount(ledgerGeneration) { mirror.putDocument(key, json) } != null
+    internal fun keepDocument(key: String, json: String): Boolean = try {
+        mirror.putDocument(key, json)
+        true
+    } catch (_: NotAuthenticated) {
+        false
+    }
 
     val rootId: String get() = loadWorkspace().root?.id ?: throw NotFound("This drive has no root yet.")
     fun workspaceKey(): ByteArray { loadWorkspace(); return workspaceKey ?: throw ApiError(500, "Workspace not opened") }
