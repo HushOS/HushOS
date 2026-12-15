@@ -6,13 +6,12 @@ import {
     createTransferManager,
     type TransferManagerOptions,
     type TransfersState,
-    type UploadItem,
 } from '@hushos/drive/transfers';
 import type { QueryClient } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import { onSignedOutElsewhere } from '@/lib/account/device-data';
-import { deviceSession } from '@/lib/account/device-session';
+import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { renderThumbnail } from '@/lib/viewers/thumbnails';
 import {
     clientFor,
@@ -32,6 +31,7 @@ import { driveApi } from '@/lib/drive/drive-api';
 import { lostAccess, openForWriting, sharedRefusal } from '@/lib/drive/shared-folder';
 import { askCollision } from '@/lib/drive/transfers/collisions';
 import { createLanding } from '@/lib/drive/transfers/landing';
+import { createUploadsInto, NO_UPLOADS } from '@/lib/drive/transfers/uploads-into';
 import { markUpload } from '@/lib/drive/transfers/upload-marks';
 import { stashAvailable, uploadStash } from '@/lib/drive/transfers/stash';
 import { backoffDelay } from '@/lib/groups/walks';
@@ -293,7 +293,7 @@ let landing: ((node: NodeView, parentId: string) => void) | undefined;
 function putPublished(client: QueryClient, node: NodeView, parentId: string) {
     landing ??= createLanding({
         open: (nodes) => clientFor(nodes[0]!.workspaceId).openRows(nodes),
-        put: (folderId, rows) => putListed(client, folderId, rows),
+        put: (folderId, rows) => putListed(client, folderId, rows, { stands: sessionNow() }),
         relist: (folderId) => invalidateFolders(client, folderId),
         landed: () => markUpload('upload:row-shown'),
     });
@@ -354,33 +354,12 @@ export async function restoreSharedTransfers() {
 
 const EMPTY: TransfersState = { uploads: [], active: 0, bytesPerSecond: 0 };
 
-/*
- * The uploads into one folder, for its pending rows (lib/drive/pending-rows.ts): a new list only
- * when one is added or taken away, renamed, or moves between under way, done and ended, never as
- * bytes go, so a folder with a thousand files on their way is not drawn again for every part.
- */
-const NO_UPLOADS: UploadItem[] = [];
-const into = new Map<string, { key: string; items: UploadItem[] }>();
-function phaseOf(item: UploadItem) {
-    if (item.status === 'done') return `done ${item.nodeId ?? ''}`;
-    return item.status === 'failed' || item.status === 'cancelled' ? 'ended' : 'under way';
-}
-function uploadsInto(folderId: string | undefined) {
-    if (!folderId) return NO_UPLOADS;
-    const items = transfers.getState().uploads.filter((item) => item.parentId === folderId);
-    const key = items
-        .map((item) => `${item.id}\u0000${item.name}\u0000${phaseOf(item)}`)
-        .join('\u0001');
-    const held = into.get(folderId);
-    if (held?.key === key) return held.items;
-    const list = items.length ? items : NO_UPLOADS;
-    into.set(folderId, { key, items: list });
-    return list;
-}
+/* The uploads into one folder, for its pending rows (transfers/uploads-into.ts). */
+const into = createUploadsInto(transfers.getState, transfers.subscribe);
 export function useUploadsInto(folderId: string | undefined) {
     return useSyncExternalStore(
         transfers.subscribe,
-        () => uploadsInto(folderId),
+        () => into.of(folderId),
         () => NO_UPLOADS,
     );
 }

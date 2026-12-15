@@ -11,7 +11,8 @@ import { createLanding } from './landing';
  * listing asked for again, so the files still show.
  */
 const KEY = ['drive', 'folder', 'docs'];
-const view = (id: string) => ({ id, workspaceId: 'mine', parentId: 'docs' }) as NodeView;
+const view = (id: string, changeSeq = 1) =>
+    ({ id, workspaceId: 'mine', parentId: 'docs', changeSeq }) as NodeView;
 const opened = (nodes: NodeView[]) =>
     nodes.map((node) => ({ ...node, name: `${node.id}.txt`, kind: 'file' }) as DriveNode);
 
@@ -67,7 +68,7 @@ test('a new version replaces the file’s row rather than adding one', async () 
     });
     land(view('a'), 'docs');
     await vi.waitFor(() => expect(names()).toEqual(['a.txt']));
-    land(view('a'), 'docs');
+    land(view('a', 2), 'docs');
     land(view('c'), 'docs');
     await vi.waitFor(() => expect(names()).toEqual(['a.txt', 'c.txt']));
 });
@@ -85,4 +86,21 @@ test('rows that won’t open here are left to a listing asked for again', async 
     land(view('a'), 'docs');
     await vi.waitFor(() => expect(fetched.count).toBe(1));
     expect(names()).toEqual([]);
+});
+
+test('rows that come back unopened (an unreadable item) are left to a listing, not drawn', async () => {
+    const { client, fetched, names, stop } = folder();
+    stops.push(stop);
+    const landed = vi.fn();
+    const land = createLanding({
+        open: async (nodes) =>
+            opened(nodes).map((row) => ({ ...row, openError: 'Couldn’t open this item.' })),
+        put: (parentId, rows) => putListed(client, parentId, rows),
+        relist: (parentId) => client.invalidateQueries({ queryKey: ['drive', 'folder', parentId] }),
+        landed,
+    });
+    land(view('a'), 'docs');
+    await vi.waitFor(() => expect(fetched.count).toBe(1));
+    expect(names()).toEqual([]);
+    expect(landed).not.toHaveBeenCalled();
 });

@@ -6,7 +6,7 @@ import type { DriveNode } from '@hushos/drive/client';
  * server's node, opened and checked here as a listing's rows are), in place of the pending row,
  * rather than the folder being listed again. Those that finish together go in together, a burst
  * at a time per folder: one opening and one change to the listing, not one per file. A burst
- * whose rows won't open here is left to a listing asked for again, as before.
+ * whose rows won't open here, whole or any one of them, is left to a listing asked for again.
  */
 export type Landing = {
     open: (nodes: NodeView[]) => Promise<DriveNode[]>;
@@ -20,7 +20,12 @@ export function createLanding(deps: Landing) {
         const nodes = waiting.get(parentId) ?? [];
         waiting.delete(parentId);
         try {
-            await deps.put(parentId, await deps.open(nodes));
+            const rows = await deps.open(nodes);
+            // A row that didn't open here (its folder's keys not open on this device, say) would
+            // draw as an unreadable item: the folder is listed again, which opens it on the way.
+            if (rows.some((row) => row.openError))
+                throw new Error(rows.find((row) => row.openError)!.openError!);
+            await deps.put(parentId, rows);
             deps.landed?.();
         } catch {
             await deps.relist(parentId).catch(() => {});
