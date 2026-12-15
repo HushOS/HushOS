@@ -761,9 +761,11 @@ extension OnFakeDrive {
 
     /*
      * The session ended here (a sign-out, another session adopted: `TemporaryCopies.endAccount`), with nothing recorded for the
-     * other processes. A folder, the Trash and Recent, which the catalogue no longer answers, are refused, never asked of the
-     * server: its gate knows only the recorded verdicts, so a fallback would go out under the ended vault. Fails if any of
-     * them sends a request.
+     * other processes. A folder (the own drive's, or one named by its workspace, which would ask for the workspace first), the
+     * Trash and Recent, which the catalogue no longer answers, are refused, never asked of the server: its gate knows only the
+     * recorded verdicts, so a fallback would go out under the ended vault. They are given up as cancelled, never said as a
+     * 401: during an adoption the store still holds this vault, and a 401 would suspend the session being adopted (the Trash
+     * refreshed then sent the new session to sign-in). Fails if any of them sends a request, or is refused as a session's end.
      */
     @Test func aVaultWhoseSessionEndedHereAsksTheServerNothing() async throws {
         try await sessions {
@@ -779,12 +781,59 @@ extension OnFakeDrive {
             }
             let pages = feed.asked.count
             TemporaryCopies.endAccount(account)
-            await #expect(throws: DriveAPIError.self) { _ = try await vault.contents(of: server.root) }
-            await #expect(throws: DriveAPIError.self) { _ = try await vault.trash() }
-            await #expect(throws: DriveAPIError.self) { _ = try await vault.recents() }
+            await #expect(throws: CancellationError.self) { _ = try await vault.contents(of: server.root) }
+            await #expect(throws: CancellationError.self) { _ = try await vault.contents(of: server.root, in: server.workspace) }
+            await #expect(throws: CancellationError.self) { _ = try await vault.trash() }
+            await #expect(throws: CancellationError.self) { _ = try await vault.recents() }
             #expect(sent.all.isEmpty, "\(sent.all)")
             #expect(feed.asked.count == pages, "the feed was asked")
             #expect(SessionVerdicts.of(server.session) == nil)
+        }
+    }
+
+    /*
+     * A folder named by its workspace, on a vault that hasn't read its workspace yet, after the session ended here: the
+     * workspace isn't asked for either (finding whether the folder is the own drive's would ask). Fails if anything is sent.
+     */
+    @Test func aFolderNamedByItsWorkspaceAsksNothingUnderAnEndedSession() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            FakeDrive.current = server
+            FeedServer.current = feed
+            let account = CopyEpoch()
+            let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session, account: account)
+            let sent = HookLog<String>()
+            server.intercept = { method, parts, _ in
+                sent.add("\(method) \(parts.joined(separator: "/"))")
+                return nil
+            }
+            TemporaryCopies.endAccount(account)
+            await #expect(throws: CancellationError.self) { _ = try await vault.contents(of: server.root, in: server.workspace) }
+            #expect(sent.all.isEmpty, "\(sent.all)")
+        }
+    }
+
+    /*
+     * A folder listed from the server a page at a time; the session ends here after the first page (another session adopted).
+     * The next page isn't asked for: the listing is given up. Fails if a listing begun under the session goes on asking after
+     * it ended.
+     */
+    @Test func aListingStopsAtThePageItsSessionEndedOn() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            server.childrenPage = 1
+            let account = CopyEpoch()
+            let vault = try await vault(feed, account: account)
+            let pages = HookLog<String>()
+            server.intercept = { method, parts, _ in
+                if method == "GET", parts.contains("children") { pages.add(parts.joined(separator: "/")) }
+                return nil
+            }
+            await vault.listingPage { TemporaryCopies.endAccount(account) }
+            await #expect(throws: CancellationError.self) { _ = try await vault.contents(of: server.root) }
+            #expect(pages.all.count == 1, "\(pages.all)")
         }
     }
 

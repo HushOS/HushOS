@@ -256,12 +256,17 @@ extension Vault {
     }
 
     /*
-     * A read the catalogue didn't answer, before it asks the server: refused once the session is out, so a vault whose session
+     * Before a read asks the server, and before each further page: refused once the session is out, so a vault whose session
      * ended here (a sign-out, another session adopted), which the server's gate knows nothing of, sends nothing. The
-     * catalogue's nil is a cache miss only while the session stands.
+     * catalogue's nil is a cache miss only while the session stands. Out by a recorded verdict, it is the session's end;
+     * ended here only, the vault was superseded, and the read is given up as cancelled: said as a 401 it would end whatever
+     * session is stored now (the one being adopted), which nothing refused. The first refusal withdraws what was drawn.
      */
     func refuseEndedSession() throws {
-        if let ended = sessionEnded() { throw ended }
+        guard sessionEnded() != nil else { return }
+        _ = catalogueStands()
+        if SessionVerdicts.isOut(session) { throw DriveAPIError.notAuthenticated(session: session.tag) }
+        throw CancellationError()
     }
 
     /*

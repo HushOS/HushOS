@@ -1156,6 +1156,7 @@ public actor Vault {
 
     /* The same, with the children that didn't open here: the listing names them, and whoever reads it must not take them for gone. */
     func openListing(of folderId: String, in workspace: String? = nil) async throws -> OpenedListing {
+        try refuseEndedSession()
         let workspaceId: String
         if let workspace { workspaceId = workspace } else { workspaceId = try await self.workspaceId(of: folderId) }
         var after: String? = nil
@@ -1163,6 +1164,7 @@ public actor Vault {
         var closed: [NodeRef: ClosedRow] = [:]
         var first: Listing? = nil
         repeat {
+            try refuseEndedSession()
             let page = try await api.children(of: folderId, workspaceId: workspaceId, after: after)
             if let afterListingPage { await afterListingPage() }
             closed.merge(try openChain(page)) { _, latest in latest }
@@ -1182,10 +1184,11 @@ public actor Vault {
 
     /* The same with the children that don't open here, for a screen to show and for a walk to say it left out. */
     public func contents(of folderId: String, in workspace: String? = nil) async throws -> FolderContents {
-        // The catalogue (the own drive's) answers first when it can, so a folder draws before the server is asked.
+        // The catalogue (the own drive's) answers first when it can, so a folder draws before the server is asked. Not even the
+        // workspace is asked for under a session that is out.
+        try refuseEndedSession()
         let own = workspace == nil ? true : workspace?.lowercased() == (try await displayWorkspace()).workspaceId.lowercased()
         if own, let fast = catalogueChildren(of: folderId) { return FolderContents(items: fast, unreadable: catalogueUnreadable(of: folderId)) }
-        try refuseEndedSession()
         let found = try await openListing(of: folderId, in: workspace)
         let listing = found.listing
         let folder = listing.folder.id.lowercased()
@@ -1405,6 +1408,7 @@ public actor Vault {
         var result: [(Opened, Bool)] = []
         var unread: [UnreadTrash] = []
         repeat {
+            try refuseEndedSession()
             let page = try await api.trashListing(workspaceId: workspace.workspaceId, after: after)
             // Another workspace's row is none of this Trash's, whatever the server lists: deleting it from here would delete
             // it there (a family's file, for everyone in it).
@@ -1471,6 +1475,7 @@ public actor Vault {
         try refuseEndedSession()
         let workspace = try await loadWorkspace()
         let seq = workspace.changeSeq ?? 0
+        try refuseEndedSession()
         let feed = try await api.changes(workspaceId: workspace.workspaceId, since: max(0, seq - 400), limit: 400)
         var latest: [String: NodeView] = [:]
         for change in feed.changes where change.kind == "node" {
