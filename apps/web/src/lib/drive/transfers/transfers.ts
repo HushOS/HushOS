@@ -1,10 +1,12 @@
 import type { DriveClient, DriveNode } from '@hushos/drive/client';
+import type { NodeView } from '@hushos/drive/api';
 import { createIndexedDbJournal, type JournalEntry, type QueuedEntry } from '@hushos/drive/journal';
 import { abandonRuns, resultsWaiting } from '@hushos/drive/save-runs-live';
 import {
     createTransferManager,
     type TransferManagerOptions,
     type TransfersState,
+    type UploadItem,
 } from '@hushos/drive/transfers';
 import type { QueryClient } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
@@ -19,14 +21,18 @@ import {
     inShare,
     invalidateFolders,
     nextName,
+    putListed,
     refreshKeyChange,
     refuseWrite,
+    settleAfterWrite,
     waitsForKeyChange,
 } from '@/lib/drive/drive';
 import { noteSaved } from '@/lib/drive/saved-here';
 import { driveApi } from '@/lib/drive/drive-api';
 import { lostAccess, openForWriting, sharedRefusal } from '@/lib/drive/shared-folder';
 import { askCollision } from '@/lib/drive/transfers/collisions';
+import { createLanding } from '@/lib/drive/transfers/landing';
+import { markUpload } from '@/lib/drive/transfers/upload-marks';
 import { stashAvailable, uploadStash } from '@/lib/drive/transfers/stash';
 import { backoffDelay } from '@/lib/groups/walks';
 import { holdPageWhile } from '@/lib/platform/leave-guard';
@@ -238,9 +244,10 @@ export const transfers = createTransferManager({
     // sealed again under the folder's new keys once the walk is done, and goes by itself.
     keyChangePause,
     thumbnail: (file, mime) => renderThumbnail(file, mime),
-    onPublished: (node) => {
+    onPublished: (node, parentId) => {
+        markUpload('upload:complete');
         if (!queryClient) return;
-        refreshFolderSoon(queryClient, node.parentId);
+        putPublished(queryClient, node, node.parentId ?? parentId);
         // A new version of a file whose Versions are open: the list read while it was still on its
         // way is stale (it showed the old version as current and no earlier one).
         void queryClient.invalidateQueries({ queryKey: driveKeys.versions(node.id) });
@@ -278,25 +285,41 @@ async function settleMove() {
 }
 
 /*
- * A folder's listing is refetched once for a burst of finished uploads, not
- * once per file: a thousand small files would otherwise fetch a growing
- * listing a thousand times, which is most of what made them slow.
+ * A finished upload's row goes into its folder's listing from the completion's answer
+ * (transfers/landing.ts), not by listing the folder again. What else an upload changes is settled
+ * once for a burst: the room used, Shared's By me, and Recent, search and tags through the feed.
  */
-const refreshes = new Map<string | null, ReturnType<typeof setTimeout>>();
-const REFRESH_AFTER_MS = 400;
-function refreshFolderSoon(client: QueryClient, parentId: string | null) {
-    const pending = refreshes.get(parentId);
-    if (pending) clearTimeout(pending);
-    refreshes.set(
-        parentId,
-        setTimeout(() => {
-            refreshes.delete(parentId);
-            void invalidateFolders(client, parentId);
-            // Shared's By me lists files too, and would wait for the feed.
-            void client.invalidateQueries({ queryKey: driveKeys.mine });
-        }, REFRESH_AFTER_MS),
-    );
+let landing: ((node: NodeView, parentId: string) => void) | undefined;
+function putPublished(client: QueryClient, node: NodeView, parentId: string) {
+    landing ??= createLanding({
+        open: (nodes) => clientFor(nodes[0]!.workspaceId).openRows(nodes),
+        put: (folderId, rows) => putListed(client, folderId, rows),
+        relist: (folderId) => invalidateFolders(client, folderId),
+        landed: () => markUpload('upload:row-shown'),
+    });
+    landing(node, parentId);
+    settleSoon(client);
 }
+let settling: ReturnType<typeof setTimeout> | undefined;
+const SETTLE_AFTER_MS = 400;
+function settleSoon(client: QueryClient) {
+    clearTimeout(settling);
+    settling = setTimeout(() => {
+        settling = undefined;
+        settleAfterWrite(client);
+        // Shared's By me lists files too, and would wait for the feed.
+        void client.invalidateQueries({ queryKey: driveKeys.mine });
+    }, SETTLE_AFTER_MS);
+}
+
+const begun = new Set<string>();
+transfers.subscribe(() => {
+    for (const item of transfers.getState().uploads)
+        if (item.status === 'uploading' && !begun.has(item.id)) {
+            begun.add(item.id);
+            markUpload('upload:begin');
+        }
+});
 
 /* Anything in the app that wants to react to an upload's fate, such as a refusal for lack of room. */
 export type TransferEvent = Parameters<NonNullable<TransferManagerOptions['onEvent']>>[0];
@@ -330,6 +353,37 @@ export async function restoreSharedTransfers() {
 }
 
 const EMPTY: TransfersState = { uploads: [], active: 0, bytesPerSecond: 0 };
+
+/*
+ * The uploads into one folder, for its pending rows (lib/drive/pending-rows.ts): a new list only
+ * when one is added or taken away, renamed, or moves between under way, done and ended, never as
+ * bytes go, so a folder with a thousand files on their way is not drawn again for every part.
+ */
+const NO_UPLOADS: UploadItem[] = [];
+const into = new Map<string, { key: string; items: UploadItem[] }>();
+function phaseOf(item: UploadItem) {
+    if (item.status === 'done') return `done ${item.nodeId ?? ''}`;
+    return item.status === 'failed' || item.status === 'cancelled' ? 'ended' : 'under way';
+}
+function uploadsInto(folderId: string | undefined) {
+    if (!folderId) return NO_UPLOADS;
+    const items = transfers.getState().uploads.filter((item) => item.parentId === folderId);
+    const key = items
+        .map((item) => `${item.id}\u0000${item.name}\u0000${phaseOf(item)}`)
+        .join('\u0001');
+    const held = into.get(folderId);
+    if (held?.key === key) return held.items;
+    const list = items.length ? items : NO_UPLOADS;
+    into.set(folderId, { key, items: list });
+    return list;
+}
+export function useUploadsInto(folderId: string | undefined) {
+    return useSyncExternalStore(
+        transfers.subscribe,
+        () => uploadsInto(folderId),
+        () => NO_UPLOADS,
+    );
+}
 
 export function useTransfers() {
     return useSyncExternalStore(transfers.subscribe, transfers.getState, () => EMPTY);

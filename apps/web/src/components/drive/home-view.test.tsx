@@ -20,6 +20,11 @@ const world = vi.hoisted(() => ({
     acted: [] as string[],
     /* The files the preview's arrows step through. */
     previewFiles: [] as string[],
+    /* What the transfers panel holds. */
+    uploads: [] as object[],
+}));
+vi.mock('@/lib/drive/transfers/transfers', () => ({
+    useUploadsInto: () => world.uploads,
 }));
 vi.mock('@/lib/drive/drive-api', () => ({
     driveApi: { capabilities: async () => ({ groups: world.groups }) },
@@ -42,7 +47,11 @@ vi.mock('@/lib/drive/drive', () => ({
         }),
     formatWhen: () => 'today',
     groupOfSpace: () => null,
-    recentEverywhere: () => world.rows,
+    // What the top folder's listing and the pending rows add, ahead of the catalogues' rows.
+    recentEverywhere: (_limit: number, _keep: unknown, fresher: object[] = []) => [
+        ...fresher,
+        ...world.rows,
+    ],
     useCatalogueState: () => ({ phase: world.phase }),
     useCataloguesVersion: () => 0,
     wantRecent: () => {},
@@ -163,6 +172,7 @@ beforeEach(() => {
         settled: true,
         acted: [],
         previewFiles: [],
+        uploads: [],
     });
     forgetFamilyIndex();
 });
@@ -258,7 +268,10 @@ const press = async (key: string, options: KeyboardEventInit = {}) => {
         );
     });
 };
-const rowOf = (id: string) => [...document.querySelectorAll(`tr[data-node-id="${id}"]`)].at(-1)!;
+const rowOf = (id: string) =>
+    [...document.querySelectorAll(`tr[data-node-id="${id}"], tr[data-pending-row="${id}"]`)].at(
+        -1,
+    )!;
 /* Every row picked (each name clicked, the rest added with the platform's key), then every key. */
 const tryEverything = async (ids: string[]) => {
     for (const [index, id] of ids.entries()) {
@@ -359,4 +372,58 @@ test('the preview’s arrows step only through settled files', async () => {
     world.rows = [recentRow('mine', 'mine'), recentRow('theirs', 'family')];
     await show();
     expect(world.previewFiles).toEqual(['mine']);
+});
+
+/*
+ * A folder being made, or a file on its way, is drawn at once and takes no action until the
+ * server's own row replaces it (lib/drive/pending-rows.ts), whatever state the catalogue is in.
+ */
+test('a pending row refuses every action, and the server’s row that replaces it takes them', async () => {
+    const { addPendingFolders, dropPendingRows } = await import('@/lib/drive/pending-rows');
+    world.families = [];
+    const ids = addPendingFolders({ id: 'root', workspaceId: 'mine' }, ['Reports']);
+    const client = await show();
+    const pending = rowOf(ids[0]!);
+    expect(pending).toHaveAttribute('inert');
+    expect(pending).toHaveAttribute('aria-busy', 'true');
+    await tryEverything([ids[0]!]);
+    expect(world.acted).toEqual([]);
+
+    // The server answered: its row goes into the listing, and the pending one goes with it.
+    act(() => {
+        client.setQueryData(['top'], {
+            folder: { id: 'root' },
+            ancestors: [],
+            children: [{ ...recentRow('reports', 'mine'), kind: 'folder', parentId: 'root' }],
+        });
+        dropPendingRows(ids);
+    });
+    await vi.waitFor(() =>
+        expect(document.querySelector(`[data-pending-row="${ids[0]}"]`)).toBeNull(),
+    );
+    expect(rowOf('reports')).not.toHaveAttribute('inert');
+    await tryEverything(['reports']);
+    expect(world.acted).toContain('trash reports');
+});
+
+test('a file on its way is drawn pending, and acts on nothing', async () => {
+    world.families = [];
+    world.uploads = [
+        {
+            id: 'u1',
+            name: 'notes.txt',
+            size: 12,
+            parentId: 'root',
+            status: 'uploading',
+            startedAt: null,
+            finishedAt: null,
+            nodeId: null,
+            move: null,
+        },
+    ];
+    await show();
+    const pending = rowOf('pending:upload:u1');
+    expect(pending).toHaveAttribute('inert');
+    await tryEverything(['pending:upload:u1']);
+    expect(world.acted).toEqual([]);
 });

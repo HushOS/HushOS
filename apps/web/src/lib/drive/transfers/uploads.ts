@@ -13,6 +13,7 @@ import {
 import { deviceSession } from '@/lib/account/device-session';
 import type { Dropped } from '@/lib/drive/transfers/dropped-files';
 import { sharedFolderNow, transfers } from '@/lib/drive/transfers/transfers';
+import { markUpload } from '@/lib/drive/transfers/upload-marks';
 import { makeSharedFolders } from '@/lib/drive/shared-folder';
 import { DESTINATION_CHANGED, type EnqueueInput } from '@hushos/drive/transfers';
 import { wellFormed } from '@hushos/crypto/drive';
@@ -31,6 +32,7 @@ export async function enqueueDropped(
     dropped: Dropped,
     knownChildren: DriveNode[],
 ) {
+    markUpload('upload:picked');
     // Names as the platform gives them may hold a lone surrogate (a Windows file's): each one
     // well formed first, so it lands with U+FFFD in its place, and matches what is already there.
     const files = dropped.files.map((entry) => ({

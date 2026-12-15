@@ -14,6 +14,8 @@ import {
 } from '@/lib/drive/folder-capabilities';
 import { CreateFolderDialog } from '@/components/drive/dialogs/create-folder-dialog';
 import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
+import { isPendingRow, usePendingRows } from '@/lib/drive/pending-rows';
+import { useUploadsInto } from '@/lib/drive/transfers/transfers';
 import { DetailsPanel } from '@/components/drive/details-panel';
 import { FolderColourDialog } from '@/components/drive/dialogs/folder-colour-dialog';
 import { useDrive } from '@/components/drive/drive-shell';
@@ -324,6 +326,11 @@ type ItemProps = {
     groupId: string | null;
     folderId: string;
     calls: ItemCalls;
+    /*
+     * Drawn before the server has it (lib/drive/pending-rows.ts): inert, as rows drawn from the
+     * device are before they settle, so nothing picks, opens, drags or drops on it.
+     */
+    pending: boolean;
 };
 
 /*
@@ -344,6 +351,7 @@ const ListRow = memo(function ListRow({
     groupId,
     folderId,
     calls,
+    pending,
     mobile,
     registry,
     tagsIn,
@@ -375,12 +383,16 @@ const ListRow = memo(function ListRow({
     const tagIds = registry ? tagsOf(registry, node.id) : [];
     return (
         <tr
-            ref={calls.dragRef(node)}
+            ref={pending ? undefined : calls.dragRef(node)}
             aria-selected={selected}
             aria-rowindex={index + 2}
-            data-node-id={node.id}
+            // Not a node yet: nothing that finds rows by their node (keys, menus, a box) finds it.
+            data-node-id={pending ? undefined : node.id}
+            data-pending-row={pending ? node.id : undefined}
+            inert={pending}
+            aria-busy={pending || undefined}
             {...itemLook(node, entering, stagger, dragging, dropOver)}
-            onDoubleClick={() => calls.open(node)}
+            onDoubleClick={pending ? undefined : () => calls.open(node)}
             className={cn(
                 'group/row h-14 cursor-default border-b border-rule select-none',
                 ROW_FOCUS_WITHIN,
@@ -395,7 +407,9 @@ const ListRow = memo(function ListRow({
             <td className="min-w-0 p-0">
                 <RowName
                     node={node}
-                    onSelect={(event) => calls.select(node.id, event)}
+                    onSelect={(event) => {
+                        if (!pending) calls.select(node.id, event);
+                    }}
                     thumbnail={
                         <SelectableMark
                             name={node.name}
@@ -467,13 +481,17 @@ const GridTile = memo(function GridTile({
     groupId,
     folderId,
     calls,
+    pending,
 }: ItemProps & { count: number }) {
     return (
         <li
-            ref={calls.dragRef(node)}
+            ref={pending ? undefined : calls.dragRef(node)}
             aria-posinset={index + 1}
             aria-setsize={count}
-            data-node-id={node.id}
+            data-node-id={pending ? undefined : node.id}
+            data-pending-row={pending ? node.id : undefined}
+            inert={pending}
+            aria-busy={pending || undefined}
             data-selected={selected || undefined}
             {...itemLook(node, entering, stagger, dragging, dropOver)}
             className={cn(
@@ -491,8 +509,12 @@ const GridTile = memo(function GridTile({
                 aria-pressed={selected}
                 data-row-name
                 className="flex w-full min-w-0 cursor-default flex-col gap-2 text-left outline-none"
-                onClick={(event) => calls.select(node.id, event)}
-                onDoubleClick={() => calls.open(node)}
+                onClick={(event) => {
+                    if (!pending) calls.select(node.id, event);
+                }}
+                onDoubleClick={() => {
+                    if (!pending) calls.open(node);
+                }}
             >
                 <span
                     data-tile-face
@@ -569,6 +591,16 @@ export function FolderView({ folderId }: { folderId: string }) {
         );
     }, [listing.data, order, gone, back]);
     const ids = useMemo(() => rows.map((row) => row.id), [rows]);
+    // Folders being made here and files on their way, drawn among the rows but never acted on
+    // (lib/drive/pending-rows.ts): only what is drawn reads them, never what selects, moves,
+    // drops, pastes or checks names, which go by `rows`.
+    const uploads = useUploadsInto(listing.data?.folder.id);
+    const pendingRows = usePendingRows(listing.data?.folder, listing.data?.children, uploads);
+    const drawn = useMemo(
+        () => (pendingRows.length ? sortNodesBy([...rows, ...pendingRows], order) : rows),
+        [rows, pendingRows, order],
+    );
+    const drawnIds = useMemo(() => drawn.map((row) => row.id), [drawn]);
     const dropRef = useRef<HTMLDivElement>(null);
     const mobile = useIsMobile();
     const {
@@ -1435,6 +1467,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     const itemState = (node: DriveNode, index: number, entering: boolean, stagger: number) => ({
         node,
         index,
+        pending: isPendingRow(node.id),
         selected: selected.has(node.id),
         focusShown: focusShown(node.id),
         revealed: coarse && selecting,
@@ -1460,7 +1493,9 @@ export function FolderView({ folderId }: { folderId: string }) {
     if (rowGone && contextOpen) setContextOpen(false);
     const aimMenu = (event: SyntheticEvent) => {
         const target = event.target instanceof Element ? event.target : null;
-        const id = target?.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId ?? null;
+        const found = target?.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId ?? null;
+        // A pending row has no menu of its own: the space's opens.
+        const id = found && !isPendingRow(found) ? found : null;
         setMenuFor(id);
         return id;
     };
@@ -1478,7 +1513,7 @@ export function FolderView({ folderId }: { folderId: string }) {
      * (the dialog gives the keys back to it, wherever the list has scrolled meanwhile).
      */
     const keep = [focused, holding, dragFrom, moreFor, renaming?.id].flatMap((id) => {
-        const index = id ? ids.indexOf(id) : -1;
+        const index = id ? drawnIds.indexOf(id) : -1;
         return index >= 0 ? [index] : [];
     });
 
@@ -1677,7 +1712,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                                 </Button>
                             </EmptyState>
                         )}
-                        {listing.data && rows.length === 0 && (
+                        {listing.data && drawn.length === 0 && (
                             <EmptyState
                                 title="Nothing here yet"
                                 body={
@@ -1709,13 +1744,13 @@ export function FolderView({ folderId }: { folderId: string }) {
                                 )}
                             </EmptyState>
                         )}
-                        {listing.data && rows.length > 0 && view === 'list' && (
+                        {listing.data && drawn.length > 0 && view === 'list' && (
                             <table
                                 ref={setTable}
                                 aria-label={`Contents of ${title || 'folder'}`}
                                 aria-multiselectable="true"
                                 // Only the rows near the screen are drawn: the count says how many there are.
-                                aria-rowcount={rows.length + 1}
+                                aria-rowcount={drawn.length + 1}
                                 className="w-full table-fixed border-collapse"
                             >
                                 <thead>
@@ -1816,11 +1851,11 @@ export function FolderView({ folderId }: { folderId: string }) {
                                     </tr>
                                 </thead>
                                 <VirtualTableBody
-                                    ids={ids}
+                                    ids={drawnIds}
                                     estimate={57}
                                     keep={keep}
                                     row={(index, stagger) => {
-                                        const node = rows[index]!;
+                                        const node = drawn[index]!;
                                         const entering = isEntering(node.id);
                                         return (
                                             <ListRow
@@ -1847,20 +1882,20 @@ export function FolderView({ folderId }: { folderId: string }) {
                                 />
                             </table>
                         )}
-                        {listing.data && rows.length > 0 && view === 'grid' && (
+                        {listing.data && drawn.length > 0 && view === 'grid' && (
                             <VirtualGrid
                                 aria-label={`Contents of ${title || 'folder'}`}
                                 className="grid grid-cols-2 content-start gap-2 px-3 pt-1 pb-6 sm:grid-cols-[repeat(auto-fill,minmax(10.5rem,1fr))] sm:gap-3 sm:px-6"
-                                ids={ids}
+                                ids={drawnIds}
                                 keep={keep}
                                 tile={(index, stagger) => {
-                                    const node = rows[index]!;
+                                    const node = drawn[index]!;
                                     const entering = isEntering(node.id);
                                     return (
                                         <GridTile
                                             key={node.id}
                                             {...itemState(node, index, entering, stagger)}
-                                            count={rows.length}
+                                            count={drawn.length}
                                         />
                                     );
                                 }}

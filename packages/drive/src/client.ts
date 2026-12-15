@@ -295,6 +295,15 @@ export type DriveClientOptions = {
      */
     verify?: (workspaceId: string, nodes: DriveSignedNode[]) => Promise<VerifiedRecords>;
     /*
+     * The workspace `open` loads is this account's personal drive: there the server hands out 1
+     * to n to anyone who asks, whatever its counter, and takes any epoch up to its cap on a
+     * write, raising the counter to cover it (allocateKeyEpochs, epochWasAllocated). A new folder
+     * there takes 1 to n without asking. Not for a family folder's client (`view`), nor for
+     * folders others share, which may be in a family folder: theirs are drawn from the server
+     * for each create, just before it.
+     */
+    lowEpochs?: boolean;
+    /*
      * Where this device keeps the workspace's tree as the server serves it, so
      * the catalogue (names, tags, search) rebuilds without the network and an
      * interrupted build resumes. Without it there is no catalogue.
@@ -2243,6 +2252,32 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
 
     /*
+     * Key epochs for `count` new folders in `ws`, consecutive (a chain takes from + index). In this
+     * account's own drive (`lowEpochs`) 1 to count, which is what the server would answer to
+     * anyone, so nothing is asked. Anywhere else (a family folder, a share, which may be in one)
+     * drawn from the server for this create, just before it: an epoch drawn earlier could be older
+     * than a key change another device has started since, and leave the new folder under an older
+     * key.
+     */
+    const lowEpochsIn = (ws: string) =>
+        Boolean(options.lowEpochs && !options.view && ws === ownWorkspaceId());
+    async function folderEpochs(ws: string, count: number): Promise<number> {
+        if (lowEpochsIn(ws)) return 1;
+        return (await api.allocateEpochs(ws, count)).from;
+    }
+    function warmTrust() {
+        if (!options.verify) void trustedSigners().catch(() => {});
+    }
+    /*
+     * What making folders needs before the person presses Create (the New folder dialog asks as
+     * it opens): the people they trust, which the new folders are checked against as they come
+     * back. A failure here is left for the create to meet and report.
+     */
+    function prepareFolders() {
+        warmTrust();
+    }
+
+    /*
      * Creates a chain of folders under `parent`: ["one", "two", "three"] becomes
      * one/two/three in a single request, each wrapped under the one before it.
      * `signAs` is the statement their names are signed with (see
@@ -2271,7 +2306,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (names.length < 1) throw new Error('Enter a folder name.');
         if (names.length > MAX_FOLDER_BATCH)
             throw new Error(`Create at most ${MAX_FOLDER_BATCH} folders at a time.`);
-        const { from } = await api.allocateEpochs(ws, names.length);
+        // The people this person trusts, loaded beside the request rather than after it: the new
+        // folders are checked against them as they come back (decorate), as before.
+        warmTrust();
+        const from = await folderEpochs(ws, names.length);
         const specs = await Promise.all(
             names.map(async (name, index) => ({
                 ...(await newId('node', ws)),
@@ -4334,8 +4372,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
          * written from them is signed as (the text editor's Save as a copy).
          */
         checkNow: (nodes: NodeView[]) => verify(nodes),
+        /* Rows the server answered a write with, opened and checked as a listing's are. */
+        openRows: (nodes: NodeView[]) => decorate(nodes),
         nodeNow: lookAgain,
         createFolderPath,
+        prepareFolders,
         rename,
         renameTop,
         recolour,

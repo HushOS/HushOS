@@ -1,0 +1,137 @@
+import type { DriveNode } from '@hushos/drive/client';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { cleanup, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+
+/*
+ * New folder, pressed Create: the dialog closes at once and the folder is drawn pending in its
+ * place while the server makes it; its answer goes into the folder's listing, which is not asked
+ * for again. A failure takes the pending row away and says why in a toast.
+ */
+const folder = (id: string, name: string, parentId: string | null) =>
+    ({ id, name, parentId, workspaceId: 'mine', kind: 'folder', keyEpoch: 1 }) as DriveNode;
+const top = folder('top', 'Projects', 'root');
+const world = vi.hoisted(() => ({
+    make: undefined as unknown as (parent: DriveNode, names: string[]) => Promise<DriveNode[]>,
+    prepared: [] as string[],
+    toasts: [] as { type: string; title: string; description: string }[],
+}));
+vi.mock('@/lib/drive/drive', async () => {
+    const { putListed } = await import('@/lib/drive/listing-cache');
+    return {
+        clientFor: (ws: string) => ({ prepareFolders: () => world.prepared.push(ws) }),
+        driveError: (error: Error) => error.message,
+        inShare: () => false,
+        putListed,
+        refuseWrite: () => null,
+        settleAfterWrite: () => {},
+    };
+});
+vi.mock('@/lib/drive/transfers/uploads', () => ({
+    makeFolders: (parent: DriveNode, names: string[]) => world.make(parent, names),
+    untilWritable: async (_client: unknown, node: DriveNode) => node,
+}));
+vi.mock('@/components/ui/toast', () => ({
+    toast: { add: (toast: (typeof world.toasts)[number]) => world.toasts.push(toast) },
+}));
+vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
+
+const { CreateFolderDialog } = await import('./create-folder-dialog');
+const { pendingRowsIn } = await import('@/lib/drive/pending-rows');
+
+/* The folder's page, watching its listing: a listing asked for again would be fetched. */
+function Page() {
+    useQuery({ queryKey: ['drive', 'folder', 'top'] });
+    return null;
+}
+const pendingIn = (at: DriveNode) => pendingRowsIn(at, [], []).map((row) => row.name);
+
+function show() {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    // The folder on screen, as its listing holds it; any fetch of it again is counted.
+    const listings = { count: 0 };
+    client.setQueryDefaults(['drive', 'folder', 'top'], {
+        queryFn: async () => {
+            listings.count++;
+            return { folder: top, ancestors: [], children: [] };
+        },
+        staleTime: Infinity,
+    });
+    client.setQueryData(['drive', 'folder', 'top'], { folder: top, ancestors: [], children: [] });
+    const closed = vi.fn();
+    render(
+        <QueryClientProvider client={client}>
+            <Page />
+            <CreateFolderDialog parent={top} open onOpenChange={closed} />
+        </QueryClientProvider>,
+    );
+    return { client, closed, listings };
+}
+const listed = (client: QueryClient) =>
+    (client.getQueryData(['drive', 'folder', 'top']) as { children: DriveNode[] }).children.map(
+        (child) => child.name,
+    );
+
+beforeEach(() => {
+    world.prepared = [];
+    world.toasts = [];
+});
+afterEach(cleanup);
+
+test('opening it loads the people this person trusts, for the new folder’s check', () => {
+    show();
+    expect(world.prepared).toEqual(['mine']);
+});
+
+test('Create closes at once and draws each folder pending, then the server’s row with no listing asked for', async () => {
+    let answer!: (nodes: DriveNode[]) => void;
+    world.make = () => new Promise((resolve) => (answer = resolve));
+    const { client, closed, listings } = show();
+    await userEvent.type(screen.getByLabelText('Name'), 'Reports/2026');
+    await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+    // Closed, and the folders drawn, while the server has yet to answer.
+    expect(closed).toHaveBeenCalledWith(false);
+    expect(pendingIn(top)).toEqual(['Reports']);
+    const [reports] = pendingRowsIn(top, [], []);
+    expect(pendingIn(reports!)).toEqual(['2026']);
+    expect(listed(client)).toEqual([]);
+
+    const made = [folder('r', 'Reports', 'top'), folder('y', '2026', 'r')];
+    answer(made);
+    await vi.waitFor(() => expect(listed(client)).toEqual(['Reports']));
+    expect(pendingIn(top)).toEqual([]);
+    expect(pendingIn(reports!)).toEqual([]);
+    expect(listings.count).toBe(0);
+    expect(world.toasts).toEqual([]);
+});
+
+test('a create that fails takes its pending rows away and says why', async () => {
+    let refuse!: (error: Error) => void;
+    world.make = () => new Promise((_resolve, reject) => (refuse = reject));
+    const { client } = show();
+    await userEvent.type(screen.getByLabelText('Name'), 'Reports');
+    await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+    expect(pendingIn(top)).toEqual(['Reports']);
+    refuse(new Error('Your storage is full.'));
+    await vi.waitFor(() => expect(pendingIn(top)).toEqual([]));
+    expect(world.toasts).toEqual([
+        expect.objectContaining({
+            type: 'error',
+            title: 'Couldn’t make “Reports”',
+            description: 'Your storage is full.',
+        }),
+    ]);
+    expect(listed(client)).toEqual([]);
+});
+
+test('a name that can’t be used stays in the dialog, and nothing is drawn', async () => {
+    world.make = vi.fn();
+    const { closed } = show();
+    await userEvent.type(screen.getByLabelText('Name'), '..');
+    await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+    expect(closed).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('Names cannot contain');
+    expect(pendingIn(top)).toEqual([]);
+    expect(world.make).not.toHaveBeenCalled();
+});

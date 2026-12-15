@@ -30,6 +30,8 @@ import { asSaved } from '@/lib/drive/saved-here';
 import { restoreBatch, trashBatch, type TrashParts } from '@/lib/drive/trash-batch';
 import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
 import { sharedRefusal } from '@/lib/drive/shared-folder';
+import { folderKey } from '@/lib/drive/listing-cache';
+export { putListed } from '@/lib/drive/listing-cache';
 import { createSpaceRegistry } from '@/lib/drive/space-registry';
 import {
     buildingAcross,
@@ -52,6 +54,8 @@ function unlockedUser() {
 }
 
 export const driveClient = createDriveClient(authClient.rpc, driveApi, {
+    // The drive it opens is this account's own, a personal drive: its new folders need not ask for epochs.
+    lowEpochs: true,
     mirror: typeof indexedDB === 'undefined' ? undefined : createIndexedDbMirror(),
     trustGranter,
     // The server names the grantee here (a rotation, the re-seal pass): a legacy pin whose
@@ -149,7 +153,7 @@ export const driveKeys = {
     shared: ['drive', 'shared'] as const,
     mine: ['drive', 'mine'] as const,
     open: (userId: string) => ['drive', 'open', userId] as const,
-    folder: (folderId: string) => ['drive', 'folder', folderId] as const,
+    folder: folderKey,
     trash: ['drive', 'trash'] as const,
     versions: (nodeId: string) => ['drive', 'versions', nodeId] as const,
 };
@@ -322,6 +326,12 @@ async function invalidateListings(queryClient: QueryClient, folderIds: (string |
 /* After a change: the folders that show the node, and the trash, are stale. */
 export async function invalidateFolders(queryClient: QueryClient, ...folderIds: (string | null)[]) {
     await invalidateListings(queryClient, folderIds);
+    void catchUpCatalogues();
+}
+
+/* What a write changes beside its folder's rows: Recent, search and tags (the feed), and room used. */
+export function settleAfterWrite(queryClient: QueryClient, { storage = true } = {}) {
+    if (storage) void queryClient.invalidateQueries({ queryKey: ['auth', 'storage'] });
     void catchUpCatalogues();
 }
 
