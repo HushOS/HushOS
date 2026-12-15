@@ -523,11 +523,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         userConfirmed = true
         filesAppChanged()
         refreshOffline()
-        // Account's figures were another account's when this is someone else: none of them carries over.
+        // Account's figures were another account's when this is someone else: none of them carries over. A start from the
+        // stored session (`session`) is pending from the same update: nothing waiting for the gate sees it confirmed.
         _state.update {
             val same = it.user?.id == user.id
             it.copy(
-                gate = Gate.SIGNED_IN, sessionPending = false, user = user, linkWaiting = false, step = null, stepNotice = null,
+                gate = Gate.SIGNED_IN, sessionPending = session != null, user = user, linkWaiting = false, step = null, stepNotice = null,
                 allowance = if (same) it.allowance else null, billing = if (same) it.billing else null,
                 twoStep = if (same) it.twoStep else null,
             )
@@ -544,7 +545,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         loadSearches()
         watchQueue()
         sayRemovedKept()
-        pendingLink?.let { link -> pendingLink = null; route(link) }
+        // A start opened from the stored session (`session`) hasn't been confirmed yet: its link waits for the verdict.
+        if (session == null) routePendingLink()
     }
 
     private var queueWatch: kotlinx.coroutines.Job? = null
@@ -1182,6 +1184,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     if (state.value.user?.id == signed.id) confirmed(signed) else _state.update { it.copy(sessionPending = false) }
                     answer.device?.let { device -> viewModelScope.launch(Dispatchers.IO) { runCatching { Auth.registerDevice(context, device, signed.id, signed.email, session = asked) } } }
                 } else _state.update { it.copy(sessionPending = false) }
+                // The drive stays open under it: a link that waited for this answer opens now.
+                routePendingLink()
                 return
             }
         }
@@ -1231,7 +1235,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         link = null
         endArchive()
         endTextEdit()
-        _state.value = DriveState(gate = Gate.SIGNED_OUT, origin = state.value.origin, signedOutNotice = notice)
+        // A link still waiting (for this session's check) waits for the next sign-in instead.
+        _state.value = DriveState(gate = Gate.SIGNED_OUT, origin = state.value.origin, signedOutNotice = notice, linkWaiting = pendingLink != null)
     }
 
     /*
@@ -1847,13 +1852,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (target is com.hushos.app.data.platform.AppLink.Register) { openSignupLink(link); return }
             if (target is com.hushos.app.data.platform.AppLink.WebRegister) { openInBrowser(target.url); return }
         }
-        if (state.value.gate != Gate.SIGNED_IN) {
+        // Signed in from the stored session while the server hasn't answered for it yet: nothing opens under a session that
+        // may have ended (an invitation, a share). It waits for the verdict (sessionVerdict), and for a sign-in after an end.
+        if (state.value.gate != Gate.SIGNED_IN || state.value.sessionPending) {
             pendingLink = link
-            _state.update { it.copy(linkWaiting = true) }
+            if (state.value.gate != Gate.SIGNED_IN) _state.update { it.copy(linkWaiting = true) }
             return
         }
         route(link)
     }
+
+    private fun routePendingLink() { pendingLink?.let { link -> pendingLink = null; route(link) } }
 
     private fun route(link: String) {
         val origin = state.value.origin

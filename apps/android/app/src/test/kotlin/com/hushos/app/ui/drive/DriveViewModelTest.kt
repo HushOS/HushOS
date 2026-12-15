@@ -413,6 +413,46 @@ class DriveViewModelTest {
         }
     }
 
+    /*
+     * A link followed as the app starts, while the stored session is still being checked, waits for the answer. Confirmed,
+     * it opens; ended, nothing of it opens and it waits for the next sign-in. Fails if a link is acted on under a session the
+     * server hasn't confirmed (an invitation taken up, a share opened, under one that has ended), or if a confirmed start
+     * drops it.
+     */
+    @Test
+    fun aLinkWaitsForTheSessionCheck() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        fun startWith(answer: org.json.JSONObject, check: (DriveViewModel) -> Unit) {
+            val release = java.util.concurrent.CountDownLatch(1)
+            server.beforeAnswer = { _, path -> if (path == "auth/session") release.await(15, java.util.concurrent.TimeUnit.SECONDS) }
+            server.extraRoutes = { _, segments, _, _ -> if (segments == listOf("auth", "session")) 200 to answer else null }
+            val next = DriveViewModel(app)
+            try {
+                next.openLink("hushos://app/trash")
+                until(next, "opened from the stored session") { next.state.value.gate == Gate.SIGNED_IN && next.state.value.sessionPending }
+                repeat(20) { main(); Thread.sleep(20) }
+                assertEquals("nothing opened before the answer", null, next.state.value.request)
+                release.countDown()
+                until(next, "the answer applied") { !next.state.value.sessionPending }
+                check(next)
+            } finally {
+                release.countDown()
+                server.beforeAnswer = null
+                server.extraRoutes = null
+                next.viewModelScope.cancel()
+            }
+        }
+        startWith(org.json.JSONObject().put("user", org.json.JSONObject().put("id", server.userId).put("name", "").put("email", ""))) { next ->
+            assertEquals("opened once confirmed", "trash", next.state.value.request)
+        }
+        startWith(org.json.JSONObject()) { next ->
+            until(next, "signed out") { next.state.value.gate == Gate.SIGNED_OUT }
+            assertEquals("nothing opened under an ended session", null, next.state.value.request)
+            assertTrue("it waits for a sign-in", next.state.value.linkWaiting)
+        }
+    }
+
     /* The folders the app's FileProvider serves, which it reads from a resource these tests run without. */
     private fun servesFiles() {
         val app = RuntimeEnvironment.getApplication()
