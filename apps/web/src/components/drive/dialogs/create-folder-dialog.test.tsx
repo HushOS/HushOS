@@ -16,6 +16,14 @@ const world = vi.hoisted(() => ({
     make: undefined as unknown as (parent: DriveNode, names: string[]) => Promise<DriveNode[]>,
     prepared: [] as string[],
     toasts: [] as { type: string; title: string; description: string }[],
+    /* Moves on at a lock or a sign-out. */
+    session: 0,
+}));
+vi.mock('@/lib/account/device-session', () => ({
+    sessionNow: () => {
+        const at = world.session;
+        return () => world.session === at;
+    },
 }));
 vi.mock('@/lib/drive/drive', async () => {
     const { putListed } = await import('@/lib/drive/listing-cache');
@@ -76,6 +84,7 @@ const listed = (client: QueryClient) =>
 beforeEach(() => {
     world.prepared = [];
     world.toasts = [];
+    world.session = 0;
 });
 afterEach(cleanup);
 
@@ -135,3 +144,37 @@ test('a name that can’t be used stays in the dialog, and nothing is drawn', as
     expect(pendingIn(top)).toEqual([]);
     expect(world.make).not.toHaveBeenCalled();
 });
+
+/*
+ * The dialog has closed by the time the server answers. If the device locked or signed out
+ * meanwhile, the answer says nothing (no folder path in a toast over the lock screen) and changes
+ * nothing on screen; the pending rows still go.
+ */
+test.each([
+    [
+        'refused',
+        (_answer: (nodes: DriveNode[]) => void, refuse: (error: Error) => void) =>
+            refuse(new Error('Your storage is full.')),
+    ],
+    ['made', (answer: (nodes: DriveNode[]) => void) => answer([folder('r', 'Reports', 'top')])],
+])(
+    'a create %s after its session ended says nothing and draws nothing',
+    async (_outcome, settle) => {
+        let answer!: (nodes: DriveNode[]) => void;
+        let refuse!: (error: Error) => void;
+        world.make = () =>
+            new Promise((resolve, reject) => {
+                answer = resolve;
+                refuse = reject;
+            });
+        const { client } = show();
+        await userEvent.type(screen.getByLabelText('Name'), 'Reports');
+        await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+        expect(pendingIn(top)).toEqual(['Reports']);
+        world.session++;
+        settle(answer, refuse);
+        await vi.waitFor(() => expect(pendingIn(top)).toEqual([]));
+        expect(world.toasts).toEqual([]);
+        expect(listed(client)).toEqual([]);
+    },
+);

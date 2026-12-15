@@ -27,8 +27,13 @@ export type CreateFolderSteps = {
         queryClient: QueryClient,
         parentId: string,
         nodes: DriveNode[],
-        swap: () => void,
+        options: { swap: () => void; stands: () => boolean },
     ) => Promise<void>;
+    /*
+     * Whether the session Create was pressed in is still the one here. Once it has ended (a lock, a
+     * sign-out) the answer changes nothing on screen and says nothing; its pending rows still go.
+     */
+    stands: () => boolean;
     settle: (queryClient: QueryClient) => void;
     done: (nodes: DriveNode[]) => void;
     failed: (error: unknown) => void;
@@ -47,17 +52,25 @@ export async function createFolderRows(
         nodes = await steps.make(parent, names);
     } catch (error) {
         dropPendingRows(pending);
-        steps.failed(error);
+        if (steps.stands()) steps.failed(error);
+        return null;
+    }
+    if (!steps.stands()) {
+        dropPendingRows(pending);
         return null;
     }
     // In the same turn as the listing takes the server's rows: the pending ones never blink out.
     await steps
-        .put(queryClient, parent.id, nodes.slice(0, 1), () => {
-            dropPendingRows(pending);
-            markCreate('create:confirmed');
+        .put(queryClient, parent.id, nodes.slice(0, 1), {
+            swap: () => {
+                dropPendingRows(pending);
+                markCreate('create:confirmed');
+            },
+            stands: steps.stands,
         })
         // Made all the same: the feed brings the row, and the pending one doesn't stay.
         .catch(() => dropPendingRows(pending));
+    if (!steps.stands()) return null;
     steps.settle(queryClient);
     steps.done(nodes);
     return nodes;

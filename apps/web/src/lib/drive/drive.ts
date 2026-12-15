@@ -30,7 +30,7 @@ import { asSaved } from '@/lib/drive/saved-here';
 import { restoreBatch, trashBatch, type TrashParts } from '@/lib/drive/trash-batch';
 import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
 import { sharedRefusal } from '@/lib/drive/shared-folder';
-import { folderKey } from '@/lib/drive/listing-cache';
+import { folderKey, listingAsked, withConfirmed } from '@/lib/drive/listing-cache';
 export { putListed } from '@/lib/drive/listing-cache';
 import { createSpaceRegistry } from '@/lib/drive/space-registry';
 import {
@@ -181,7 +181,15 @@ export const driveOpenQueryOptions = (userId: string) =>
 export const folderQueryOptions = (folderId: string, workspaceId?: string | null) =>
     queryOptions({
         queryKey: driveKeys.folder(folderId),
-        queryFn: () => clientFor(workspaceId).listFolder(folderId),
+        // With what a write answered that this read may not know yet (lib/drive/listing-cache.ts).
+        queryFn: async () => {
+            const asked = listingAsked();
+            return withConfirmed(
+                folderId,
+                asked,
+                await clientFor(workspaceId).listFolder(folderId),
+            );
+        },
         placeholderData: () => clientFor(workspaceId).settledListing(folderId) ?? undefined,
         staleTime: 15_000,
         retry: 1,

@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { toast } from '@/components/ui/toast';
+import { sessionNow } from '@/lib/account/device-session';
 import { createFolderRows } from '@/lib/drive/create-folder';
 import {
     clientFor,
@@ -97,8 +98,11 @@ function CreateFolderForm({
             setError(driveError(error));
             return;
         }
+        // Held to the session it is pressed in: an answer after a lock or a sign-out says nothing.
+        const stands = sessionNow();
         onOpenChange(false);
         void createFolderRows(queryClient, parent, segments, {
+            stands,
             make: async (into, names) =>
                 // In someone else's drive, the share and the folder's key as they are now.
                 makeFolders(inShare(into) ? await untilWritable(queryClient, into) : into, names),

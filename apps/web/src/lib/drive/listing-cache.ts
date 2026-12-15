@@ -1,39 +1,154 @@
 import type { DriveClient, DriveNode } from '@hushos/drive/client';
-import type { QueryClient } from '@tanstack/react-query';
+import type { Query, QueryClient } from '@tanstack/react-query';
 
 /* A folder's listing in the query cache (driveKeys.folder). */
 export const folderKey = (folderId: string) => ['drive', 'folder', folderId] as const;
 
+type Listing = Awaited<ReturnType<DriveClient['listFolder']>>;
+
 /*
  * Rows a write's own answer gave (a folder made, a file uploaded), put into their folder's
- * listing where one is held, rather than listing the folder again: the server's rows, opened and
- * checked here as a listing's are. A row of the same id is replaced. A listing on its way was
- * asked for before the write and would draw the folder without the row, so it is called off; the
- * feed still reconciles behind (catchUpCatalogues). With no listing held yet, the one on its way
- * may predate the write: it is asked for again.
+ * listing rather than the folder being listed again, and kept for the listings already on their
+ * way: one asked for before the write was answered may not know them yet, and takes them in as it
+ * lands (`withConfirmed`, which every folder read goes through). Nothing on its way is called
+ * off: a read that must see the folder as it is now (a drop checking its destination, a refresh
+ * after a rename) lands as asked. Kept until a listing asked for after the answer lands, which
+ * says for itself whether they are there, or until the session that wrote them ends.
+ */
+type Confirmed = {
+    node: DriveNode;
+    /* The reads asked for up to the moment it was put in (`asks`): those may predate it. */
+    at: number;
+    stands: () => boolean;
+    relist: () => void;
+};
+const confirmed = new Map<string, Map<string, Confirmed>>();
+let asks = 0;
+
+/* A folder read starting: the number it is known by, to tell whether it predates a write's rows. */
+export function listingAsked() {
+    return ++asks;
+}
+
+/* Which of two rows of one item is the later, by the change the server gave each; null when unknown. */
+function later(a: DriveNode, b: DriveNode): boolean | null {
+    if (typeof a.changeSeq !== 'number' || typeof b.changeSeq !== 'number') return null;
+    return a.changeSeq > b.changeSeq;
+}
+
+/*
+ * A read of `folderId` as it lands, with the write's rows it can't have known: one asked for
+ * after them says for itself (a row it lacks has gone since), and the rows are let go. One asked
+ * before keeps them, unless its own row of the item is the later; when which is later can't be
+ * told, its row stands and the folder is listed again.
+ */
+export function withConfirmed(folderId: string, asked: number, listing: Listing): Listing {
+    const held = confirmed.get(folderId);
+    if (!held) return listing;
+    let children = listing.children;
+    for (const [id, entry] of held) {
+        if (!entry.stands() || asked > entry.at) {
+            held.delete(id);
+            continue;
+        }
+        const listed = children.find((child) => child.id === id);
+        if (!listed) {
+            children = [...children, entry.node];
+            continue;
+        }
+        const ours = later(entry.node, listed);
+        if (ours) children = children.map((child) => (child.id === id ? entry.node : child));
+        else if (ours === null) {
+            held.delete(id);
+            setTimeout(entry.relist);
+        }
+    }
+    if (held.size === 0) confirmed.delete(folderId);
+    return children === listing.children ? listing : { ...listing, children };
+}
+
+/* A query cache whose folder listings, once removed (a lock, a sign-out), take their rows with them. */
+const watched = new WeakSet<object>();
+function watch(queryClient: QueryClient) {
+    const cache = queryClient.getQueryCache();
+    if (watched.has(cache)) return;
+    watched.add(cache);
+    cache.subscribe((event) => {
+        const [drive, kind, folderId] = event.query.queryKey as unknown[];
+        if (event.type === 'removed' && drive === 'drive' && kind === 'folder')
+            confirmed.delete(folderId as string);
+    });
+}
+
+/* Until `query` has no read on its way. */
+function settled(queryClient: QueryClient, query: Query) {
+    return new Promise<void>((resolve) => {
+        const off = queryClient.getQueryCache().subscribe((event) => {
+            if (event.query === query && query.state.fetchStatus !== 'fetching') {
+                off();
+                resolve();
+            }
+        });
+        if (query.state.fetchStatus !== 'fetching') {
+            off();
+            resolve();
+        }
+    });
+}
+
+/*
+ * Puts a write's rows into `parentId`'s listing. A row of the same item is replaced only by a
+ * later one; when which is later can't be told, the listing's stands and the folder is listed
+ * again. With no listing held yet but one on its way, the rows go in as it lands. `swap` runs as
+ * the rows are in what the page draws, so pending rows they replace go then, never before.
+ * `stands`: whether the session that made the write is still the one here.
  */
 export async function putListed(
     queryClient: QueryClient,
     parentId: string,
     nodes: DriveNode[],
-    /* Run in the same turn as the rows go in: pending rows they replace go then, never apart. */
-    swap?: () => void,
+    { swap, stands = () => true }: { swap?: () => void; stands?: () => boolean } = {},
 ) {
-    const key = folderKey(parentId);
-    type Listing = Awaited<ReturnType<DriveClient['listFolder']>>;
-    if (!queryClient.getQueryData<Listing>(key)) {
+    // An answer that came after its session ended changes nothing here.
+    if (!stands()) {
         swap?.();
-        await queryClient.invalidateQueries({ queryKey: key });
         return;
     }
-    await queryClient.cancelQueries({ queryKey: key });
-    queryClient.setQueryData<Listing>(key, (listing) => {
-        if (!listing) return listing;
-        const ids = new Set(nodes.map((node) => node.id));
-        return {
-            ...listing,
-            children: [...listing.children.filter((child) => !ids.has(child.id)), ...nodes],
-        };
-    });
+    watch(queryClient);
+    const key = folderKey(parentId);
+    const relist = () => void queryClient.invalidateQueries({ queryKey: key });
+    let held = confirmed.get(parentId);
+    if (!held) confirmed.set(parentId, (held = new Map()));
+    for (const node of nodes) {
+        const before = held.get(node.id);
+        if (before && later(before.node, node)) continue;
+        held.set(node.id, { node, at: asks, stands, relist });
+    }
+    if (queryClient.getQueryData<Listing>(key)) {
+        let unknown = false;
+        queryClient.setQueryData<Listing>(key, (listing) => {
+            if (!listing) return listing;
+            let children = listing.children;
+            for (const node of nodes) {
+                const listed = children.find((child) => child.id === node.id);
+                if (!listed) children = [...children, node];
+                else {
+                    const ours = later(node, listed);
+                    if (ours)
+                        children = children.map((child) => (child.id === node.id ? node : child));
+                    else if (ours === null) unknown = true;
+                }
+            }
+            return children === listing.children ? listing : { ...listing, children };
+        });
+        swap?.();
+        if (unknown) relist();
+        return;
+    }
+    const query = queryClient.getQueryCache().find({ queryKey: key, exact: true });
+    // The first listing, on its way while the page draws the device's copy: the rows go in with it.
+    if (query?.state.fetchStatus === 'fetching') await settled(queryClient, query);
     swap?.();
+    // Shown, with nothing held and nothing on its way (a read that failed): listed again.
+    if (query && query.getObserversCount() > 0 && !queryClient.getQueryData(key)) relist();
 }
