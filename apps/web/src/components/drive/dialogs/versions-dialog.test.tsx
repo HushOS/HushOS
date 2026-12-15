@@ -5,13 +5,33 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, test, vi } from 'vitest';
 
 /* A file with an earlier version, and a sign-out that starts in another tab while its dialog is open. */
-const world = vi.hoisted(() => ({
-    signedIn: true,
-    sent: [] as string[],
-    listed: 0,
-    said: [] as string[],
-    answer: () => {},
-}));
+const world = vi.hoisted(() => {
+    const day = '2026-12-01T10:00:00.000Z';
+    const version = (id: string, current: boolean) => ({
+        id,
+        current,
+        createdAt: day,
+        readyAt: day,
+        objectStatus: 'ready',
+        content: null,
+        integrity: null,
+    });
+    /* The file's versions, newest first: the current one, then the one it replaced. */
+    const history = (current: string, earlier: string) => async () => [
+        version(current, true),
+        version(earlier, false),
+    ];
+    return {
+        signedIn: true,
+        sent: [] as string[],
+        listed: 0,
+        said: [] as string[],
+        answer: () => {},
+        history,
+        /* What the server answers a listing with. */
+        list: history('v2', 'v1') as () => Promise<unknown[]>,
+    };
+});
 vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => world.signedIn }));
 vi.mock('@/components/ui/toast', () => ({
     toast: { add: ({ title }: { title: string }) => world.said.push(title) },
@@ -25,20 +45,10 @@ vi.mock('@/lib/drive/drive', () => {
         world.sent.push(`${what} ${id}`);
         await new Promise<void>((resolve) => (world.answer = resolve));
     };
-    const day = '2026-12-01T10:00:00.000Z';
-    const version = (id: string, current: boolean) => ({
-        id,
-        current,
-        createdAt: day,
-        readyAt: day,
-        objectStatus: 'ready',
-        content: null,
-        integrity: null,
-    });
     const client = {
         versions: async () => {
             world.listed++;
-            return [version('v2', true), version('v1', false)];
+            return world.list();
         },
         discardVersion: send('delete'),
         restoreVersion: send('restore'),
@@ -57,7 +67,25 @@ vi.mock('@/lib/drive/drive', () => {
 });
 const { VersionsDialog } = await import('./versions-dialog');
 
-beforeEach(() => Object.assign(world, { signedIn: true, sent: [], listed: 0, said: [] }));
+beforeEach(() =>
+    Object.assign(world, {
+        signedIn: true,
+        sent: [],
+        listed: 0,
+        said: [],
+        list: world.history('v2', 'v1'),
+    }),
+);
+
+const payroll = { id: 'f', name: 'Payroll.xlsx', parentId: 'p', workspaceId: 'w' } as DriveNode;
+/* The dialog opened, on a query client that outlives it as the app's does. */
+function opened(queryClient: QueryClient) {
+    return render(
+        <QueryClientProvider client={queryClient}>
+            <VersionsDialog node={payroll} open onOpenChange={() => {}} />
+        </QueryClientProvider>,
+    );
+}
 
 async function deleting() {
     const user = userEvent.setup();
@@ -92,4 +120,37 @@ test('an answer that comes after a sign-out starts names no file and asks for no
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(world.said).toEqual([]);
     expect(world.listed).toBe(1);
+});
+
+test('opened again when the file has changed and its list fails: nothing is offered on the old one', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const first = opened(queryClient);
+    await screen.findByRole('button', { name: 'Delete earlier version' });
+    first.unmount();
+    world.list = async () => {
+        throw new Error('The server could not be reached.');
+    };
+    opened(queryClient);
+    await screen.findByText(/could not be reached/);
+    expect(screen.queryByRole('button', { name: 'Delete earlier version' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Download earlier version' })).toBeNull();
+});
+
+test('a list asked for by an earlier opening and answered after this one opened is not acted on', async () => {
+    const user = userEvent.setup();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    // The first opening's request is still on its way when the dialog closes.
+    let answerOld!: () => void;
+    world.list = () =>
+        new Promise(
+            (resolve) => (answerOld = () => void world.history('v2', 'v1')().then(resolve)),
+        );
+    opened(queryClient).unmount();
+    // Meanwhile a save made v3 current, and v2 the earlier version.
+    world.list = world.history('v3', 'v2');
+    opened(queryClient);
+    answerOld();
+    await user.click(await screen.findByRole('button', { name: 'Delete earlier version' }));
+    await user.click(screen.getByRole('button', { name: 'Delete version' }));
+    expect(world.sent).toEqual(['delete v2']);
 });
