@@ -158,6 +158,18 @@ fun UnreadableTile(node: NodeView, onMore: (() -> Unit)? = null) {
     }
 }
 
+/* A pending row (PendingRow) as a tile: dimmed, its name and what is happening, and nothing to tap. */
+@Composable
+fun PendingTile(row: PendingRow) {
+    Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { disabled() }.alpha(0.5f)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(tileShape).background(Alpine.colors.surface), contentAlignment = Alignment.Center) {
+            if (row.folder) FolderMark(72.dp) else PageMark(row.name, 72.dp)
+        }
+        Text(row.name, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(pendingWords(row), style = MaterialTheme.typography.bodySmall, color = Alpine.colors.inkMuted, maxLines = 1)
+    }
+}
+
 /* The grid's loading state: a picture block and two bars per tile, pulsing as the rows' skeleton does. */
 @Composable
 fun SkeletonTiles(columns: Int, tiles: Int = 7) {

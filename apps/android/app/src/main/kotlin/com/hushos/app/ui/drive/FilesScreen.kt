@@ -332,6 +332,8 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     val loaded = folderId != null && state.folders.containsKey(folderId)
     // What is in the folder and doesn't open here: shown after the rest, and never among what can be picked or opened.
     val unread = folderId?.takeIf { loaded }?.let { state.unread[it] }.orEmpty()
+    // What is on its way into the folder (a new folder, a queued upload): drawn after its rows, and never picked or opened.
+    val pending = folderId?.takeIf { loaded }?.let { state.pendingIn(it) }.orEmpty()
     val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
     // Sorted once per change of the folder's rows or the order, not on every recomposition (a pick,
     // a menu): a few thousand names take milliseconds to sort.
@@ -555,7 +557,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                 val name = tagList.tags.firstOrNull { it.id == tagFilter }?.name ?: ""
                                 EmptyState("Nothing tagged $name", "Nothing in this folder carries this tag.", modifier = Modifier.padding(top = 64.dp))
                             }
-                            items.isEmpty() && (unread.isEmpty() || words.isNotEmpty()) -> item(key = "empty") {
+                            items.isEmpty() && ((unread.isEmpty() && pending.isEmpty()) || words.isNotEmpty()) -> item(key = "empty") {
                                 if (family || !can.add) EmptyState("Nothing here yet", modifier = Modifier.padding(top = 64.dp, bottom = 32.dp))
                                 else EmptyState("Nothing here yet", "Use + to add files, or save to HushOS from the Files app.", modifier = Modifier.padding(top = 64.dp, bottom = 32.dp))
                             }
@@ -592,6 +594,10 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                         // Where this person may write in the folder on screen, as for any row of it; not while selecting.
                         fun moreFor(node: com.hushos.app.data.drive.NodeView): (() -> Unit)? = if (can.change && !selecting && node.id !in state.trashing) ({ unreadFor = node }) else null
                         // A search and a tag go by names and records these don't have here.
+                        if (words.isEmpty() && tagFilter == null) {
+                            if (grid) items(pending.chunked(columns), key = { "pending:" + it.first().key }) { line -> TileRow(columns, line.size) { slot -> PendingTile(line[slot]) } }
+                            else items(pending, key = { "pending:" + it.key }) { PendingNodeRow(it) }
+                        }
                         if (words.isEmpty() && tagFilter == null) {
                             if (grid) items(unread.chunked(columns), key = { "unread:" + it.first().id }) { line -> TileRow(columns, line.size) { slot -> UnreadableTile(line[slot], moreFor(line[slot])) } }
                             else items(unread, key = { "unread:" + it.id }) { UnreadableRow(it, moreFor(it)) }

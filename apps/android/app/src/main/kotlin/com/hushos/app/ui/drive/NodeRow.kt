@@ -220,6 +220,25 @@ fun UnreadableRow(node: NodeView, onMore: (() -> Unit)? = null) {
     }
 }
 
+/*
+ * A row the server doesn't have yet (PendingRow): a folder being made, a file waiting to upload. Dimmed as a row that isn't on
+ * this phone is, with its own name and what is happening; it takes no tap, long press or selection, and has no menu.
+ */
+@Composable
+fun PendingNodeRow(row: PendingRow) {
+    val alpine = Alpine.colors
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = AlpineSpace.S4).semantics(mergeDescendants = true) { disabled() },
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(36.dp).alpha(0.5f), contentAlignment = Alignment.Center) { if (row.folder) FolderMark() else PageMark(row.name) }
+        Column(Modifier.weight(1f).padding(start = AlpineSpace.S4, top = 6.dp, bottom = 6.dp).alpha(0.5f)) {
+            Text(row.name, style = MaterialTheme.typography.bodyLarge, color = alpine.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(pendingWords(row), style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1)
+        }
+    }
+}
+
+internal fun pendingWords(row: PendingRow) = if (row.folder) "Creating" else "Uploading"
+
 /* A long press and nothing for a tap, which an unreadable row doesn't take. */
 internal fun Modifier.longPress(action: (() -> Unit)?): Modifier =
     if (action == null) this else pointerInput(action) { detectTapGestures(onLongPress = { action() }) }
