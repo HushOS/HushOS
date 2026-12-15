@@ -194,6 +194,7 @@ extension Vault {
         wantedFolders.append(folderId)
         if wantedFolders.count > 8 { wantedFolders.removeFirst(wantedFolders.count - 8) }
         feedClient?.want(folder: folderId)
+        openWanted = true
     }
 
     /*
@@ -204,6 +205,7 @@ extension Vault {
         if let root = shownWorkspace?.root?.id { feed.want(folder: root) }
         for id in wantedFolders { feed.want(folder: id) }
         recentPicked = nil
+        openWanted = true
     }
 
     /*
@@ -324,6 +326,7 @@ extension Vault {
                         if let picked = read?.recent {
                             recentPicked = picked
                             feed.wantRows(ids: picked.ids)
+                            openWanted = true
                         }
                         step = try feed.answer(answer: read.map { .rows(state: $0.state, rows: $0.rows) } ?? .failed(.storage))
                         chosenUnder = workspaceKeyChanges
@@ -338,7 +341,7 @@ extension Vault {
                         if let ended = sessionEnded() { throw ended }
                         catalogueOpening = true
                         let filing = catalogueMarks.beginInterval("File catalogue", id: mark, "\(rows.count) rows")
-                        let failed = openRows(rows, from: mirror, in: workspaceId)
+                        let failed = try await openCatalogueRows(rows, from: mirror, in: workspaceId)
                         catalogueMarks.endInterval("File catalogue", filing)
                         // The disk didn't answer: none of them was tried, so none is answered as failed. They stay to open next time.
                         guard let failed else { throw DriveAPIError.transport("HushOS couldn't read this phone's copy of your drive. Try again.") }
@@ -372,44 +375,6 @@ extension Vault {
                 throw error
             }
         }
-    }
-
-    /*
-     * Opens the rows the crate names, each as the change it names. Returns what didn't open.
-     * - One this vault already holds at a later change (a write of this device's the mirror hasn't caught up with) is kept.
-     * - One that can't be read at that change (the mirror holds a newer one by now, or its body doesn't decode) doesn't
-     *   open, and an older copy of it stops answering for it.
-     */
-    private func openRows(_ rows: [OpenRow], from mirror: Mirror, in workspaceId: String) -> [String]? {
-        var failed: [String] = []
-        // One read for them all: a build opens every row, and a query each was ten thousand of them. Nil: none was tried.
-        guard let bodies = mirror.bodies(workspaceId, rows.map(\.id)) else { return nil }
-        let decoder = JSONDecoder()
-        for wanted in rows {
-            let ref = NodeRef(workspaceId: workspaceId, nodeId: wanted.id)
-            if let have = opened[ref]?.node.changeSeq, have >= 0, UInt64(have) > wanted.changeSeq { continue }
-            guard let held = bodies[wanted.id], held.changeSeq == wanted.changeSeq,
-                  let node = held.body.flatMap({ try? decoder.decode(NodeView.self, from: $0) }) else {
-                opened[ref] = nil
-                failed.append(wanted.id)
-                continue
-            }
-            if !file(node) { failed.append(wanted.id) }
-        }
-        return failed
-    }
-
-    /* Opens a row for the catalogue; false when it doesn't open. One that doesn't is kept as that (`catalogueClosed`). */
-    private func file(_ row: NodeView) -> Bool {
-        guard let ws = shownWorkspace?.workspaceId.lowercased(), row.workspaceId.lowercased() == ws else { return false }
-        opened[row.ref] = nil
-        do { _ = try open(row) } catch {
-            if error is IdCollision { return false }
-            catalogueClosed[row.ref] = row
-            return false
-        }
-        if let parent = row.parentId { rememberParent(row.id, parent: parent) }
-        return true
     }
 
     /*

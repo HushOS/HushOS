@@ -62,6 +62,9 @@ class NodeCache(private val ownWorkspace: () -> String?) {
     fun previousKey(workspaceId: String, nodeId: String, epoch: ULong): ByteArray? =
         previous[entry(workspaceId, nodeId)]?.takeIf { it.first == epoch }?.second
 
+    /* The node's key from before the key change under way, and its epoch, whatever epoch is asked for (Vault.openAll). */
+    fun previous(workspaceId: String, nodeId: String): Pair<ULong, ByteArray>? = previous[entry(workspaceId, nodeId)]
+
     /* As the server serves it now: null once the key change is over. */
     fun keepPrevious(workspaceId: String, nodeId: String, key: Pair<ULong, ByteArray>?) {
         if (key == null) previous.remove(entry(workspaceId, nodeId)) else previous[entry(workspaceId, nodeId)] = key

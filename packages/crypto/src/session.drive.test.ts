@@ -2183,7 +2183,7 @@ describe('writer signatures', () => {
     });
 
     test('a reader is told who wrote a record, and when that cannot be trusted, why', async () => {
-        const { call, grant } = await unlockedSession();
+        const { call, grant, identity } = await unlockedSession();
         await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const created = (await call('driveCreateNodes', {
             workspaceId: WS,
@@ -2349,6 +2349,48 @@ describe('writer signatures', () => {
             },
         });
         expect(seenRetired!.metadata).toBe('retired-key');
+        // A pool helper (rule 6) is a session that never opened anything: told this account's own
+        // keys by the one that did, it gives every verdict the keyed session gives.
+        const helper = createCryptoSession();
+        const self = (await call('driveOwnSigner', { workspaceId: WS, signers: {} })) as {
+            userId: string;
+            current: string;
+            retired: string[];
+        };
+        expect(self).toEqual({ userId: USER, current: identity.signingPublicKey, retired: [] });
+        const records = [
+            file,
+            { ...file, metadataSigner: INTRUDER, metadataSignature: planted, versions: [] },
+            { ...file, metadataSignature: planted, versions: [] },
+            { ...file, metadataEnvelope: created.nodes[0]!.metadataEnvelope, versions: [] },
+            { ...file, metadataVersion: 2, versions: [{ ...version, id: E }] },
+            { ...file, versions: [{ ...version, objectId: A }] },
+            intruderRecord,
+        ];
+        const signers = {
+            [INTRUDER]: { current: encode(intruder.publicKey), retired: [], seen: true },
+            // Passed for this account by the page: never stands in for its own keys.
+            [USER]: { current: encode(intruder.publicKey), retired: [] },
+        };
+        const keyless = (nodes: unknown[], told = self) =>
+            helper.handle({
+                id: 1,
+                operation: 'driveVerifyAs',
+                input: { workspaceId: WS, signers, self: told, nodes: nodes as never },
+            }) as Promise<{ nodes: unknown[] }>;
+        expect((await keyless(records)).nodes).toEqual(await verify(records, signers));
+        // Told nothing of its own keys, this account's records are not its own there.
+        const [stranger] = (await keyless([file], { ...self, userId: INTRUDER })).nodes as {
+            metadata: string;
+        }[];
+        expect(stranger!.metadata).toBe('bad-signature');
+        // A re-keyed record opens only under the node's key, which a helper never has: refused,
+        // never answered.
+        const rekey = { origin: { signerId: USER }, signature: 'x', binding: 'y' };
+        await expect(keyless([{ ...file, metadataRekey: rekey }])).rejects.toThrow(/re-keyed/);
+        await expect(keyless([{ ...file, versions: [{ ...version, rekey }] }])).rejects.toThrow(
+            /re-keyed/,
+        );
         // Without a trust set, or with one that does not read, nothing is checked at all.
         await expect(
             call('driveVerify', { workspaceId: WS, signers: null as never, nodes: [file] }),

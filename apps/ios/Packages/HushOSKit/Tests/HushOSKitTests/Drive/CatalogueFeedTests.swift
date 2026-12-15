@@ -819,6 +819,104 @@ extension OnFakeDrive {
     }
 
     /*
+     * Another device gives folder A a new key while this device's batch of A's file F is opening away from the actor, and a
+     * listing of A from the server lands meanwhile and takes A's new key in. F's row was opened under the key A had when the
+     * batch began; it is filed only as the keys the vault holds now open it (here not at all: F is still wrapped under A's key
+     * before, which nothing here keeps), never under the key the listing replaced. Fails if a batch that opened away from the
+     * actor is filed without asking again what the vault holds once it is back.
+     */
+    @Test func aBatchOpenedAwayIsNotFiledUnderAKeyReplacedMeanwhile() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed, page: 10)
+        // Every batch the screens didn't ask for opens away: here F and G, after the top folder's.
+        await vault.openAway(from: 1)
+        let landed = HookLog<String>()
+        await vault.setWhileOpeningAway {
+            guard landed.all.isEmpty else { return }
+            do {
+                try server.locked { try server.rekeyHeld(server.a) }
+                try await vault.openFolderChain(server.a, in: server.workspace)
+                landed.add("listed")
+            } catch {
+                landed.add("\(error)")
+            }
+        }
+        #expect(await vault.buildCatalogue())
+        #expect(landed.all == ["listed"])
+        #expect(await vault.openedItem(server.a)?.node.keyEpoch == 2, "the listing took A's new key in")
+        #expect(await vault.openedItem(server.g) != nil, "the rest of the batch is filed")
+        #expect(await vault.openedItem(server.f) == nil, "F was filed under the key A had before the listing")
+    }
+
+    /*
+     * A sync's batch away from the actor holds folder A and its file F. Another device gives A a new key meanwhile, and a
+     * listing of A from the server lands while the batch opens and takes A's newer row in. The batch must not file the feed's
+     * older copy of A over it (a move would then wrap a key A no longer has), and F, still under A's key before, opens under
+     * the key A has now or not at all. Fails if a batch files a row over a newer one that landed while it opened.
+     */
+    @Test func aNewerRowListedWhileABatchOpensAwayIsKept() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed, page: 10)
+        #expect(await vault.buildCatalogue())
+        // Elsewhere: A and F changed, so the next sync's batch opens both, away from the actor.
+        feed.show(server.a, at: 7)
+        feed.show(server.f, at: 8)
+        await vault.openAway(from: 1)
+        let landed = HookLog<String>()
+        await vault.setWhileOpeningAway {
+            guard landed.all.isEmpty else { return }
+            do {
+                try server.locked {
+                    try server.rekeyHeld(server.a)
+                    server.nodes[server.a] = server.nodes[server.a]?.sequenced(9)
+                }
+                try await vault.openFolderChain(server.a, in: server.workspace)
+                landed.add("listed")
+            } catch {
+                landed.add("\(error)")
+            }
+        }
+        _ = try await vault.sync()
+        #expect(landed.all == ["listed"])
+        let a = try #require(await vault.openedItem(server.a))
+        #expect(a.node.changeSeq == 9 && a.node.keyEpoch == 2, "A's newer row was replaced by the feed's copy")
+        #expect(await vault.openedItem(server.f) == nil, "F was filed under the key A had before the listing")
+    }
+
+    /*
+     * A rotation of folder A (a share revoked on this phone) is asked for while a sync's batch holding A and its file is
+     * opening away from the actor. The rotation gives A a fresh key and drops A's row, so no newer row stands for it: the
+     * batch must never file the feed's older key of A over the rotation's. The rotation waits for the feed's turn, as every
+     * write does, and A ends with the key the server holds. Fails if a rotation runs while a batch is away.
+     */
+    @Test func aRotationAskedForWhileABatchOpensAwayKeepsItsKey() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed, page: 10)
+        #expect(await vault.buildCatalogue())
+        let item = try #require(await vault.item(server.a))
+        feed.show(server.a, at: 7)
+        feed.show(server.f, at: 8)
+        await vault.openAway(from: 1)
+        let rotated = HookLog<Bool>()
+        let rotation = HookLog<Task<RotationOutcome, Error>>()
+        await vault.setWhileOpeningAway {
+            guard rotation.all.isEmpty else { return }
+            // Detached, as the screens ask for it: never inside the feed's turn this batch holds.
+            rotation.add(Task.detached { defer { rotated.add(true) }; return try await vault.rotate(item) })
+            // As long as a rotation that doesn't wait would take to land.
+            for _ in 0 ..< 100 where rotated.all.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        }
+        _ = try await vault.sync()
+        await vault.setWhileOpeningAway(nil)
+        _ = try await #require(rotation.all.first).value
+        let held = await vault.heldKey(server.a)
+        #expect(held != nil && held == server.currentKey(server.a), "A holds a key the rotation replaced")
+    }
+
+    /*
      * The pull before a write doesn't get through, and a sync that lands while the write is on its way to the server brings
      * the rows up to date: the write was refused before it was prepared, so nothing it made from the device's rows goes out.
      * Fails if a write is prepared from rows the server hasn't been asked about, whatever they are by the time it is sent.
@@ -1319,6 +1417,9 @@ extension Vault {
     }
 
     func pickRecent(_ count: Int) { recentPick = count }
+    func openAway(from rows: Int) { openAwayFrom = rows }
+    func heldKey(_ id: String) -> Data? { nodeKeys[NodeRef(workspaceId: workspace?.workspaceId ?? "", nodeId: id)] }
+    func setWhileOpeningAway(_ hook: (@Sendable () async -> Void)?) { whileOpeningAway = hook }
     func workspaceRead() async { await confirmingWorkspace?.value }
 }
 
@@ -1331,6 +1432,18 @@ final class HookLog<T: Sendable>: @unchecked Sendable {
 }
 
 extension NodeView {
+    /* The same row, at another change. */
+    func sequenced(_ changeSeq: Int) -> NodeView {
+        var node = NodeView(id: id, workspaceId: workspaceId, parentId: parentId, kind: kind, keyEpoch: keyEpoch, parentKeyEpoch: parentKeyEpoch,
+                            keyEnvelope: keyEnvelope, metadataVersion: metadataVersion, metadataEnvelope: metadataEnvelope,
+                            currentVersion: currentVersion, trashedAt: trashedAt, changeSeq: changeSeq, createdAt: createdAt, updatedAt: updatedAt)
+        node.envelopeSuite = envelopeSuite
+        node.metadataSigner = metadataSigner
+        node.metadataSignature = metadataSignature
+        node.metadataRekey = metadataRekey
+        return node
+    }
+
     /* The same row, as the server last changed it at `updatedAt`. */
     func stamped(_ updatedAt: String) -> NodeView {
         var node = NodeView(id: id, workspaceId: workspaceId, parentId: parentId, kind: kind, keyEpoch: keyEpoch, parentKeyEpoch: parentKeyEpoch,

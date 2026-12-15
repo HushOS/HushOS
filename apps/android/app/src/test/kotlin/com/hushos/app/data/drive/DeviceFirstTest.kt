@@ -249,6 +249,152 @@ class DeviceFirstTest {
     }
 
     /*
+     * Another device gives folder A a new key while this phone's batch of A's file opens outside the vault's lock, and a
+     * listing of the top folder from the server lands meanwhile and takes A's new key in. The device's row of the file was
+     * opened under the key A had when the batch began; it is filed only as the keys the vault holds now open it (here not at
+     * all: that row is wrapped under A's key before, which nothing here keeps), never under the key the listing replaced.
+     * Fails if a batch is filed without being planned again under the lock once it opened.
+     */
+    @Test
+    fun aBatchIsNotFiledUnderAKeyReplacedWhileItOpened() {
+        val a = server.folder(server.root, "A")
+        val inner = server.file(a, "inner.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.openFromDevice(server.root)
+        var landed = 0
+        vault.whileBatchOpens = {
+            if (landed++ == 0) {
+                server.rekeyFolderAs(a)
+                vault.list(server.root, fresh = true)
+            }
+        }
+        val listed = vault.listFromDevice(a)
+        assertEquals("the listing landed while A's rows opened", 1, landed)
+        assertEquals("the listing took A's new key in", server.node(a).keyEpoch.toULong(), vault.nodes.row(vault.workspaceId, a)?.node?.keyEpoch)
+        assertEquals("filed under the key A had before the listing", emptyList<String>(), listed?.rows?.map { it.name })
+        assertEquals(listOf(inner), listed?.unread?.map { it.id })
+    }
+
+    /*
+     * The build's batch holds folder A and its file. Another device gives A a new key while the batch opens outside the lock,
+     * and a listing of the top folder from the server lands meanwhile and opens A's newer row under its new key. The batch
+     * must not file the feed's older copy of A over it (a later move would wrap the key A no longer has, and Android sends no
+     * key epoch with a move): A keeps the listing's row and key, and its file opens under that key or not at all. The next sync
+     * brings the file as it is now. Fails if a batch files a row over a newer one that landed while it opened.
+     */
+    @Test
+    fun aNewerRowListedWhileABuildBatchOpensIsKept() {
+        val a = server.folder(server.root, "A")
+        server.file(a, "inner.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        var landed = 0
+        vault.whileBatchOpens = {
+            if (landed++ == 0) {
+                server.rekeyFolderAs(a)
+                vault.list(server.root, fresh = true)
+            }
+        }
+        vault.buildCatalogue()
+        assertEquals("the listing landed while the build's batch opened", true, landed > 0)
+        assertEquals("A kept the listing's row and key", server.node(a).keyEpoch.toULong(), vault.nodes.row(vault.workspaceId, a)?.node?.keyEpoch)
+        assertEquals("the file isn't filed under A's key before", emptyList<String>(), vault.listFromDevice(a)?.rows?.map { it.name })
+        vault.whileBatchOpens = null
+        vault.sync()
+        assertEquals(listOf("inner.txt"), vault.listChildren(a).map { it.name })
+    }
+
+    /*
+     * Folder A opened early from the device's copy. Another device gives A a new key after the build pulled the feed, and a
+     * listing of the top folder from the server lands before the build hands its tree over, opening A's newer row under its
+     * new key. The handoff must not take that for an older early copy and open the build's older row of A over it: what is
+     * under A was opened against the key A keeps. Fails if the handoff replaces a newer held row with the build's copy.
+     */
+    @Test
+    fun theHandoffKeepsARowNewerThanTheBuilds() {
+        val a = server.folder(server.root, "A")
+        server.file(a, "inner.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.openFromDevice(server.root)
+        var landed = 0
+        vault.beforeHandoff = {
+            if (landed++ == 0) {
+                server.rekeyFolderAs(a)
+                vault.list(server.root, fresh = true)
+            }
+        }
+        vault.buildCatalogue()
+        assertEquals("the listing landed before the handoff", 1, landed)
+        assertEquals("A kept the listing's row and key", server.node(a).keyEpoch.toULong(), vault.nodes.row(vault.workspaceId, a)?.node?.keyEpoch)
+        vault.beforeHandoff = null
+        vault.sync()
+        assertEquals(listOf("inner.txt"), vault.listChildren(a).map { it.name })
+    }
+
+    /*
+     * A rotation of folder A (a share revoked on this phone) is asked for, on another thread, while the build's batch holding
+     * A and its file opens outside the vault's lock. The rotation gives A a fresh key and drops A's row, so nothing newer is
+     * held in its place: were it to run then, the batch would open the feed's older row of A and file its key over the
+     * rotation's. It waits for the batch (and the build) instead, and A ends with the key the server holds. Fails if a
+     * rotation stages or commits keys while a batch is opening.
+     */
+    @Test
+    fun aRotationWhileABatchOpensKeepsItsKey() {
+        val a = server.folder(server.root, "A")
+        server.file(a, "inner.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        val item = vault.resolve(a)
+        var rotation: Thread? = null
+        vault.whileBatchOpens = {
+            if (rotation == null) {
+                rotation = kotlin.concurrent.thread { vault.rotate(item) }
+                // As long as a rotation that doesn't wait would take to land.
+                rotation!!.join(2_000)
+            }
+        }
+        vault.buildCatalogue()
+        vault.whileBatchOpens = null
+        rotation!!.join()
+        assertTrue("A keeps the key the rotation gave it", server.keyOf(a).contentEquals(vault.nodes.key(vault.workspaceId, a)!!))
+        vault.sync()
+        assertEquals(listOf("inner.txt"), vault.listChildren(a).map { it.name })
+    }
+
+    /*
+     * A listing asked for before the file changed elsewhere lands while the build's batch opens the file's newer row: it opens
+     * the older row (and its key) where the vault held nothing. The batch must still file the newer row: an older one arriving
+     * meanwhile is never a reason to leave it, or the feed moves past a change that was never filed. Fails if a batch keeps a
+     * row older than its own because it arrived while the batch opened.
+     */
+    @Test
+    fun anOlderRowListedWhileABatchOpensGivesWayToTheBatchs() {
+        val a = server.folder(server.root, "A")
+        val file = server.file(a, "old.txt", "1".toByteArray())
+        val before = vault().also { it.buildCatalogue() }
+        val older = before.nodes.row(before.workspaceId, file)!!.node
+        server.renameAs(file, "new.txt")
+        lastStart()
+        val vault = vault()
+        var landed = 0
+        vault.whileBatchOpens = {
+            if (landed++ == 0) {
+                // The folder as the server has it, then the file as an answer asked for before the rename gave it.
+                vault.list(server.root, fresh = true)
+                vault.open(older, replace = true)
+            }
+        }
+        vault.buildCatalogue()
+        vault.whileBatchOpens = null
+        assertEquals("the older row landed while the build's batch opened", 1, landed)
+        assertEquals(listOf("new.txt"), vault.listChildren(a).map { it.name })
+    }
+
+    /*
      * An early open lands as the build hands the whole tree over: a folder asked for then, from a device's copy read before
      * the pull (an SQLite without JSON functions keeps the rows it read), opens a file the feed has just deleted. It must
      * not outlive the handoff. Fails if the eviction of deleted early rows runs outside the lock early opens take.

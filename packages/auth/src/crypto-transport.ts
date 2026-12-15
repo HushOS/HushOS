@@ -1,4 +1,5 @@
 import type { CryptoRequests, CryptoResults } from '@hushos/crypto';
+import { INTEGRITIES } from '@hushos/crypto/protocol';
 
 // The auth coordinator depends on this boundary, not Worker or a UI framework.
 // Native shells can supply an IPC/JSI bridge to a crypto implementation.
@@ -23,6 +24,29 @@ export type RequestOptions = {
 
 /* How long a lock waits for requests asked for just before it (drainOnLock) before the worker goes. */
 export const LOCK_DRAIN_MS = 1_000;
+/*
+ * What the worker answers a part's send that a cancel overtook (session.ts): not sent, and to be
+ * tried again. The transport answers the same for a send it still held when the cancel came.
+ */
+const PAUSED: CryptoResults['driveUploadSend'] = {
+    ok: false,
+    status: 0,
+    retryable: true,
+    message: 'Paused.',
+    cancelled: true,
+};
+/* Fewer records than this are checked where they were asked; more are shared across the pool. */
+export const POOL_MIN_RECORDS = 48;
+
+export type TransportOptions = {
+    /*
+     * Helper workers for checking signatures (docs/fast-open-design.md, rule 6): the page's crypto
+     * runs in one worker, and a listing's or the catalogue's driveVerify is split across these. They
+     * hold no keys at all: they are told public keys and public records, and nothing else is ever
+     * sent to them. 0 (the default) keeps everything in the one worker.
+     */
+    helpers?: number;
+};
 
 export interface CryptoTransport {
     request<K extends keyof CryptoRequests>(
@@ -48,7 +72,8 @@ type WorkerMessage = {
     started?: boolean;
 };
 
-export function createBrowserCryptoTransport(createWorker: () => Worker): CryptoTransport {
+/* One worker, its requests answered in the order they were asked. */
+function workerChannel(createWorker: () => Worker): CryptoTransport {
     const worker = createWorker();
     let sequence = 0;
     let closed = false;
@@ -179,6 +204,316 @@ export function createBrowserCryptoTransport(createWorker: () => Worker): Crypto
                     lock();
                 }
             });
+        },
+    };
+}
+
+/*
+ * A verdict as the Integrity contract has them, and nothing else, but `unchecked`: from a helper
+ * that is a check that could not run there (a digest or a signature check that threw), which the
+ * keyed worker may well run, so the share is asked of it instead.
+ */
+const VERDICTS: ReadonlySet<unknown> = new Set(
+    INTEGRITIES.filter((verdict) => verdict !== 'unchecked'),
+);
+/*
+ * Whether a helper's answer holds a verdict the contract knows for every record and version it was
+ * asked about, at the same place and nowhere else. Read from what was asked, so a missing or empty
+ * place (a sparse array) is no answer either. Anything else, and the keyed worker is asked.
+ */
+function answersFor(
+    result: CryptoResults['driveVerify'],
+    nodes: CryptoRequests['driveVerify']['nodes'],
+) {
+    const answered: unknown = result?.nodes;
+    if (!Array.isArray(answered) || answered.length !== nodes.length) return false;
+    for (let at = 0; at < nodes.length; at++) {
+        if (!Object.hasOwn(answered, at)) return false;
+        const node = answered[at] as CryptoResults['driveVerify']['nodes'][number] | undefined;
+        const asked = nodes[at]!;
+        if (!node || node.id !== asked.id || !VERDICTS.has(node.metadata)) return false;
+        const versions: unknown = node.versions;
+        const wanted = asked.versions ?? [];
+        if (!Array.isArray(versions) || versions.length !== wanted.length) return false;
+        for (let which = 0; which < wanted.length; which++) {
+            if (!Object.hasOwn(versions, which)) return false;
+            const version = versions[which] as { id?: unknown; integrity?: unknown } | undefined;
+            if (!version || version.id !== wanted[which]!.id || !VERDICTS.has(version.integrity))
+                return false;
+        }
+    }
+    return true;
+}
+
+/*
+ * The page's crypto: one worker that holds the keys and does everything, and, with `helpers`, a
+ * few more that only check signatures. A listing's or a catalogue batch's driveVerify is mostly
+ * Ed25519 checks over public records (about nine tenths of a batch's time in the worker; opening
+ * the rows is the rest), and none of it needs a key except a re-keyed record's, which stays with
+ * the worker that has its node key. Before a helper is told anything, the keyed worker runs every
+ * check driveVerify makes before the signatures (driveOwnSigner: a family folder is refused there,
+ * which a helper's empty ledger can't tell). A helper that errs, stops answering, or answers with
+ * anything but verdicts for exactly what it was asked is dropped, and what it had is checked by
+ * the keyed worker instead, so a failure costs time, never a verdict.
+ */
+export function createBrowserCryptoTransport(
+    createWorker: () => Worker,
+    options: TransportOptions = {},
+): CryptoTransport {
+    const primary = workerChannel(createWorker);
+    const wanted = Math.max(0, Math.floor(options.helpers ?? 0));
+    let helpers: CryptoTransport[] | null = null;
+    let closed = false;
+    // The keyed worker gone (a lock, or it failed): the helpers go with it.
+    primary.onLock(() => {
+        closed = true;
+        for (const helper of helpers ?? []) helper.lock();
+        helpers = [];
+    });
+    /*
+     * A pooled check is one unit in the keyed worker's order, as one driveVerify is on a single
+     * worker: from its preflight until every share, fallback and re-keyed part is back and merged,
+     * nothing else is sent to the keyed worker, and what is asked meanwhile waits behind it, in
+     * the order it was asked. Only the work inside the check runs in parallel. So nothing can land
+     * between its preflight and a retry (a family forgotten), between its checks and a fallback
+     * (another identity opened), or between it and the opens and checks asked after it.
+     * `waiting` counts the pooled checks under way and what waits behind them; `tail` is when the
+     * last of those may go.
+     */
+    let waiting = 0;
+    let tail: Promise<unknown> = Promise.resolve();
+    /*
+     * Part sends waiting on the page behind a pooled check. An upload's cancel goes to the worker
+     * at once, so one of these would reach it after the cancel and be taken for a resume
+     * (session.ts, cancelledSince): the cancel answers them here instead (`cancelHeld`).
+     */
+    const heldSends = new Set<{
+        input: CryptoRequests['driveUploadSend'];
+        pause: () => void;
+    }>();
+    function inTurn<T>(
+        post: () => Promise<T>,
+        send?: CryptoRequests['driveUploadSend'],
+    ): Promise<T> {
+        if (waiting === 0) return post();
+        waiting++;
+        let paused = false;
+        let pause!: () => void;
+        const answered = new Promise<T>((resolve) => {
+            pause = () => {
+                paused = true;
+                resolve(PAUSED as T);
+            };
+        });
+        const held = send ? { input: send, pause } : null;
+        if (held) heldSends.add(held);
+        let result!: Promise<T>;
+        // Posted in its turn, then the next may be: the keyed worker queues them as it always has.
+        const posted = tail.then(() => {
+            waiting--;
+            if (held) heldSends.delete(held);
+            if (!paused) result = post();
+        });
+        tail = posted;
+        return Promise.race([answered, posted.then(() => (paused ? answered : result))]);
+    }
+    /* A cancel passing the page: the sends it names that wait here are answered as the worker would. */
+    function cancelHeld(cancel: CryptoRequests['driveUploadCancel']) {
+        for (const held of heldSends)
+            if (
+                held.input.objectId === cancel.objectId &&
+                (cancel.index === undefined || held.input.index === cancel.index)
+            ) {
+                heldSends.delete(held);
+                held.pause();
+            }
+    }
+    function asOne<T>(run: () => Promise<T>): Promise<T> {
+        // With nothing ahead it starts at once, its preflight posted now, as a request would be.
+        const done = waiting === 0 ? run() : tail.then(run);
+        waiting++;
+        const finished = () => {
+            waiting--;
+        };
+        tail = done.then(finished, finished);
+        return done;
+    }
+    /* The helpers, started once Drive is about to need them. */
+    function pool() {
+        if (closed || wanted === 0) return [];
+        if (!helpers) {
+            helpers = [];
+            for (let index = 0; index < wanted; index++) {
+                let helper: CryptoTransport;
+                try {
+                    helper = workerChannel(createWorker);
+                } catch {
+                    break;
+                }
+                helper.onLock(() => {
+                    helpers = helpers?.filter((other) => other !== helper) ?? null;
+                });
+                helpers.push(helper);
+            }
+        }
+        return helpers;
+    }
+    /* A driveVerify: in the keyed worker, or, when it is large enough, across the pool as one unit. */
+    function verify(
+        input: CryptoRequests['driveVerify'],
+        options: RequestOptions,
+    ): Promise<CryptoResults['driveVerify']> {
+        const plain: number[] = [];
+        const rekeyed: number[] = [];
+        input.nodes.forEach((node, index) =>
+            (node.metadataRekey || node.versions?.some((version) => version.rekey)
+                ? rekeyed
+                : plain
+            ).push(index),
+        );
+        if (partsFor(pool().length, plain, rekeyed) < 2)
+            return inTurn(() => primary.request('driveVerify', input, options));
+        return asOne(() => pooled(input, options, plain, rekeyed));
+    }
+    /*
+     * How many checks would run at once: a share per helper, one for each POOL_MIN_RECORDS records
+     * and no more than there are helpers, and the re-keyed records in the keyed worker. One alone is
+     * no parallel work, only a preflight and a round trip more: the keyed worker checks it all.
+     */
+    function partsFor(helpers: number, plain: number[], rekeyed: number[]) {
+        if (plain.length < POOL_MIN_RECORDS) return 0;
+        const shares = Math.min(helpers, Math.ceil(plain.length / POOL_MIN_RECORDS));
+        return shares + (rekeyed.length ? 1 : 0);
+    }
+    async function pooled(
+        input: CryptoRequests['driveVerify'],
+        options: RequestOptions,
+        plain: number[],
+        rekeyed: number[],
+    ): Promise<CryptoResults['driveVerify']> {
+        const keyed = (nodes: CryptoRequests['driveVerify']['nodes']) =>
+            primary.request('driveVerify', { ...input, nodes }, options);
+        // The helpers that are still there now that its turn came.
+        const available = [...pool()];
+        if (partsFor(available.length, plain, rekeyed) < 2) return keyed(input.nodes);
+        let self: CryptoResults['driveOwnSigner'];
+        try {
+            // Refused (a family folder, a trust set that doesn't read): the keyed check answers,
+            // with nothing run in the keyed worker in between.
+            self = await primary.request(
+                'driveOwnSigner',
+                { workspaceId: input.workspaceId, signers: input.signers },
+                { idleTimeoutMs: options.idleTimeoutMs },
+            );
+        } catch {
+            return keyed(input.nodes);
+        }
+        const shares = Math.min(available.length, Math.ceil(plain.length / POOL_MIN_RECORDS));
+        const size = Math.ceil(plain.length / shares);
+        // Once a part has failed the check has: no fallback goes out for it after that, to run in
+        // the keyed worker under whatever is asked next.
+        let failed: { error: unknown } | null = null;
+        const settles = <T>(work: Promise<T>) =>
+            work.catch((error: unknown) => {
+                failed ??= { error };
+                throw error;
+            });
+        const parts: { indices: number[]; check: Promise<CryptoResults['driveVerify']> }[] = [];
+        for (let share = 0; share < shares; share++) {
+            const indices = plain.slice(share * size, (share + 1) * size);
+            const nodes = indices.map((index) => input.nodes[index]!);
+            const helper = available[share]!;
+            parts.push({
+                indices,
+                check: settles(
+                    helper
+                        .request(
+                            'driveVerifyAs',
+                            { workspaceId: input.workspaceId, signers: input.signers, self, nodes },
+                            { idleTimeoutMs: options.idleTimeoutMs },
+                        )
+                        .then((result) => {
+                            if (!answersFor(result, nodes))
+                                throw new Error('A helper answered for other records.');
+                            return result;
+                        })
+                        .catch((cause: unknown) => {
+                            // A helper that failed, refused or answered amiss is not asked again: it
+                            // holds no keys, and every check it should have made a keyed one can.
+                            helper.lock();
+                            if (failed) throw cause;
+                            return keyed(nodes);
+                        }),
+                ),
+            });
+        }
+        if (rekeyed.length)
+            parts.push({
+                indices: rekeyed,
+                check: settles(keyed(rekeyed.map((index) => input.nodes[index]!))),
+            });
+        // The turn is held until every part has settled, fallbacks included, whatever failed.
+        const settled = await Promise.allSettled(parts.map((part) => part.check));
+        const answers = settled.map((outcome) => {
+            if (outcome.status === 'rejected') throw failed?.error ?? outcome.reason;
+            return outcome.value;
+        });
+        const out: CryptoResults['driveVerify']['nodes'] = Array.from({
+            length: input.nodes.length,
+        });
+        parts.forEach((part, which) =>
+            part.indices.forEach((index, at) => {
+                out[index] = answers[which]!.nodes[at]!;
+            }),
+        );
+        return { nodes: out };
+    }
+    return {
+        lock: () => primary.lock(),
+        onLock: (listener) => primary.onLock(listener),
+        request<K extends keyof CryptoRequests>(
+            operation: K,
+            input: CryptoRequests[K],
+            options: RequestOptions = {},
+        ) {
+            // Drive is opening: the helpers start now, ready for its first listing's checks.
+            if (operation === 'driveOpenWorkspace') pool();
+            if (operation === 'driveVerify')
+                return verify(input as CryptoRequests['driveVerify'], options) as Promise<
+                    CryptoResults[K]
+                >;
+            // Never held behind a pooled check: a draft sealed as the lock comes, which the lock
+            // lets finish only if it was sent (drainOnLock), and an upload's cancel, which the
+            // worker takes at once. Neither reads what a check reads.
+            if (operation === 'driveUploadCancel')
+                cancelHeld(input as CryptoRequests['driveUploadCancel']);
+            if (options.drainOnLock || operation === 'driveUploadCancel')
+                return primary.request(operation, input, options);
+            // Held behind a pooled check: its buffers are the queue's now, moved as they would be
+            // posted, so a caller that lets go of them meanwhile (a tool's outputs dropped on
+            // cancel) can't make the later post fail and lock the account.
+            // Locked: refused as the keyed worker would, with the caller's buffers left alone.
+            if (closed) return Promise.reject(new Error('Your account is locked.'));
+            if (waiting > 0 && options.transfer?.length) {
+                try {
+                    const owned = structuredClone(
+                        { input, transfer: options.transfer },
+                        { transfer: options.transfer },
+                    );
+                    input = owned.input;
+                    options = { ...options, transfer: owned.transfer };
+                } catch {
+                    return Promise.reject(
+                        new Error('This was cancelled before it could be sent. Please try again.'),
+                    );
+                }
+            }
+            return inTurn(
+                () => primary.request(operation, input, options),
+                operation === 'driveUploadSend'
+                    ? (input as CryptoRequests['driveUploadSend'])
+                    : undefined,
+            );
         },
     };
 }

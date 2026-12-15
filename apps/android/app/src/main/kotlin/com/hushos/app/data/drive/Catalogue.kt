@@ -1,11 +1,13 @@
 package com.hushos.app.data.drive
 
 import com.hushos.app.data.vault.Listed
+import com.hushos.app.data.vault.OpenThreads
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Recents
 import com.hushos.app.data.vault.TrashItem
 import com.hushos.app.data.vault.UnreadTrash
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.openAll
 import java.util.concurrent.ConcurrentHashMap
 
 /*
@@ -108,18 +110,24 @@ internal fun parentsFirst(rows: List<NodeView>, known: (String) -> Boolean = { f
 private fun Vault.file(rows: List<NodeView>, workspaceId: String, into: MutableMap<String, MutableSet<String>> = catalogueChildren) {
     // Where each was found, written to the index on disk once for them all.
     val found = HashMap<String, String>()
-    for (row in rows) {
-        if (row.workspaceId != workspaceId) continue
-        val early = row.id in catalogueEarly && nodes.row(workspaceId, row.id)?.node?.rawJson == row.rawJson
-        if (!early) forget(workspaceId, row.id)
-        row.parentId?.let { parent ->
-            catalogueParents[row.id] = parent
-            if (parents[row.id] != parent) found[row.id] = parent
-        }
-        // In place of a row held meanwhile: an early open (`wantFolder`) may put the device's older copy back between the
-        // forget and here, and the feed's row must win over it, or the cursor moves past a change never filed.
-        if (!early) runCatching { open(row, replace = true) }.onFailure { nodes.putUnread(row) }
-        row.parentId?.let { parent -> into.getOrPut(parent) { ConcurrentHashMap.newKeySet() }.add(row.id) }
+    val mine = rows.filter { it.workspaceId == workspaceId }
+    val early = mine.filter { row -> row.id in catalogueEarly && nodes.row(workspaceId, row.id)?.node?.rawJson == row.rawJson }.mapTo(HashSet()) { it.id }
+    val before = mine.associate { it.id to parents[it.id] }
+    // In place of a row held meanwhile: an early open (`wantFolder`) may put the device's older copy back between the
+    // forget and here, and the feed's row must win over it, or the cursor moves past a change never filed. Each is forgotten
+    // as it is filed; one held newer than the feed's (a listing's, a write's) stays. The whole tree behind what the screen
+    // waits for: in batches, at background priority (Batch.kt).
+    val opening = mine.filter { it.id !in early }
+    val opened = HashMap<String, Opened>()
+    // One that didn't open is filed as unread by openAll, in the same pass.
+    for ((row, result) in opening.zip(openAll(opening, replace = true, forget = true, parallelism = OpenThreads.BACKGROUND))) {
+        if (result != null) opened[row.id] = result
+    }
+    // Filed where the row kept says it is: a newer one kept over the feed's copy may be in another folder.
+    for (row in mine) (opened[row.id]?.node ?: row).parentId?.let { parent ->
+        catalogueParents[row.id] = parent
+        if (before[row.id] != parent) found[row.id] = parent
+        into.getOrPut(parent) { ConcurrentHashMap.newKeySet() }.add(row.id)
     }
     rememberParents(found)
 }
@@ -278,10 +286,10 @@ fun Vault.wantFolder(folderId: String): Boolean = synchronized(earlyLock) {
  */
 private fun Vault.openEarly(rows: Collection<NodeView>, workspaceId: String) {
     val found = HashMap<String, String>()
-    for (row in rows) {
-        if (row.workspaceId != workspaceId || !catalogueEarly.add(row.id)) continue
-        row.parentId?.let { parent -> if (parents[row.id] != parent) found[row.id] = parent }
-        val opened = runCatching { open(row) }.onFailure { nodes.putUnread(row) }.getOrNull()
+    val fresh = rows.filter { row -> row.workspaceId == workspaceId && catalogueEarly.add(row.id) }
+    for (row in fresh) row.parentId?.let { parent -> if (parents[row.id] != parent) found[row.id] = parent }
+    // What the screen waits for: on every core (Batch.kt).
+    for ((row, opened) in fresh.zip(openAll(fresh, replace = false, forget = false, parallelism = OpenThreads.WANTED))) {
         (opened?.node ?: row).parentId?.let { parent -> catalogueChildren.getOrPut(parent) { ConcurrentHashMap.newKeySet() }.add(row.id) }
     }
     rememberParents(found)
@@ -377,7 +385,9 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
                     when {
                         row == null -> if (at.refilling) forget(workspaceId, id) else remove(workspaceId, id)
                         id !in placed -> forget(workspaceId, id)
-                        nodes.row(workspaceId, id)?.node?.rawJson != row.rawJson -> {
+                        // Only an early copy older than the build's is opened again: a row held newer (a listing that re-keyed
+                        // it while the build opened) stays, as the build's batch kept it and opened what is under it under its key.
+                        nodes.row(workspaceId, id)?.node.let { held -> held?.rawJson != row.rawJson && (held == null || !row.olderThan(held)) } -> {
                             forget(workspaceId, id)
                             runCatching { open(row, replace = true) }.onFailure { nodes.putUnread(row) }
                         }

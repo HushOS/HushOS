@@ -1,3 +1,4 @@
+import type { Integrity } from './primitives/signatures';
 export const OPAQUE_PROFILE_VERSION = 1;
 export const ENVELOPE_VERSION = 1;
 export const OPAQUE_IDENTIFIERS = { server: 'hushos/opaque/profile/1' };
@@ -167,3 +168,22 @@ export const GUARD_AHEAD =
  */
 export const GUARD_NOT_KEPT =
     'HushOS couldn’t save this on this device. Free up some space, then try again.';
+
+/*
+ * Every verdict a check may give (Integrity), for a page to hold an answer to: a pool helper's
+ * that names anything else is no answer (the transport's answersFor). Kept whole by the check below.
+ */
+export const INTEGRITIES = [
+    'verified',
+    'seen',
+    'saved-from-link',
+    'resealed',
+    'retired-key',
+    'unknown-signer',
+    'bad-signature',
+    'unsigned',
+    'unchecked',
+] as const satisfies readonly Integrity[];
+type MissingIntegrity = Exclude<Integrity, (typeof INTEGRITIES)[number]>;
+// A verdict added to Integrity and not here fails to compile.
+export const INTEGRITIES_WHOLE: MissingIntegrity extends never ? true : never = true;

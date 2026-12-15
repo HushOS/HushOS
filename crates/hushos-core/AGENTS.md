@@ -83,6 +83,7 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 | `primitives/envelope.rs`         |                                                                                                                                | Contexts, seals, the re-keying primitives                                     |
 | `primitives/ids.rs`              |                                                                                                                                | Scoped ids                                                                    |
 | `drive/drive.rs`                 | `packages/crypto/src/drive/drive.ts`                                                                                           | Node, metadata and version envelopes, content suites, node keys, origin keys  |
+| `drive/batch.rs`                 |                                                                                                                                | `open_batch`: many rows opened across cores, as the per-row functions do      |
 | `account/identity.rs`            |                                                                                                                                | Identity envelopes, upgrades, successions                                     |
 | `primitives/pq.rs`               |                                                                                                                                | ML-DSA-65                                                                     |
 | `primitives/signatures.rs`       | `packages/db/src/signatures.ts` (statement bytes)                                                                              | Hybrid signatures, record statements and integrity verdicts                   |
@@ -175,6 +176,12 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 - `previous_root_key_wrap`/`previous_root_key_open`: option A's `hushos/drive/previous-root-key`, for the root only.
 - `workspace_grant_rewrap` rewraps a workspace grant for a master-key rotation. It refuses a family self-grant (see [Self-grants in a master-key rotation](#self-grants-in-a-master-key-rotation)).
 - In a family folder, apps never use `node_wrap`, `node_open` or `previous_root_key_open` for writes. See [The area ledger](#the-area-ledger-area_ledgerrs).
+
+### Batches (`batch.rs`)
+
+- `open_batch` opens a batch of rows on up to `parallelism` threads (0: every core), each after the row it is under (`BatchParent::Row`), siblings at once, through `node_open`, `metadata_open` and `version_open` themselves. The per-row functions stay.
+- The app names each row's parent (the workspace, an earlier row, or keys it holds) and how it keeps a key from before a key change (`PreviousKeys::Rotation` for the iPhone and the Mac, `Kept` for Android); the answers are what opening and filing the rows one at a time in the batch's order gives. `a_batch_opens_exactly_what_the_rows_open_one_at_a_time` holds it to a sequential model of the apps' path over a generated drive.
+- Threads are scoped to the call and started on the caller's thread, so they take its priority (iOS QoS, Android's nice). No thread pool, no rayon.
 
 ### Re-keyed records
 
