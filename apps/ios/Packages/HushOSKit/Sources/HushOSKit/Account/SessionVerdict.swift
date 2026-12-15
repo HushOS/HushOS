@@ -57,13 +57,14 @@ public enum SessionVerdicts {
 
 extension SessionVerdicts {
     /*
-     * The server said who a session is (`user`): the session is good, and the address is kept for its account
-     * (`LastEmail.placeholder`). Only for a session of that user's: one Files stored for another account while the answer was
-     * on its way is never said good on it, nor given its address. False when it wasn't.
+     * The server at `origin` said who a session is (`user`): the session is good, and the address is kept for its account
+     * (`LastEmail.placeholder`). Only for a session of that account, the server and the user id both: one Files stored for
+     * another account while the answer was on its way (the same id on another server included) is never said good on it,
+     * nor given its address. False when it wasn't.
      */
     @discardableResult
-    public static func confirm(_ user: SessionUser, for session: SharedKeychain.Session?, emails: URL? = nil) -> Bool {
-        guard let session, session.userId.lowercased() == user.id.lowercased() else { return false }
+    public static func confirm(_ user: SessionUser, at origin: String, for session: SharedKeychain.Session?, emails: URL? = nil) -> Bool {
+        guard let session, AccountOwner(session) == AccountOwner(userId: user.id, origin: origin) else { return false }
         record(.good, session)
         LastEmail.confirm(user.email, for: AccountOwner(session), in: emails)
         return true

@@ -227,10 +227,13 @@ extension OnFakeDrive {
                 let anna = SessionUser(id: "A", name: "Anna", email: "anna@example.com", credentialVersion: 1, role: "member")
                 let annas = SharedKeychain.Session(origin: "https://h.test", token: "a", userId: "a")
                 let bens = SharedKeychain.Session(origin: "https://h.test", token: "b", userId: "b")
-                #expect(!SessionVerdicts.confirm(anna, for: bens, emails: folder))
-                #expect(SessionVerdicts.of(bens) == nil)
-                #expect(LastEmail.placeholder(for: bens, verdict: .good, in: folder) == "")
-                #expect(SessionVerdicts.confirm(anna, for: annas, emails: folder))
+                let elsewhere = SharedKeychain.Session(origin: "https://other.test", token: "c", userId: "a")
+                for other in [bens, elsewhere] {
+                    #expect(!SessionVerdicts.confirm(anna, at: "https://h.test/", for: other, emails: folder))
+                    #expect(SessionVerdicts.of(other) == nil)
+                    #expect(LastEmail.placeholder(for: other, verdict: .good, in: folder) == "")
+                }
+                #expect(SessionVerdicts.confirm(anna, at: "https://h.test/", for: annas, emails: folder))
                 #expect(SessionVerdicts.of(annas) == .good)
                 #expect(LastEmail.placeholder(for: annas, verdict: .good, in: folder) == "anna@example.com")
             }

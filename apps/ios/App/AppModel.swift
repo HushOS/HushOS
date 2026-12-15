@@ -141,7 +141,7 @@ final class AppModel {
         guard SharedKeychain.sessionInUse == session else { return }
         if state == .signedIn, vault?.api.session == session {
             AccountStore.shared.adopt(AccountOwner(session))
-            confirmed(user, of: session)
+            confirmed(user, at: session.origin, of: session)
             if let device { Task { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) } }
             if driveStore?.error == DriveStore.sessionEnded { driveStore?.error = nil }
             sessionCheck = .none
@@ -280,8 +280,8 @@ final class AppModel {
         if let version = ownChange.signedIn(userId: user.id, origin: origin) {
             Task { try? await Auth.confirmRecovery(recoveryVersion: version) }
         }
-        // The session this sign-in stored, unless Files stored another since: `confirmed` keeps to the user's own.
-        confirmed(user, of: SharedKeychain.session)
+        // The session this sign-in stored, unless Files stored another since: `confirmed` keeps to this server's account.
+        confirmed(user, at: origin, of: SharedKeychain.session)
         return true
     }
 
@@ -307,11 +307,11 @@ final class AppModel {
         return true
     }
 
-    /* The server said who `session` is: said good, and the address kept for it, only while it is `user`'s (`SessionVerdicts.confirm`). */
-    private func confirmed(_ user: SessionUser, of session: SharedKeychain.Session?) {
+    /* The server at `origin` said who `session` is: said good, and the address kept for it, only while it is that account's (`SessionVerdicts.confirm`). */
+    private func confirmed(_ user: SessionUser, at origin: String, of session: SharedKeychain.Session?) {
         self.user = user
         if !user.email.isEmpty { lastEmail = user.email }
-        SessionVerdicts.confirm(user, for: session)
+        SessionVerdicts.confirm(user, at: origin, for: session)
         if let owner { Task { await FilesDomain.register(for: owner) } }
         // Notifications this account turned on here: the token again, in case iOS replaced it, then what no push showed.
         Task {
