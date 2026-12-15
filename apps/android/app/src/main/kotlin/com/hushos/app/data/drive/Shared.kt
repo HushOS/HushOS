@@ -29,8 +29,14 @@ object Shared {
     private const val PUSH_PENDING = "push-pending-deletions"
     private const val STEP_ADVERTS = "step-adverts"
 
-    /* `email`: for the Files app's root, which names the account; empty for a session saved before it was kept. */
-    data class Session(val origin: String, val token: String, val userId: String, val email: String = "")
+    /*
+     * `email`: for the Files app's root, which names the account; empty for a session saved before it was kept.
+     * `generation`: the account generation (Reservations.generation, which every wipe moves) this snapshot was read or made
+     * under. A vault takes its write allowance from it, never from when it is built, so a session read before a sign-out's
+     * wipe and acted on after it (a request that waited on a lock) writes nothing (Vault, Mirror.write).
+     */
+    data class Session(val origin: String, val token: String, val userId: String, val email: String = "",
+                       val generation: Long = com.hushos.app.data.transfers.Reservations.generation)
     data class Device(val bundle: RememberedDevice, val deviceKey: ByteArray)
 
     /*

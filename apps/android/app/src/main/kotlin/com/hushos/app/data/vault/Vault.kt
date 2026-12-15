@@ -379,11 +379,15 @@ private const val MADE_AT = 1L
 enum class CopyRemoval { REMOVED, CHANGED, LEFT }
 
 class Vault(internal val context: Context, val api: DriveApi) {
+    // A session read before the account was wiped (a sign-out since) opens no vault: whatever it did would be the ended
+    // account's, after its wipe. First, before anything here reads or writes.
+    init { if (api.session.generation != Reservations.generation) throw NotAuthenticated() }
+
     private var accountKey: ByteArray? = null
     private var workspace: WorkspaceView? = null
     private var workspaceKey: ByteArray? = null
     /* The tree mirror on disk and the catalogue built from it (see Catalogue.kt); nothing is written once the account left (Mirror.write). */
-    internal val mirror = Mirror.forAccount(context, Reservations.generation)
+    internal val mirror = Mirror.forAccount(context, api.session.generation)
     @Volatile internal var catalogueState: CatalogueState = CatalogueState.IDLE
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
     internal var rotationPartBytes = ROTATION_REQUEST_BYTES
@@ -572,7 +576,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     companion object {
-        fun fromShared(context: Context): Vault? = Shared.session(context)?.let { Vault(context, DriveApi(it)) }
+        fun fromShared(context: Context): Vault? = Shared.session(context)?.let { of(context, it) }
+
+        /* The vault of `session`, or null when the account was wiped since that snapshot was read. */
+        fun of(context: Context, session: Shared.Session): Vault? = try {
+            Vault(context, DriveApi(session))
+        } catch (_: NotAuthenticated) {
+            null
+        }
 
         /* How long one settings read serves the readers that only look (settingsToLook): one open, one family sync. */
         const val SETTINGS_REUSE_MS = 10_000L

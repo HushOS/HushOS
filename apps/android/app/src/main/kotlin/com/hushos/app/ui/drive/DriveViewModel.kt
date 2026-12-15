@@ -523,7 +523,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         looseWaits.clear()
         keptFamiliesAt = 0L
         // Its start opens from the workspace saved on the phone; the server's is asked for after (loadRoot).
-        vault = (if (session != null) Vault(context, com.hushos.app.data.drive.DriveApi(session)) else Vault.fromShared(context))?.also { it.savedWorkspaceFirst = true }
+        vault = (if (session != null) Vault.of(context, session) else Vault.fromShared(context))?.also { it.savedWorkspaceFirst = true }
         userConfirmed = true
         filesAppChanged()
         refreshOffline()

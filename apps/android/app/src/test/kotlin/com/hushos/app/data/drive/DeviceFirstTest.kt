@@ -201,6 +201,23 @@ class DeviceFirstTest {
     }
 
     /*
+     * A request read the session, then waited (the Files app's, for its vault's lock) while the account signed out, and
+     * builds its vault after the wipe. That vault is refused, and nothing of the ended account is written. Fails if a vault
+     * takes its write allowance from when it is built rather than from its session, which lets a late request put the
+     * account's workspace back after the wipe.
+     */
+    @Test
+    fun aSessionReadBeforeAWipeOpensNoVault() {
+        lastStart()
+        val read = Shared.session(context)!!
+        AccountStore(context.filesDir, context.cacheDir, context.noBackupFilesDir) { Mirror.shared(context).clear() }.wipe()
+        val late = runCatching { Vault(context, DriveApi(read)).also { it.refreshWorkspace() } }
+        assertTrue("refused: ${late.exceptionOrNull()}", late.exceptionOrNull() is NotAuthenticated)
+        assertNull(Vault.of(context, read))
+        assertNull("nothing of the account written back", Mirror.shared(context).document("workspace:${server.userId}"))
+    }
+
+    /*
      * The account signs out while a build's feed page is on its way: the page lands after the wipe, and nothing of it is
      * written, nor anything the vault goes on to do (a listing, whose rows it would index). The phone then holds no row of
      * the mirror and no file of the account. Fails if any write to the device store lands after the wipe, or if the wipe
