@@ -739,3 +739,113 @@ describe('what was asked of a drive the server replaced', () => {
         expect(told).toBe(0);
     });
 });
+
+/*
+ * What a confirmation that failed for a while leaves behind: rows whose checks waited on it are
+ * checked once it stands, a stop that couldn't be sent leaves the sharing ledger as it was, and a
+ * late refusal of an attempt voided since never undoes the one that stood.
+ */
+describe('after a confirmation that failed', () => {
+    const child: NodeView = { ...root, id: 'notes', parentId: 'root', kind: 'file', changeSeq: 2 };
+    const feed = (): ChangeFeed => ({
+        changes: [root, child].map((node) => ({ kind: 'node', changeSeq: node.changeSeq!, node })),
+        nextCursor: 2,
+        hasMore: false,
+        resync: false,
+        head: 2,
+        droppedThrough: 0,
+    });
+    const refusal = new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+
+    test('rows whose checks waited on it are checked once it stands, and are found', async () => {
+        let reachable = false;
+        const h = await setup('saved', {
+            api: {
+                // Out of reach while the tree opens, there once it is back.
+                workspace: async () => {
+                    if (!reachable) throw new TypeError('Failed to fetch');
+                    return view('saved');
+                },
+                changes: async () => feed(),
+            },
+        });
+        h.identity.resolve();
+        await h.client.open(USER);
+        await h.client.buildCatalogue(WS);
+        expect(h.client.catalogueState.phase).toBe('ready');
+        expect(h.client.rowSettled('notes')).toBe(false);
+        // The app asks again (DriveRuntime's retry): the drive is confirmed.
+        reachable = true;
+        await h.client.ready();
+        await vi.waitFor(() => expect(h.client.rowSettled('notes')).toBe(true));
+        expect(h.client.search('Drive').map((hit) => hit.node.id)).toContain('notes');
+    });
+
+    test('a stop refused right before it is sent puts the ledger back, and sends nothing', async () => {
+        let asked = 0;
+        let client!: ReturnType<typeof createDriveClient>;
+        const sent: string[] = [];
+        const shares: Record<string, string[]> = { notes: ['sam'] };
+        const links: Record<string, string> = { l1: 'notes' };
+        const h = await setup('saved', {
+            api: {
+                workspace: async () => {
+                    if (++asked > 1) throw refusal;
+                    return view('saved');
+                },
+                changes: async () => {
+                    throw refusal;
+                },
+                revokeShare: async () => void sent.push('share'),
+                revokeLink: async () => void sent.push('link'),
+            },
+            ledger: {
+                read: async () => ({ shares, links }),
+                addShare: async (node, person) => void (shares[node] = [person]),
+                // The feed refuses the drive while the ledger is saved.
+                removeShare: async (node) => {
+                    delete shares[node];
+                    await client.buildCatalogue(WS);
+                },
+                addLink: async (id, node) => void (links[id] = node),
+                removeLink: async (id) => {
+                    delete links[id];
+                    await client.buildCatalogue(WS);
+                },
+            },
+        });
+        client = h.client;
+        h.identity.resolve();
+        await client.open(USER);
+        await client.ready();
+        const node = { ...child, name: 'notes' } as DriveNode;
+        await expect(
+            client.revokeShare(node, { id: 's1', grantee: { id: 'sam' } } as never),
+        ).rejects.toBe(refusal);
+        expect(shares).toEqual({ notes: ['sam'] });
+        expect(sent).toEqual([]);
+    });
+
+    test('a late refusal of an attempt a withdrawal voided leaves the one that stood', async () => {
+        let asked = 0;
+        const first = deferred<ReturnType<typeof view>>();
+        const h = await setup('saved', {
+            api: {
+                workspace: () => (++asked === 1 ? first.promise : Promise.resolve(view('saved'))),
+                changes: async () => {
+                    throw refusal;
+                },
+            },
+        });
+        h.identity.resolve();
+        await h.client.open(USER);
+        // The feed refuses while the first attempt is out; a fresh one then stands.
+        await h.client.buildCatalogue(WS);
+        await h.client.ready();
+        expect(h.client.workspace?.workspaceId).toBe(WS);
+        first.reject(refusal);
+        await new Promise((done) => setTimeout(done, 20));
+        expect(h.client.workspace?.workspaceId).toBe(WS);
+        expect((await h.mirror.savedWorkspace!(USER))?.workspaceId).toBe(WS);
+    });
+});

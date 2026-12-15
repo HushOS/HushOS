@@ -881,7 +881,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         try {
             checked = await verify(due);
         } catch {
-            // Refused with the drive (`ready`): the rows stay pending, so they take no action.
+            // Refused with the drive (`ready`): the rows stay pending, so they take no action, until
+            // the drive is confirmed and they are checked again (`settleStranded`).
+            stranded = true;
             return;
         }
         if (generation !== startedIn) return;
@@ -955,6 +957,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 });
         }
         return out;
+    }
+    /* Whether a check of pending rows was refused for want of a confirmed drive (`settleVerdicts`). */
+    let stranded = false;
+    /* Once the drive is confirmed: every row still pending is checked, in batches, as it would have been. */
+    function settleStranded() {
+        if (!stranded) return;
+        stranded = false;
+        const startedIn = generation;
+        const due = catalogue.values().filter((node) => node.integrity === PENDING);
+        for (let index = 0; index < due.length; index += OPEN_BATCH)
+            void settleVerdicts(due.slice(index, index + OPEN_BATCH), startedIn);
     }
     /* A row's verdict, checked now when its check is still to run: a write never goes by a pending one. */
     async function verdictOf(node: DriveNode): Promise<NodeIntegrity | null> {
@@ -1081,7 +1094,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         try {
             view = await server.workspace();
         } catch (error) {
-            if (session === startedIn && accessRefused(error)) await refused(userId, error);
+            // Only this attempt's own: one a withdrawal voided may be followed by one that stood.
+            if (session === startedIn && confirmations === round && accessRefused(error))
+                await refused(userId, error);
             throw error;
         }
         const ended = () => {
@@ -1113,7 +1128,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 grant: view.grant,
             });
         } catch (error) {
-            if (session === startedIn) await refused(userId, error);
+            if (session === startedIn && confirmations === round) await refused(userId, error);
             throw error;
         }
         let root = view.root;
@@ -1153,6 +1168,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         workspace = confirmed;
         kept = undefined;
         void options.mirror?.keepWorkspace?.(userId, confirmed).catch(() => {});
+        // Rows whose checks waited on this and were refused are checked now.
+        settleStranded();
         if (drawn && !sameDrive(drawn, confirmed)) redraw(confirmed);
         return confirmed;
     }
@@ -2841,9 +2858,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             ((await options.ledger?.read())?.shares[node.id] ?? []).includes(person);
         if (!familyGrant(share)) await options.ledger?.removeShare(node.id, person);
         const pair = { nodeId: node.id, grantee: person };
+        // Asked again right before sending: refused, nothing was sent, and the ledger is put back.
+        await unsent(node.workspaceId, () =>
+            held ? options.ledger?.addShare(node.id, person) : undefined,
+        );
         try {
             await endOnServer(node.workspaceId, pair, () =>
-                api.revokeShare(node.workspaceId, share.id),
+                server.revokeShare(node.workspaceId, share.id),
             );
         } catch (error) {
             // Shared with them again since, on another device: that share stands, and so does what
@@ -2876,6 +2897,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * removal from a family folder's list is owed before the failure is said. Any other refusal
      * ended nothing and leaves the list alone.
      */
+    /*
+     * The drive confirmed again right before a stop is sent (`ready`), what it took off the ledger
+     * put back (`undo`) when it isn't: then nothing was sent, and the share or link stands.
+     */
+    async function unsent(ws: string, undo: () => Promise<void> | undefined) {
+        try {
+            await ready(ws);
+        } catch (error) {
+            await undo();
+            throw error;
+        }
+    }
     async function endOnServer(ws: string, pair: FamilyPair | null, end: () => Promise<unknown>) {
         try {
             await end();
@@ -3267,9 +3300,16 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // The drive confirmed before the ledger is touched: a stop that can't be sent leaves it.
         await ready(node.workspaceId);
         requireFamilyClient(node.workspaceId, link);
+        const held =
+            !familyGrant(link) && (await options.ledger?.read())?.links[link.id] === node.id;
         if (!familyGrant(link)) await options.ledger?.removeLink(link.id);
         const pair = { nodeId: node.id, grantee: `link:${link.id}` };
-        await endOnServer(node.workspaceId, pair, () => api.revokeLink(node.workspaceId, link.id));
+        await unsent(node.workspaceId, () =>
+            held ? options.ledger?.addLink(link.id, node.id) : undefined,
+        );
+        await endOnServer(node.workspaceId, pair, () =>
+            server.revokeLink(node.workspaceId, link.id),
+        );
         return { listed: options.familyShares ? await unlist(node.workspaceId, pair) : true };
     }
     async function openLink(token: string, secret: string, password: string | null) {
