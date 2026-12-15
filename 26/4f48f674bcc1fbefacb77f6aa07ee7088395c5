@@ -1,0 +1,33 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/SessionLock.swift
+  s_4677cab5ae2f49::t_33b7074b505a4b 1-57
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_327cec95255c1c 89
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_0951cabf77ec88 534,553-554,556,558-560,562-567
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Auth.swift
+  s_4677cab5ae2f49::t_1b45e22447bd19 351-360
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Devices.swift
+  s_4677cab5ae2f49::t_39d5cf38765409 177-181,183,188-198
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyFiles.swift
+  s_4677cab5ae2f49::t_dd8ca0c09dad88 587-588,601-605
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/FilesDomain.swift
+  s_4677cab5ae2f49::t_6b20bd20eab2e4 204-205,207,211-212
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/DevicesTests.swift
+  s_4677cab5ae2f49::t_9b962ee5b91d83 79-81,83-95,99-102,105-189
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "264f48f674bcc1fbefacb77f6aa07ee7088395c5",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
