@@ -1492,9 +1492,16 @@ public actor Vault {
         }
         var items: [Opened] = []
         for node in latest.values {
+            // Out while an earlier row was resolved: nothing more is remembered or asked.
+            try refuseEndedSession()
             if let parent = node.parentId { rememberParent(node.id, parent: parent) }
             forget(node.id)
-            if let opened = try? await resolve(node.id) { items.append(opened) }
+            do { items.append(try await resolve(node.id)) } catch {
+                // A row that doesn't open is left out; the session's end, or the read given up, ends the read, never a
+                // shorter Recent answered as whole.
+                try refuseEndedSession()
+                if ErrorWords.isCancellation(error) { throw error }
+            }
         }
         return Recents(items, limit: limit) { self.opened[$0]?.node.parentId ?? self.parents[$0] }
     }

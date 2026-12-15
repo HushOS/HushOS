@@ -845,6 +845,26 @@ extension OnFakeDrive {
     }
 
     /*
+     * Recent from the server's feed, before the catalogue: each row resolved by listing its folder. Files hears a 401 while
+     * the first of those listings is out. Recent is refused as the session's end, with nothing more resolved after it.
+     * Fails if the refusal is taken for one row that didn't open and a shorter Recent is answered as whole.
+     */
+    @Test func aSessionEndWhileRecentResolvesItsRowsEndsTheRead() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let vault = try await vault(feed)
+            let listings = HookLog<Int>()
+            await vault.listingPage {
+                listings.add(1)
+                SessionVerdicts.suspend(server.session)
+            }
+            await #expect(throws: DriveAPIError.self) { _ = try await vault.recents() }
+            #expect(listings.all.count == 1, "\(listings.all.count) listings")
+        }
+    }
+
+    /*
      * A folder's only page is on its way when Files hears a 401 (the session suspended). What it brings is neither opened nor
      * indexed, and the listing is refused as the session's end. Fails if a page that landed after the session went out is
      * taken in (a withdrawn folder drawn again under a suspended session).
