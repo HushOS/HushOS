@@ -58,13 +58,19 @@ private const val BATCH_ROWS = 2_000
 
 private fun Vault.openBatched(rows: List<NodeView>, replace: Boolean, forget: Boolean, parallelism: Int): List<Opened?> {
     val first = synchronized(this) { plan(rows, replace, forget, parallelism) } ?: return oneAtATime(rows, replace, forget)
-    // Outside the lock: the screens' own opens and lists go on meanwhile.
-    val outcomes = if (parallelism == OpenThreads.BACKGROUND) inBackground { openBatch(first.batch) } else openBatch(first.batch)
+    // Outside the lock: the screens' own opens and lists go on meanwhile. A batch the core refuses whole (nothing a row
+    // carries should make it) opens row by row, as before batches: one row's trouble never fails the rest.
+    val outcomes = runCatching {
+        if (parallelism == OpenThreads.BACKGROUND) inBackground { openBatch(first.batch) } else openBatch(first.batch)
+    }.getOrNull() ?: return oneAtATime(rows, replace, forget)
+    whileBatchOpens?.invoke()
     return synchronized(this) {
-        // Filed only as opened under what this vault holds now: a listing meanwhile may have opened one of these rows or a
-        // folder above them. Then opened again here, under the lock, never under keys since replaced.
+        // Filed only as opened under what this vault holds now: a listing meanwhile may have opened one of these rows (newer
+        // than this copy: kept) or a folder above them. Then opened again here, under the lock, never under keys since replaced.
         val again = plan(rows, replace, forget, parallelism) ?: return oneAtATime(rows, replace, forget)
-        if (again == first) file(rows, first, outcomes, forget) else file(rows, again, openBatch(again.batch), forget)
+        if (again == first) return file(rows, first, outcomes, forget)
+        val reopened = runCatching { openBatch(again.batch) }.getOrNull() ?: return oneAtATime(rows, replace, forget)
+        file(rows, again, reopened, forget)
     }
 }
 
@@ -79,10 +85,18 @@ private fun <T> inBackground(work: () -> T): T {
     }
 }
 
-/* What a batch can't say (a family's rows, a workspace not this account's, one row named twice): `open` itself, row by row. */
+/*
+ * What a batch can't say (a family's rows, a workspace not this account's, one row named twice) or the core refused: `open`
+ * itself, row by row, a row newer than this copy kept as the batch keeps it.
+ */
 private fun Vault.oneAtATime(rows: List<NodeView>, replace: Boolean, forget: Boolean): List<Opened?> = rows.map { row ->
-    if (forget) forget(row.workspaceId, row.id)
-    runCatching { open(row, replace) }.getOrNull()
+    synchronized(this) {
+        val newer = if (forget) nodes.row(row.workspaceId, row.id)?.takeIf { row.olderThan(it.node) } else null
+        newer ?: run {
+            if (forget) forget(row.workspaceId, row.id)
+            runCatching { open(row, replace) }.getOrNull()
+        }
+    }
 }
 
 /*
@@ -100,7 +114,9 @@ private fun Vault.plan(rows: List<NodeView>, replace: Boolean, forget: Boolean, 
         // A family's rows open through its ledger alone, and `parentKeyFor` answers differently for another account's.
         if (isFamilyWorkspace(ws) || !ws.equals(ownWorkspaceId, ignoreCase = true)) return null
         if (runCatching { checkSuite(row.envelopeSuite) }.isFailure) { plans.add(RowPlan.Refused); continue }
-        val kept = if (forget) null else nodes.row(ws, row.id)
+        // `forget` drops what is held for a copy as new or newer; a row newer than this copy (a listing's, a write's) stays,
+        // and what is under it opens under its key: a row is never filed over a newer one.
+        val kept = nodes.row(ws, row.id)?.let { held -> if (!forget || row.olderThan(held.node)) held else null }
         if (kept != null && (sameRecords(kept.node, row) || row.olderThan(kept.node) || !replace)) { plans.add(RowPlan.Held(kept)); continue }
         if (nodes.workspacesOf(row.id).any { !it.equals(ws, ignoreCase = true) && isFamilyWorkspace(it) }) { plans.add(RowPlan.Refused); continue }
         if (row.id in inBatch) return null
@@ -133,7 +149,7 @@ private fun Vault.plan(rows: List<NodeView>, replace: Boolean, forget: Boolean, 
 /* What the batch opened, kept as `open` keeps a row of this account's own drive, in order. */
 private fun Vault.file(rows: List<NodeView>, plan: Plan, outcomes: List<BatchOutcome>, forget: Boolean): List<Opened?> =
     rows.zip(plan.rows).map { (row, step) ->
-        if (forget) forget(row.workspaceId, row.id)
+        if (forget && step !is RowPlan.Held) forget(row.workspaceId, row.id)
         when (step) {
             is RowPlan.Held -> step.row
             RowPlan.Refused -> null

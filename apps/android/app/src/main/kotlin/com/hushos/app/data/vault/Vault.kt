@@ -505,6 +505,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal var afterFamilyOpen: (() -> Unit)? = null
     /* Tests: runs right before a row opened by a share's or this account's keys is kept (a family's proof landing there). */
     internal var beforeKept: ((workspaceId: String) -> Unit)? = null
+    /* Tests: runs while a batch of rows opens outside the lock, before it is filed (Batch.kt; a listing landing meanwhile). */
+    internal var whileBatchOpens: (() -> Unit)? = null
     /* Tests: runs once a kept file came down, before it is recorded (a removal landing there). */
     internal var beforeKeptRecorded: (() -> Unit)? = null
     /* Tests: runs as a write reaches its final gate, before it is checked (a sync proving the folder meanwhile). */
