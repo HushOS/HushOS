@@ -728,3 +728,24 @@ test('a check that would run in one place goes to the keyed worker whole; with a
     expect(out.slice(0, 60).every((node) => node.metadata === HELPER)).toBe(true);
     expect(out[60]!.metadata).toBe(KEYED);
 });
+
+test('a request made after a lock during a pooled check is refused with its caller’s bytes left whole', async () => {
+    const { transport, primary, helpers } = await opened(2);
+    const checking = transport.request('driveVerify', {
+        workspaceId: 'ws',
+        signers: {},
+        nodes: many(60),
+    } as never);
+    checking.catch(() => {});
+    primary.answer(primary.posted.at(-1)!.id, SELF);
+    await vi.waitFor(() => expect(helpers[0]!.posted).toHaveLength(1));
+    transport.lock();
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    await expect(
+        transport.request('driveSourceAppend' as never, { sourceId: 's', bytes } as never, {
+            transfer: [bytes.buffer],
+        }),
+    ).rejects.toThrow('locked');
+    // Still the caller's: not moved into a queue that will never send it.
+    expect([...bytes]).toEqual([1, 2, 3, 4]);
+});

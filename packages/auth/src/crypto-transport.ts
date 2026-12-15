@@ -492,6 +492,8 @@ export function createBrowserCryptoTransport(
             // Held behind a pooled check: its buffers are the queue's now, moved as they would be
             // posted, so a caller that lets go of them meanwhile (a tool's outputs dropped on
             // cancel) can't make the later post fail and lock the account.
+            // Locked: refused as the keyed worker would, with the caller's buffers left alone.
+            if (closed) return Promise.reject(new Error('Your account is locked.'));
             if (waiting > 0 && options.transfer?.length) {
                 try {
                     const owned = structuredClone(
