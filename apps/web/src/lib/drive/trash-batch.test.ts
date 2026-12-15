@@ -10,8 +10,10 @@ import { describe, expect, test } from 'vitest';
 import { createSpaceRegistry, FOLDER_GONE } from '@/lib/drive/space-registry';
 import {
     BUSY_RETRY_MS,
+    heldToSession,
     purgeBatch,
     restoreBatch,
+    SESSION_OVER,
     trashBatch,
     type TrashParts,
 } from '@/lib/drive/trash-batch';
@@ -700,5 +702,51 @@ describe('a workspace this device may no longer change', () => {
         const again = await trashBatch([node('a', 'family'), node('x')], parts);
         expect(again.gone).toEqual(['x']);
         expect(again.error).toMatchObject({ message: FOLDER_GONE });
+    });
+});
+
+describe('a selection held to the session it began in', () => {
+    /* Busy at full size; the session ends during the pause before the halves go. */
+    function endingInThePause() {
+        const world = server({ busyAbove: MAX_TRASH_BATCH / 2 });
+        let live = true;
+        const parts = heldToSession(
+            {
+                ...world.parts,
+                pause: async (ms: number) => {
+                    world.paused.push(ms);
+                    live = false;
+                },
+            },
+            () => live,
+        );
+        return { ...world, parts };
+    }
+
+    test('a busy move to the trash is not sent again once the session has ended', async () => {
+        const all = many('n', MAX_TRASH_BATCH);
+        const { parts, sent, inTrash } = endingInThePause();
+        const result = await trashBatch(
+            all.map((id) => node(id)),
+            parts,
+        );
+        expect(sent.trash.map((request) => request.ids.length)).toEqual([MAX_TRASH_BATCH]);
+        expect(result.gone).toEqual([]);
+        expect((result.error as Error).message).toBe(SESSION_OVER);
+        expect(all.filter(inTrash)).toEqual([]);
+    });
+
+    test('a busy Undo is not sent again once the session has ended', async () => {
+        const all = many('n', MAX_TRASH_BATCH);
+        const { parts, sent, inTrash, trashEach } = endingInThePause();
+        await trashEach(all);
+        const result = await restoreBatch(
+            all.map((id) => node(id)),
+            parts,
+        );
+        expect(sent.restore.map((request) => request.length)).toEqual([MAX_TRASH_BATCH]);
+        expect(result.back).toEqual([]);
+        expect((result.error as Error).message).toBe(SESSION_OVER);
+        expect(all.filter(inTrash)).toEqual(all);
     });
 });

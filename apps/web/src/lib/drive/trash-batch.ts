@@ -47,6 +47,24 @@ export const BUSY_RETRY_MS = 1_000;
  */
 export const BUSY_HALVINGS = 3;
 
+/* Why a request held to a session that has ended is not sent (heldToSession, trash-place.ts). */
+export const SESSION_OVER = 'This session is over.';
+
+/*
+ * `parts` held to the session they began in (sessionNow): once it ends (a sign-out begun in any
+ * tab, or the device locked), no request is sent, a busy one's second try after its pause included.
+ */
+export function heldToSession<P extends Pick<TrashParts, 'refuse'>>(
+    parts: P,
+    stands: () => boolean,
+): P {
+    return {
+        ...parts,
+        refuse: (workspaceId: string) =>
+            stands() ? (parts.refuse?.(workspaceId) ?? null) : SESSION_OVER,
+    };
+}
+
 /* The server turned the request away whole: the workspace was busy (409), and nothing in it moved. */
 const isBusy = (error: unknown) => error instanceof DriveApiError && error.status === 409;
 const pauseOf = (parts: Pick<TrashParts, 'pause'>) =>

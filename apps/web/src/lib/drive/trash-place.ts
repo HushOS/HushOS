@@ -2,7 +2,7 @@ import { DriveApiError } from '@hushos/drive/api';
 import type { DriveClient, DriveNode, TrashItem } from '@hushos/drive/client';
 import { MAX_TRASH_BATCH, TRASH_RETENTION_DAYS } from '@hushos/drive/protocol';
 import { FOLDER_GONE, type createSpaceRegistry } from '@/lib/drive/space-registry';
-import { purgeBatch, restoreBatch } from '@/lib/drive/trash-batch';
+import { purgeBatch, restoreBatch, SESSION_OVER } from '@/lib/drive/trash-batch';
 import { KEY_CHANGE_WAIT } from '@/lib/families/key-change-words';
 
 /*
@@ -71,7 +71,7 @@ type Spaces = Pick<
 >;
 
 /* Why a run sends nothing more: the session or the family it began in is over. Said nowhere. */
-export const RUN_OVER = 'This session is over.';
+export const RUN_OVER = SESSION_OVER;
 
 export type TrashRun = {
     /*

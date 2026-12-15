@@ -27,7 +27,7 @@ import { sessionNow } from '@/lib/account/device-session';
 import { driveApi, linkApi, reportApi } from '@/lib/drive/drive-api';
 import { keyChangeWords } from '@/lib/families/key-change-words';
 import { asSaved } from '@/lib/drive/saved-here';
-import { restoreBatch, trashBatch, type TrashParts } from '@/lib/drive/trash-batch';
+import { heldToSession, restoreBatch, trashBatch, type TrashParts } from '@/lib/drive/trash-batch';
 import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
 import { sharedRefusal } from '@/lib/drive/shared-folder';
 import { folderKey, forgetConfirmed, listingAsked, withConfirmed } from '@/lib/drive/listing-cache';
@@ -383,11 +383,13 @@ export const beginTrash = (groupId: string | null) =>
             : { groupId },
         sessionNow(),
     );
+// Each held to the session it began in: a busy request is sent again a second later, by then
+// perhaps after a sign-out or a lock.
 export function trashNodes(nodes: DriveNode[], onMoved?: (ids: string[]) => void) {
-    return trashBatch(nodes, trashParts, onMoved);
+    return trashBatch(nodes, heldToSession(trashParts, sessionNow()), onMoved);
 }
 export function restoreNodes(nodes: DriveNode[], onBack?: (back: DriveNode[]) => void) {
-    return restoreBatch(nodes, trashParts, onBack);
+    return restoreBatch(nodes, heldToSession(trashParts, sessionNow()), onBack);
 }
 
 /* The name a copy takes among `taken`: the original, else "name (copy)", "name (copy 2)", and so on. */
