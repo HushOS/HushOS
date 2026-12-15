@@ -1,0 +1,33 @@
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_6746dd103481c6 17,386,488
+apps/web/src/components/drive/home-view.tsx
+  s_4677cab5ae2f49::t_bec6d66138aa12 60,465-469
+apps/web/src/lib/drive/pending-rows.test.ts
+  s_4677cab5ae2f49::t_56c4d10480fdf1 3-5,28-29,49,51-55,63-95
+apps/web/src/lib/drive/pending-rows.ts
+  s_67cd6580727af5::t_c27f31c4653fdd 4,106-110,112,125,134-144,162-175,187-188,191-192,194-199,202-217
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ec766fb536fdd9f67db7e6d9d263a80a7dd89b8d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_67cd6580727af5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27573-5e37-77d2-b638-baa0b181a5c2",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
