@@ -165,6 +165,50 @@ The client-parity rule applies: each pull request changes the web, the iPhone an
 4. **Background work out of the way.** Rule 4: the worker's priority queue, thumbnails out of the worker, utility priority on the phones.
 5. **Batches across cores.** Rule 6: a batch open in `hushos-core`, used by the iPhone, the Mac and Android, and a worker pool on the web.
 6. **The numbers after**, taken the same way as the numbers before, and written in here.
+7. **Family folders.** Not built yet; next after the release. Today, family folders get none of steps 2 to 5 on the phones and the Mac: each family folder's index lives in memory, is pulled from the start of its feed each launch after the own catalogue is built, and its rows open one at a time through the family's ledger (the mirror on disk holds one workspace per device). On the web a family folder has its own IndexedDB copy and catalogue, but waits on the family sync for its keys before drawing, and the signature pool refuses it (its records are judged by the member list). Step 7 gives family folders the same treatment: a device store that holds several workspaces, each wiped when its family is left; family keys opened from the device before the family sync answers; batches; and the pool able to judge family records. It also settles the epoch pools: the web's upload queue keeps a per-workspace epoch pool for family folders too, and a pooled epoch older than a key change another device started may leave a new node under an older key, so family writes allocate per write until that is settled.
+8. **Every screen.** After the release, the same treatment for every screen on every client: Shared, Trash, Contacts, Account, two-step and device approvals, opening a file, the public share page, sign-up, sign-in and sign-out. Each starts with timing marks; the work is the same as here: fewer requests in a row, the device first, and showing at once only what is safe to undo.
+
+### The numbers after (2026-12-16, main at #628)
+
+Measured as the numbers before were, on a production build against the 10,021-item drive. Medians, with ranges.
+
+| Web, Chromium, 150 ms latency  | Before (#612)     | Step 3 (#615) | After                |
+| ------------------------------ | ----------------- | ------------- | -------------------- |
+| Home first rows                | 901 ms (871–954)  | 492 ms        | **447 ms (426–489)** |
+| Files first rows               | 923 ms (916–1075) | 463 ms        | **444 ms (396–596)** |
+| Drive opened                   | ~480 ms           | ~300 ms       | 275–304 ms           |
+| Catalogue ready (Home / Files) | 3.9 s / 3.7 s     | 3.3 s / 3.4 s | **2.2 s / 1.8 s**    |
+
+| Web, Chromium, unthrottled     | Before           | After                |
+| ------------------------------ | ---------------- | -------------------- |
+| Home first rows                | 308 ms (266–533) | 293 ms (269–305)     |
+| Files first rows               | 434 ms (269–657) | **254 ms (247–262)** |
+| Catalogue ready (Home / Files) | ~3.7 s           | **1.9 s / 1.5 s**    |
+
+| Android emulator, from process start | Before           | Step 2 | After                  |
+| ------------------------------------ | ---------------- | ------ | ---------------------- |
+| Recent's first rows                  | 4.6 s (3.8–10.0) | 4.2 s  | **0.70 s (0.62–0.79)** |
+| Catalogue build ended                | 4.6 s            | 4.1 s  | **2.4 s (2.1–2.5)**    |
+
+The iPhone's numbers after are taken on the device before the release, and added here.
+
+What is short of the targets: unthrottled, the web's Home moved little (308 → 293 ms); its gain is a tighter range, and Home's first rows still come about 40 ms after Files'. The web's first rows at 150 ms latency are still above 200 ms after the drive screen appears: about 290 ms of unlock (the route's session check and the key restore) is on the path (open question 2).
+
+### Writes
+
+Each request from users near Cloudflare's Singapore edge costs about 280 ms of distance to the origin in Germany; the server spends 5–25 ms. Creating a folder made four requests in a row. Now, on every client:
+
+- The own drive skips the epoch request: the server accepts any epoch up to 10,000 there without an allocation (`epochWasAllocated`). Family folders and shares still allocate just before each write.
+- A new folder and a queued upload show at once as pending rows, inert until the server confirms them; a failure removes them.
+- The confirmed row comes from the write's own answer, not a re-list; a landed upload refreshes only its folder.
+
+| Web, 300 ms latency  | Before  | After                       |
+| -------------------- | ------- | --------------------------- |
+| New folder on screen | 940 ms  | **4 ms**                    |
+| New folder confirmed | 940 ms  | **325 ms** (one round trip) |
+| Upload row on screen | 1978 ms | **5 ms**                    |
+
+On the Android emulator, a new folder's row shows at once and is confirmed 66–192 ms later. Writes right after launch still wait for the whole catalogue build (rule 9); waiting only for the catch-up and the parent's chain is a follow-up.
 
 The targets, on a reopen of 10,021 items with the device's copy:
 
@@ -176,5 +220,5 @@ On a first open, the open folder appears after one listing round trip plus the t
 
 ## 5. Open questions
 
-1. **A sealed snapshot of the opened tree?** It would hold the opened names in one blob, sealed under the device's key and deleted on sign-out. Opening the whole tree would then take one bulk decrypt instead of one key unwrap per item. The cost is a second cache that has to be kept in step with the feed's cursor. Recommendation: not now. Decide after step 6, and only if the background opening is still felt.
+1. **A sealed snapshot of the opened tree?** It would hold the opened names in one blob, sealed under the device's key and deleted on sign-out. Opening the whole tree would then take one bulk decrypt instead of one key unwrap per item. The cost is a second cache that has to be kept in step with the feed's cursor. Recommendation: not now. After step 6 the background opening is ~1.5–2.4 s and off the path to the first rows, so it is still not needed.
 2. **The web's session check** is a server round trip before the route loads. It stays: the cookie is the session. It can run in parallel with restoring the device's keys rather than before it.
