@@ -1556,8 +1556,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
             // Only what was redrawn stops being owed: a change in a folder whose listing failed (or any, when Recent did) is
             // named by the next sync again, so a later answer redraws it.
-            if (vault === from) from?.redrawn(if (missed.recent) emptyMap() else owed.filterKeys { id ->
-                missed.folders.none { folder -> folder == id || shown[folder]?.any { it.id == id } == true }
+            if (vault === from) from?.redrawn(if (missed.recent) emptyMap() else {
+                // The failed folders and what they show, gathered once: each owed change is then a lookup.
+                val unredrawn = HashSet<String>()
+                for (folder in missed.folders) { unredrawn.add(folder); shown[folder]?.forEach { unredrawn.add(it.id) } }
+                owed.filterKeys { it !in unredrawn }
             })
         }
         if (state.value.gate != Gate.SIGNED_IN) return
