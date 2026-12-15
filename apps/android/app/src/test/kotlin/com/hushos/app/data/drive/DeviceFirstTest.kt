@@ -452,6 +452,31 @@ class DeviceFirstTest {
     }
 
     /*
+     * A move of a file from A into B lands while the build hands its tree over, after each row's parent was read for the
+     * index. It waits for the index to be in place, then files itself there: B lists it, A doesn't. Fails if a row's change
+     * can commit between the handoff's reading of parents and its putting the index in place.
+     */
+    @Test
+    fun aMoveLandingDuringTheHandoffIsIndexedWhereItLands() {
+        val a = server.folder(server.root, "A")
+        val b = server.folder(server.root, "B")
+        val file = server.file(a, "moved.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        var mover: Thread? = null
+        vault.whileHandingOff = {
+            vault.whileHandingOff = null
+            mover = Thread { vault.move(file, b) }.also { it.start() }
+            Thread.sleep(1_500)
+        }
+        vault.buildCatalogue()
+        mover!!.join(10_000)
+        assertEquals("the move went through", b, server.node(file).parentId)
+        assertEquals(listOf("moved.txt"), names(vault, b))
+        assertEquals(emptyList<String>(), names(vault, a))
+    }
+
+    /*
      * A rotation of folder A (a share revoked on this phone) is asked for, on another thread, while the build's batch holding
      * A and its file opens outside the vault's lock. The rotation gives A a fresh key and drops A's row, so nothing newer is
      * held in its place: were it to run then, the batch would open the feed's older row of A and file its key over the

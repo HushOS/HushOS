@@ -399,48 +399,57 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
         }
         beforeHandoff?.invoke()
         // The whole tree in place of what opened early, each folder in one step, so none lists half its rows.
+        // Under the locks a row's change commits under too (`open` the vault's, `adopt` the copies lock, a batch the open turn,
+        // in the documented order), so none lands between the parents read below and the index put in place.
         earlyLock.withLock {
-            // Opened early from the device's copy and gone from the mirror since: a tombstone this pull applied, the head
-            // reached or not (a pull cut off after a page). Nothing that answers (Recent, search, a folder) keeps it. Under
-            // the lock every early open takes, so none lands between this and the handoff.
-            // And one opened early after the build filed its row (an early open landing late, from a device's copy read
-            // before the pull) is put back as the build has it: the row the build held back stays out, and the row the
-            // build couldn't open stays unread, never the older copy that opened.
-            if (catalogueEarly.isNotEmpty()) {
-                val kept = held.associateBy { it.id }
-                val placed = ordered.mapTo(HashSet()) { it.id }
-                for (id in catalogueEarly) {
-                    val row = kept[id]
-                    when {
-                        row == null -> if (at.refilling) forget(workspaceId, id) else remove(workspaceId, id)
-                        id !in placed -> forget(workspaceId, id)
-                        // Only an early copy older than the build's is opened again: a row held newer (a listing that re-keyed
-                        // it while the build opened) stays, as the build's batch kept it and opened what is under it under its key.
-                        nodes.row(workspaceId, id)?.node.let { held -> held?.rawJson != row.rawJson && (held == null || !row.olderThan(held)) } -> {
-                            forget(workspaceId, id)
-                            runCatching { open(row, replace = true) }.onFailure { nodes.putUnread(row) }
+            synchronized(openTurn) {
+                synchronized(this) {
+                    synchronized(familyCopiesLock) {
+                        // Opened early from the device's copy and gone from the mirror since: a tombstone this pull applied, the head
+                        // reached or not (a pull cut off after a page). Nothing that answers (Recent, search, a folder) keeps it. Under
+                        // the lock every early open takes, so none lands between this and the handoff.
+                        // And one opened early after the build filed its row (an early open landing late, from a device's copy read
+                        // before the pull) is put back as the build has it: the row the build held back stays out, and the row the
+                        // build couldn't open stays unread, never the older copy that opened.
+                        if (catalogueEarly.isNotEmpty()) {
+                            val kept = held.associateBy { it.id }
+                            val placed = ordered.mapTo(HashSet()) { it.id }
+                            for (id in catalogueEarly) {
+                                val row = kept[id]
+                                when {
+                                    row == null -> if (at.refilling) forget(workspaceId, id) else remove(workspaceId, id)
+                                    id !in placed -> forget(workspaceId, id)
+                                    // Only an early copy older than the build's is opened again: a row held newer (a listing that re-keyed
+                                    // it while the build opened) stays, as the build's batch kept it and opened what is under it under its key.
+                                    nodes.row(workspaceId, id)?.node.let { held -> held?.rawJson != row.rawJson && (held == null || !row.olderThan(held)) } -> {
+                                        forget(workspaceId, id)
+                                        runCatching { open(row, replace = true) }.onFailure { nodes.putUnread(row) }
+                                    }
+                                }
+                            }
                         }
+                        // A row moved after its batch was filed (a listing's newer row, a write's answer) is indexed where the row held
+                        // now is: the folder it left wouldn't list it, and the one it is in would miss it until the next sync.
+                        for ((parent, children) in filed.entries.toList()) for (id in children.toList()) {
+                            val now = heldNode(workspaceId, id)?.parentId ?: continue
+                            if (now == parent) continue
+                            children.remove(id)
+                            filed.getOrPut(now) { ConcurrentHashMap.newKeySet() }.add(id)
+                            catalogueParents[id] = now
+                        }
+                        whileHandingOff?.invoke()
+                        for ((parent, children) in filed) catalogueChildren[parent] = children
+                        catalogueChildren.keys.retainAll(filed.keys)
+                        catalogueState = CatalogueState.READY
+                        // Every row filed from a mirror the feed was read to the head of: writes need not wait any more.
+                        if (pulled && !at.refilling) earlyAtHead = true
+                        catalogueDevice = null
+                        catalogueAnswers.clear()
+                        catalogueEarly.clear()
+                        catalogueRecent = null
                     }
                 }
             }
-            // A row moved after its batch was filed (a listing's newer row, a write's answer) is indexed where the row held
-            // now is: the folder it left wouldn't list it, and the one it is in would miss it until the next sync.
-            for ((parent, children) in filed.entries.toList()) for (id in children.toList()) {
-                val now = heldNode(workspaceId, id)?.parentId ?: continue
-                if (now == parent) continue
-                children.remove(id)
-                filed.getOrPut(now) { ConcurrentHashMap.newKeySet() }.add(id)
-                catalogueParents[id] = now
-            }
-            for ((parent, children) in filed) catalogueChildren[parent] = children
-            catalogueChildren.keys.retainAll(filed.keys)
-            catalogueState = CatalogueState.READY
-            // Every row filed from a mirror the feed was read to the head of: writes need not wait any more.
-            if (pulled && !at.refilling) earlyAtHead = true
-            catalogueDevice = null
-            catalogueAnswers.clear()
-            catalogueEarly.clear()
-            catalogueRecent = null
         }
         pulled
     } catch (error: Exception) {

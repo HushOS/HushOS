@@ -435,6 +435,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     @Volatile internal var earlyAtHead = false
     /* Tests: runs as a build is about to put the whole tree in place of what opened early (an early open landing there). */
     internal var beforeHandoff: (() -> Unit)? = null
+    /* Tests: runs in the handoff once each row's parent was read, before the index is put in place. */
+    internal var whileHandingOff: (() -> Unit)? = null
 
     /*
      * Every write of this vault: the top-level `writing` (VaultFamilies.kt), after `requireAtHead` for the outermost one, so
