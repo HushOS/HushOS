@@ -219,13 +219,18 @@ public actor Vault {
             if catalogueState != oldValue { tellOpening() }
             // Stopped after the screens may have drawn from it (this device's copy, then a refusal, a sign-out, a server too
             // old): they let go of what they drew (`takeCatalogueWithdrawn`).
-            if case .failed = catalogueState, oldValue == .ready || oldValue == .building { catalogueWithdrawn = true }
+            if case .failed = catalogueState, oldValue == .ready || oldValue == .building {
+                catalogueWithdrawn = true
+                catalogueRedrawOwed = true
+            }
         }
     }
     /* The catalogue stopped answering since the screens last asked (`takeCatalogueWithdrawn`). */
     var catalogueWithdrawn = false
     /* Moves on with every withdrawal (`withdrawCatalogue`): a build or pull under way checks it before it says ready. */
     var catalogueWithdrawals: UInt64 = 0
+    /* Withdrawn since the catalogue was last ready: the next build that is owes the screens every row (`performBuild`). */
+    var catalogueRedrawOwed = false
 
     /* Whether the catalogue stopped answering since this was last asked: the screens drop what they drew from it. Once. */
     public func takeCatalogueWithdrawn() -> Bool {

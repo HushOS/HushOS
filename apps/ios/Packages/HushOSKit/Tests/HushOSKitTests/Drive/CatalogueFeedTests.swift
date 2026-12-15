@@ -757,6 +757,30 @@ extension OnFakeDrive {
     }
 
     /*
+     * A 401 suspended the session and a read withdrew this device's copy, so the screens let go of every row; the session route
+     * then lifts it (something in front of the server had answered) and nothing changed on the server. The sync that builds
+     * again returns every row, so the screens draw them again, and only that once. Fails if it returns nothing new and the
+     * listings, Recent and search stay empty.
+     */
+    @Test func aLiftedSuspensionRedrawsWhatTheWithdrawalTookAway() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let vault = try await vault(feed)
+            #expect(try await vault.buildCatalogue())
+            _ = try await vault.sync()
+            SessionVerdicts.suspend(server.session)
+            #expect(await vault.catalogueChildren(of: server.root) == nil)
+            #expect(await vault.takeCatalogueWithdrawn())
+            SessionVerdicts.lift(SessionVerdicts.suspensions(server.session), server.session)
+            let touched = try #require(try await vault.sync())
+            #expect(touched.isSuperset(of: [server.a, server.b, server.f, server.g]), "\(touched)")
+            #expect(await vault.catalogueChildren(of: server.root) != nil)
+            #expect(try await vault.sync()?.isEmpty == true, "owed again after it was told")
+        }
+    }
+
+    /*
      * Signing out wipes the mirror while the server's read of the workspace is out: what it answers is never written back.
      * Fails if the former account's workspace lands in the emptied mirror for the next one to find.
      */

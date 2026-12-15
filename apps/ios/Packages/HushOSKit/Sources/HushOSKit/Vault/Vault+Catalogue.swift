@@ -226,6 +226,7 @@ extension Vault {
         savedWorkspace = nil
         catalogueState = .failed(ErrorWords.say(error) ?? ErrorWords.generic)
         catalogueWithdrawn = true
+        catalogueRedrawOwed = true
     }
 
     /* `body`, with a refusal or a session's end it throws withdrawing this device's copy first. */
@@ -578,6 +579,12 @@ extension Vault {
             }
         }
         catalogueCaughtUp = report.reachedHead
+        // Ready again after a withdrawal (a 401 the session route then lifted): the screens dropped everything, so everything
+        // is owed to the next sync's answer, though the feed may have nothing new.
+        if catalogueRedrawOwed {
+            catalogueRedrawOwed = false
+            catalogueOwed.formUnion(feed.all(standing: .live))
+        }
         catalogueState = .ready
         endBuilding()
         // Read from this device alone, with nothing asked yet: then the server, as a sync. The screens draw meanwhile.
