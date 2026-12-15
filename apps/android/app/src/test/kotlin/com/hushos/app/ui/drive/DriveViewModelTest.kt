@@ -14,6 +14,7 @@ import com.hushos.app.data.freshMirror
 import com.hushos.app.data.account.SessionUser
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.sync
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import kotlinx.coroutines.async
@@ -275,6 +276,33 @@ class DriveViewModelTest {
         server.bury(trips)
         model.refresh(trips)
         eventually("its rows went") { model.state.value.folders[trips] == null }
+    }
+
+    /*
+     * A write's preflight pulled the feed and learned Trips was deleted; the change is owed to the screens. The redraw that
+     * follows must ask the server for Trips (the catalogue no longer has it), and the network is gone: Trips stays drawn,
+     * and the change stays owed, so the next sync that reaches the server redraws it and Trips goes. Fails if a change is
+     * taken off what is owed although its redraw failed, which leaves the deleted folder on screen for good.
+     */
+    @Test
+    fun aChangeWhoseRedrawFailedStaysOwed() {
+        val listed = model.refresh(trips)
+        eventually("Trips is listed, and its refresh's own sync done") { listed.isCompleted && model.state.value.folders[trips]?.size == 1 }
+        val vault = model.currentVault!!
+        server.bury(trips)
+        assertTrue("the preflight's pull names Trips", trips in vault.sync().orEmpty())
+        vault.owedTouched[trips] = vault.owedStamps.incrementAndGet()
+        server.dropReply = { _, path -> path.contains("children") }
+        try {
+            val first = model.viewModelScope.launch { model.liveSync() }
+            eventually("the sync whose redraw fails") { first.isCompleted }
+        } finally {
+            server.dropReply = null
+        }
+        assertTrue("Trips is still drawn", model.state.value.folders[trips] != null)
+        val second = model.viewModelScope.launch { model.liveSync() }
+        eventually("the next sync") { second.isCompleted }
+        assertEquals("redrawn once the server answered", null, model.state.value.folders[trips])
     }
 
     /*

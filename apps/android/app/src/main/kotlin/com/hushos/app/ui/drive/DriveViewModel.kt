@@ -1541,11 +1541,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (touched != null) {
             // The feed answered: whatever the last request said, the server is reachable now.
             if (state.value.unreachable) _state.update { it.copy(unreachable = false) }
+            val shown = state.value.folders
+            var missed = Unredrawn(emptySet(), recent = false)
             if (touched.isNotEmpty()) {
-                redraw(state.value.folders.filter { (id, children) -> id in touched || children.any { it.id in touched } }.keys)
+                missed = redraw(shown.filter { (id, children) -> id in touched || children.any { it.id in touched } }.keys)
                 refreshKept(touched)
             }
-            if (vault === from) from?.redrawn(owed)
+            // Only what was redrawn stops being owed: a change in a folder whose listing failed (or any, when Recent did) is
+            // named by the next sync again, so a later answer redraws it.
+            if (vault === from) from?.redrawn(if (missed.recent) emptyMap() else owed.filterKeys { id ->
+                missed.folders.none { folder -> folder == id || shown[folder]?.any { it.id == id } == true }
+            })
         }
         if (state.value.gate != Gate.SIGNED_IN) return
         viewModelScope.launch { sharingLoads.afterSync(touched, restored) }
@@ -1694,20 +1700,27 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         s.copy(reading = s.reading?.takeUnless { r -> r.uri.pathSegments.firstOrNull() == "offline" && state.value.offline.none { it.id == r.node && it.workspaceId.equals(r.workspace, ignoreCase = true) } })
     }
 
-    private suspend fun redraw(folderIds: Collection<String>) {
-        val vault = vault ?: return
+    /* What a redraw didn't bring up to date: the folders whose listing failed (not one the server said is gone), and Recent. */
+    private class Unredrawn(val folders: Set<String>, val recent: Boolean)
+
+    private suspend fun redraw(folderIds: Collection<String>): Unredrawn {
+        val vault = vault ?: return Unredrawn(folderIds.toSet(), recent = true)
         // Family folders are listed through their family (its guards), never merged here.
         val plain = families.relist(folderIds)
-        // A folder the server says is gone loses what was drawn of it; any other failure keeps it.
+        // A folder the server says is gone loses what was drawn of it; any other failure keeps it, and says so.
         val gone = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val failed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         val fresh = withContext(Dispatchers.IO) {
-            plain.mapNotNull { id -> runCatching { id to vault.list(id) }.onFailure { if (it is com.hushos.app.data.drive.NotFound) gone.add(id) }.getOrNull() }
+            plain.mapNotNull { id ->
+                runCatching { id to vault.list(id) }.onFailure { if (it is com.hushos.app.data.drive.NotFound) gone.add(id) else failed.add(id) }.getOrNull()
+            }
         }
         val loaded = withContext(Dispatchers.IO) { runCatching { vault.recents(families = true) }.getOrNull() }
         // Signed out meanwhile: nothing of that account's folders is drawn any more.
-        if (this.vault !== vault) return
+        if (this.vault !== vault) return Unredrawn(folderIds.toSet(), recent = true)
         _state.update { s -> fresh.fold(s.without(gone)) { now, (id, listed) -> now.with(id, listed) } }
         loaded?.let { families.showRecents(it, vault) }
+        return Unredrawn(failed, recent = loaded == null)
     }
 
     fun refresh(folderId: String, pulled: Boolean = false) = viewModelScope.launch {
