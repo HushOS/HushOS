@@ -13,8 +13,10 @@ function fakeWorker() {
     const worker = {
         onmessage: null as ((event: MessageEvent) => void) | null,
         onerror: null as (() => void) | null,
-        postMessage(message: Posted) {
-            posted.push(message);
+        // As a real worker's: the message is cloned, its transferables moved, and a buffer
+        // already detached can't be sent (DataCloneError).
+        postMessage(message: Posted, transfer: Transferable[] = []) {
+            posted.push(structuredClone(message, { transfer }));
         },
         terminate() {
             terminated = true;
@@ -289,16 +291,17 @@ test('a helper that answered for other records is not asked again', async () => 
     const { nodes: out } = (await first) as { nodes: { metadata: string; versions: unknown[] }[] };
     expect(out.slice(0, 50).every((node) => node.metadata === KEYED)).toBe(true);
     expect(liar!.terminated()).toBe(true);
-    // The next check goes to the honest helper alone.
+    // With one helper left a check would run in one place anyway: the keyed worker takes it
+    // whole, with no preflight, and the liar is never asked again.
     const second = ask();
-    primary!.answer(primary!.posted.at(-1)!.id, { userId: 'me', current: 'k', retired: [] });
-    await vi.waitFor(() => expect(honest!.posted).toHaveLength(2));
-    expect(liar!.posted).toHaveLength(1);
-    const all = honest!.posted[1] as Asked;
+    await vi.waitFor(() => expect(primary!.posted.at(-1)!.operation).toBe('driveVerify'));
+    const all = primary!.posted.at(-1) as Asked;
     expect(all.input.nodes).toHaveLength(100);
-    honest!.answer(all.id, verdicts(all, HELPER));
+    expect(liar!.posted).toHaveLength(1);
+    expect(honest!.posted).toHaveLength(1);
+    primary!.answer(all.id, verdicts(all, KEYED));
     const { nodes: again } = (await second) as { nodes: { metadata: string }[] };
-    expect(again.every((node) => node.metadata === HELPER)).toBe(true);
+    expect(again.every((node) => node.metadata === KEYED)).toBe(true);
 });
 
 test('a lock mid-check leaves no rejection unheard', async () => {
@@ -332,10 +335,16 @@ test('a lock mid-check leaves no rejection unheard', async () => {
 });
 
 test('a helper that fails, or answers with something that isn’t verdicts, is not asked again', async () => {
-    for (const fault of ['error', 'malformed', 'no such verdict', 'version unjudged'] as const) {
-        const { transport, workers } = pool(1);
+    for (const fault of [
+        'error',
+        'malformed',
+        'no such verdict',
+        'version unjudged',
+        'unchecked',
+    ] as const) {
+        const { transport, workers } = pool(2);
         const opening = transport.request('driveOpenWorkspace' as never, {} as never);
-        const [primary, helper] = workers as ReturnType<typeof fakeWorker>[];
+        const [primary, helper, other] = workers as ReturnType<typeof fakeWorker>[];
         primary!.answer(primary!.posted[0]!.id, {});
         await opening;
         const nodes = Array.from({ length: 60 }, (_, index) => ({
@@ -347,6 +356,8 @@ test('a helper that fails, or answers with something that isn’t verdicts, is n
         const first = ask();
         primary!.answer(primary!.posted.at(-1)!.id, { userId: 'me', current: 'k', retired: [] });
         await vi.waitFor(() => expect(helper!.posted).toHaveLength(1));
+        await vi.waitFor(() => expect(other!.posted).toHaveLength(1));
+        other!.answer(other!.posted[0]!.id, verdicts(other!.posted[0] as Asked, HELPER));
         const asked = helper!.posted[0]!;
         if (fault === 'error')
             helper!.worker.onmessage?.({
@@ -358,6 +369,8 @@ test('a helper that fails, or answers with something that isn’t verdicts, is n
             const answer = verdicts(asked as Asked, 'verified');
             for (const node of answer.nodes)
                 if (fault === 'no such verdict') node.metadata = 'trust-me';
+                // A check that could not run there, which the keyed worker may well run.
+                else if (fault === 'unchecked') node.metadata = 'unchecked';
                 else
                     node.versions = node.versions.map((v) => ({
                         ...v,
@@ -371,7 +384,8 @@ test('a helper that fails, or answers with something that isn’t verdicts, is n
         primary!.answer(keyed.id, verdicts(keyed, KEYED));
         await first;
         expect(helper!.terminated()).toBe(true);
-        // With no helper left, the next check goes to the keyed worker whole.
+        expect(keyed.input.nodes).toHaveLength(30);
+        // With one helper left a check would run in one place: the keyed worker takes it whole.
         const second = ask();
         await vi.waitFor(() => expect(primary!.posted.at(-1)!.operation).toBe('driveVerify'));
         expect((primary!.posted.at(-1) as Asked).input.nodes).toHaveLength(60);
@@ -386,12 +400,12 @@ test('a helper that fails, or answers with something that isn’t verdicts, is n
 
 test('an answer with a place left empty is no answer, though its length and the rest are right', async () => {
     for (const hole of ['record', 'version'] as const) {
-        const { transport, workers } = pool(1);
+        const { transport, workers } = pool(2);
         const opening = transport.request('driveOpenWorkspace' as never, {} as never);
-        const [primary, helper] = workers as ReturnType<typeof fakeWorker>[];
+        const [primary, helper, other] = workers as ReturnType<typeof fakeWorker>[];
         primary!.answer(primary!.posted[0]!.id, {});
         await opening;
-        const nodes = Array.from({ length: 60 }, (_, index) => ({
+        const nodes = Array.from({ length: 120 }, (_, index) => ({
             ...record(index),
             versions: [{ id: `v${index}` }],
         }));
@@ -402,6 +416,8 @@ test('an answer with a place left empty is no answer, though its length and the 
         } as never);
         primary!.answer(primary!.posted.at(-1)!.id, { userId: 'me', current: 'k', retired: [] });
         await vi.waitFor(() => expect(helper!.posted).toHaveLength(1));
+        await vi.waitFor(() => expect(other!.posted).toHaveLength(1));
+        other!.answer(other!.posted[0]!.id, verdicts(other!.posted[0] as Asked, HELPER));
         const asked = helper!.posted[0] as Asked;
         const answer = verdicts(asked, HELPER);
         // A sparse array: the right length, every other place filled, one place never written.
@@ -418,13 +434,14 @@ test('an answer with a place left empty is no answer, though its length and the 
             answer.nodes[30]!.versions = holed;
             helper!.answer(asked.id, answer);
         }
-        // The helper is dropped, and the keyed worker checks every record.
+        // The helper is dropped, and the keyed worker checks every record it had.
         await vi.waitFor(() => expect(primary!.posted.at(-1)!.operation).toBe('driveVerify'));
         const keyed = primary!.posted.at(-1) as Asked;
         expect(keyed.input.nodes).toHaveLength(60);
         primary!.answer(keyed.id, verdicts(keyed, KEYED));
         const { nodes: out } = (await asking) as { nodes: { metadata: string }[] };
-        expect(out.every((node) => node.metadata === KEYED)).toBe(true);
+        expect(out.slice(0, 60).every((node) => node.metadata === KEYED)).toBe(true);
+        expect(out.slice(60).every((node) => node.metadata === HELPER)).toBe(true);
         expect(helper!.terminated()).toBe(true);
     }
 });
@@ -445,13 +462,16 @@ const many = (count: number) => Array.from({ length: count }, (_, index) => reco
 const SELF = { userId: 'me', current: 'k', retired: [] };
 
 test('a check asked after a pooled one waits for it, so verdicts land in the order asked', async () => {
-    const { transport, primary, helpers } = await opened(1);
+    const { transport, primary, helpers } = await opened(2);
     const landed: string[] = [];
     const first = transport
         .request('driveVerify', { workspaceId: 'ws', signers: {}, nodes: many(60) } as never)
         .then(() => landed.push('first'));
     primary.answer(primary.posted.at(-1)!.id, SELF);
     await vi.waitFor(() => expect(helpers[0]!.posted).toHaveLength(1));
+    // The other helper answers at once; the first is the slow one.
+    await vi.waitFor(() => expect(helpers[1]!.posted).toHaveLength(1));
+    helpers[1]!.answer(helpers[1]!.posted[0]!.id, verdicts(helpers[1]!.posted[0] as Asked, HELPER));
     // A recheck under a smaller trust set, small enough for the keyed worker alone.
     const second = transport
         .request('driveVerify', { workspaceId: 'ws', signers: {}, nodes: many(1) } as never)
@@ -471,7 +491,7 @@ test('a check asked after a pooled one waits for it, so verdicts land in the ord
 });
 
 test('an open asked after a pooled listing reaches the keyed worker after it, in the order asked', async () => {
-    const { transport, primary, helpers } = await opened(1);
+    const { transport, primary, helpers } = await opened(2);
     const listing = transport.request('driveVerify', {
         workspaceId: 'ws',
         signers: {},
@@ -479,6 +499,9 @@ test('an open asked after a pooled listing reaches the keyed worker after it, in
     } as never);
     primary.answer(primary.posted.at(-1)!.id, SELF);
     await vi.waitFor(() => expect(helpers[0]!.posted).toHaveLength(1));
+    // The other helper answers at once; the first is the slow one.
+    await vi.waitFor(() => expect(helpers[1]!.posted).toHaveLength(1));
+    helpers[1]!.answer(helpers[1]!.posted[0]!.id, verdicts(helpers[1]!.posted[0] as Asked, HELPER));
     const open = transport.request('driveOpenNodes' as never, { newer: true } as never);
     const share = transport.request('driveOpenShare' as never, { newer: true } as never);
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -497,7 +520,7 @@ test('an open asked after a pooled listing reaches the keyed worker after it, in
 });
 
 test('a family forgotten after a refused preflight is forgotten only after the keyed retry', async () => {
-    const { transport, primary, helpers } = await opened(1);
+    const { transport, primary, helpers } = await opened(2);
     const checking = transport.request('driveVerify', {
         workspaceId: 'family-folder',
         signers: {},
@@ -525,11 +548,11 @@ test('a family forgotten after a refused preflight is forgotten only after the k
     await vi.waitFor(() => expect(primary.posted.at(-1)!.operation).toBe('groupForget'));
     primary.answer(primary.posted.at(-1)!.id, {});
     await forgetting;
-    expect(helpers[0]!.posted).toEqual([]);
+    for (const helper of helpers) expect(helper.posted).toEqual([]);
 });
 
 test('a draft sealed as the lock comes is not held behind a pooled check', async () => {
-    const { transport, primary, helpers } = await opened(1);
+    const { transport, primary, helpers } = await opened(2);
     const checking = transport.request('driveVerify', {
         workspaceId: 'ws',
         signers: {},
@@ -538,6 +561,9 @@ test('a draft sealed as the lock comes is not held behind a pooled check', async
     checking.catch(() => {});
     primary.answer(primary.posted.at(-1)!.id, SELF);
     await vi.waitFor(() => expect(helpers[0]!.posted).toHaveLength(1));
+    // The other helper answers at once; the first is the slow one.
+    await vi.waitFor(() => expect(helpers[1]!.posted).toHaveLength(1));
+    helpers[1]!.answer(helpers[1]!.posted[0]!.id, verdicts(helpers[1]!.posted[0] as Asked, HELPER));
     const sealing = transport.request('driveDraftSeal' as never, {} as never, {
         drainOnLock: true,
     });
@@ -550,7 +576,7 @@ test('a draft sealed as the lock comes is not held behind a pooled check', async
 });
 
 test('the preflight keeps the caller’s idle timeout', async () => {
-    const { transport, primary } = await opened(1);
+    const { transport, primary } = await opened(2);
     vi.useFakeTimers();
     const checking = transport.request(
         'driveVerify',
@@ -565,7 +591,7 @@ test('the preflight keeps the caller’s idle timeout', async () => {
 });
 
 test('a part’s send held behind a pooled check never goes out after its cancel; a send asked after the cancel does', async () => {
-    const { transport, primary, helpers } = await opened(1);
+    const { transport, primary, helpers } = await opened(2);
     const checking = transport.request('driveVerify', {
         workspaceId: 'ws',
         signers: {},
@@ -573,6 +599,9 @@ test('a part’s send held behind a pooled check never goes out after its cancel
     } as never);
     primary.answer(primary.posted.at(-1)!.id, SELF);
     await vi.waitFor(() => expect(helpers[0]!.posted).toHaveLength(1));
+    // The other helper answers at once; the first is the slow one.
+    await vi.waitFor(() => expect(helpers[1]!.posted).toHaveLength(1));
+    helpers[1]!.answer(helpers[1]!.posted[0]!.id, verdicts(helpers[1]!.posted[0] as Asked, HELPER));
     // Uploading while the slow helper checks: the part's send waits on the page.
     const part = { objectId: 'o', index: 0, url: 'https://store/o?part=1' };
     const held = transport.request('driveUploadSend', part);
@@ -600,4 +629,102 @@ test('a part’s send held behind a pooled check never goes out after its cancel
     expect(primary.posted.indexOf(sends[1]!)).toBeGreaterThan(cancelAt);
     for (const send of sends) primary.answer(send.id, { ok: true, etag: 'e' });
     await Promise.all([other, resumed]);
+});
+
+test('a buffer held behind a pooled check is the queue’s: its caller letting go of it changes nothing, and nothing locks', async () => {
+    const { transport, primary, helpers } = await opened(2);
+    const checking = transport.request('driveVerify', {
+        workspaceId: 'ws',
+        signers: {},
+        nodes: many(60),
+    } as never);
+    primary.answer(primary.posted.at(-1)!.id, SELF);
+    await vi.waitFor(() => expect(helpers[0]!.posted).toHaveLength(1));
+    // A tool streams its output into the worker while the check runs: the piece waits here.
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    const appending = transport.request(
+        'driveSourceAppend' as never,
+        { sourceId: 's', bytes } as never,
+        { transfer: [bytes.buffer] },
+    );
+    // Then it is cancelled, and lets go of its outputs (tools/run.ts, dropOutputs).
+    try {
+        structuredClone(bytes.buffer, { transfer: [bytes.buffer] });
+    } catch {
+        /* Already the queue's. */
+    }
+    for (const helper of helpers)
+        if (helper.posted.length)
+            helper.answer(helper.posted[0]!.id, verdicts(helper.posted[0] as Asked, HELPER));
+    await checking;
+    // The piece goes, whole, and the account is still open.
+    await vi.waitFor(() => expect(primary.posted.at(-1)!.operation).toBe('driveSourceAppend'));
+    const sent = primary.posted.at(-1) as Posted & { input: { bytes: Uint8Array } };
+    expect([...sent.input.bytes]).toEqual([1, 2, 3, 4]);
+    expect(primary.terminated()).toBe(false);
+    primary.answer(sent.id, { base: 0, end: 4 });
+    await expect(appending).resolves.toEqual({ base: 0, end: 4 });
+});
+
+test('a pooled check that fails holds its turn until every part has settled, and sends no fallback after', async () => {
+    const { transport, primary, helpers } = await opened(2);
+    const nodes = [...many(100), record(100, true)];
+    const checking = transport.request('driveVerify', {
+        workspaceId: 'ws',
+        signers: {},
+        nodes,
+    } as never);
+    checking.catch(() => {});
+    primary.answer(primary.posted.at(-1)!.id, SELF);
+    await vi.waitFor(() =>
+        expect(helpers.every((helper) => helper.posted.length === 1)).toBe(true),
+    );
+    // The re-keyed part, in the keyed worker.
+    const keyed = primary.posted.at(-1)!;
+    expect(keyed.operation).toBe('driveVerify');
+    // Another identity is opened meanwhile: it waits its turn.
+    const identity = transport.request('identityOpen' as never, {} as never);
+    // The keyed part fails, without a lock; one helper answers; the other is still out.
+    primary.worker.onmessage?.({
+        data: { id: keyed.id, error: 'This item could not be checked.' },
+    } as MessageEvent);
+    helpers[0]!.answer(helpers[0]!.posted[0]!.id, verdicts(helpers[0]!.posted[0] as Asked, HELPER));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(primary.posted.map((posted) => posted.operation)).not.toContain('identityOpen');
+    // The other helper fails: no fallback goes out for a check that has failed.
+    helpers[1]!.worker.onerror?.();
+    await expect(checking).rejects.toThrow('could not be checked');
+    await vi.waitFor(() => expect(primary.posted.at(-1)!.operation).toBe('identityOpen'));
+    expect(primary.posted.filter((posted) => posted.operation === 'driveVerify')).toHaveLength(1);
+    primary.answer(primary.posted.at(-1)!.id, {});
+    await identity;
+});
+
+test('a check that would run in one place goes to the keyed worker whole; with a re-keyed part beside it, it is shared', async () => {
+    const { transport, primary, helpers } = await opened(1);
+    const whole = transport.request('driveVerify', {
+        workspaceId: 'ws',
+        signers: {},
+        nodes: many(60),
+    } as never);
+    expect(primary.posted.at(-1)!.operation).toBe('driveVerify');
+    expect((primary.posted.at(-1) as Asked).input.nodes).toHaveLength(60);
+    primary.answer(primary.posted.at(-1)!.id, verdicts(primary.posted.at(-1) as Asked, KEYED));
+    await whole;
+    expect(helpers[0]!.posted).toEqual([]);
+    // A re-keyed record runs in the keyed worker while the helper checks the rest.
+    const shared = transport.request('driveVerify', {
+        workspaceId: 'ws',
+        signers: {},
+        nodes: [...many(60), record(60, true)],
+    } as never);
+    expect(primary.posted.at(-1)!.operation).toBe('driveOwnSigner');
+    primary.answer(primary.posted.at(-1)!.id, SELF);
+    await vi.waitFor(() => expect(helpers[0]!.posted).toHaveLength(1));
+    await vi.waitFor(() => expect(primary.posted.at(-1)!.operation).toBe('driveVerify'));
+    primary.answer(primary.posted.at(-1)!.id, verdicts(primary.posted.at(-1) as Asked, KEYED));
+    helpers[0]!.answer(helpers[0]!.posted[0]!.id, verdicts(helpers[0]!.posted[0] as Asked, HELPER));
+    const { nodes: out } = (await shared) as { nodes: { metadata: string }[] };
+    expect(out.slice(0, 60).every((node) => node.metadata === HELPER)).toBe(true);
+    expect(out[60]!.metadata).toBe(KEYED);
 });

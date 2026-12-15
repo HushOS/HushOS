@@ -208,8 +208,14 @@ function workerChannel(createWorker: () => Worker): CryptoTransport {
     };
 }
 
-/* A verdict as the Integrity contract has them, and nothing else. */
-const VERDICTS: ReadonlySet<unknown> = new Set(INTEGRITIES);
+/*
+ * A verdict as the Integrity contract has them, and nothing else, but `unchecked`: from a helper
+ * that is a check that could not run there (a digest or a signature check that threw), which the
+ * keyed worker may well run, so the share is asked of it instead.
+ */
+const VERDICTS: ReadonlySet<unknown> = new Set(
+    INTEGRITIES.filter((verdict) => verdict !== 'unchecked'),
+);
 /*
  * Whether a helper's answer holds a verdict the contract knows for every record and version it was
  * asked about, at the same place and nowhere else. Read from what was asked, so a missing or empty
@@ -365,9 +371,19 @@ export function createBrowserCryptoTransport(
                 : plain
             ).push(index),
         );
-        if (!pool().length || plain.length < POOL_MIN_RECORDS)
+        if (partsFor(pool().length, plain, rekeyed) < 2)
             return inTurn(() => primary.request('driveVerify', input, options));
         return asOne(() => pooled(input, options, plain, rekeyed));
+    }
+    /*
+     * How many checks would run at once: a share per helper, one for each POOL_MIN_RECORDS records
+     * and no more than there are helpers, and the re-keyed records in the keyed worker. One alone is
+     * no parallel work, only a preflight and a round trip more: the keyed worker checks it all.
+     */
+    function partsFor(helpers: number, plain: number[], rekeyed: number[]) {
+        if (plain.length < POOL_MIN_RECORDS) return 0;
+        const shares = Math.min(helpers, Math.ceil(plain.length / POOL_MIN_RECORDS));
+        return shares + (rekeyed.length ? 1 : 0);
     }
     async function pooled(
         input: CryptoRequests['driveVerify'],
@@ -379,7 +395,7 @@ export function createBrowserCryptoTransport(
             primary.request('driveVerify', { ...input, nodes }, options);
         // The helpers that are still there now that its turn came.
         const available = [...pool()];
-        if (!available.length) return keyed(input.nodes);
+        if (partsFor(available.length, plain, rekeyed) < 2) return keyed(input.nodes);
         let self: CryptoResults['driveOwnSigner'];
         try {
             // Refused (a family folder, a trust set that doesn't read): the keyed check answers,
@@ -394,6 +410,14 @@ export function createBrowserCryptoTransport(
         }
         const shares = Math.min(available.length, Math.ceil(plain.length / POOL_MIN_RECORDS));
         const size = Math.ceil(plain.length / shares);
+        // Once a part has failed the check has: no fallback goes out for it after that, to run in
+        // the keyed worker under whatever is asked next.
+        let failed: { error: unknown } | null = null;
+        const settles = <T>(work: Promise<T>) =>
+            work.catch((error: unknown) => {
+                failed ??= { error };
+                throw error;
+            });
         const parts: { indices: number[]; check: Promise<CryptoResults['driveVerify']> }[] = [];
         for (let share = 0; share < shares; share++) {
             const indices = plain.slice(share * size, (share + 1) * size);
@@ -401,32 +425,39 @@ export function createBrowserCryptoTransport(
             const helper = available[share]!;
             parts.push({
                 indices,
-                check: helper
-                    .request(
-                        'driveVerifyAs',
-                        { workspaceId: input.workspaceId, signers: input.signers, self, nodes },
-                        { idleTimeoutMs: options.idleTimeoutMs },
-                    )
-                    .then((result) => {
-                        if (!answersFor(result, nodes))
-                            throw new Error('A helper answered for other records.');
-                        return result;
-                    })
-                    .catch(() => {
-                        // A helper that failed, refused or answered amiss is not asked again: it
-                        // holds no keys, and every check it should have made a keyed one can.
-                        helper.lock();
-                        return keyed(nodes);
-                    }),
+                check: settles(
+                    helper
+                        .request(
+                            'driveVerifyAs',
+                            { workspaceId: input.workspaceId, signers: input.signers, self, nodes },
+                            { idleTimeoutMs: options.idleTimeoutMs },
+                        )
+                        .then((result) => {
+                            if (!answersFor(result, nodes))
+                                throw new Error('A helper answered for other records.');
+                            return result;
+                        })
+                        .catch((cause: unknown) => {
+                            // A helper that failed, refused or answered amiss is not asked again: it
+                            // holds no keys, and every check it should have made a keyed one can.
+                            helper.lock();
+                            if (failed) throw cause;
+                            return keyed(nodes);
+                        }),
+                ),
             });
         }
         if (rekeyed.length)
             parts.push({
                 indices: rekeyed,
-                check: keyed(rekeyed.map((index) => input.nodes[index]!)),
+                check: settles(keyed(rekeyed.map((index) => input.nodes[index]!))),
             });
-        // Every part observed at once: after a lock each one's fallback is refused too.
-        const answers = await Promise.all(parts.map((part) => part.check));
+        // The turn is held until every part has settled, fallbacks included, whatever failed.
+        const settled = await Promise.allSettled(parts.map((part) => part.check));
+        const answers = settled.map((outcome) => {
+            if (outcome.status === 'rejected') throw failed?.error ?? outcome.reason;
+            return outcome.value;
+        });
         const out: CryptoResults['driveVerify']['nodes'] = Array.from({
             length: input.nodes.length,
         });
@@ -458,6 +489,23 @@ export function createBrowserCryptoTransport(
                 cancelHeld(input as CryptoRequests['driveUploadCancel']);
             if (options.drainOnLock || operation === 'driveUploadCancel')
                 return primary.request(operation, input, options);
+            // Held behind a pooled check: its buffers are the queue's now, moved as they would be
+            // posted, so a caller that lets go of them meanwhile (a tool's outputs dropped on
+            // cancel) can't make the later post fail and lock the account.
+            if (waiting > 0 && options.transfer?.length) {
+                try {
+                    const owned = structuredClone(
+                        { input, transfer: options.transfer },
+                        { transfer: options.transfer },
+                    );
+                    input = owned.input;
+                    options = { ...options, transfer: owned.transfer };
+                } catch {
+                    return Promise.reject(
+                        new Error('This was cancelled before it could be sent. Please try again.'),
+                    );
+                }
+            }
             return inTurn(
                 () => primary.request(operation, input, options),
                 operation === 'driveUploadSend'
