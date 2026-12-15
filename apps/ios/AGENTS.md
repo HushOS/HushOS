@@ -109,6 +109,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
     - Look up a parent by `NodeRef(node.workspaceId, parentId)`. Id-only lookups prefer the own workspace.
     - A share into the own workspace, or whose node names another workspace, is refused before anything opens (`Vault.checkReceived`).
     - A write's reply is adopted only for the workspace written into.
+- A new node's key epoch (`Vault+Epochs.swift`): 1 in the own drive, with no request (the server takes any epoch to LOW_EPOCH_MAX there, and hands out 1 when asked). A family folder allocates one right before each create or upload, never ahead: an epoch drawn before a key change another device started could leave a new node under the old key once the walk has passed its folder. A share received asks too: its drive may be a family's.
 
 ### One account at a time
 
@@ -205,6 +206,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - Select mode with copy, cut, move and trash for many.
 - A paste bar while the clipboard holds items.
 - Same-name uploads get the same replace, keep both or skip prompt the web shows.
+- A new folder's row is drawn as soon as its name is given (`PendingFolders`), and a queued new file's from its queueing (`PendingUploads`, kept apart from the transfer panel): muted, with a spinner, no tap, menu or selection, also over a first listing's skeleton. A folder's goes when the server answers (its real row filed first, only for the session and family it began in, and ahead of any listing begun before the answer) or fails (its error said). A file's goes the first time its folder lists its node, and never comes back; a failure or a cancel takes it off (the queue row says why). A folder made here is known at once (`createdFolders`, with its family), so an import uploads into it through the queue before its parent is listed again. A landed upload lists only its own folder again, on screen or with its first listing under way (`Landing`). Signposts: `Create folder` and `Upload start`, with a `Row added` event. Tests: `PendingWritesTests`, `PendingUploadRowsTests`.
 - An item that doesn't open here is an `UnreadableRow` after the folder's rows: the web's "Unreadable item", muted and italic, with no tap or selection. A long press offers Move to Trash where the folder may be changed (`FolderCapabilities.change`), and nothing else.
 
 #### One damaged item

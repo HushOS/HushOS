@@ -208,6 +208,9 @@ struct FolderView: View {
     /* What this folder holds that doesn't open here, after its rows; a search or a tag finds none of it (there is no name or tag to find). */
     private var unreadable: [UnreadableItem] { searching || tagFilter != nil ? [] : store.unreadable[folderId] ?? [] }
 
+    /* New folders and queued files on their way here, first: drawn at once, inert until the server has them. */
+    private var pending: [PendingRow] { searching || tagFilter != nil ? [] : store.pendingRows(in: folderId) }
+
     /* The nearest shared folder from here up, and what the banner says about it. */
     private var banner: (folder: String, text: String, link: Bool)? {
         guard let shared = store.sharedAncestor(from: folderId),
@@ -427,10 +430,13 @@ struct FolderView: View {
         if problemShown {
             problemState.bareRow(top: Alpine.Space.s12)
         } else if store.folders[folderId] == nil {
+            // Made or queued during a slow first listing: on screen already, above the skeleton.
+            ForEach(pending) { item in PendingItemRow(item: item).itemRow() }
             ForEach(0 ..< 6, id: \.self) { index in SkeletonRow(index: index).itemRow() }
-        } else if children.isEmpty && unreadable.isEmpty {
+        } else if children.isEmpty && unreadable.isEmpty && pending.isEmpty {
             emptyState.bareRow(top: Alpine.Space.s12)
         } else {
+            ForEach(pending) { item in PendingItemRow(item: item).itemRow() }
             ForEach(children) { item in row(item) }
             ForEach(unreadable) { item in UnreadableRow(item: item).contextMenu { unreadableItems(item) }.itemRow() }
         }
@@ -442,12 +448,14 @@ struct FolderView: View {
             problemState.padding(.top, Alpine.Space.s12)
         } else if store.folders[folderId] == nil {
             LazyVGrid(columns: Self.tileColumns, spacing: Self.tileGap) {
+                ForEach(pending) { item in PendingItemTile(item: item) }
                 ForEach(0 ..< 6, id: \.self) { index in SkeletonTile(index: index) }
             }
-        } else if children.isEmpty && unreadable.isEmpty {
+        } else if children.isEmpty && unreadable.isEmpty && pending.isEmpty {
             emptyState.padding(.top, Alpine.Space.s12)
         } else {
             LazyVGrid(columns: Self.tileColumns, spacing: Self.tileGap) {
+                ForEach(pending) { item in PendingItemTile(item: item) }
                 ForEach(children) { item in tile(item) }
                 ForEach(unreadable) { item in UnreadableTile(item: item).tilePreview().contextMenu { unreadableItems(item) } }
             }

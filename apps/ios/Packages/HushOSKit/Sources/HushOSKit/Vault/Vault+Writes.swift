@@ -47,10 +47,10 @@ extension Vault {
             let family = try familyTarget(parent.node.workspaceId)
             // Shared folders belong to the granter's workspace; an editor writes there.
             let workspace = Target(workspaceId: parent.node.workspaceId)
-            let epochs = try await api.allocateEpochs(workspaceId: workspace.workspaceId, count: 1)
+            let keyEpoch = try await newNodeEpoch(in: workspace.workspaceId, family: family)
             let made = try mint(.node, in: workspace.workspaceId)
             let id = made.id
-            let (key, wrapped) = try await newKey(id, under: parent, keyEpoch: epochs.from, family: family)
+            let (key, wrapped) = try await newKey(id, under: parent, keyEpoch: keyEpoch, family: family)
             do {
                 let metadata = NodeMetadata(name: name, mime: nil, size: nil, modified: nil, attributes: attributes)
                 let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: workspace.workspaceId, nodeId: id, metadataVersion: 1), nodeKey: key, metadata: metadata)
@@ -59,7 +59,7 @@ extension Vault {
                 // Right before it leaves: a sync may have committed while this awaited (FamilyGuard.swift).
                 try sendingIntoFamily(workspace.workspaceId)
                 let nodes = try await api.createFolders(workspaceId: workspace.workspaceId, folders: [[
-                    "id": id, "idSeed": made.seed, "parentId": parent.node.id, "keyEpoch": epochs.from, "parentKeyEpoch": parent.node.keyEpoch,
+                    "id": id, "idSeed": made.seed, "parentId": parent.node.id, "keyEpoch": keyEpoch, "parentKeyEpoch": parent.node.keyEpoch,
                     "keyEnvelope": base64urlEncode(bytes: wrapped), "metadataEnvelope": base64urlEncode(bytes: sealed), "metadataSignature": signature,
                 ]])
                 guard let node = nodes.first else { throw DriveAPIError.server(500, "No folder returned") }
@@ -69,7 +69,7 @@ extension Vault {
                 }
                 // Filed as it was sent (its place, key epochs, envelopes and signature), as the web and Android do: the reply
                 // gives only what the server assigns (its change number, times, the signer it recorded).
-                var built = NodeView(id: node.id, workspaceId: node.workspaceId, parentId: parent.node.id, kind: "folder", keyEpoch: epochs.from,
+                var built = NodeView(id: node.id, workspaceId: node.workspaceId, parentId: parent.node.id, kind: "folder", keyEpoch: keyEpoch,
                                      parentKeyEpoch: parent.node.keyEpoch, keyEnvelope: base64urlEncode(bytes: wrapped), metadataVersion: 1,
                                      metadataEnvelope: base64urlEncode(bytes: sealed), currentVersion: nil, trashedAt: nil, changeSeq: node.changeSeq,
                                      createdAt: node.createdAt, updatedAt: node.updatedAt)
@@ -485,14 +485,14 @@ extension Vault {
             }
             guard let version = source.node.currentVersion else { throw DriveAPIError.notFound("This file has no content yet.") }
             let opened = try openVersion(source)
-            let epochs = try await api.allocateEpochs(workspaceId: workspace.workspaceId, count: 1)
+            let keyEpoch = try await newNodeEpoch(in: workspace.workspaceId, family: family)
             // The object stays the source's (the server shares it), so only the node and version are new.
             let made = try mint(.node, in: workspace.workspaceId)
             let madeVersion = try mint(.version, in: workspace.workspaceId)
             let (id, versionId) = (made.id, madeVersion.id)
             let metadataPrior = try await prior(FamilySync.metadataRecord(of: source.node)) { $0.metadata(of: source.node) }
             let versionPrior = try await prior(FamilySync.versionRecord(version, of: source.node)) { $0.version(version, of: source.node) }
-            let (key, keyEnvelope) = try await newKey(id, under: parent, keyEpoch: epochs.from, family: family)
+            let (key, keyEnvelope) = try await newKey(id, under: parent, keyEpoch: keyEpoch, family: family)
             defer { if family, self.opened[NodeRef(workspaceId: workspace.workspaceId, nodeId: id)] == nil { areaLedger.forgetNodeKey(workspaceId: workspace.workspaceId, nodeId: id) } }
             let metadata = NodeMetadata(name: newName, mime: source.metadata.mime, size: source.metadata.size, modified: source.metadata.modified,
                                         attributes: source.metadata.attributes)
@@ -511,7 +511,7 @@ extension Vault {
             try sendingIntoFamily(workspace.workspaceId)
             let node = try await api.copy(sourceNodeId: source.id, workspaceId: workspace.workspaceId, body: [
                 "sourceVersionId": version.id,
-                "node": ["id": id, "idSeed": made.seed, "parentId": parent.id, "parentKeyEpoch": parent.node.keyEpoch, "keyEpoch": epochs.from,
+                "node": ["id": id, "idSeed": made.seed, "parentId": parent.id, "parentKeyEpoch": parent.node.keyEpoch, "keyEpoch": keyEpoch,
                          "keyEnvelope": base64urlEncode(bytes: keyEnvelope), "metadataEnvelope": base64urlEncode(bytes: metadataEnvelope),
                          "metadataSignature": metadataSignature],
                 "versionId": versionId, "versionIdSeed": madeVersion.seed,
@@ -1008,15 +1008,15 @@ extension Vault {
             // The folder's key as the ledger holds it, before anything is asked of the server: a key change that hasn't
             // reached the folder is a wait (KEY_CHANGE_PENDING), not an epoch allocated for nothing.
             if family { _ = try areaLedger.writableNodeKey(workspaceId: workspace.workspaceId, nodeId: parent.id) }
-            let epochs = try await api.allocateEpochs(workspaceId: workspace.workspaceId, count: 1)
+            let keyEpoch = try await newNodeEpoch(in: workspace.workspaceId, family: family)
             let made = try mint(.node, in: workspace.workspaceId)
             nodeId = made.id
             let wrapped: Data
-            (nodeKey, wrapped) = try await newKey(nodeId, under: parent, keyEpoch: epochs.from, family: family)
+            (nodeKey, wrapped) = try await newKey(nodeId, under: parent, keyEpoch: keyEpoch, family: family)
             madeKey = family ? nodeId : nil
             final = NodeMetadata(name: try checkName(name: name), mime: mime, size: plaintextSize, modified: modified, attributes: attributes)
             let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: workspace.workspaceId, nodeId: nodeId, metadataVersion: 1), nodeKey: nodeKey, metadata: final)
-            nodeInput = ["existing": false, "id": nodeId, "idSeed": made.seed, "parentId": parent.id, "keyEpoch": epochs.from,
+            nodeInput = ["existing": false, "id": nodeId, "idSeed": made.seed, "parentId": parent.id, "keyEpoch": keyEpoch,
                          "parentKeyEpoch": parent.node.keyEpoch, "keyEnvelope": base64urlEncode(bytes: wrapped),
                          "metadataEnvelope": base64urlEncode(bytes: sealed),
                          "metadataSignature": try await signMetadata(workspaceId: workspace.workspaceId, nodeId: nodeId, kind: .file, version: 1, envelope: sealed,
@@ -1047,6 +1047,7 @@ extension Vault {
         if let moveOf { body["moveOf"] = moveOf.wire }
         let begun = try await api.beginUpload(workspaceId: workspace.workspaceId, body: body)
         begunHere = true
+        if let mark = WriteMarks.upload { WriteMarks.event(.begun, mark) }
         var urls: [Int: PartUrl] = [:]
         for part in begun.parts { urls[part.partNumber] = part }
         return Begun(

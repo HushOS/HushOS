@@ -45,6 +45,8 @@ final class DriveStore {
             sorted.removeAll()
             // Said beside a folder's rows or not at all.
             if !unreadable.isEmpty { unreadable = unreadable.filter { folders[$0.key] != nil } }
+            // A landed file whose folder lists it now: its pending row has been replaced, for good.
+            if incomingFiles.awaitingRows { incomingFiles.retire { folders[$0] } }
         }
     }
     /* What each listed folder holds that doesn't open here: shown after its rows, and nothing else (UnreadableItem). */
@@ -52,6 +54,8 @@ final class DriveStore {
 
     /* A folder's listing, as the vault just gave it: its rows and the ones that don't open, together. */
     func show(_ contents: FolderContents, in id: String) {
+        // Its own listing says now whether a folder made here is still in it.
+        if !createdFolders.isEmpty { createdFolders = createdFolders.filter { $0.value.node.parentId != id } }
         folders[id] = contents.items
         // Listed: nothing of it is owed any more (`owedListings`).
         owedListings.listed(id)
@@ -501,6 +505,12 @@ final class DriveStore {
     var mountsError: String?
     var mountsLoaded = false
     var busy = false
+    /* New folders drawn while their creation is at the server (PendingFolders): inert until it answers. */
+    @ObservationIgnored let pendingFolders = PendingFolders()
+    /* Files drawn from their queueing until their folder lists them (PendingUploads), apart from the transfer panel. */
+    @ObservationIgnored let incomingFiles = PendingUploads()
+    /* Folders made here this session, known before their parent is listed again (`known`); let go once it is. */
+    @ObservationIgnored var createdFolders: [String: Opened] = [:]
     /*
      * Ids in a Move to Trash batch under way, every batch's together: a selection whose ids are here
      * shows its bar pending, and an id already here is never sent again. Each batch takes out only
@@ -696,11 +706,18 @@ final class DriveStore {
         // The background queue shares this vault, and a landed transfer redraws the lists.
         BackgroundTransfers.shared.vault = vault
         attachFamilies()
-        BackgroundTransfers.shared.onLanded = { [weak self] in
+        BackgroundTransfers.shared.onLanded = { [weak self] landing in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                await self.sync()
-                for id in self.folders.keys { await self.refresh(folder: id) }
+                if case .upload(let id, _, let nodeId) = landing {
+                    self.incomingFiles.landed(id, as: nodeId)
+                    self.incomingFiles.retire { self.folders[$0] }
+                }
+                // An upload lists its own folder again (which syncs first), on screen or with its first listing under way;
+                // a keep, every list for its kept mark.
+                let again = landing.folders(listed: Array(self.folders.keys), loading: Array(self.loading))
+                if again.isEmpty { await self.sync() }
+                for id in again { await self.refresh(folder: id) }
                 self.offlineVersion += 1
             }
         }
@@ -1047,7 +1064,7 @@ final class DriveStore {
         if let item = catalogue[id] { return item }
         if let item = familyIndexed[id] { return item }
         for list in folders.values { if let item = list.first(where: { $0.id == id }) { return item } }
-        return latest.first { $0.id == id } ?? recents.first { $0.id == id }
+        return latest.first { $0.id == id } ?? recents.first { $0.id == id } ?? createdFolders[id]
     }
 
     /* Everything inside a folder at any depth, as far as this phone knows it: "Search in Lisbon 2026". */
@@ -1737,12 +1754,53 @@ final class DriveStore {
     /* A refusal of a session that is no longer in use: it is dropped, said nowhere. */
     func staleRefusal(_ error: Error) -> Bool { endsSession(error) && !endsThisSession(error) }
 
-    /* The new folder, or nil when it could not be made (the failure is reported). */
+    /*
+     * The new folder, or nil when it could not be made (the failure is reported). Its row is drawn at once, inert, while
+     * the creation is at the server; the answer files the real row in its place, and a failure takes it away. Returns on
+     * the answer: the folder's listing again (and its sync) goes on behind.
+     */
     @discardableResult
     func createFolder(named name: String, in folder: String) async -> Opened? {
-        var made: Opened?
-        _ = await perform(in: folder) { made = try await vault.createFolder(in: folder, name: name) }
-        return made
+        // The session and the family as they stand now: an answer that lands after either moved on is never shown.
+        guard let session = beginSession() else { return nil }
+        let mark = familyListings.mark(familyGroup(ofFolder: folder))
+        var shown = false
+        do {
+            let made = try await pendingFolders.create(named: name, in: folder, filed: { made in
+                guard current(session), familyListings.admits(mark, states: familyStates) else { return }
+                shown = true
+                // Known at once, with its family, before anything else asks: a folder import uploads into it next
+                // (DriveStore.upload finds a family folder's queue by it), whether or not its parent is listed.
+                createdFolders[made.id] = made
+                noteFamilyFolders(folder, children: [made])
+                names[made.id] = made.name
+                // The vault filed it: the list takes it now, as the next listing will. A listing begun before this
+                // answer can't take it away (listingOrder).
+                _ = listingOrder.admits(listingOrder.begin(), of: folder)
+                if var rows = folders[folder], !rows.contains(where: { $0.ref == made.ref }) {
+                    rows.append(made)
+                    folders[folder] = rows
+                }
+            }) {
+                // Dropped (nil) when the session ended or changed meanwhile: said nowhere.
+                guard let made = try await inSession(session, { try await $0.createFolder(in: folder, name: name) }) else { throw CancellationError() }
+                return made
+            }
+            guard shown else { return nil }
+            signalFiles(folder: folder)
+            Task { await refresh(folder: folder, session: session) }
+            return made
+        } catch {
+            if ErrorWords.isCancellation(error) || staleRefusal(error) { return nil }
+            report(error)
+            return nil
+        }
+    }
+
+    /* What a folder shows before the server has it: new folders on their way, then files on their way into it. */
+    func pendingRows(in folder: String) -> [PendingRow] {
+        let queue = BackgroundTransfers.shared.records.filter { $0.kind == .upload }.map(\.queued)
+        return pendingFolders.rows(in: folder) + incomingFiles.rows(in: folder, queue: queue)
     }
 
     func rename(_ item: Opened, to name: String) async {
@@ -2810,21 +2868,30 @@ final class DriveStore {
             if let groupId = familyGroup(ofFolder: folder), let workspace = (try? await vault.workspaceId(of: folder)), familyFolderWritable(folder) {
                 // Where Save to HushOS adds next, with its family (which Save to HushOS checks again; the quick actions keep to your own drive).
                 if let name = known(folder)?.name { Places.used(Places.Folder(id: folder, name: name, groupId: groupId, workspaceId: workspace.lowercased())) }
-                BackgroundTransfers.shared.upload(fileURL: item.file.url, name: item.name, mime: mime, folderId: folder, replacingId: item.replacing?.id,
-                                                  family: .init(groupId: groupId, workspaceId: workspace),
-                                                  replacingVersionId: item.replacing?.node.currentVersion?.id)
+                let id = BackgroundTransfers.shared.upload(fileURL: item.file.url, name: item.name, mime: mime, folderId: folder, replacingId: item.replacing?.id,
+                                                           family: .init(groupId: groupId, workspaceId: workspace),
+                                                           replacingVersionId: item.replacing?.node.currentVersion?.id)
+                pendingUpload(id, item, in: folder)
                 continue
             }
             if await ownDrive(folder) {
                 // Where Save to HushOS and the quick actions add next.
                 Places.used(folder, name: folder == rootId ? "Files" : known(folder)?.name ?? "Files")
                 // Queued: sealed and handed to iOS, which sends it even if the app is closed; the panel shows it.
-                BackgroundTransfers.shared.upload(fileURL: item.file.url, name: item.name, mime: mime, folderId: folder, replacingId: item.replacing?.id)
+                let id = BackgroundTransfers.shared.upload(fileURL: item.file.url, name: item.name, mime: mime, folderId: folder, replacingId: item.replacing?.id)
+                pendingUpload(id, item, in: folder)
                 continue
             }
             // A shared folder lives in someone else's drive: uploaded here and now, as before.
             if !(await uploadNow(PendingUpload(url: item.file.url, name: item.name, mime: mime, folder: folder, replacing: item.replacing))) { break }
         }
+    }
+
+    /* A new file queued here: its folder draws it at once (a replacement's own row stands). */
+    private func pendingUpload(_ id: UUID, _ item: Outgoing, in folder: String) {
+        guard item.replacing == nil else { return }
+        incomingFiles.queued(id, name: item.name, in: folder)
+        BackgroundTransfers.shared.rowAdded(id)
     }
 
     /* A quick action waiting for its folder's view to open: that view runs it, as its + menu would. */
