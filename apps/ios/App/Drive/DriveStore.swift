@@ -501,6 +501,8 @@ final class DriveStore {
     var mountsError: String?
     var mountsLoaded = false
     var busy = false
+    /* New folders drawn while their creation is at the server (PendingFolders): inert until it answers. */
+    @ObservationIgnored let pendingFolders = PendingFolders()
     /*
      * Ids in a Move to Trash batch under way, every batch's together: a selection whose ids are here
      * shows its bar pending, and an id already here is never sent again. Each batch takes out only
@@ -696,11 +698,13 @@ final class DriveStore {
         // The background queue shares this vault, and a landed transfer redraws the lists.
         BackgroundTransfers.shared.vault = vault
         attachFamilies()
-        BackgroundTransfers.shared.onLanded = { [weak self] in
+        BackgroundTransfers.shared.onLanded = { [weak self] landing in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                await self.sync()
-                for id in self.folders.keys { await self.refresh(folder: id) }
+                // An upload lists its own folder again (which syncs first); a keep, every list for its kept mark.
+                let again = landing.folders(among: Array(self.folders.keys))
+                if again.isEmpty { await self.sync() }
+                for id in again { await self.refresh(folder: id) }
                 self.offlineVersion += 1
             }
         }
@@ -1737,12 +1741,44 @@ final class DriveStore {
     /* A refusal of a session that is no longer in use: it is dropped, said nowhere. */
     func staleRefusal(_ error: Error) -> Bool { endsSession(error) && !endsThisSession(error) }
 
-    /* The new folder, or nil when it could not be made (the failure is reported). */
+    /*
+     * The new folder, or nil when it could not be made (the failure is reported). Its row is drawn at once, inert, while
+     * the creation is at the server; the answer files the real row in its place, and a failure takes it away. Returns on
+     * the answer: the folder's listing again (and its sync) goes on behind.
+     */
     @discardableResult
     func createFolder(named name: String, in folder: String) async -> Opened? {
-        var made: Opened?
-        _ = await perform(in: folder) { made = try await vault.createFolder(in: folder, name: name) }
-        return made
+        let vault = vault
+        do {
+            let made = try await pendingFolders.create(named: name, in: folder, filed: { made in
+                // The vault filed it: the list takes it now, as the next listing will.
+                if var rows = folders[folder], !rows.contains(where: { $0.ref == made.ref }) {
+                    rows.append(made)
+                    folders[folder] = rows
+                }
+                names[made.id] = made.name
+            }) { try await vault.createFolder(in: folder, name: name) }
+            signalFiles(folder: folder)
+            Task { await refresh(folder: folder) }
+            return made
+        } catch {
+            if ErrorWords.isCancellation(error) || staleRefusal(error) { return nil }
+            report(error)
+            return nil
+        }
+    }
+
+    /* What a folder shows before the server has it: new folders on their way, then files the queue holds for it. */
+    func pendingRows(in folder: String) -> [PendingRow] {
+        let queue = BackgroundTransfers.shared.records.filter { $0.kind == .upload }.map(\.queued)
+        return pendingFolders.rows(in: folder) + PendingRow.uploads(queue, in: folder, listed: folders[folder] ?? [])
+    }
+
+    /* A writable family folder on screen: its next key epochs drawn behind it, so a new folder or upload there waits for none. */
+    func drawEpochs(in folder: String) {
+        guard isFamilyFolder(folder) || familyGroup(ofFolder: folder) != nil, familyFolderWritable(folder) else { return }
+        let vault = vault
+        Task { await vault.drawEpochs(forFolder: folder) }
     }
 
     func rename(_ item: Opened, to name: String) async {

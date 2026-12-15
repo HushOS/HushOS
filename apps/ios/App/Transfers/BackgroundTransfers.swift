@@ -85,14 +85,27 @@ final class BackgroundTransfers {
         var keepMark: String?
 
         var total: Int { sealed?.partCount ?? plan?.chunkCount ?? 0 }
+        /* As its folder's pending row reads it. */
+        var queued: QueuedUpload {
+            let stage: QueuedUpload.Stage = switch state {
+            case .waiting: .waiting
+            case .sending: .sending
+            case .finishing: .finishing
+            case .done: .done
+            case .failed: .failed
+            }
+            return QueuedUpload(id: id, name: name, folderId: folderId, replacing: replacingId != nil, stage: stage, nodeId: sealed?.nodeId)
+        }
         var landed: Int { kind == .upload ? etags.count : fetched.count }
     }
 
     private(set) var records: [Record] = []
     /* Bytes in flight per record and piece, for the bars; not persisted. */
     private(set) var inFlight: [UUID: [Int: Double]] = [:]
-    /* Called when an upload or keep lands, so the lists redraw. */
-    var onLanded: (() -> Void)?
+    /* Called when an upload or keep lands, so the lists redraw: an upload's own folder, a keep's kept marks. */
+    var onLanded: ((Landing) -> Void)?
+    /* Each upload's `Upload start` mark, from queueing to landing (this process's only: a relaunch starts none). */
+    private var uploadMarks: [UUID: WriteMarks.Mark] = [:]
     /* The vault the signed-in app holds; a background launch without the UI makes its own. */
     var vault: Vault?
     /* Handed over by iOS when it relaunches the app for a session (by its identifier); called once its events are handled. */
@@ -182,7 +195,11 @@ final class BackgroundTransfers {
         }
         // A moved file keeps the class it was made with: the plaintext takes the queue folder's.
         Unbacked.protectFile(content)
+        let mark = WriteMarks.begin(.uploadStart)
+        uploadMarks[record.id] = mark
+        // Its folder draws it from here, pending (DriveStore.pendingRows), until the real row is listed.
         records.append(record)
+        WriteMarks.event(.rowShown, mark)
         update(record.id) { $0.size = (try? FileManager.default.attributesOfItem(atPath: content.path)[.size] as? Int64) ?? nil }
         save()
         BackgroundAccess.shared.transferStarted()
@@ -417,10 +434,12 @@ final class BackgroundTransfers {
         let content = directory.appendingPathComponent("content")
         var replacing: Opened?
         if let replacingId = record.replacingId { replacing = try await vault.resolve(replacingId) }
-        let sealed = try await vault.sealUpload(
-            fileURL: content, name: record.name, mime: record.mime, in: record.folderId!, replacing: replacing,
-            thumbnail: Thumbnails.make(for: content, mime: record.mime), into: directory
-        )
+        let sealed = try await WriteMarks.$upload.withValue(uploadMarks[record.id]) {
+            try await vault.sealUpload(
+                fileURL: content, name: record.name, mime: record.mime, in: record.folderId!, replacing: replacing,
+                thumbnail: Thumbnails.make(for: content, mime: record.mime), into: directory
+            )
+        }
         // The parts hold the file now, sealed; the plaintext copy goes.
         try? FileManager.default.removeItem(at: content)
         update(record.id) { $0.sealed = sealed; $0.state = .sending }
@@ -442,14 +461,16 @@ final class BackgroundTransfers {
         sealing[id] = Task { @MainActor in
             defer { sealing[id] = nil }
             let thumbnail = Thumbnails.make(for: FamilyUpload.content(in: directory), mime: upload.mime)
-            let step = await FamilyUploads(vault: vault, families: families)
-                .seal(&upload, in: directory, thumbnail: thumbnail) { began in
-                    Task { @MainActor in
-                        guard BackgroundTransfers.shared.record(id)?.keyChangeSince == nil else { return }
-                        BackgroundTransfers.shared.update(id) { $0.keyChangeSince = began }
-                        BackgroundTransfers.shared.save()
+            let step = await WriteMarks.$upload.withValue(uploadMarks[id]) {
+                await FamilyUploads(vault: vault, families: families)
+                    .seal(&upload, in: directory, thumbnail: thumbnail) { began in
+                        Task { @MainActor in
+                            guard BackgroundTransfers.shared.record(id)?.keyChangeSince == nil else { return }
+                            BackgroundTransfers.shared.update(id) { $0.keyChangeSince = began }
+                            BackgroundTransfers.shared.save()
+                        }
                     }
-                }
+            }
             guard self.record(id) != nil, !Task.isCancelled else {
                 if let sealed = upload.sealed { await vault.abortUpload(sealed) }
                 return
@@ -814,14 +835,16 @@ final class BackgroundTransfers {
         update(id) { $0.state = .done }
         // Saved at once: a background launch is suspended soon after, and a record left `finishing` would be finished again.
         save()
-        if let record = record(id) {
+        let landed = record(id)
+        if let record = landed {
             ended(record, reason: nil)
             // Files reads the feed itself once told: told here, so an upload finished in a background launch, before any
             // screen (and its sync) exists, still reaches the folder Files has open (a family folder's, in its family's location).
             if record.kind == .upload { FilesDomain.signalFor(folderId: record.folderId, familyGroup: record.family?.groupId) }
         }
+        if let mark = uploadMarks.removeValue(forKey: id) { WriteMarks.end(.uploadStart, mark) }
         try? FileManager.default.removeItem(at: folder(id))
-        onLanded?()
+        onLanded?(landed?.kind == .upload ? .upload(folderId: landed?.folderId) : .keep)
         // Finished rows linger so the result is seen.
         Task {
             try? await Task.sleep(for: .seconds(4))
@@ -843,6 +866,7 @@ final class BackgroundTransfers {
             Task { await vault.abortUpload(sealed) }
         }
         update(id) { $0.state = .failed; $0.message = message; $0.noRoom = message == TransferWords.noRoom }
+        if let mark = uploadMarks.removeValue(forKey: id) { WriteMarks.end(.uploadStart, mark) }
         // A file of a kept folder: the rest of the folder stays kept; this one waits before it is tried again. So does a family's
         // file kept on its own, whose folder's feed would ask for its new version again at every look.
         if let record = record(id), let nodeId = record.nodeId {
@@ -850,7 +874,7 @@ final class BackgroundTransfers {
             if record.group != nil || (record.family != nil && Offline.isKept(at)) {
                 Task {
                     await Offline.apart { _ = Offline.recordKeepFailure(at, folder: record.group ?? "", reason: message) }
-                    if record.group != nil { onLanded?() }
+                    if record.group != nil { onLanded?(.keep) }
                 }
             }
         }

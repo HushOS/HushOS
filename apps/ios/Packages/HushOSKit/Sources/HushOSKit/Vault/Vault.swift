@@ -114,6 +114,9 @@ public actor Vault {
      * meanwhile) opens what is left.
      */
     var rotatedKeys = NodeTable<RotatedKey>()
+    /* Family folders' key epochs drawn ahead, and the folders a draw is out for (Vault+Epochs.swift). */
+    var epochPools = EpochPools()
+    var drawingEpochs = Set<String>()
     /*
      * Rows the server confirmed gone (trashed from here, a feed tombstone, a purge), by workspace and
      * node: `remove`, never `forget`, which only drops a row to be read again. Info beside the list

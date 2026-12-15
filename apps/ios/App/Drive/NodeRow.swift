@@ -169,6 +169,49 @@ struct UnreadableTile: View {
     }
 }
 
+/*
+ * A new folder or a queued file not on the server yet (PendingRow): its mark and the name given, muted as an unreadable
+ * row is, with a spinner where a row's work shows. It opens nothing, has no menu and isn't selected.
+ */
+struct PendingItemRow: View {
+    let item: PendingRow
+
+    var body: some View {
+        HStack(spacing: Alpine.Space.s3) {
+            UnreadableMark(isFolder: item.kind == .folder).opacity(0.5)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name).font(Theme.Text.body).foregroundStyle(Alpine.inkMuted).lineLimit(1)
+                Text(PendingItemRow.note(item)).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            ProgressView().controlSize(.small)
+        }
+        .frame(minHeight: Theme.row)
+        .accessibilityElement(children: .combine)
+    }
+
+    static func note(_ item: PendingRow) -> String { item.kind == .folder ? "Creating" : "Uploading" }
+}
+
+/* The same as a tile of the grid. */
+struct PendingItemTile: View {
+    let item: PendingRow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Alpine.surface.aspectRatio(4 / 3, contentMode: .fit)
+                .overlay { UnreadableMark(isFolder: item.kind == .folder, box: 72).opacity(0.5) }
+                .overlay(alignment: .bottomTrailing) { ProgressView().controlSize(.small).padding(Alpine.Space.s2) }
+                .clipShape(RoundedRectangle(cornerRadius: NodeTile.radius, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name).font(Theme.Text.body).foregroundStyle(Alpine.inkMuted).lineLimit(1)
+                Text(PendingItemRow.note(item)).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct UnreadableMark: View {
     let isFolder: Bool
     var box: CGFloat = Theme.mark

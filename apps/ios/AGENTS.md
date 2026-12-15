@@ -109,6 +109,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
     - Look up a parent by `NodeRef(node.workspaceId, parentId)`. Id-only lookups prefer the own workspace.
     - A share into the own workspace, or whose node names another workspace, is refused before anything opens (`Vault.checkReceived`).
     - A write's reply is adopted only for the workspace written into.
+- A new node's key epoch (`Vault+Epochs.swift`): 1 in the own drive, with no request (the server takes any epoch to LOW_EPOCH_MAX there, and hands out 1 when asked). A family folder's come from a pool of four drawn ahead (when a writable family folder opens, and when the pool runs out), never one at or below an epoch the folder already carries, nor one drawn over a minute ago. A share received asks each time: its drive may be a family's.
 
 ### One account at a time
 
@@ -205,6 +206,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - Select mode with copy, cut, move and trash for many.
 - A paste bar while the clipboard holds items.
 - Same-name uploads get the same replace, keep both or skip prompt the web shows.
+- A new folder's row is drawn as soon as its name is given (`PendingFolders`), and a queued file's from its queueing (`PendingRow.uploads`): muted, with a spinner, no tap, menu or selection, until the server answers or the real row is listed. A folder that fails goes, and its error is said; a file that fails leaves the folder, and its queue row says why. A landed upload lists only its own folder again (`Landing`). Signposts: `Create folder` and `Upload start`. Tests: `PendingWritesTests`, `PendingUploadRowsTests`.
 - An item that doesn't open here is an `UnreadableRow` after the folder's rows: the web's "Unreadable item", muted and italic, with no tap or selection. A long press offers Move to Trash where the folder may be changed (`FolderCapabilities.change`), and nothing else.
 
 #### One damaged item
