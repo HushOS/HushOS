@@ -1,7 +1,13 @@
 import type { DriveClient, DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, expect, test, vi } from 'vitest';
-import { folderKey, listingAsked, putListed, withConfirmed } from './listing-cache';
+import {
+    folderKey,
+    forgetConfirmed,
+    listingAsked,
+    putListed,
+    withConfirmed,
+} from './listing-cache';
 
 /*
  * A write's rows go into the folder's listing from its answer, beside the reads of the folder
@@ -89,10 +95,13 @@ test('when which is later can’t be told, the listing’s row stands and the fo
     await vi.waitFor(() => expect(reads).toHaveLength(1));
 });
 
-test('a read asked before keeps the write’s row; one asked after says for itself', () => {
+test('a read asked before keeps the write’s row; one asked after says for itself', async () => {
     const before = listingAsked();
-    const { client } = folder(listing([]));
-    void putListed(client, 'docs', [node('new', 7)]);
+    const { client, reads } = folder(listing([]));
+    // A read of the folder is on its way as the write is answered.
+    void client.fetchQuery({ queryKey: folderKey('docs'), staleTime: 0 });
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    await putListed(client, 'docs', [node('new', 7)]);
     // Asked before, answered after, without it (or with an earlier copy of it): the row is kept.
     expect(withConfirmed('docs', before, listing([])).children.map((c) => c.id)).toEqual(['new']);
     expect(
@@ -104,6 +113,56 @@ test('a read asked before keeps the write’s row; one asked after says for itse
     const after = listingAsked();
     expect(withConfirmed('docs', after, listing([])).children).toEqual([]);
     expect(withConfirmed('docs', before, listing([])).children).toEqual([]);
+});
+
+test('rows are held only while a read that may predate them is on its way', async () => {
+    // A folder nobody lists (one a dropped tree made), and one listed with nothing on its way.
+    const idle = folder(listing([]));
+    await putListed(idle.client, 'docs', [node('new', 7)]);
+    await putListed(idle.client, 'unread', [node('deep', 7)]);
+    expect(withConfirmed('docs', 0, listing([])).children).toEqual([]);
+    expect(withConfirmed('unread', 0, listing([])).children).toEqual([]);
+    // With a read on its way they are held, and let go once it has landed.
+    void idle.client.fetchQuery({ queryKey: folderKey('docs'), staleTime: 0 });
+    await vi.waitFor(() => expect(idle.reads).toHaveLength(1));
+    await putListed(idle.client, 'docs', [node('new', 7)]);
+    expect(withConfirmed('docs', 0, listing([])).children).toHaveLength(1);
+    idle.reads[0]!(listing([]));
+    await vi.waitFor(() =>
+        expect(idle.client.getQueryState(folderKey('docs'))?.fetchStatus).toBe('idle'),
+    );
+    expect(withConfirmed('docs', 0, listing([])).children).toEqual([]);
+});
+
+test('a lock or a sign-out lets every held row go, read on its way or not', async () => {
+    const { client, reads } = folder(listing([]));
+    void client.fetchQuery({ queryKey: folderKey('docs'), staleTime: 0 });
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    await putListed(client, 'docs', [node('new', 7)]);
+    forgetConfirmed();
+    expect(withConfirmed('docs', 0, listing([])).children).toEqual([]);
+});
+
+test('a listing that was due to be read again still is once the rows are in, and as fresh as it was', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(folderKey('docs'), listing([node('a', 1)]), { updatedAt: 1_000 });
+    // Left while something else changed it: nobody shows it, so it waits to be read again.
+    await client.invalidateQueries({ queryKey: folderKey('docs') });
+    await putListed(client, 'docs', [node('new', 7)]);
+    const state = client.getQueryState<Listing>(folderKey('docs'))!;
+    expect(state.data!.children.map((c) => c.id)).toEqual(['a', 'new']);
+    expect(state.isInvalidated).toBe(true);
+    expect(state.dataUpdatedAt).toBe(1_000);
+});
+
+test('a write waiting for the first listing goes on when the listing is removed (a sign-out)', async () => {
+    const { client, reads } = folder();
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    const swap = vi.fn();
+    const putting = putListed(client, 'docs', [node('new', 7)], { swap });
+    client.clear();
+    await putting;
+    expect(swap).toHaveBeenCalledTimes(1);
 });
 
 test('a write answered after its session ended changes nothing, and the pending row still goes', async () => {

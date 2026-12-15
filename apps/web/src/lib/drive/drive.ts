@@ -30,7 +30,7 @@ import { asSaved } from '@/lib/drive/saved-here';
 import { restoreBatch, trashBatch, type TrashParts } from '@/lib/drive/trash-batch';
 import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
 import { sharedRefusal } from '@/lib/drive/shared-folder';
-import { folderKey, listingAsked, withConfirmed } from '@/lib/drive/listing-cache';
+import { folderKey, forgetConfirmed, listingAsked, withConfirmed } from '@/lib/drive/listing-cache';
 export { putListed } from '@/lib/drive/listing-cache';
 import { createSpaceRegistry } from '@/lib/drive/space-registry';
 import {
@@ -71,6 +71,10 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     linkApi,
     reportApi,
     ledger: sharingLedger(() => authClient.store.getState().unlockedUserId),
+});
+// A lock, an unlock or a sign-out: no write's rows are held over from the session before.
+authClient.store.subscribe((state, previous) => {
+    if (state.unlockedUserId !== previous.unlockedUserId) forgetConfirmed();
 });
 // Another tab continued, checked or added someone: the catalogue's verdicts are judged again.
 onGuardMovedElsewhere(() => void recheckAllIntegrity());
