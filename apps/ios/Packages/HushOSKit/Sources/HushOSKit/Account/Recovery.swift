@@ -184,7 +184,7 @@ extension BIP39 {
 /* A verified recovery link: who it resets, and the enrollment the server will want back. */
 public struct RecoveryEnrollment: Sendable, Equatable {
     public let email: String
-    let origin: String
+    public let origin: String
     let token: String
 }
 
