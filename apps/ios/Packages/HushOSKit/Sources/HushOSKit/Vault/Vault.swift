@@ -1109,6 +1109,11 @@ public actor Vault {
      * held but not live (trashed, or a trashed folder above it in its own workspace); removed (it, or
      * a folder above it, confirmed gone); or absent (dropped to be read again, or never opened here).
      */
+    /* `standing` for many rows in one turn of the actor. */
+    public func standings(of refs: [NodeRef]) -> [NodeRef: RowStanding] {
+        Dictionary(refs.map { ($0, standing(of: $0)) }, uniquingKeysWith: { first, _ in first })
+    }
+
     public func standing(of ref: NodeRef) -> RowStanding {
         // The own drive's, once its catalogue is built: the crate's tree says, never a walk of rows held here.
         if let answer = catalogueStanding(of: ref) { return answer }

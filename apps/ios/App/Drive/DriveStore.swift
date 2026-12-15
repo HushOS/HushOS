@@ -54,8 +54,7 @@ final class DriveStore {
     func show(_ contents: FolderContents, in id: String) {
         // Folders made here that this listing doesn't hold yet are merged in once (ConfirmedFolders).
         folders[id] = createdFolders.isEmpty ? contents.items : createdFolders.merge(contents.items, in: id)
-        // Files on their way here that it lists, readable or not, have their real rows now.
-        incomingFiles.listed(contents.items.map(\.id) + contents.unreadable.map(\.id.nodeId), in: id, queue: queuedUploads())
+        reconcileIncoming(contents.items.map(\.id) + contents.unreadable.map(\.id.nodeId), in: id)
         // Listed: nothing of it is owed any more (`owedListings`).
         owedListings.listed(id)
         unreadable[id] = contents.unreadable.isEmpty ? nil : contents.unreadable
@@ -510,6 +509,9 @@ final class DriveStore {
     @ObservationIgnored let incomingFiles = PendingUploads()
     /* Folders made here this session, known before their parent is listed again (`known`); let go once it is. */
     @ObservationIgnored var createdFolders = ConfirmedFolders()
+    /* A settlement pass under way, and whether another was asked for meanwhile (settleIncoming). */
+    @ObservationIgnored private var settlingIncoming = false
+    @ObservationIgnored private var settleAgain = false
     /*
      * Ids in a Move to Trash batch under way, every batch's together: a selection whose ids are here
      * shows its bar pending, and an id already here is never sent again. Each batch takes out only
@@ -669,6 +671,7 @@ final class DriveStore {
         vault = next
         // Folders made under the last session are this one's to list again, never to know from memory.
         createdFolders.reset()
+        incomingFiles.account = AccountOwner(next.api.session)
         // An open editor's text belonged to the last session: emptied, not handed to this one.
         editorWork.drop()?.box.forget()
         imageWork.drop()?.box.forget()
@@ -707,16 +710,18 @@ final class DriveStore {
         // The background queue shares this vault, and a landed transfer redraws the lists.
         BackgroundTransfers.shared.vault = vault
         attachFamilies()
-        BackgroundTransfers.shared.onLanded = { [weak self] landing in
+        incomingFiles.account = AccountOwner(vault.api.session)
+        // Landings from before this drive was on screen are handed over first (LandingRelay).
+        BackgroundTransfers.shared.landings.listen { [weak self] landing in
+            // Kept only if it is this drive's account's (PendingUploads checks the owner it carries).
+            if case .upload(let upload, let opened) = landing { self?.incomingFiles.landed(upload, opened: opened) }
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if case .upload(let upload, let opened) = landing { self.incomingFiles.landed(upload, opened: opened) }
                 // An upload lists its own folder again (which syncs first), on screen or with its first listing under way;
                 // a keep, every list for its kept mark.
                 let again = landing.folders(listed: Array(self.folders.keys), loading: Array(self.loading))
                 if again.isEmpty { await self.sync() }
                 for id in again { await self.refresh(folder: id) }
-                await self.settleIncoming()
                 self.offlineVersion += 1
             }
         }
@@ -1425,7 +1430,10 @@ final class DriveStore {
                 if case DriveAPIError.transport = error {
                     // Offline: as its feed last had it (a kept folder opens so), each file not on this phone dimmed.
                     let held = familyIndexed.values.filter { $0.node.parentId?.lowercased() == id.lowercased() }
-                    if folders[id] == nil, !held.isEmpty { folders[id] = held.sorted(by: Opened.byName) }
+                    if folders[id] == nil, !held.isEmpty {
+                        folders[id] = held.sorted(by: Opened.byName)
+                        reconcileIncoming(held.map(\.id), in: id)
+                    }
                     if folders[id] == nil { folderProblems[id] = .notOnPhone }
                 } else if !isSessionEnd(error) {
                     folderProblems[id] = .family(FamilyWords.error(error))
@@ -1772,7 +1780,7 @@ final class DriveStore {
                 shown = true
                 // Known at once, with its family, before anything else asks: a folder import uploads into it next
                 // (DriveStore.upload finds a family folder's queue by it), whether or not its parent is listed.
-                createdFolders.confirm(made)
+                createdFolders.confirm(made, parentListed: folders[folder] != nil)
                 noteFamilyFolders(folder, children: [made])
                 names[made.id] = made.name
                 // The vault filed it: the list takes it now, as the next listing will. A listing begun before this
@@ -1806,22 +1814,34 @@ final class DriveStore {
     /* Folders made here, confirmed, while their parent's first listing is still under way: real rows, drawn over its skeleton. */
     func confirmedRows(in folder: String) -> [Opened] { folders[folder] == nil ? createdFolders.rows(in: folder) : [] }
 
-    /* The queue's uploads, every one of them (restored at a launch, handed over by Save to HushOS, picked here), as this account's. */
+    /* The queue's uploads, every one of them (restored at a launch, handed over by Save to HushOS, picked here), with whose each is. */
     func queuedUploads() -> [QueuedUpload] {
-        let signedIn = AccountOwner(vault.api.session)
-        return BackgroundTransfers.shared.records.compactMap { $0.kind == .upload ? $0.queued(signedIn: signedIn) : nil }
+        BackgroundTransfers.shared.records.compactMap { $0.kind == .upload ? $0.queued : nil }
+    }
+
+    /* A listing of `folder` on screen (the server's, this phone's copy or an offline family's): files it holds have their rows. */
+    private func reconcileIncoming(_ nodeIds: [String], in folder: String) {
+        incomingFiles.listed(nodeIds, in: folder, queue: queuedUploads())
     }
 
     /*
-     * Files that landed and wait for their folder to list them: where the vault says each node stands now. Moved elsewhere,
-     * trashed or gone retires it; not held here says nothing.
+     * Landed files that wait for their folder to list them: where the vault says each node stands now, asked for all of them in
+     * one turn. Moved elsewhere, trashed or gone retires it; not held here says nothing. One pass at a time: one asked for
+     * meanwhile runs once after it.
      */
     func settleIncoming() async {
-        let queue = queuedUploads()
-        for (id, folder, node) in incomingFiles.awaiting(queue) {
-            let standing = await vault.standing(of: node)
-            incomingFiles.settle(id, drawnIn: folder, standing: standing)
-        }
+        guard !settlingIncoming else { settleAgain = true; return }
+        settlingIncoming = true
+        defer { settlingIncoming = false }
+        repeat {
+            settleAgain = false
+            let awaiting = incomingFiles.awaiting(queuedUploads())
+            guard !awaiting.isEmpty else { return }
+            let standings = await vault.standings(of: awaiting.map(\.node))
+            for (id, folder, node) in awaiting {
+                if let standing = standings[node] { incomingFiles.settle(id, drawnIn: folder, standing: standing) }
+            }
+        } while settleAgain
     }
 
     func rename(_ item: Opened, to name: String) async {
@@ -1852,6 +1872,7 @@ final class DriveStore {
         // Where it is now: an Undo hands back the item as it was before the move, whose parent is the destination.
         let from = await vault.item(item.id)?.node.parentId ?? item.node.parentId
         let ok = await perform(in: from) { _ = try await vault.move(item.id, to: folder) }
+        if ok { createdFolders.left([item.id]) }
         if ok { await refresh(folder: folder); signalFiles(folder: folder); await caughtUp() }
     }
 
@@ -2431,6 +2452,7 @@ final class DriveStore {
 
     /* Rows the server agreed are gone: off every folder on screen, Recent and search, without a listing. */
     func dropRows(_ ids: Set<String>) {
+        createdFolders.left(ids)
         for (id, rows) in folders where rows.contains(where: { ids.contains($0.id) }) { folders[id] = rows.filter { !ids.contains($0.id) } }
         recents.removeAll { ids.contains($0.id) }
         latest.removeAll { ids.contains($0.id) }

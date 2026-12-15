@@ -85,8 +85,8 @@ final class BackgroundTransfers {
         var keepMark: String?
 
         var total: Int { sealed?.partCount ?? plan?.chunkCount ?? 0 }
-        /* As its folder's pending row reads it, for the account `signedIn`. */
-        func queued(signedIn: AccountOwner?) -> QueuedUpload {
+        /* As its folder's pending row reads it, with whose it is. */
+        var queued: QueuedUpload {
             let stage: QueuedUpload.Stage = switch state {
             case .waiting: .waiting
             case .sending: .sending
@@ -95,8 +95,7 @@ final class BackgroundTransfers {
             case .failed: .failed
             }
             return QueuedUpload(id: id, name: name, folderId: kind == .upload ? folderId : nil, replacing: replacingId != nil, stage: stage,
-                                node: sealed.map { NodeRef(workspaceId: $0.workspaceId, nodeId: $0.nodeId) },
-                                mine: TransferOwnership.of(owner, signedIn: signedIn) == .run)
+                                node: sealed.map { NodeRef(workspaceId: $0.workspaceId, nodeId: $0.nodeId) }, owner: owner)
         }
         var landed: Int { kind == .upload ? etags.count : fetched.count }
     }
@@ -104,8 +103,8 @@ final class BackgroundTransfers {
     private(set) var records: [Record] = []
     /* Bytes in flight per record and piece, for the bars; not persisted. */
     private(set) var inFlight: [UUID: [Int: Double]] = [:]
-    /* Called when an upload or keep lands, so the lists redraw: an upload's own folder, a keep's kept marks. */
-    var onLanded: ((Landing) -> Void)?
+    /* Called when an upload or keep lands: kept until a drive listens, so one finished before any screen exists is still told. */
+    let landings = LandingRelay()
     /* Each upload's `Upload start` mark, from queueing to landing (this process's only: a relaunch starts none). */
     private var uploadMarks: [UUID: WriteMarks.Mark] = [:]
     /* The vault the signed-in app holds; a background launch without the UI makes its own. */
@@ -517,6 +516,8 @@ final class BackgroundTransfers {
             start(id, skipping: [])
         case .landed:
             land(id)
+        case .landedUnopened:
+            land(id, opened: false)
         case .reseal:
             // Sealed again from the kept file, waiting out the key change as before; none of the old parts goes (their
             // tasks are stopped, and a late callback names the old upload, so its ETag is dropped).
@@ -860,9 +861,10 @@ final class BackgroundTransfers {
         endMark(id)
         try? FileManager.default.removeItem(at: folder(id))
         if let landed, landed.kind == .upload {
-            onLanded?(.upload(landed.queued(signedIn: landed.owner), opened: opened))
+            // Its owner travels with it: the drive told checks it against its own account.
+            landings.land(.upload(landed.queued, opened: opened))
         } else {
-            onLanded?(.keep)
+            landings.land(.keep)
         }
         // Finished rows linger so the result is seen.
         Task {
@@ -893,7 +895,7 @@ final class BackgroundTransfers {
             if record.group != nil || (record.family != nil && Offline.isKept(at)) {
                 Task {
                     await Offline.apart { _ = Offline.recordKeepFailure(at, folder: record.group ?? "", reason: message) }
-                    if record.group != nil { onLanded?(.keep) }
+                    if record.group != nil { landings.land(.keep) }
                 }
             }
         }

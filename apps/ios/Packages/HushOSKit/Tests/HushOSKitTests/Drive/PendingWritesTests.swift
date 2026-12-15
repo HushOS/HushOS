@@ -155,10 +155,13 @@ extension OnFakeDrive {
                metadata: NodeMetadata(name: id, mime: nil, size: nil, modified: nil, attributes: [:]), nodeKey: nil)
     }
 
+    static let me = AccountOwner(userId: "me", origin: "https://drive.test")
+    static let them = AccountOwner(userId: "them", origin: "https://drive.test")
+
     static func upload(_ name: String, in folder: String? = "f", _ stage: QueuedUpload.Stage = .waiting, node: String? = nil,
-                       replacing: Bool = false, mine: Bool = true, id: UUID = UUID()) -> QueuedUpload {
+                       replacing: Bool = false, owner: AccountOwner? = me, id: UUID = UUID()) -> QueuedUpload {
         QueuedUpload(id: id, name: name, folderId: folder, replacing: replacing, stage: stage,
-                     node: node.map { NodeRef(workspaceId: "w", nodeId: $0) }, mine: mine)
+                     node: node.map { NodeRef(workspaceId: "w", nodeId: $0) }, owner: owner)
     }
 
     /*
@@ -167,8 +170,8 @@ extension OnFakeDrive {
      * a row depends on being registered by the screen that queued it.
      */
     @Test func aQueuedUploadIsDrawnFromTheQueueAlone() {
-        let pending = PendingUploads()
-        let queue = [Self.upload("a.jpg", in: "F"), Self.upload("theirs.jpg", mine: false), Self.upload("new version.jpg", replacing: true),
+        let pending = PendingUploads(account: Self.me)
+        let queue = [Self.upload("a.jpg", in: "F"), Self.upload("theirs.jpg", owner: Self.them), Self.upload("new version.jpg", replacing: true),
                      Self.upload("broken.jpg", .failed), Self.upload("b.jpg", in: "other")]
         #expect(pending.rows(in: "f", queue: queue).map(\.name) == ["a.jpg"])
         #expect(pending.rows(in: "f", queue: queue).first?.kind == .file)
@@ -180,7 +183,7 @@ extension OnFakeDrive {
      * placeholder goes then, and a later landing doesn't bring it back. Fails on the real row and a spinner side by side.
      */
     @Test func aListingRetiresAnUploadBeforeItsLandingIsAcknowledged() {
-        let pending = PendingUploads()
+        let pending = PendingUploads(account: Self.me)
         let node = UUID().uuidString.lowercased()
         let finishing = Self.upload("a.jpg", .finishing, node: node)
         pending.listed([node.uppercased()], in: "F", queue: [finishing])
@@ -196,7 +199,7 @@ extension OnFakeDrive {
      * one that doesn't open). Fails on a gap before the real row, a spinner left beside an unreadable row, or one that returns.
      */
     @Test func aLandedUploadGivesWayOnlyToItsRealRow() {
-        let pending = PendingUploads()
+        let pending = PendingUploads(account: Self.me)
         let node = UUID().uuidString.lowercased()
         let done = Self.upload("a.jpg", .done, node: node)
         pending.landed(done, opened: true)
@@ -217,10 +220,11 @@ extension OnFakeDrive {
      * not knowing is taken for a deletion.
      */
     @Test func aLandedUploadMovedOrGoneElsewhereIsRetired() {
-        let pending = PendingUploads()
+        let pending = PendingUploads(account: Self.me)
         let uploads = (0 ..< 5).map { Self.upload("\($0).jpg", .done, node: "n\($0)") }
         for upload in uploads { pending.landed(upload, opened: true) }
-        let awaiting = pending.awaiting([])
+        // Only landed files are asked about: one on its way, or failed, has no row anywhere yet.
+        let awaiting = pending.awaiting([Self.upload("sending.jpg", .sending, node: "s"), Self.upload("failed.jpg", .failed, node: "x")])
         #expect(awaiting.count == 5)
         pending.settle(uploads[0].id, drawnIn: "f", standing: .absent)
         pending.settle(uploads[1].id, drawnIn: "f", standing: .live(Self.row("n1", in: "F")))
@@ -230,16 +234,51 @@ extension OnFakeDrive {
         #expect(pending.rows(in: "f", queue: []).map(\.name) == ["0.jpg", "1.jpg"])
     }
 
-    /* A listing of a big import retires its files in linear time. Fails (by minutes) if each file scans the listing. */
+    /*
+     * A listing of a big import retires its files with one lookup each, counted, never by time. Fails if each file scans the
+     * listing (millions of comparisons on the main actor for a few thousand files).
+     */
     @Test func aBigListingRetiresItsFilesInLinearTime() {
-        let pending = PendingUploads()
-        let count = 30000
+        let pending = PendingUploads(account: Self.me)
+        let count = 3000
         let nodes = (0 ..< count).map { _ in UUID().uuidString.lowercased() }
         let queue = nodes.map { Self.upload("x", .done, node: $0) }
-        let clock = ContinuousClock()
-        let took = clock.measure { pending.listed(nodes.map { $0.uppercased() }, in: "f", queue: queue) }
+        pending.listed(nodes.map { $0.uppercased() }, in: "f", queue: queue)
         #expect(pending.rows(in: "f", queue: queue).isEmpty)
-        #expect(took < .seconds(5))
+        #expect(pending.probes == count)
+    }
+
+    /*
+     * A landing carries whose upload it was, and is checked against the account of the drive told: another account's is
+     * neither kept nor drawn, and a landed file of the last account isn't drawn for the next. Fails if a landing vouches for
+     * itself (another account's file shown in a folder both can see).
+     */
+    @Test func aLandingIsCheckedAgainstTheDrivesAccount() {
+        let pending = PendingUploads(account: Self.me)
+        pending.landed(Self.upload("theirs.jpg", .done, node: "t", owner: Self.them), opened: true)
+        #expect(pending.rows(in: "f", queue: []).isEmpty)
+        pending.landed(Self.upload("mine.jpg", .done, node: "m"), opened: true)
+        #expect(pending.rows(in: "f", queue: []).map(\.name) == ["mine.jpg"])
+        pending.account = Self.them
+        #expect(pending.rows(in: "f", queue: []).isEmpty)
+    }
+
+    /*
+     * An upload's landing that comes before any drive listens is handed over when one does, once; a keep's isn't (the first
+     * listings show it). Fails if a file finished in a background launch loses its placeholder for want of a listener.
+     */
+    @Test func aLandingBeforeAnyListenerIsHandedOverOnce() {
+        let relay = LandingRelay()
+        let early = Self.upload("early.jpg", .done, node: "e")
+        relay.land(.upload(early, opened: true))
+        relay.land(.keep)
+        var heard: [String] = []
+        relay.listen { landing in
+            if case .upload(let upload, _) = landing { heard.append(upload.name) } else { heard.append("keep") }
+        }
+        #expect(heard == ["early.jpg"])
+        relay.land(.upload(Self.upload("late.jpg", .done, node: "l"), opened: true))
+        #expect(heard == ["early.jpg", "late.jpg"])
     }
 
     /*
@@ -250,7 +289,10 @@ extension OnFakeDrive {
     @Test func aConfirmedFolderStandsUntilItsParentsListingTakesIt() {
         var held = ConfirmedFolders()
         let made = Self.row("made", in: "p")
-        held.confirm(made)
+        // Its parent already listed takes the row itself: nothing is held to be merged back later.
+        held.confirm(made, parentListed: true)
+        #expect(held.isEmpty)
+        held.confirm(made, parentListed: false)
         #expect(held.rows(in: "p").map(\.id) == ["made"])
         #expect(held.row("made") != nil)
         let landed = held.merge([Self.row("other", in: "p")], in: "p")
@@ -258,8 +300,12 @@ extension OnFakeDrive {
         #expect(held.rows(in: "p").isEmpty)
         #expect(held.merge([], in: "p").isEmpty)
 
-        held.confirm(made)
-        held.confirm(Self.row("mine", in: "q").withWorkspace("own"))
+        // Moved or trashed from here before its parent was listed: never merged back.
+        held.confirm(made, parentListed: false)
+        held.left(["made"])
+        #expect(held.merge([], in: "p").isEmpty)
+        held.confirm(made, parentListed: false)
+        held.confirm(Self.row("mine", in: "q").withWorkspace("own"), parentListed: false)
         held.clear(workspaces: ["w"])
         #expect(held.row("made") == nil)
         #expect(held.row("mine") != nil)
