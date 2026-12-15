@@ -421,8 +421,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 // Read again here, on the main thread every view model's verdict runs on: another one (a file picker's) may
                 // have ended or replaced it since the read above. Then this check starts over from what is stored now.
                 if (Shared.session(context)?.let { Auth.stillSignedIn(it, stored!!) } != true) { checkSession(); return@launch }
-                // The drive opens under the very session read, never whatever is stored by the time the vault is made.
-                signedIn(SessionUser(stored!!.userId, "", stored.email, 0uL), stored)
+                // The drive opens under the very session read, never whatever is stored by the time the vault is made. One the
+                // account was wiped after (its vault refused) opens nothing: the check starts over from what is stored now.
+                if (!signedIn(SessionUser(stored!!.userId, "", stored.email, 0uL), stored)) { checkSession(); return@launch }
                 userConfirmed = false
                 _state.update { it.copy(sessionPending = true) }
             }
@@ -481,10 +482,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* The Files app and pickers ask again: the root says signed in or out, and its listing is this account's drive. */
     private fun filesAppChanged() = com.hushos.app.data.drive.FilesRoots.changed(context)
 
-    private fun signedIn(user: SessionUser) = signedIn(user, null)
+    private fun signedIn(user: SessionUser) { signedIn(user, null) }
 
-    /* `session`: the stored session this sign-in was read from, the vault made under it (the provisional start's snapshot). */
-    private fun signedIn(user: SessionUser, session: Shared.Session?) {
+    /*
+     * `session`: the stored session this sign-in was read from, the vault made under it (the provisional start's snapshot).
+     * False, with nothing changed or shown, when that snapshot opens no vault (Vault.of: the account was wiped since).
+     */
+    private fun signedIn(user: SessionUser, session: Shared.Session?): Boolean {
+        // Asked first, before anything of the last session is dropped or the gate moves: never SIGNED_IN without a vault.
+        val opened = if (session != null) Vault.of(context, session) ?: return false else null
         // A step left waiting (answered now, or passed over by a sign-in from another screen) is done with.
         dropStep()
         // An extraction (or its look) begun under the vault this sign-in replaces ends, and nothing of it is shown after.
@@ -523,7 +529,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         looseWaits.clear()
         keptFamiliesAt = 0L
         // Its start opens from the workspace saved on the phone; the server's is asked for after (loadRoot).
-        vault = (if (session != null) Vault.of(context, session) else Vault.fromShared(context))?.also { it.savedWorkspaceFirst = true }
+        vault = (opened ?: Vault.fromShared(context))?.also { it.savedWorkspaceFirst = true }
         userConfirmed = true
         filesAppChanged()
         refreshOffline()
@@ -551,6 +557,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         sayRemovedKept()
         // A start opened from the stored session (`session`) hasn't been confirmed yet: its link waits for the verdict.
         if (session == null) routePendingLink()
+        return true
     }
 
     private var queueWatch: kotlinx.coroutines.Job? = null

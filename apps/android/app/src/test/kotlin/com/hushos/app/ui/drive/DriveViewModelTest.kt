@@ -414,6 +414,35 @@ class DriveViewModelTest {
         }
     }
 
+    /*
+     * Another model wipes the account just after this start read the stored session (the session itself stays stored, as
+     * when a picker's sign-in claimed the phone for it). That snapshot opens no vault, so the start reads the session again
+     * and opens the drive under it, never showing the drive signed in without a vault. Fails if a refused snapshot is
+     * published as signed in, which leaves the drive unable to load and its session pending for good.
+     */
+    @Test
+    fun aSnapshotTheAccountWasWipedAfterIsReadAgain() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        StartHooks.afterSessionRead = { StartHooks.afterSessionRead = null; com.hushos.app.data.transfers.Reservations.wipe(app.filesDir) }
+        val next = DriveViewModel(app)
+        try {
+            val until = System.currentTimeMillis() + 15_000
+            while (true) {
+                main()
+                val now = next.state.value
+                assertTrue("signed in without a vault", !(now.gate == Gate.SIGNED_IN && next.currentVault == null))
+                if (now.gate == Gate.SIGNED_IN && !now.sessionPending) break
+                if (System.currentTimeMillis() > until) throw AssertionError("${now.gate} pending=${now.sessionPending} vault=${next.currentVault}")
+                Thread.sleep(20)
+            }
+            assertTrue("the drive opened under the session read again", next.currentVault != null)
+        } finally {
+            StartHooks.afterSessionRead = null
+            next.viewModelScope.cancel()
+        }
+    }
+
     private fun until(model: DriveViewModel, what: String, check: () -> Boolean) {
         val until = System.currentTimeMillis() + 15_000
         while (!check()) {
