@@ -63,17 +63,24 @@ extension Vault {
         guard let bodies = mirror.bodies(workspaceId, rows.map(\.id)) else { return nil }
         let wanted = openWanted
         openWanted = false
-        let away = !wanted && rows.count >= OpenCores.awayFrom
+        let away = !wanted && rows.count >= openAwayFrom
         let nodes = away ? try await Self.away { Self.decoded(rows, bodies) } : Self.decoded(rows, bodies)
         let parallelism = away ? OpenCores.background : OpenCores.wanted
         // A family's rows open through its ledger alone: never batched (the catalogue is the own drive's, so never met).
         guard !isFamilyWorkspace(workspaceId), var plan = plan(rows, nodes, in: workspaceId, parallelism: parallelism) else {
             return fileOneAtATime(rows, nodes, in: workspaceId)
         }
+        // A batch the core refuses whole (nothing a row carries should make it) opens row by row, as before batches: one row's
+        // trouble never fails the rest.
         var outcomes: [BatchOutcome]
         if away {
             let batch = plan.batch
-            outcomes = try await Self.away { try openBatch(batch: batch) }
+            guard let opened = try? await Self.away({ try openBatch(batch: batch) }) else {
+                if let ended = sessionEnded() { throw ended }
+                return fileOneAtATime(rows, nodes, in: workspaceId)
+            }
+            outcomes = opened
+            if let whileOpeningAway { await whileOpeningAway() }
             // Signed out here, or a 401 anywhere, while they opened: nothing of it is filed under it.
             if let ended = sessionEnded() { throw ended }
             // The actor's other callers ran meanwhile: a listing may have opened one of these rows, or a folder above them.
@@ -83,10 +90,12 @@ extension Vault {
             }
             if again != plan {
                 plan = again
-                outcomes = try openBatch(batch: plan.batch)
+                guard let opened = try? openBatch(batch: plan.batch) else { return fileOneAtATime(rows, nodes, in: workspaceId) }
+                outcomes = opened
             }
         } else {
-            outcomes = try openBatch(batch: plan.batch)
+            guard let opened = try? openBatch(batch: plan.batch) else { return fileOneAtATime(rows, nodes, in: workspaceId) }
+            outcomes = opened
         }
         return file(rows, nodes, plan, outcomes, in: workspaceId)
     }

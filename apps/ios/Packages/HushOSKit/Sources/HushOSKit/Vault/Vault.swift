@@ -246,6 +246,10 @@ public actor Vault {
      * priority, on few cores (Vault+Batch, docs/fast-open-design.md rule 4).
      */
     var openWanted = false
+    /* How many rows a batch the screens didn't ask for holds before it opens away from the actor; a test opens every one away. */
+    var openAwayFrom = OpenCores.awayFrom
+    /* Tests: runs while a batch is away from the actor, after it opened and before it is filed (a listing landing meanwhile). */
+    var whileOpeningAway: (@Sendable () async -> Void)?
     /* Tests: runs after each batch of rows the catalogue opens, before the build goes on (a screen asking meanwhile). */
     var afterOpenBatch: (@Sendable () async -> Void)?
     func setAfterOpenBatch(_ hook: (@Sendable () async -> Void)?) { afterOpenBatch = hook }
