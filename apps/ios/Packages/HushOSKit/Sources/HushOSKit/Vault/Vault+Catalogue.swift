@@ -256,6 +256,15 @@ extension Vault {
     }
 
     /*
+     * A read the catalogue didn't answer, before it asks the server: refused once the session is out, so a vault whose session
+     * ended here (a sign-out, another session adopted), which the server's gate knows nothing of, sends nothing. The
+     * catalogue's nil is a cache miss only while the session stands.
+     */
+    func refuseEndedSession() throws {
+        if let ended = sessionEnded() { throw ended }
+    }
+
+    /*
      * Whether the catalogue may answer a read now. Not once the session is out, however that was heard: ended, removed or
      * suspended in any process (the app's session check, Files' or Finder's, a 401 anywhere), or signed out here. The first
      * read after it withdraws what was drawn (`withdrawCatalogue`), so the screens let go of it (docs/fast-open-design.md,

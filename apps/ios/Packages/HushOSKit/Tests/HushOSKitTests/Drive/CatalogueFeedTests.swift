@@ -15,7 +15,7 @@ import Testing
 extension OnFakeDrive {
 @Suite struct CatalogueFeedTests {
     /* A vault on the feed server with a mirror of its own, pulling `page` rows at a time. */
-    func vault(_ feed: FeedServer, page: Int = 2, at file: URL = Self.newMirror(), account: CopyEpoch = .process) async throws -> Vault {
+    func vault(_ feed: FeedServer, page: Int = 2, at file: URL = Self.newMirror(), account: CopyEpoch = CopyEpoch()) async throws -> Vault {
         FakeDrive.current = feed.drive
         FeedServer.current = feed
         let server = feed.drive
@@ -616,7 +616,7 @@ extension OnFakeDrive {
     }
 
     /* A launch's vault: nothing of the workspace set by hand, so it reads the copy saved on this device. */
-    func launched(_ drive: Granted, account: CopyEpoch = .process) async throws -> Vault {
+    func launched(_ drive: Granted, account: CopyEpoch = CopyEpoch()) async throws -> Vault {
         let server = drive.feed.drive
         let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session, account: account)
         await vault.adopt(accountKey: drive.accountKey)
@@ -756,6 +756,35 @@ extension OnFakeDrive {
             _ = await vault.buildCatalogue()
             #expect(seen.all == ["recent none, withdrawn true"])
             #expect(await !vault.takeCatalogueWithdrawn(), "the build told the same withdrawal again")
+        }
+    }
+
+    /*
+     * The session ended here (a sign-out, another session adopted: `TemporaryCopies.endAccount`), with nothing recorded for the
+     * other processes. A folder, the Trash and Recent, which the catalogue no longer answers, are refused, never asked of the
+     * server: its gate knows only the recorded verdicts, so a fallback would go out under the ended vault. Fails if any of
+     * them sends a request.
+     */
+    @Test func aVaultWhoseSessionEndedHereAsksTheServerNothing() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let account = CopyEpoch()
+            let vault = try await vault(feed, account: account)
+            #expect(try await vault.buildCatalogue())
+            let sent = HookLog<String>()
+            server.intercept = { method, parts, _ in
+                sent.add("\(method) \(parts.joined(separator: "/"))")
+                return nil
+            }
+            let pages = feed.asked.count
+            TemporaryCopies.endAccount(account)
+            await #expect(throws: DriveAPIError.self) { _ = try await vault.contents(of: server.root) }
+            await #expect(throws: DriveAPIError.self) { _ = try await vault.trash() }
+            await #expect(throws: DriveAPIError.self) { _ = try await vault.recents() }
+            #expect(sent.all.isEmpty, "\(sent.all)")
+            #expect(feed.asked.count == pages, "the feed was asked")
+            #expect(SessionVerdicts.of(server.session) == nil)
         }
     }
 

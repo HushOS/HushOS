@@ -1928,7 +1928,7 @@ extension OnFakeDrive {
     @Suite struct SaveResultTests {
         func vault(_ server: FakeDrive) async throws -> Vault {
             FakeDrive.current = server
-            let vault = Vault(api: DriveAPI(session: server.session, configuration: FakeDrive.configuration), session: server.session)
+            let vault = Vault(api: DriveAPI(session: server.session, configuration: FakeDrive.configuration), session: server.session, account: CopyEpoch())
             await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]),
                               key: server.workspaceKey)
             await vault.adopt(identity: server.identity)
@@ -2249,7 +2249,7 @@ extension OnFakeDrive {
         @Test func aToolsNewVersionLeavesTheNameRecordAndNeedsNoTrustSet() async throws {
             let server = try FakeDrive()
             FakeDrive.current = server
-            let vault = Vault(api: DriveAPI(session: server.session, configuration: FakeDrive.configuration), session: server.session)
+            let vault = Vault(api: DriveAPI(session: server.session, configuration: FakeDrive.configuration), session: server.session, account: CopyEpoch())
             await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]),
                               key: server.workspaceKey)
             await vault.adopt(identity: server.identity)
@@ -2623,7 +2623,7 @@ extension OnFakeDrive {
             let server = feed.drive
             FakeDrive.current = server
             FeedServer.current = feed
-            let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session)
+            let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session, account: CopyEpoch())
             await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]),
                               key: server.workspaceKey)
             await vault.adopt(identity: server.identity)
@@ -2633,7 +2633,7 @@ extension OnFakeDrive {
             #expect(await vault.buildCatalogue())
             let b = try await vault.children(of: server.root).first { $0.id == server.b }!
             // Another device saves "report.pdf" into B.
-            let other = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session)
+            let other = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session, account: CopyEpoch())
             await other.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]),
                               key: server.workspaceKey)
             await other.adopt(identity: server.identity)
@@ -2654,7 +2654,7 @@ extension OnFakeDrive {
             let server = feed.drive
             FakeDrive.current = server
             FeedServer.current = feed
-            let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session)
+            let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session, account: CopyEpoch())
             await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]),
                               key: server.workspaceKey)
             await vault.adopt(identity: server.identity)

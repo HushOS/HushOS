@@ -1185,6 +1185,7 @@ public actor Vault {
         // The catalogue (the own drive's) answers first when it can, so a folder draws before the server is asked.
         let own = workspace == nil ? true : workspace?.lowercased() == (try await displayWorkspace()).workspaceId.lowercased()
         if own, let fast = catalogueChildren(of: folderId) { return FolderContents(items: fast, unreadable: catalogueUnreadable(of: folderId)) }
+        try refuseEndedSession()
         let found = try await openListing(of: folderId, in: workspace)
         let listing = found.listing
         let folder = listing.folder.id.lowercased()
@@ -1398,6 +1399,7 @@ public actor Vault {
 
     private func trashRead() async throws -> (rows: [(item: Opened, parentTrashed: Bool)], unread: [UnreadTrash]) {
         if let fast = catalogueTrash() { return (fast, catalogueUnreadTrash()) }
+        try refuseEndedSession()
         let workspace = try await loadWorkspace()
         var after: String? = nil
         var result: [(Opened, Bool)] = []
@@ -1466,6 +1468,7 @@ public actor Vault {
     /* What changed lately (`Recents`); from the tail of the change feed until the catalogue can answer. */
     public func recents(limit: Int = 60) async throws -> Recents {
         if let fast = catalogueRecents(limit: limit) { return fast }
+        try refuseEndedSession()
         let workspace = try await loadWorkspace()
         let seq = workspace.changeSeq ?? 0
         let feed = try await api.changes(workspaceId: workspace.workspaceId, since: max(0, seq - 400), limit: 400)
