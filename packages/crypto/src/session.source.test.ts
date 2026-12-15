@@ -34,6 +34,7 @@ async function preparedUpload(size: number) {
     await call('identityOpen', { userId: USER, identity: await createIdentity(root, USER) });
     await call('driveOpenWorkspace', {
         userId: USER,
+        workspaceId: WS,
         grant: await createWorkspaceGrant(root, USER, WS, 1),
     });
     const meta = (name: string) => ({ name, mime: null, size: null, modified: null });

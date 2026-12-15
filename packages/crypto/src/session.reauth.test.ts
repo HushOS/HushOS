@@ -50,7 +50,7 @@ async function setup() {
     const grant = await createWorkspaceGrant(root, USER, WS, 1);
     /* Whether the account is still open: only an unlocked root opens a workspace grant. */
     const stillOpen = () =>
-        call('driveOpenWorkspace', { userId: USER, grant }).then(
+        call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant }).then(
             () => true,
             () => false,
         );

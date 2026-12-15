@@ -519,8 +519,10 @@ type BaseRequests = {
      * Drive: opens the workspace key from the member's grant and keeps it in
      * the worker. Never a group's area: those open through groupOpenArea,
      * which checks their version against the group's member list.
+     * `workspaceId`: the workspace the caller takes the grant for; a grant
+     * bound to another (its id is sealed into it) is refused.
      */
-    driveOpenWorkspace: { userId: string; grant: WorkspaceKeyEnvelope };
+    driveOpenWorkspace: { userId: string; workspaceId: string; grant: WorkspaceKeyEnvelope };
     /*
      * A workspace document (the tag registry) sealed under the workspace key
      * the workspace is written under (a group area's latest version on its
@@ -1101,6 +1103,9 @@ type Message = {
     [K in keyof CryptoRequests]: { id: number; operation: K; input: CryptoRequests[K] };
 }[keyof CryptoRequests];
 
+/* A workspace grant sealed for another workspace than the one it is served as: never taken. */
+const WORKSPACE_GRANT_ELSEWHERE =
+    'This drive’s key belongs to another drive. Nothing was opened. Tell your operator if it keeps happening.';
 /* A workspace grant that opens to another key than the one already held at its version: never taken. */
 const WORKSPACE_GRANT_CHANGED =
     'Your drive’s key isn’t the one this browser opened. Nothing was changed. Reload, and tell your operator if it keeps happening.';
@@ -2896,6 +2901,10 @@ export function createCryptoSession() {
                 if (!accountKey || unlockedUserId !== message.input.userId)
                     throw new CryptoError('Unlock your account to open Drive.');
                 const { grant } = message.input;
+                // The grant's workspace is the one it is sealed for (its context): it must be the
+                // one asked for, or a grant of another drive would open under that one's name.
+                if (grant.workspaceId !== message.input.workspaceId)
+                    throw new CryptoError(WORKSPACE_GRANT_ELSEWHERE);
                 // A family folder this session opened (its id derived under its family) served as a
                 // personal workspace would skip its version checks. A family's roster merely naming
                 // the workspace is no reason: a hostile family could name the person's own drive.

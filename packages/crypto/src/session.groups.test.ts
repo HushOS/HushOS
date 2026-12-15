@@ -3215,11 +3215,19 @@ describe('the write version (F9)', () => {
         const f = await family();
         const fresh = await f.alice.device();
         await expect(
-            fresh.call('driveOpenWorkspace', { userId: ALICE, grant: f.area.selfGrant }),
+            fresh.call('driveOpenWorkspace', {
+                userId: ALICE,
+                workspaceId: f.area.selfGrant.workspaceId,
+                grant: f.area.selfGrant,
+            }),
         ).rejects.toThrow(/could not be opened/);
         // Once the family is known here, it is refused by name too.
         await expect(
-            f.alice.call('driveOpenWorkspace', { userId: ALICE, grant: f.area.selfGrant }),
+            f.alice.call('driveOpenWorkspace', {
+                userId: ALICE,
+                workspaceId: f.area.selfGrant.workspaceId,
+                grant: f.area.selfGrant,
+            }),
         ).rejects.toThrow(/family folder/);
     });
 });

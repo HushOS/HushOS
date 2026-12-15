@@ -102,7 +102,7 @@ async function setup(options: { rotationPartBytes?: number } = {}) {
     const open = async (deviceKeyId: string) => {
         const call = await device(root, deviceKeyId);
         await call('identityOpen', { userId: USER, identity });
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         return call;
     };
     const mine = await open('this-device');

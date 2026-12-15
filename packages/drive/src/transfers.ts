@@ -272,10 +272,12 @@ export class SignedOutError extends Error {
 export type TransferManagerOptions = {
     rpc: Rpc;
     /*
-     * What an upload's keys and signatures wait for: the server's workspace and the identity open
-     * in the worker (DriveClient.ready), when the drive was drawn before them. Without it, nothing.
+     * What an upload into `workspaceId` waits for before anything is allocated, held or sealed for
+     * it: that workspace's own client ready to write there (DriveClient.ready: the server's
+     * workspace and the identity open in the worker), refusing when the server confirmed another
+     * drive than the one the upload was queued into. Without it, nothing.
      */
-    writable?: () => Promise<void>;
+    writable?: (workspaceId: string) => Promise<void>;
     api: DriveApi;
     journal?: UploadJournal;
     /* Without one, every enqueue is taken (tests, and pages with no account). */
@@ -715,7 +717,9 @@ export function createTransferManager(options: TransferManagerOptions) {
     // The worker itself, by which a walk's holds are kept (walk-holds.ts): never the wrapper below.
     const worker = options.rpc;
     const rpc: Rpc = async (operation, input, rpcOptions) => {
-        if (options.writable && SEALING.has(operation)) await options.writable();
+        const target = (input as { workspaceId?: unknown } | null)?.workspaceId;
+        if (options.writable && SEALING.has(operation) && typeof target === 'string')
+            await options.writable(target);
         return worker(operation, input, rpcOptions);
     };
     const {
@@ -1546,6 +1550,9 @@ export function createTransferManager(options: TransferManagerOptions) {
             if (u.generation !== generation || u.item.status === 'cancelled') return;
         }
         const workspaceId = workspaceOf(u);
+        // The destination confirmed before an epoch is allocated or a folder held for it.
+        await options.writable?.(workspaceId);
+        if (u.generation !== generation) return;
         await mintIds(u, workspaceId);
         if (u.generation !== generation) return;
         const seeds = u.seeds!;
@@ -2132,6 +2139,8 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (!u.uploadId || !entry || !openNodes)
             throw new Error('This file changed while it was uploading. Upload it again.');
         const workspaceId = workspaceOf(u);
+        await options.writable?.(workspaceId);
+        if (u.generation !== generation) throw new Error('Cancelled.');
         const lookup = openNodes;
         // Always from the server: the completion was refused because a key or a version moved, so a
         // listing shared from moments ago (lookUp's two seconds) may hold the keys it refused.

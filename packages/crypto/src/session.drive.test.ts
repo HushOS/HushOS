@@ -78,7 +78,7 @@ const meta = (name: string) => ({ name, mime: null, size: null, modified: null }
 describe('drive session operations', () => {
     test('creates a chain in one batch and reopens it parent-first', async () => {
         const { call, grant } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const created = (await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -140,7 +140,7 @@ describe('drive session operations', () => {
 
     test('a child cannot be opened before its parent, nor under a stale parent epoch', async () => {
         const { call, grant, root } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const created = (await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -175,7 +175,7 @@ describe('drive session operations', () => {
         const call2 = (operation: string, input: unknown) =>
             second.handle({ id: ++id, operation, input } as Parameters<typeof second.handle>[0]);
         await call2('restore', { deviceKey, bundle });
-        await call2('driveOpenWorkspace', { userId: USER, grant });
+        await call2('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const envelopes = (
             id: string,
             index: number,
@@ -212,7 +212,7 @@ describe('drive session operations', () => {
 
     test('rename seals under the node key; a move rewraps it under the new parent', async () => {
         const { call, grant } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const created = (await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -313,7 +313,7 @@ describe('drive session operations', () => {
 
     test('a copy rewraps the same content key under a fresh node key in the destination', async () => {
         const { call, grant, root, identity } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const created = (await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -522,7 +522,7 @@ describe('drive session operations', () => {
 
     test('a version is sealed only under the key epoch it is for, not one a late listing put back', async () => {
         const { call, grant } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const file = { id: B, parentId: A, parentKeyEpoch: 1 };
         const made = (await call('driveCreateNodes', {
             workspaceId: WS,
@@ -626,7 +626,7 @@ describe('drive session operations', () => {
 
     test('a lock forgets every drive key', async () => {
         const { session, call, grant } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -656,7 +656,7 @@ describe('drive session operations', () => {
     test('envelopes from the session open with the raw primitives', async () => {
         // Guards against the session and the primitives drifting apart in their contexts.
         const { call, grant, root } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const created = (await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -691,7 +691,7 @@ describe('drive session operations', () => {
 describe('the thumbnail trailer', () => {
     test('is sealed at prepare, rides with the last chunk, and resumes only with the same bytes', async () => {
         const { call, grant, root } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const created = (await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -957,7 +957,7 @@ function captureUploads() {
 describe('a lock that begins while uploads wait', () => {
     test('stops them in the worker: every part sending is aborted, one asked for after never sends, a draft seal still runs', async () => {
         const { session, call, grant } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -1108,7 +1108,7 @@ describe('a lock that begins while uploads wait', () => {
 describe('a cancel while a part is sending on a slow line', () => {
     test('aborts every PUT out at once, and a part asked for after it still sends', async () => {
         const { call, grant } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -1215,7 +1215,7 @@ describe('a cancel while a part is sending on a slow line', () => {
 describe('a cancel that overtakes a queued prepare', () => {
     test('still holds back the send queued behind it: the prepare retires only older marks', async () => {
         const { call, grant } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -1330,7 +1330,7 @@ describe('a cancel that overtakes a queued prepare', () => {
 describe('a part on its way to the store', () => {
     test('holds up nothing else in the worker: the next part is sealed and sent while it is out', async () => {
         const { call, grant } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -1434,7 +1434,7 @@ describe('a part that cannot go out as asked', () => {
     async function preparedTwoParts() {
         const opened = await unlockedSession();
         const { call, grant } = opened;
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -1573,7 +1573,7 @@ describe('a part that cannot go out as asked', () => {
 describe('a part on a line that is slow or silent', () => {
     test('the worker says it is alive while the PUT is out, waits as long as bytes move, and gives up after a silence', async () => {
         const { session, call, grant } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -1698,7 +1698,7 @@ describe('a part on a line that is slow or silent', () => {
 describe('a suite 3 object end to end', () => {
     test('uploads the file and zeros, and downloads exactly the file, every chunk fetched', async () => {
         const { call, grant } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -1880,7 +1880,7 @@ describe('a suite 3 object end to end', () => {
 
     test('a suite 2 object written before padding still downloads', async () => {
         const { call, grant, root } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const created = (await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -1965,7 +1965,7 @@ describe('a suite 3 object end to end', () => {
 describe('writer signatures', () => {
     test('every write is signed by the account making it, as the raw primitives check it', async () => {
         const { call, grant, identity } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const created = (await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -2162,6 +2162,7 @@ describe('writer signatures', () => {
         await call('restore', { deviceKey, bundle });
         await call('driveOpenWorkspace', {
             userId: USER,
+            workspaceId: WS,
             grant: await createWorkspaceGrant(root, USER, WS, 1),
         });
         await expect(
@@ -2183,7 +2184,7 @@ describe('writer signatures', () => {
 
     test('a reader is told who wrote a record, and when that cannot be trusted, why', async () => {
         const { call, grant } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const created = (await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -2363,7 +2364,7 @@ describe('writer signatures', () => {
 
     test('a copy of a record nobody verified is signed re-sealed, so copying never launders it', async () => {
         const { call, grant } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const created = (await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -2530,7 +2531,7 @@ describe('writer signatures', () => {
 describe('exporting keys', () => {
     test('the exported keys open the real envelopes; an unopened node has nothing to export', async () => {
         const { session, call, grant } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const created = (await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -2632,7 +2633,7 @@ describe('workspace documents in the session', () => {
         await expect(
             call('driveSealDocument', { workspaceId: WS, kind: 'tags', version: 1, document }),
         ).rejects.toThrow('Open Drive first');
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const { envelope } = (await call('driveSealDocument', {
             workspaceId: WS,
             kind: 'tags',
@@ -2684,7 +2685,7 @@ describe('keys from links, shares and reports', () => {
 
     test('never replace the key of a folder of the person’s own, whatever workspace they name', async () => {
         const { call, grant } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         await call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [
@@ -2746,8 +2747,10 @@ describe('keys from links, shares and reports', () => {
 describe('a workspace grant at a version already held', () => {
     test('opens again when it is the same grant', async () => {
         const { call, grant } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
-        await expect(call('driveOpenWorkspace', { userId: USER, grant })).resolves.toEqual({
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
+        await expect(
+            call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant }),
+        ).resolves.toEqual({
             workspaceId: WS,
             workspaceKeyVersion: 1,
         });
@@ -2755,21 +2758,43 @@ describe('a workspace grant at a version already held', () => {
 
     test('is refused when it opens to another key', async () => {
         const { call, grant, root } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const other = await createWorkspaceGrant(root, USER, WS, 1);
-        await expect(call('driveOpenWorkspace', { userId: USER, grant: other })).rejects.toThrow(
-            /isn’t the one this browser opened/,
-        );
+        await expect(
+            call('driveOpenWorkspace', {
+                userId: USER,
+                workspaceId: other.workspaceId,
+                grant: other,
+            }),
+        ).rejects.toThrow(/isn’t the one this browser opened/);
+    });
+
+    test('is refused when it is sealed for another workspace than the one asked for', async () => {
+        const { call, root } = await unlockedSession();
+        const OTHER = '33333333-3333-4333-8333-333333333333';
+        const theirs = await createWorkspaceGrant(root, USER, OTHER, 1);
+        await expect(
+            call('driveOpenWorkspace', { userId: USER, workspaceId: WS, grant: theirs }),
+        ).rejects.toThrow(/belongs to another drive/);
+        // Nor does it open under that name with the id rewritten: the id is sealed into it.
+        await expect(
+            call('driveOpenWorkspace', {
+                userId: USER,
+                workspaceId: WS,
+                grant: { ...theirs, workspaceId: WS },
+            }),
+        ).rejects.toThrow();
     });
 
     test('is refused when it is damaged', async () => {
         const { call, grant } = await unlockedSession();
-        await call('driveOpenWorkspace', { userId: USER, grant });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const bytes = decode(grant.encryptedKey);
         bytes[0]! ^= 1;
         await expect(
             call('driveOpenWorkspace', {
                 userId: USER,
+                workspaceId: WS,
                 grant: { ...grant, encryptedKey: encode(bytes) },
             }),
         ).rejects.toThrow();

@@ -70,6 +70,8 @@ async function setup(
         trustGranter?: DriveClientOptions['trustGranter'];
         ledger?: DriveClientOptions['ledger'];
         trustGrantee?: DriveClientOptions['trustGrantee'];
+        /* Runs while a share is sealed in the worker. */
+        sealing?: () => Promise<void>;
     } = {},
 ) {
     const mirror = createMemoryMirror();
@@ -128,6 +130,9 @@ async function setup(
                         links: [],
                     })),
                 };
+            case 'driveSealShare':
+                await extra.sealing?.();
+                return { shareEnvelope: 'env' };
             case 'driveRotateCommit':
                 return { committed: (input.nodeIds as unknown[]).length };
             case 'driveRotateDrop':
@@ -235,22 +240,28 @@ describe('a reload with the workspace kept on the device', () => {
         expect((await h.mirror.savedWorkspace!(USER))?.grant).toEqual(grant('server', 2));
     });
 
-    test('another drive from the server is kept for the next load, and the next open answers with it', async () => {
+    test('another drive from the server is a reset: all drawn is withdrawn, and the drive opens from the server', async () => {
         const h = await setup();
-        const told: unknown[] = [];
-        h.client.subscribeWorkspace((news) => told.push(news));
+        const told: { error?: unknown }[] = [];
+        h.client.subscribeWorkspace((news) => void told.push(news as { error?: unknown }));
         await h.client.open(USER);
         h.identity.resolve();
+        void h.client.buildCatalogue(WS);
+        await vi.waitFor(() => expect(h.client.localListing('root')).not.toBeNull());
         const other = { ...view('other'), workspaceId: 'ws-2', root: { ...root, id: 'root-2' } };
         h.server.resolve(other as never);
         await vi.waitFor(() => expect(told).toHaveLength(1));
-        // Withdrawing the copy's drive leaves the server's kept.
-        await vi.waitFor(async () =>
-            expect((await h.mirror.savedWorkspace!(USER))?.workspaceId).toBe('ws-2'),
-        );
-        await new Promise((done) => setTimeout(done, 20));
+        expect(told[0]!.error).toBeInstanceOf(Error);
+        // Nothing of the copy is drawn or kept, and nothing waiting went through to the other drive.
+        expect(h.client.localListing('root')).toBeNull();
+        expect(await h.mirror.savedWorkspace!(USER)).toBeNull();
+        await expect(h.client.saveTags(emptyRegistry())).rejects.toThrow();
+        expect(h.index('driveSealDocument')).toBe(-1);
+        // Opened again as after an unlock: from the server, with nothing kept to draw from.
+        const again = await h.client.open(USER);
+        expect(again.workspaceId).toBe('ws-2');
+        expect(h.client.workspace?.workspaceId).toBe('ws-2');
         expect((await h.mirror.savedWorkspace!(USER))?.workspaceId).toBe('ws-2');
-        expect((await h.client.open(USER)).root.id).toBe('root-2');
     });
 
     test('the same grant from the server draws nothing again', async () => {
@@ -373,6 +384,17 @@ describe('the server’s grant at the version the kept one opened', () => {
         expect(d.told).toHaveLength(1);
         expect(await d.mirror.savedWorkspace!(REAL_USER)).toBeNull();
         expect(d.client.workspace).toBeUndefined();
+    });
+
+    test('a grant sealed for another drive, served as this one, is refused', async () => {
+        const OTHER_WS = '33333333-3333-4333-8333-333333333333';
+        const d = await drawnWith((account) =>
+            createWorkspaceGrant(account, REAL_USER, OTHER_WS, 1),
+        );
+        await expect(d.client.saveTags(emptyRegistry())).rejects.toThrow(/belongs to another/);
+        expect(d.operations).not.toContain('driveSealDocument');
+        expect(d.told).toHaveLength(1);
+        expect(await d.mirror.savedWorkspace!(REAL_USER)).toBeNull();
     });
 
     test('the same grant is confirmed, and a write goes', async () => {
@@ -520,7 +542,7 @@ describe('an own-drive operation and the drive it was asked of', () => {
         h.identity.resolve();
         const trashing = h.client.trashMany(WS, ['notes']);
         h.server.resolve({ ...view('other'), workspaceId: 'ws-2', root: { ...root, id: 'r2' } });
-        await expect(trashing).rejects.toThrow(/drive changed/);
+        await expect(trashing).rejects.toThrow();
         expect(trashed).toEqual([]);
     });
 
@@ -618,5 +640,102 @@ describe('an own-drive operation and the drive it was asked of', () => {
         expect(h.index('driveRotateCommit')).toBeGreaterThan(h.index('driveRotateNodes'));
         expect(h.index('driveRotateDrop')).toBeGreaterThan(h.index('driveRotateNodes'));
         expect(h.client.workspace).toBeUndefined();
+    });
+});
+
+/*
+ * Another drive in place of the one drawn is a reset (another account's copy, or a misbehaving
+ * server): nothing asked of the drawn one is retargeted at it, and a check that waited on it is
+ * refused with it, never read as Couldn't check and acted on.
+ */
+describe('what was asked of a drive the server replaced', () => {
+    const other = () =>
+        ({ ...view('other'), workspaceId: 'ws-2', root: { ...root, id: 'root-2' } }) as never;
+
+    test('emptying the Trash goes nowhere, least of all to the other drive', async () => {
+        const emptied: string[] = [];
+        const h = await setup('saved', {
+            api: {
+                emptyTrash: async (ws: string) => {
+                    emptied.push(ws);
+                    return { remaining: 0 };
+                },
+            },
+        });
+        await h.client.open(USER);
+        h.identity.resolve();
+        const emptying = h.client.emptyTrash();
+        h.server.resolve(other());
+        await expect(emptying).rejects.toThrow();
+        expect(emptied).toEqual([]);
+    });
+
+    test('a rename of a row of it is refused, not checked as someone else’s and sent', async () => {
+        const renamed: string[] = [];
+        const h = await setup('saved', {
+            api: {
+                rename: async (ws: string) => {
+                    renamed.push(ws);
+                    return { node: { ...root, metadataVersion: 2 } };
+                },
+            },
+        });
+        await h.client.open(USER);
+        h.identity.resolve();
+        const renaming = h.client.rename({ ...root, name: 'Drive' } as DriveNode, 'Mine');
+        h.server.resolve(other());
+        await expect(renaming).rejects.toThrow();
+        // Open again: the other drive is confirmed now, and still nothing of the old one goes.
+        await h.client.open(USER);
+        await expect(
+            h.client.rename({ ...root, name: 'Drive' } as DriveNode, 'Mine'),
+        ).rejects.toThrow(/drive changed/);
+        expect(h.index('driveSealMetadata')).toBe(-1);
+        expect(renamed).toEqual([]);
+    });
+
+    test('a share stopped while it waits for the drive is never sent', async () => {
+        let asked = 0;
+        const later = deferred<ReturnType<typeof view>>();
+        const sent: string[] = [];
+        let told = 0;
+        const refusal = new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+        let client!: ReturnType<typeof createDriveClient>;
+        const stop = new AbortController();
+        const h = await setup('saved', {
+            api: {
+                workspace: () => (++asked === 1 ? Promise.resolve(view('saved')) : later.promise),
+                changes: async () => {
+                    throw refusal;
+                },
+                share: async () => {
+                    sent.push('share');
+                    return { share: { id: 's1' } };
+                },
+            },
+            // The feed refuses the drive while the share is sealed: it waits for the drive again.
+            sealing: () => client.buildCatalogue(WS),
+        });
+        client = h.client;
+        h.identity.resolve();
+        await client.open(USER);
+        await client.ready();
+        const sharing = client.share(
+            { ...root, name: 'Drive' } as DriveNode,
+            { userId: 'sam', encryptionPublicKey: 'x', kemPublicKey: 'k' },
+            'viewer',
+            {
+                signal: stop.signal,
+                onSend: () => {
+                    told++;
+                },
+            },
+        );
+        await vi.waitFor(() => expect(asked).toBe(2));
+        stop.abort();
+        later.resolve(view('saved'));
+        await expect(sharing).rejects.toThrow();
+        expect(sent).toEqual([]);
+        expect(told).toBe(0);
     });
 });
