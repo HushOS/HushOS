@@ -86,6 +86,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
     - After every request, answered or not, `SessionWatch` reads the recorded verdict: an end or a removal another process recorded meanwhile (Files, Finder) outranks the app's own "signed in", and is applied when its own request failed too.
     - A launch on a suspended session asks first, for `SessionLaunch.patience`. Without an answer it shows sign-in, deletes nothing, and opens the drive if a later answer says the session stands.
     - After every wait, read the keychain's session and its verdict again before adopting an owner, wiping or showing the drive.
+    - A drive opened before the session check answers shows the address the server last confirmed for that account (`LastEmail.placeholder`, kept with its owner), or none: never the last account's. Following another account clears the sign-in address.
 - Keychain items are replaced with `SecItemUpdate` (added only when missing), never deleted and added again. The app and both extensions read them, and a read between the two found no session.
 - Signing out deletes the session, removes the Files domain and wipes everything of the account on the phone, the remembered device included. The next sign-in starts from the password.
 

@@ -196,6 +196,26 @@ extension OnFakeDrive {
             #expect(good == .open(session, nil, nil))
         }
 
+        /*
+         * Files signs another account in and the app follows it before that account's check answers, its session last said to be
+         * good (Files asked). The drive opens with that account's own address as the server last confirmed it, or none, never
+         * the last account's. A session not said to be good shows none, and a sign-out forgets it. Fails if Ben's drive shows
+         * Anna's address (the app's last email went to whichever account opened next).
+         */
+        @Test func aDriveOpenedBeforeTheCheckShowsOnlyItsOwnAccountsAddress() throws {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("last-email-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let anna = SharedKeychain.Session(origin: "https://h.test", token: "a", userId: "a")
+            let annaAgain = SharedKeychain.Session(origin: "https://h.test", token: "a2", userId: "a")
+            let ben = SharedKeychain.Session(origin: "https://h.test", token: "b", userId: "b")
+            LastEmail.confirm("anna@example.com", for: AccountOwner(anna), in: folder)
+            #expect(LastEmail.placeholder(for: ben, verdict: .good, in: folder) == "")
+            #expect(LastEmail.placeholder(for: annaAgain, verdict: .good, in: folder) == "anna@example.com")
+            #expect(LastEmail.placeholder(for: anna, verdict: nil, in: folder) == "")
+            LastEmail.forgetConfirmed(in: folder)
+            #expect(LastEmail.placeholder(for: anna, verdict: .good, in: folder) == "")
+        }
+
         // MARK: The question
 
         @MainActor final class Phone {

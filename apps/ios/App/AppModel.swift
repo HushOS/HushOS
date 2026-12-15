@@ -85,7 +85,7 @@ final class AppModel {
             case let .open(session, user, device):
                 guard SharedKeychain.session == session else { continue }
                 guard let user else {
-                    guard openDrive(as: SessionUser(id: session.userId, name: "", email: SessionVerdicts.of(session) == .good ? lastEmail : "", credentialVersion: 0, role: "member")) else { continue }
+                    guard openDrive(as: SessionUser(id: session.userId, name: "", email: LastEmail.placeholder(for: session, verdict: SessionVerdicts.of(session)), credentialVersion: 0, role: "member")) else { continue }
                     if SessionVerdicts.of(session) == .good { Task { await sessionWatch.ask(session) } } else { sessionWatch.keep(session) }
                     return
                 }
@@ -310,7 +310,10 @@ final class AppModel {
     private func confirmed(_ user: SessionUser) {
         self.user = user
         if !user.email.isEmpty { lastEmail = user.email }
-        if let session = SharedKeychain.session { SessionVerdicts.record(.good, session) }
+        if let session = SharedKeychain.session {
+            SessionVerdicts.record(.good, session)
+            LastEmail.confirm(user.email, for: AccountOwner(session))
+        }
         if let owner { Task { await FilesDomain.register(for: owner) } }
         // Notifications this account turned on here: the token again, in case iOS replaced it, then what no push showed.
         Task {
@@ -372,6 +375,8 @@ final class AppModel {
         case .another:
             await BackgroundTransfers.shared.cancelAll()
             TransferNotices.shared.clear()
+            // The last account's address fills nothing of the next one's (LastEmail.placeholder keeps to its own account).
+            lastEmail = ""
         case .restart:
             break
         }
@@ -422,6 +427,7 @@ final class AppModel {
         // The families' sync and its ledger keys go with the session.
         FamilySync.forget()
         lastEmail = ""
+        LastEmail.forgetConfirmed()
         lastOwner = nil
         user = nil
         vault = nil
@@ -443,6 +449,7 @@ final class AppModel {
         vault = nil
         owner = nil
         lastEmail = ""
+        LastEmail.forgetConfirmed()
         state = .deleted
     }
 
