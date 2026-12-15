@@ -240,6 +240,12 @@ public actor Vault {
     var recentPicked: (ids: [String], all: Bool)?
     /* How many of those are picked: four times Recent's 60, as folders stand in for what they hold. A test picks fewer. */
     var recentPick = 4 * 60
+    /*
+     * The screens asked for a folder or Recent's rows since the last batch of rows opened (`want`): the next batch is what
+     * they wait for, and opens on the performance cores, on the actor. Every other batch opens away from it, at utility
+     * priority, on few cores (Vault+Batch, docs/fast-open-design.md rule 4).
+     */
+    var openWanted = false
     /* Tests: runs after each batch of rows the catalogue opens, before the build goes on (a screen asking meanwhile). */
     var afterOpenBatch: (@Sendable () async -> Void)?
     func setAfterOpenBatch(_ hook: (@Sendable () async -> Void)?) { afterOpenBatch = hook }
@@ -782,6 +788,9 @@ public actor Vault {
         if let hinted = workspaceHints[nodeId] { return hinted }
         return try await loadWorkspace().workspaceId
     }
+
+    /* What the own drive's top folder opens under now (`parentKey`): the saved copy's key until the server answered, then its. */
+    var topParentKey: Data? { workspace == nil ? savedWorkspaceKey : workspaceKey }
 
     /* `at`: the parent epoch asked for (a node's envelope from before a key change); the one the node is wrapped under now otherwise. */
     func parentKey(for node: NodeView, at epoch: UInt64? = nil) throws -> Data {
