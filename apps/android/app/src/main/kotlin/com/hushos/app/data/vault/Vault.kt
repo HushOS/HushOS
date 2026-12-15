@@ -421,6 +421,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val catalogueEarly: MutableSet<String> = ConcurrentHashMap.newKeySet()
     @Volatile internal var catalogueRecent: com.hushos.app.data.drive.RecentCut? = null
     internal val earlyLock = Any()
+    /*
+     * Held by every batch of rows the catalogue opens, from its plan to its filing (Batch.kt), and by a rotation from its first
+     * staged key to its last commit (`rotate`), so neither ever meets the other's keys half changed. Taken after `syncLock`
+     * and `earlyLock`, before the vault's own lock.
+     */
+    internal val openTurn = Any()
     /* Rows were opened from the device's copy, and whether this vault's feed has been read to its head and filed since (requireAtHead). */
     @Volatile internal var earlyOpened = false
     @Volatile internal var earlyAtHead = false
@@ -1303,7 +1309,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
         refuseFamilyWrite(item.node.workspaceId)
         val pending = PendingRotations.of(context)
         pending.add(item.node.workspaceId, item.id)
-        val result = rotateSubtree(item, progress)
+        // In the catalogue's turns: a sync waits for the rotation, and the rotation for a batch opening, never one inside the
+        // other (Batch.kt). `syncLock` first, as a sync takes it before its batches take `openTurn`.
+        val result = synchronized(syncLock) { synchronized(openTurn) { rotateSubtree(item, progress) } }
         pending.remove(item.node.workspaceId, item.id)
         return result
     }

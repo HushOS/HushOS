@@ -40,11 +40,6 @@ private sealed interface RowPlan {
     data object Refused : RowPlan
     /* Opened by the batch, at this place in it. */
     data class Batch(val index: Int) : RowPlan
-    /*
-     * Its key was replaced while the batch opened (a rotation here gives a node a fresh key and drops its row): left as the
-     * vault holds it, neither opened again from this older copy nor filed nor said unread. The feed brings it.
-     */
-    data class Left(val row: Opened?) : RowPlan
 }
 
 private data class Plan(val rows: List<RowPlan>, val batch: OpenBatch)
@@ -56,18 +51,16 @@ private data class Plan(val rows: List<RowPlan>, val batch: OpenBatch)
  * is the most threads the core uses; OpenThreads.BACKGROUND opens at background priority too. Off the main thread.
  */
 internal fun Vault.openAll(rows: List<NodeView>, replace: Boolean, forget: Boolean, parallelism: Int): List<Opened?> =
-    // A few thousand at a time: the lock is held to plan and file each, never for a whole tree.
-    rows.chunked(BATCH_ROWS).flatMap { openBatched(it, replace, forget, parallelism) }
+    // A few thousand at a time: the lock is held to plan and file each, never for a whole tree. Each in the open turn, which a
+    // rotation holds while it stages and commits keys (Vault.rotate): no key changes under a batch but a listing's or a
+    // write's, which bring a newer row with it.
+    rows.chunked(BATCH_ROWS).flatMap { synchronized(openTurn) { openBatched(it, replace, forget, parallelism) } }
 
 /* The most rows a batch opens: as many as the iPhone's feed hands at once. */
 private const val BATCH_ROWS = 2_000
 
 private fun Vault.openBatched(rows: List<NodeView>, replace: Boolean, forget: Boolean, parallelism: Int): List<Opened?> {
-    // Each row's own key as the batch begins: one replaced meanwhile is never filed over (RowPlan.Left).
-    val (first, keys) = synchronized(this) {
-        plan(rows, replace, forget, parallelism) to rows.associate { it.id to nodes.key(it.workspaceId, it.id) }
-    }
-    first ?: return oneAtATime(rows, replace, forget)
+    val first = synchronized(this) { plan(rows, replace, forget, parallelism) } ?: return oneAtATime(rows, replace, forget)
     // Outside the lock: the screens' own opens and lists go on meanwhile. A batch the core refuses whole (nothing a row
     // carries should make it) opens row by row, as before batches: one row's trouble never fails the rest.
     val outcomes = runCatching {
@@ -79,7 +72,7 @@ private fun Vault.openBatched(rows: List<NodeView>, replace: Boolean, forget: Bo
         synchronized(familyCopiesLock) {
             // Filed only as opened under what this vault holds now: a listing or a write meanwhile may have opened one of these
             // rows (newer than this copy: kept) or a folder above them. Then opened again here, never under keys since replaced.
-            val again = plan(rows, replace, forget, parallelism, keys) ?: return oneAtATime(rows, replace, forget)
+            val again = plan(rows, replace, forget, parallelism) ?: return oneAtATime(rows, replace, forget)
             if (again == first) return file(rows, first, outcomes, forget)
             val reopened = runCatching {
                 if (parallelism == OpenThreads.BACKGROUND) inBackground { openBatch(again.batch) } else openBatch(again.batch)
@@ -118,7 +111,7 @@ private fun Vault.oneAtATime(rows: List<NodeView>, replace: Boolean, forget: Boo
  * What `open` would do with each row, and the batch for those it would open: each row's parent key is what `parentKeyFor`
  * would find when its turn came, an earlier row of the batch or what this vault holds. Null when a batch can't say it.
  */
-private fun Vault.plan(rows: List<NodeView>, replace: Boolean, forget: Boolean, parallelism: Int, keysAtStart: Map<String, ByteArray?>? = null): Plan? {
+private fun Vault.plan(rows: List<NodeView>, replace: Boolean, forget: Boolean, parallelism: Int): Plan? {
     val plans = ArrayList<RowPlan>(rows.size)
     val batchRows = ArrayList<BatchRow>()
     val held = ArrayList<HeldKeys>()
@@ -133,8 +126,6 @@ private fun Vault.plan(rows: List<NodeView>, replace: Boolean, forget: Boolean, 
         // and what is under it opens under its key: a row is never filed over a newer one.
         val kept = nodes.row(ws, row.id)?.let { held -> if (!forget || row.olderThan(held.node)) held else null }
         if (kept != null && (sameRecords(kept.node, row) || row.olderThan(kept.node) || !replace)) { plans.add(RowPlan.Held(kept)); continue }
-        // Given a key while the batch opened, with no newer row to show for it (a rotation's): never keyed back from this copy.
-        if (keysAtStart != null && !sameKey(keysAtStart[row.id], nodes.key(ws, row.id))) { plans.add(RowPlan.Left(nodes.row(ws, row.id))); continue }
         if (nodes.workspacesOf(row.id).any { !it.equals(ws, ignoreCase = true) && isFamilyWorkspace(it) }) { plans.add(RowPlan.Refused); continue }
         if (row.id in inBatch) return null
         // What this vault holds for a node, as parentKeyFor reads it: its key, a rotation's key from before, a key change's.
@@ -166,10 +157,9 @@ private fun Vault.plan(rows: List<NodeView>, replace: Boolean, forget: Boolean, 
 /* What the batch opened, kept as `open` keeps a row of this account's own drive, in order. */
 private fun Vault.file(rows: List<NodeView>, plan: Plan, outcomes: List<BatchOutcome>, forget: Boolean): List<Opened?> =
     rows.zip(plan.rows).map { (row, step) ->
-        if (forget && step !is RowPlan.Held && step !is RowPlan.Left) forget(row.workspaceId, row.id)
+        if (forget && step !is RowPlan.Held) forget(row.workspaceId, row.id)
         when (step) {
             is RowPlan.Held -> step.row
-            is RowPlan.Left -> step.row
             RowPlan.Refused -> null.also { nodes.putUnread(row) }
             is RowPlan.Batch -> when (val outcome = outcomes[step.index]) {
                 is BatchOutcome.Failed -> null.also { nodes.putUnread(row) }
@@ -177,8 +167,6 @@ private fun Vault.file(rows: List<NodeView>, plan: Plan, outcomes: List<BatchOut
             }
         }
     }
-
-private fun sameKey(a: ByteArray?, b: ByteArray?): Boolean = if (a == null || b == null) a == b else a.contentEquals(b)
 
 private fun Vault.keepOpened(row: NodeView, outcome: BatchOutcome.Opened): Opened? {
     val result = Opened(row, outcome.metadata, outcome.contentSize?.toLong()).also(NameOrder::place)
