@@ -1,6 +1,6 @@
 import type { DBSchema, IDBPTransaction } from 'idb';
 import { cachedConnection } from './connection';
-import type { NodeChange, NodeView } from './api';
+import type { NodeChange, NodeView, WorkspaceView } from './api';
 
 /*
  * The tree mirror: every node of a workspace as the server serves it, kept on
@@ -60,7 +60,24 @@ export interface TreeMirror {
     clear(workspaceId?: string): Promise<void>;
     /* Every workspace with rows or a cursor here. */
     workspaces(): Promise<string[]>;
+    /*
+     * The workspace as the server last served it to `userId`, its grant sealed under the account
+     * key as served, so a reload draws before the server is asked (docs/fast-open-design.md, rules
+     * 1 and 9): for drawing only, never for a write. Null when none is kept. Gone with `clear()`
+     * (signing out deletes the whole database), and forgotten when the server refuses it.
+     */
+    savedWorkspace?(userId: string): Promise<WorkspaceView | null>;
+    keepWorkspace?(userId: string, view: WorkspaceView): Promise<void>;
+    forgetWorkspace?(userId: string): Promise<void>;
 }
+
+/*
+ * Where a saved workspace lives: a record of the cursors store of its own (a store of its own takes
+ * a new database version, which shuts out tabs still running the old one), which no listing of
+ * workspaces counts.
+ */
+const SAVED_WORKSPACE = 'workspace:';
+const isSavedWorkspace = (key: string) => key.startsWith(SAVED_WORKSPACE);
 
 interface Schema extends DBSchema {
     nodes: { key: string; value: NodeView; indexes: { workspace: string } };
@@ -71,7 +88,13 @@ interface Schema extends DBSchema {
     cursors: { key: string; value: CursorRecord };
 }
 
-type CursorRecord = { workspaceId: string; cursor: number; purged?: string[] };
+type CursorRecord = {
+    workspaceId: string;
+    cursor: number;
+    purged?: string[];
+    /* Only on a saved workspace's record (`SAVED_WORKSPACE`). */
+    view?: WorkspaceView;
+};
 
 /* The folders of `purged` that some row is in. */
 function stillHolding(purged: Iterable<string>, rows: NodeView[]) {
@@ -86,7 +109,8 @@ async function clearWorkspace(
     const nodes = tx.objectStore('nodes');
     const cursors = tx.objectStore('cursors');
     // Alone here, as it nearly always is, its rows go at once rather than one by one.
-    if ((await cursors.getAllKeys()).every((id) => id === workspaceId)) await nodes.clear();
+    if ((await cursors.getAllKeys()).every((id) => id === workspaceId || isSavedWorkspace(id)))
+        await nodes.clear();
     else {
         let cursor = await nodes.index('workspace').openKeyCursor(workspaceId);
         while (cursor) {
@@ -172,7 +196,19 @@ export function createIndexedDbMirror(name = 'hushos-drive-mirror'): TreeMirror 
         },
         async workspaces() {
             const db = await open();
-            return (await db.getAll('cursors')).map((row) => row.workspaceId);
+            return (await db.getAllKeys('cursors')).filter((key) => !isSavedWorkspace(key));
+        },
+        async savedWorkspace(userId) {
+            const db = await open();
+            return (await db.get('cursors', SAVED_WORKSPACE + userId))?.view ?? null;
+        },
+        async keepWorkspace(userId, view) {
+            const db = await open();
+            await db.put('cursors', { workspaceId: SAVED_WORKSPACE + userId, cursor: 0, view });
+        },
+        async forgetWorkspace(userId) {
+            const db = await open();
+            await db.delete('cursors', SAVED_WORKSPACE + userId);
         },
     };
 }
@@ -182,6 +218,7 @@ export function createMemoryMirror(): TreeMirror {
     const nodes = new Map<string, NodeView>();
     const cursors = new Map<string, number>();
     const deleted = new Map<string, Set<string>>();
+    const saved = new Map<string, WorkspaceView>();
     return {
         async cursor(workspaceId) {
             return cursors.get(workspaceId) ?? 0;
@@ -220,6 +257,7 @@ export function createMemoryMirror(): TreeMirror {
             if (workspaceId === undefined) {
                 cursors.clear();
                 deleted.clear();
+                saved.clear();
             } else {
                 cursors.delete(workspaceId);
                 deleted.delete(workspaceId);
@@ -227,6 +265,15 @@ export function createMemoryMirror(): TreeMirror {
         },
         async workspaces() {
             return [...cursors.keys()];
+        },
+        async savedWorkspace(userId) {
+            return structuredClone(saved.get(userId) ?? null);
+        },
+        async keepWorkspace(userId, view) {
+            saved.set(userId, structuredClone(view));
+        },
+        async forgetWorkspace(userId) {
+            saved.delete(userId);
         },
     };
 }

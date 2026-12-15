@@ -172,7 +172,7 @@ test('waits for the family’s folders, and only then says there is nothing', as
     await settled();
     expect(screen.queryByText(EMPTY)).toBeNull();
     act(() => familyIndexed('holm', turn, true));
-    expect(screen.getByText(EMPTY)).toBeInTheDocument();
+    expect(await screen.findByText(EMPTY)).toBeInTheDocument();
 });
 
 test.each([
@@ -200,29 +200,28 @@ test.each([
 ])('%s: what the family has is unknown, so it isn’t called a new account', async (_why, pass) => {
     world.pass = pass;
     await show();
+    // It doesn't wait for ever: once the pass is over, Recent says it is empty, and no more.
+    expect(await screen.findByText('No recent files yet')).toBeInTheDocument();
     expect(screen.queryByText(EMPTY)).toBeNull();
-    // Nor does it wait for ever.
-    expect(screen.getByText('No recent files yet')).toBeInTheDocument();
 });
 
 test('someone in no family is welcomed at once', async () => {
     world.families = [];
     await show();
-    expect(screen.getByText(EMPTY)).toBeInTheDocument();
+    expect(await screen.findByText(EMPTY)).toBeInTheDocument();
 });
 
 test('a family found since the last pass has one of its own, and isn’t waited for without one', async () => {
     world.families = [];
     const client = await show();
-    expect(screen.getByText(EMPTY)).toBeInTheDocument();
+    expect(await screen.findByText(EMPTY)).toBeInTheDocument();
     // Made on another device; this tab hears of it as it is focused again.
     world.families = [FAMILY];
     await act(() => client.invalidateQueries({ queryKey: ['families', 'me', 'list'] }));
-    await settled();
-    expect(world.passes).toBe(2);
-    expect(screen.queryByText(EMPTY)).toBeNull();
+    await vi.waitFor(() => expect(world.passes).toBe(2));
+    await vi.waitFor(() => expect(screen.queryByText(EMPTY)).toBeNull());
     act(() => familyIndexed('holm', turn, true));
-    expect(screen.getByText(EMPTY)).toBeInTheDocument();
+    expect(await screen.findByText(EMPTY)).toBeInTheDocument();
     // Once for it, not at every look at the list.
     await act(() => client.invalidateQueries({ queryKey: ['families', 'me', 'list'] }));
     await settled();

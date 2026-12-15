@@ -48,6 +48,37 @@ describe('backoff', () => {
 });
 
 describe('transfer manager', () => {
+    test('an upload into a drive the server didn’t confirm allocates, holds and seals nothing', async () => {
+        // The drive it was queued into was replaced (DriveClient.ready refuses it).
+        const asked: string[] = [];
+        const h = harness({
+            writable: async (workspaceId) => {
+                asked.push(workspaceId);
+                throw new Error('Your drive changed while this waited, so nothing was changed.');
+            },
+        });
+        const [id] = h.manager.enqueue([{ file: fakeFile(CHUNK), parent: node('root', null) }]);
+        await settle(2_000);
+        expect(h.item(id!).status).toBe('failed');
+        expect(asked[0]).toBe(node('root', null).workspaceId);
+        expect(h.server.epochs).toEqual([]);
+        for (const operation of ['driveCreateNodes', 'driveUploadPrepare'])
+            expect(h.calls).not.toContain(operation);
+        expect(h.server.uploads.size).toBe(0);
+    });
+
+    test('an upload waits for its destination to be confirmed, then goes', async () => {
+        let confirm!: () => void;
+        const confirmed = new Promise<void>((done) => (confirm = done));
+        const h = harness({ writable: () => confirmed });
+        const [id] = h.manager.enqueue([{ file: fakeFile(CHUNK), parent: node('root', null) }]);
+        await settle(2_000);
+        expect(h.server.epochs).toEqual([]);
+        confirm();
+        await settle(2_000);
+        expect(h.item(id!).status).toBe('done');
+    });
+
     test('a key change that lands after a file was queued stops it at prepare, and a retry goes once the walk reached the folder', async () => {
         // The running key change's target epoch, null before it lands; what the walk has re-keyed.
         let target: number | null = null;

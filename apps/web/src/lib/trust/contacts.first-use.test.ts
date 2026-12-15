@@ -611,11 +611,11 @@ describe('the guard (2.8)', () => {
         await deleteContactGuard(w.guardName);
         let release!: () => void;
         const held = withGuardLock(ME, () => new Promise<void>((done) => (release = done)));
-        // A verdict reads the settings (K0), then waits for the lock.
+        // A verdict waits for the lock, and reads the settings (K0 now) only once it holds it.
         const reads = auth.settings.mock.calls.length;
         const judged = trustedSigners(ME);
-        await vi.waitFor(() => expect(auth.settings.mock.calls.length).toBeGreaterThan(reads));
         await new Promise((done) => setTimeout(done, 50));
+        expect(auth.settings.mock.calls.length).toBe(reads);
         // Meanwhile another tab continues to K1: its pending record and the settings land, and it
         // is interrupted before it writes the guard.
         const after = await startOver(w);
@@ -659,8 +659,9 @@ describe('the guard (2.8)', () => {
         const reads = auth.settings.mock.calls.length;
         const judged = trustedSigners(ME);
         const standings = contacts.contactStandings(ME);
-        await vi.waitFor(() => expect(auth.settings.mock.calls.length).toBeGreaterThan(reads));
+        // Neither reads the settings before it holds the lock.
         await new Promise((done) => setTimeout(done, 50));
+        expect(auth.settings.mock.calls.length).toBe(reads);
         // Another device removes her meanwhile.
         await w.replace({
             ...(await w.stored()),
@@ -1052,6 +1053,30 @@ describe('listing what was shared, and opening it', () => {
         const other = await startOver(w);
         await expect(trustGranter(granter(other))).rejects.toBeInstanceOf(AccountChangedError);
         expect((await w.stored()).contacts[MAYA]!.signingPublicKey).toBe(w.maya.signingPublicKey);
+    });
+
+    test('a removal saved while the trust set is worked out leaves them out of it', async () => {
+        const w = await world();
+        await addContact(query, ME, MAYA_EMAIL);
+        expect((await trustedSigners(ME))[MAYA]).toBeDefined();
+        // The trust set's read opens the settings that still hold her; the removal lands meanwhile.
+        let release!: () => void;
+        const paused = new Promise<void>((done) => (release = done));
+        let reached = false;
+        auth.rpc.mockImplementation(async (operation, input) => {
+            const result = await w.device.call(operation, input);
+            if (operation === 'settingsOpen' && !reached) {
+                reached = true;
+                await paused;
+            }
+            return result;
+        });
+        const judged = trustedSigners(ME);
+        await vi.waitFor(() => expect(reached).toBe(true));
+        auth.rpc.mockImplementation((operation, input) => w.device.call(operation, input));
+        await removeContact(query, ME, MAYA);
+        release();
+        expect((await judged)[MAYA]).toBeUndefined();
     });
 
     test('a removed contact is never added back by listing, on any device, until the person opens it', async () => {

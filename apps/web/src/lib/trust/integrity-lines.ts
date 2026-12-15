@@ -1,8 +1,10 @@
 import type { DroppedView, Signer } from '@hushos/drive/api';
 import {
     integrityIssues,
+    shownIntegrity,
     type IntegrityIssue,
     type NodeIntegrity,
+    type Pending,
     type RekeyNote,
 } from '@hushos/drive/trust';
 import { pinName } from '@/lib/families/family-pin';
@@ -344,13 +346,13 @@ export function markLabel(issues: IntegrityIssue[]) {
  */
 export function rekeyedLines(
     node: {
-        integrity: NodeIntegrity | null;
+        integrity: NodeIntegrity | Pending | null;
         metadataSigner?: Signer | null;
         currentVersion?: { signer?: Signer | null } | null;
     },
     names: SignerNames,
 ): { writtenBy: string | null; replacedBy: string[] } {
-    const integrity = node.integrity;
+    const integrity = shownIntegrity(node.integrity);
     const none = { writtenBy: null, replacedBy: [] };
     if (!integrity?.rekeyed) return none;
     const records: {
@@ -430,14 +432,14 @@ export function rekeyedLines(
  */
 export function droppedLines(
     node: {
-        integrity: NodeIntegrity | null;
+        integrity: NodeIntegrity | Pending | null;
         metadataSigner?: Signer | null;
         metadataOriginDropped?: DroppedView | null;
         currentVersion?: { signer?: Signer | null; originDropped?: DroppedView | null } | null;
     },
     names: SignerNames,
 ): string[] {
-    const integrity = node.integrity;
+    const integrity = shownIntegrity(node.integrity);
     const confirmed = (
         dropped: DroppedView,
         verdict: NodeIntegrity['metadata'] | null | undefined,
@@ -513,13 +515,13 @@ function verdictSigner(current: Signer | null, note: RekeyNote | null | undefine
  */
 export function vouchedByLine(
     node: {
-        integrity: NodeIntegrity | null;
+        integrity: NodeIntegrity | Pending | null;
         metadataSigner?: Signer | null;
         currentVersion: { signer?: Signer | null } | null;
     },
     names: SignerNames,
 ) {
-    const integrity = node.integrity;
+    const integrity = shownIntegrity(node.integrity);
     if (!integrity) return null;
     const records = [
         {
@@ -554,11 +556,11 @@ export function vouchedByLine(
  * ("Trust as … does", `vouchers`).
  */
 export function verifiedByLine(
-    node: { integrity: NodeIntegrity | null },
+    node: { integrity: NodeIntegrity | Pending | null },
     family: { groupId: string; name: string } | null,
     vouchers: Record<string, string> = {},
 ) {
-    const integrity = node.integrity;
+    const integrity = shownIntegrity(node.integrity);
     if (!family || !integrity?.via) return null;
     const records = [
         { verdict: integrity.metadata, via: integrity.via.metadata },
@@ -581,13 +583,13 @@ export function verifiedByLine(
  */
 export function savedLine(
     node: {
-        integrity: NodeIntegrity | null;
+        integrity: NodeIntegrity | Pending | null;
         metadataSigner?: Signer | null;
         currentVersion: { signer?: Signer | null } | null;
     },
     names: SignerNames,
 ): string | null {
-    const integrity = node.integrity;
+    const integrity = shownIntegrity(node.integrity);
     if (!integrity) return null;
     const issues = integrityIssues({
         metadataSigner: node.metadataSigner ?? null,
@@ -619,13 +621,13 @@ export function savedLine(
  */
 export function seenLine(
     node: {
-        integrity: NodeIntegrity | null;
+        integrity: NodeIntegrity | Pending | null;
         metadataSigner?: Signer | null;
         currentVersion: { signer?: Signer | null } | null;
     },
     names: SignerNames,
 ): { name: string; signer: Signer } | null {
-    const integrity = node.integrity;
+    const integrity = shownIntegrity(node.integrity);
     if (!integrity) return null;
     const issues = integrityIssues({
         metadataSigner: node.metadataSigner ?? null,

@@ -9,7 +9,7 @@ import { folderTarget, nodeTarget } from '@/lib/drive/everywhere';
  */
 export function useOpenNode() {
     const navigate = useNavigate();
-    const rootId = driveClient.workspace?.root?.id ?? null;
+    const rootId = driveClient.drawnWorkspace?.root?.id ?? null;
     const here = (workspaceId?: string | null) => ({
         rootId,
         family: Boolean(workspaceId && groupOfSpace(workspaceId)),

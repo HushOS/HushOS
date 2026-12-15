@@ -55,11 +55,15 @@ export function signatureFormFor(
     return 'resealed';
 }
 
+/* Said when something would be written from a row whose check has not run yet: never a guess at its verdict. */
+export const STILL_CHECKING = 'HushOS is still checking who made this. Try again in a moment.';
+
 /* Both records of a file written again from `node` (see signatureFormFor): its metadata and its current version. */
 export function copySignatureForms(
-    node: { kind: 'folder' | 'file'; integrity: NodeIntegrity | null },
+    node: { kind: 'folder' | 'file'; integrity: NodeIntegrity | Pending | null },
     source: 'link' | 'drive',
 ): { metadata: SignatureForm; version: SignatureForm } {
+    if (node.integrity === PENDING) throw new Error(STILL_CHECKING);
     return {
         metadata: signatureFormFor(node.integrity?.metadata, source),
         version: signatureFormFor(
@@ -83,7 +87,7 @@ function weakestForm(forms: SignatureForm[]): SignatureForm {
  * marks as well as the folder's own name record.
  */
 export type ResultSource = {
-    node: { kind: 'folder' | 'file'; integrity: NodeIntegrity | null };
+    node: { kind: 'folder' | 'file'; integrity: NodeIntegrity | Pending | null };
     source: 'link' | 'drive';
     /* For a folder: the files and folders inside it the result was made from (empty: none). */
     within?: readonly ResultSource[];
@@ -344,6 +348,19 @@ export type NodeIntegrity = {
 };
 
 /*
+ * A row's checks before they have run (docs/fast-open-design.md, rule 3): the row is drawn as soon
+ * as it opens, and its verdict follows once the people this person trusts are loaded. It shows no
+ * mark, never "Couldn't check", and it is no verdict: nothing is signed, shared or copied from it
+ * (the client holds such a row back from every action until its check is in).
+ */
+export const PENDING = 'pending';
+export type Pending = typeof PENDING;
+/* What a row's checks show: a pending one shows nothing, as a row with nothing to check does. */
+export function shownIntegrity(integrity: NodeIntegrity | Pending | null): NodeIntegrity | null {
+    return integrity === PENDING ? null : integrity;
+}
+
+/*
  * Why a re-keyed record carries a mark of its own making: `mismatch`, what was
  * locked again does not match what was written (`bound` false, said as the
  * re-keyer's fault only when their verified signature covers it); `unconfirmed`,
@@ -446,16 +463,17 @@ export function recordIssues(
  * signer, no signature, a re-sealed record, and a check that could not run. `unsigned` is an issue like any other (a stripped
  * signature and one never made read the same). A copy saved from a link
  * (`saved-from-link`) is no issue: it carries no mark, only a neutral line in
- * Info. Empty only when everything verified or was saved, or when there was nothing to check (null integrity: a link view,
- * an item that would not open). One mark per item, however many records failed.
+ * Info. Empty only when everything verified or was saved, when there was nothing to check (null integrity: a link view,
+ * an item that would not open), or while the check is still to run (PENDING). One mark per item, however many records
+ * failed.
  */
 export function integrityIssues(
     node: Pick<NodeView, 'metadataSigner'> & {
         currentVersion: Pick<VersionView, 'signer'> | null;
-        integrity: NodeIntegrity | null;
+        integrity: NodeIntegrity | Pending | null;
     },
 ): IntegrityIssue[] {
-    if (!node.integrity) return [];
+    if (!node.integrity || node.integrity === PENDING) return [];
     const issues: IntegrityIssue[] = [
         ...recordIssues(
             'metadata',

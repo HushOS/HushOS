@@ -1,0 +1,908 @@
+import { describe, expect, test, vi } from 'vitest';
+import { createCryptoSession } from '@hushos/crypto';
+import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
+import { createIdentity } from '@hushos/crypto/identity';
+import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
+import { DriveApiError, type ChangeFeed, type DriveApi, type NodeView } from './api';
+import { createDriveClient, type DriveClientOptions, type DriveNode, type Rpc } from './client';
+import { createMemoryMirror } from './mirror';
+import { emptyRegistry } from './tags';
+
+/*
+ * A reload draws from the workspace this device kept, before the server answers
+ * (docs/fast-open-design.md, rules 1 and 3), and nothing but the draw uses it (rule 9): a write
+ * waits for the server's workspace, opened in the worker, and for the identity that signs it. A
+ * server that answers with another grant has the drive drawn again under it; one that refuses the
+ * workspace has the kept copy deleted.
+ */
+
+const WS = 'ws';
+const USER = 'owner';
+
+const root: NodeView = {
+    id: 'root',
+    workspaceId: WS,
+    parentId: null,
+    kind: 'folder',
+    keyEpoch: 2,
+    parentKeyEpoch: 1,
+    keyEnvelope: 'ke',
+    prevKeyEnvelope: null,
+    prevKeyEpoch: null,
+    prevParentKeyEpoch: null,
+    metadataVersion: 1,
+    metadataEnvelope: 'me',
+    currentVersion: null,
+    trashedAt: null,
+    changeSeq: 1,
+    createdAt: '2026-12-15T00:00:00.000Z',
+    updatedAt: '2026-12-15T00:00:00.000Z',
+    envelopeSuite: 1,
+    metadataSigner: null,
+    metadataSignature: null,
+};
+const grant = (tag: string, workspaceKeyVersion = 1) =>
+    ({ workspaceId: WS, workspaceKeyVersion, nonce: tag, ciphertext: tag }) as never;
+const view = (tag: string, workspaceKeyVersion = 1) => ({
+    workspaceId: WS,
+    changeSeq: 1,
+    grant: grant(tag, workspaceKeyVersion),
+    root,
+    rotation: null,
+});
+
+function deferred<T = void>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((done, fail) => {
+        resolve = done;
+        reject = fail;
+    });
+    return { promise, resolve, reject };
+}
+
+/* A device that kept the workspace with grant `saved`, a server whose answer the test holds, and a worker that records each call. */
+async function setup(
+    saved = 'saved',
+    extra: {
+        api?: Record<string, unknown>;
+        signers?: () => Promise<never>;
+        trustGranter?: DriveClientOptions['trustGranter'];
+        ledger?: DriveClientOptions['ledger'];
+        trustGrantee?: DriveClientOptions['trustGrantee'];
+        /* Runs while a share is sealed in the worker. */
+        sealing?: () => Promise<void>;
+        openIdentity?: () => Promise<unknown>;
+    } = {},
+) {
+    const mirror = createMemoryMirror();
+    await mirror.keepWorkspace!(USER, view(saved));
+    const server = deferred<ReturnType<typeof view>>();
+    const identity = deferred();
+    const calls: { operation: string; input: Record<string, unknown> }[] = [];
+    const feed: ChangeFeed = {
+        changes: [{ kind: 'node', changeSeq: 1, node: root }],
+        nextCursor: 1,
+        hasMore: false,
+        resync: false,
+        head: 1,
+        droppedThrough: 0,
+    };
+    const api = {
+        workspace: () => server.promise,
+        changes: async () => feed,
+        document: async () => ({ document: null }),
+        putDocument: async () => ({ document: { version: 1 } }),
+        rename: async () => ({ node: { ...root, metadataVersion: 2 } }),
+        ...extra.api,
+    } as unknown as DriveApi;
+    const worker = (async (operation: string, input: Record<string, unknown>) => {
+        calls.push({ operation, input });
+        switch (operation) {
+            case 'driveOpenWorkspace':
+                return {};
+            case 'driveOpenNodes':
+                return {
+                    nodes: (input.nodes as unknown[]).map(() => ({
+                        metadata: { name: 'Drive', mime: null, size: null, modified: null },
+                    })),
+                };
+            case 'driveVerify':
+                return {
+                    nodes: (input.nodes as { id: string }[]).map((n) => ({
+                        id: n.id,
+                        metadata: 'verified',
+                        versions: [],
+                    })),
+                };
+            case 'driveSealDocument':
+                return { envelope: 'sealed', workspaceKeyVersion: 2 };
+            case 'driveSealMetadata':
+                return { metadataEnvelope: 'renamed', metadataSignature: 'sig' };
+            case 'driveRotateNodes':
+                return {
+                    nodes: (input.nodes as unknown[]).map(() => ({
+                        keyEnvelope: 'k',
+                        rewrap: false,
+                        metadataEnvelope: 'm',
+                        metadataSignature: 'msig',
+                        versions: [],
+                        shares: [],
+                        links: [],
+                    })),
+                };
+            case 'driveSealShare':
+                await extra.sealing?.();
+                return { shareEnvelope: 'env' };
+            case 'driveRotateCommit':
+                return { committed: (input.nodeIds as unknown[]).length };
+            case 'driveRotateDrop':
+                return { dropped: (input.nodeIds as unknown[]).length };
+            default:
+                throw new Error(`unexpected ${operation}`);
+        }
+    }) as unknown as Rpc;
+    const client = createDriveClient(worker, api, {
+        mirror,
+        signers: extra.signers ?? (async () => ({})),
+        trustGranter: extra.trustGranter,
+        ledger: extra.ledger,
+        trustGrantee: extra.trustGrantee,
+        openIdentity: extra.openIdentity ?? (() => identity.promise),
+    });
+    const opened = (tag: string) =>
+        calls.findIndex(
+            (call) =>
+                call.operation === 'driveOpenWorkspace' &&
+                (call.input.grant as { nonce: string }).nonce === tag,
+        );
+    const index = (operation: string) => calls.findIndex((call) => call.operation === operation);
+    return { mirror, server, identity, calls, client, opened, index };
+}
+
+/* Settles within a few turns, or the test says it waited. */
+function soon<T>(work: Promise<T>) {
+    return Promise.race([
+        work,
+        new Promise<never>((_, fail) =>
+            setTimeout(() => fail(new Error('still waiting on the network')), 200),
+        ),
+    ]);
+}
+
+describe('a reload with the workspace kept on the device', () => {
+    test('draws with the kept grant while the server and the identity are held', async () => {
+        const h = await setup();
+        const drawn = await soon(h.client.open(USER));
+        expect(drawn).toEqual({ workspaceId: WS, root, changeSeq: 1 });
+        expect(h.calls.map((call) => call.operation)).toEqual(['driveOpenWorkspace']);
+        expect(h.opened('saved')).toBe(0);
+        // The rows draw too, their checks still to run: nothing waits for the identity or the server.
+        void h.client.buildCatalogue(WS);
+        await vi.waitFor(() => expect(h.client.localListing('root')).not.toBeNull());
+        expect(h.index('driveVerify')).toBe(-1);
+    });
+
+    test('a write waits for the server’s workspace, and never seals under the kept one', async () => {
+        const h = await setup();
+        await h.client.open(USER);
+        h.identity.resolve();
+        const tagged = h.client.saveTags(emptyRegistry());
+        const renamed = h.client.rename({ ...root, name: 'Drive' } as DriveNode, 'Mine');
+        await new Promise((done) => setTimeout(done, 20));
+        // Held: nothing beyond the kept grant reached the worker.
+        expect(h.calls.map((call) => call.operation)).toEqual(['driveOpenWorkspace']);
+        h.server.resolve(view('server', 2));
+        await tagged;
+        await renamed;
+        expect(h.opened('server')).toBeGreaterThan(0);
+        // Every seal after the server's grant opened.
+        expect(h.index('driveSealDocument')).toBeGreaterThan(h.opened('server'));
+        expect(h.index('driveSealMetadata')).toBeGreaterThan(h.opened('server'));
+        expect(h.index('driveVerify')).toBeGreaterThan(h.opened('server'));
+    });
+
+    test('a write waits for the identity too, though the server answered', async () => {
+        const h = await setup();
+        await h.client.open(USER);
+        h.server.resolve(view('saved'));
+        const renamed = h.client.rename({ ...root, name: 'Drive' } as DriveNode, 'Mine');
+        await new Promise((done) => setTimeout(done, 20));
+        expect(h.index('driveSealMetadata')).toBe(-1);
+        h.identity.resolve();
+        await renamed;
+        expect(h.index('driveSealMetadata')).toBeGreaterThan(-1);
+    });
+
+    test('a server that answers with another grant has the drive opened under it and drawn again', async () => {
+        const h = await setup();
+        const told: unknown[] = [];
+        h.client.subscribeWorkspace((news) => told.push(news));
+        await h.client.open(USER);
+        h.identity.resolve();
+        // Drawn from the device; its checks wait for the server's workspace.
+        void h.client.buildCatalogue(WS);
+        await vi.waitFor(() => expect(h.client.localListing('root')).not.toBeNull());
+        const before = h.calls.filter((call) => call.operation === 'driveOpenNodes').length;
+        h.server.resolve(view('server', 2));
+        await vi.waitFor(() => expect(told).toHaveLength(1));
+        expect(told[0]).toEqual({ opened: { workspaceId: WS, root, changeSeq: 1 } });
+        expect(h.opened('server')).toBeGreaterThan(0);
+        // The tree is opened again under the server's grant.
+        await vi.waitFor(() =>
+            expect(h.calls.filter((call) => call.operation === 'driveOpenNodes').length).toBe(
+                before + 1,
+            ),
+        );
+        expect(h.calls.map((call) => call.operation).lastIndexOf('driveOpenNodes')).toBeGreaterThan(
+            h.opened('server'),
+        );
+        // The next load draws with the server's grant.
+        expect((await h.mirror.savedWorkspace!(USER))?.grant).toEqual(grant('server', 2));
+    });
+
+    test('another drive from the server is a reset: all drawn is withdrawn, and the drive opens from the server', async () => {
+        const h = await setup();
+        const told: { error?: unknown }[] = [];
+        h.client.subscribeWorkspace((news) => void told.push(news as { error?: unknown }));
+        await h.client.open(USER);
+        h.identity.resolve();
+        void h.client.buildCatalogue(WS);
+        await vi.waitFor(() => expect(h.client.localListing('root')).not.toBeNull());
+        const other = { ...view('other'), workspaceId: 'ws-2', root: { ...root, id: 'root-2' } };
+        h.server.resolve(other as never);
+        await vi.waitFor(() => expect(told).toHaveLength(1));
+        expect(told[0]!.error).toBeInstanceOf(Error);
+        // Nothing of the copy is drawn or kept, and nothing waiting went through to the other drive.
+        expect(h.client.localListing('root')).toBeNull();
+        expect(await h.mirror.savedWorkspace!(USER)).toBeNull();
+        await expect(h.client.saveTags(emptyRegistry())).rejects.toThrow();
+        expect(h.index('driveSealDocument')).toBe(-1);
+        // Opened again as after an unlock: from the server, with nothing kept to draw from.
+        const again = await h.client.open(USER);
+        expect(again.workspaceId).toBe('ws-2');
+        expect(h.client.workspace?.workspaceId).toBe('ws-2');
+        expect((await h.mirror.savedWorkspace!(USER))?.workspaceId).toBe('ws-2');
+    });
+
+    test('the same grant from the server draws nothing again', async () => {
+        const h = await setup();
+        const told: unknown[] = [];
+        h.client.subscribeWorkspace((news) => told.push(news));
+        await h.client.open(USER);
+        h.identity.resolve();
+        h.server.resolve(view('saved'));
+        await h.client.ready();
+        expect(told).toEqual([]);
+    });
+
+    test('a server that refuses the workspace has the kept copy deleted, and the next open asks it', async () => {
+        const h = await setup();
+        const told: unknown[] = [];
+        h.client.subscribeWorkspace((news) => told.push(news));
+        await h.client.open(USER);
+        const refusal = new DriveApiError('Not found.', 'not-found' as never, 404);
+        h.server.reject(refusal);
+        await vi.waitFor(() => expect(told).toEqual([{ error: refusal }]));
+        expect(await h.mirror.savedWorkspace!(USER)).toBeNull();
+        await expect(h.client.open(USER)).rejects.toBe(refusal);
+    });
+
+    test('a server out of reach leaves the kept copy, and writes wait for its answer', async () => {
+        const h = await setup();
+        await h.client.open(USER);
+        h.identity.resolve();
+        h.server.reject(new TypeError('Failed to fetch'));
+        await expect(h.client.ready()).rejects.toThrow('Failed to fetch');
+        expect((await h.mirror.savedWorkspace!(USER))?.grant).toEqual(grant('saved'));
+    });
+});
+
+describe('a server that refuses what was drawn', () => {
+    test('before the identity opens: writes stay shut, though the identity opens after', async () => {
+        const h = await setup();
+        await h.client.open(USER);
+        h.server.reject(new DriveApiError('Not found.', 'not-found' as never, 404));
+        await vi.waitFor(async () => expect(await h.mirror.savedWorkspace!(USER)).toBeNull());
+        h.identity.resolve();
+        await expect(h.client.ready()).rejects.toThrow('Not found.');
+        await expect(
+            h.client.rename({ ...root, name: 'Drive' } as DriveNode, 'Mine'),
+        ).rejects.toThrow();
+        expect(h.index('driveSealMetadata')).toBe(-1);
+        expect(h.index('driveVerify')).toBe(-1);
+    });
+});
+
+/*
+ * The grant kept on the device opens first, and the server's arrives at the same key version. The
+ * real worker opens it all the same: a grant that opens to another key at that version is
+ * refused, never taken for the one the copy opened, and nothing is sealed under either.
+ */
+describe('the server’s grant at the version the kept one opened', () => {
+    const REAL_USER = '11111111-1111-4111-8111-111111111111';
+    const REAL_WS = '22222222-2222-4222-8222-222222222222';
+
+    async function realDevice() {
+        const account = crypto.getRandomValues(new Uint8Array(32));
+        const deviceKey = await createDeviceKey();
+        const bundle = await rememberAccountKey(account, deviceKey, {
+            userId: REAL_USER,
+            keyVersion: 1,
+            credentialVersion: 1,
+            deviceKeyId: 'device',
+        });
+        const session = createCryptoSession();
+        let id = 0;
+        const operations: string[] = [];
+        const call = ((operation: string, input: unknown) => {
+            operations.push(operation);
+            return session.handle({ id: ++id, operation, input } as Parameters<
+                typeof session.handle
+            >[0]);
+        }) as unknown as Rpc;
+        await call('restore', { deviceKey, bundle });
+        const identity = await createIdentity(account, REAL_USER);
+        return { account, call, operations, identity };
+    }
+
+    async function drawnWith(served: (account: Uint8Array<ArrayBuffer>, kept: unknown) => unknown) {
+        const d = await realDevice();
+        const kept = await createWorkspaceGrant(d.account, REAL_USER, REAL_WS, 1);
+        const view = (grant: unknown) => ({
+            workspaceId: REAL_WS,
+            changeSeq: 1,
+            grant,
+            root: { ...root, workspaceId: REAL_WS },
+            rotation: null,
+        });
+        const mirror = createMemoryMirror();
+        await mirror.keepWorkspace!(REAL_USER, view(kept) as never);
+        const answer = view(await served(d.account, kept));
+        const api = {
+            workspace: async () => answer,
+            document: async () => ({ document: null }),
+            putDocument: async () => ({ document: { version: 1 } }),
+        } as unknown as DriveApi;
+        const told: unknown[] = [];
+        const client = createDriveClient(d.call, api, {
+            mirror,
+            openIdentity: () => d.call('identityOpen', { userId: REAL_USER, identity: d.identity }),
+        });
+        client.subscribeWorkspace((news) => told.push(news));
+        await client.open(REAL_USER);
+        return { ...d, client, mirror, told };
+    }
+
+    test('another key at that version is refused: the copy goes, and nothing is sealed', async () => {
+        const d = await drawnWith((account) =>
+            createWorkspaceGrant(account, REAL_USER, REAL_WS, 1),
+        );
+        await expect(d.client.saveTags(emptyRegistry())).rejects.toThrow(
+            /isn’t the one this browser opened/,
+        );
+        expect(d.operations).not.toContain('driveSealDocument');
+        expect(d.told).toHaveLength(1);
+        expect(await d.mirror.savedWorkspace!(REAL_USER)).toBeNull();
+        expect(d.client.workspace).toBeUndefined();
+    });
+
+    test('a grant sealed for another drive, served as this one, is refused', async () => {
+        const OTHER_WS = '33333333-3333-4333-8333-333333333333';
+        const d = await drawnWith((account) =>
+            createWorkspaceGrant(account, REAL_USER, OTHER_WS, 1),
+        );
+        await expect(d.client.saveTags(emptyRegistry())).rejects.toThrow(/belongs to another/);
+        expect(d.operations).not.toContain('driveSealDocument');
+        expect(d.told).toHaveLength(1);
+        expect(await d.mirror.savedWorkspace!(REAL_USER)).toBeNull();
+    });
+
+    test('the same grant is confirmed, and a write goes', async () => {
+        const d = await drawnWith((_account, kept) => kept);
+        await d.client.saveTags(emptyRegistry());
+        expect(d.operations).toContain('driveSealDocument');
+        expect(d.told).toEqual([]);
+        expect(d.client.workspace?.workspaceId).toBe(REAL_WS);
+    });
+});
+
+/*
+ * What is asked of the server, not the worker, waits for the server's workspace too: a check that
+ * failed (Couldn't check) settles a row as surely as one that passed, and a settled row offers
+ * Trash. A refusal heard on the feed while the workspace is asked for stands over that answer.
+ */
+describe('changes asked of the server', () => {
+    const child: NodeView = { ...root, id: 'notes', parentId: 'root', kind: 'file', changeSeq: 2 };
+    const feed = (changes: NodeView[]): ChangeFeed => ({
+        changes: changes.map((node) => ({ kind: 'node', changeSeq: node.changeSeq!, node })),
+        nextCursor: 2,
+        hasMore: false,
+        resync: false,
+        head: 2,
+        droppedThrough: 0,
+    });
+
+    test('a trash of a row the feed settled waits for the server’s workspace', async () => {
+        const trashed: string[][] = [];
+        const h = await setup('saved', {
+            api: {
+                changes: async () => feed([root, child]),
+                trashBatch: async (_ws: string, ids: string[]) => {
+                    trashed.push(ids);
+                    return { results: [] };
+                },
+            },
+            // The people she trusts don't load: every row reads Couldn't check, and settles.
+            signers: async () => {
+                throw new Error('HushOS couldn’t load the people you trust.');
+            },
+        });
+        await h.client.open(USER);
+        h.identity.resolve();
+        void h.client.buildCatalogue(WS);
+        await vi.waitFor(() => expect(h.client.rowSettled('notes')).toBe(true));
+        const trashing = h.client.trashMany(WS, ['notes']);
+        await new Promise((done) => setTimeout(done, 20));
+        expect(trashed).toEqual([]);
+        h.server.resolve(view('saved'));
+        await trashing;
+        expect(trashed).toEqual([['notes']]);
+    });
+
+    test('a refusal on the feed while the workspace is asked for stands over its late answer', async () => {
+        let asked = 0;
+        const later = deferred<ReturnType<typeof view>>();
+        const refusal = new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+        const h = await setup('saved', {
+            api: {
+                workspace: () => (++asked === 1 ? later.promise : Promise.reject(refusal)),
+                changes: async () => {
+                    throw refusal;
+                },
+            },
+        });
+        await h.client.open(USER);
+        h.identity.resolve();
+        await h.client.buildCatalogue(WS);
+        await vi.waitFor(async () => expect(await h.mirror.savedWorkspace!(USER)).toBeNull());
+        // The workspace asked for before the refusal answers now, as if all were well.
+        later.resolve(view('saved'));
+        await new Promise((done) => setTimeout(done, 20));
+        expect(h.client.workspace).toBeUndefined();
+        expect(await h.mirror.savedWorkspace!(USER)).toBeNull();
+        // Writes ask afresh, and are refused with it.
+        await expect(h.client.ready()).rejects.toBe(refusal);
+        expect(asked).toBe(2);
+    });
+
+    test('shares sent to this account are not opened, nor their senders pinned, before it', async () => {
+        const pinned: string[] = [];
+        const h = await setup('saved', {
+            api: {
+                sharedWithMe: async () => ({
+                    shares: [
+                        {
+                            id: 's1',
+                            workspaceId: 'theirs',
+                            node: { ...child, workspaceId: 'theirs' },
+                            granter: { id: 'maya' },
+                        },
+                    ],
+                }),
+            },
+            trustGranter: async (granter) => {
+                pinned.push(granter.id);
+                throw new Error('Not pinned in this test.');
+            },
+        });
+        await h.client.open(USER);
+        h.identity.resolve();
+        const mounting = h.client.mountShares();
+        await new Promise((done) => setTimeout(done, 20));
+        expect(pinned).toEqual([]);
+        h.server.resolve(view('saved'));
+        await mounting;
+        expect(pinned).toEqual(['maya']);
+    });
+});
+
+/*
+ * An operation on this account's own drive starts once the server has confirmed that very drive,
+ * and changes nothing before (docs/fast-open-design.md, rule 9); cleaning up after one already
+ * under way never waits for that.
+ */
+describe('an own-drive operation and the drive it was asked of', () => {
+    const child: NodeView = { ...root, id: 'notes', parentId: 'root', kind: 'file', changeSeq: 2 };
+    const refusal = new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+    const ledger = () => {
+        const removed: string[] = [];
+        return {
+            removed,
+            ledger: {
+                read: async () => ({ shares: { notes: ['sam'] }, links: { l1: 'notes' } }),
+                addShare: async () => {},
+                removeShare: async (_node: string, person: string) => void removed.push(person),
+                addLink: async () => {},
+                removeLink: async (id: string) => void removed.push(id),
+            },
+        };
+    };
+
+    test('a write asked of the drawn drive is refused when the server answers with another', async () => {
+        const trashed: string[][] = [];
+        const h = await setup('saved', {
+            api: {
+                trashBatch: async (_ws: string, ids: string[]) => {
+                    trashed.push(ids);
+                    return { results: [] };
+                },
+            },
+        });
+        await h.client.open(USER);
+        h.identity.resolve();
+        const trashing = h.client.trashMany(WS, ['notes']);
+        h.server.resolve({ ...view('other'), workspaceId: 'ws-2', root: { ...root, id: 'r2' } });
+        await expect(trashing).rejects.toThrow();
+        expect(trashed).toEqual([]);
+    });
+
+    test('a stop that can’t reach the server leaves the sharing ledger as it was', async () => {
+        const l = ledger();
+        const h = await setup('saved', { ledger: l.ledger });
+        await h.client.open(USER);
+        h.identity.resolve();
+        h.server.reject(refusal);
+        const node = { ...child, name: 'notes' } as DriveNode;
+        await expect(
+            h.client.revokeShare(node, { id: 's1', grantee: { id: 'sam' } } as never),
+        ).rejects.toBe(refusal);
+        await expect(h.client.revokeLink(node, { id: 'l1' } as never)).rejects.toBe(refusal);
+        expect(l.removed).toEqual([]);
+    });
+
+    test('a write asked for before a lock is never sent after it', async () => {
+        const trashed: string[][] = [];
+        const h = await setup('saved', {
+            api: {
+                trashBatch: async (_ws: string, ids: string[]) => {
+                    trashed.push(ids);
+                    return { results: [] };
+                },
+            },
+        });
+        await h.client.open(USER);
+        const trashing = h.client.trashMany(WS, ['notes']);
+        // Locked, and unlocked again: the same drive opens and is confirmed in the next session.
+        h.client.close();
+        await h.client.open(USER);
+        h.identity.resolve();
+        h.server.resolve(view('saved'));
+        await h.client.ready();
+        await expect(trashing).rejects.toThrow(/Unlock/);
+        expect(trashed).toEqual([]);
+    });
+
+    test('sealing shares again after replacing keys waits for the drive, and says when it can’t', async () => {
+        const l = ledger();
+        const h = await setup('saved', {
+            ledger: l.ledger,
+            trustGrantee: async () => ({ encryptionPublicKey: 'x', kemPublicKey: 'k' }),
+        });
+        await h.client.open(USER);
+        h.identity.resolve();
+        const upgrading = h.client.upgradeShares({ all: true });
+        h.server.reject(refusal);
+        await expect(upgrading).rejects.toBe(refusal);
+    });
+
+    test('a walk’s batch commits and drops its keys though the drive is refused meanwhile', async () => {
+        let asked = 0;
+        let client!: ReturnType<typeof createDriveClient>;
+        let batches = 0;
+        const h = await setup('saved', {
+            api: {
+                // Confirmed once; refused from the moment the feed is.
+                workspace: async () => {
+                    if (++asked > 1) throw refusal;
+                    return view('saved');
+                },
+                changes: async () => {
+                    throw refusal;
+                },
+                children: async () => ({
+                    folder: root,
+                    ancestors: [],
+                    children: [],
+                    nextCursor: null,
+                }),
+                startRotation: async () => ({ rotation: { nodeId: 'root', targetEpoch: 9 } }),
+                rotationWork: async () =>
+                    batches++ === 0
+                        ? {
+                              done: false,
+                              nextCursor: null,
+                              nodes: [{ ...root, depth: 0, versions: [], shares: [], links: [] }],
+                          }
+                        : { done: true, nextCursor: null, nodes: [] },
+                rotateNodes: async () => {
+                    // The feed refuses the drive while the batch is on its way.
+                    await client.buildCatalogue(WS);
+                    return { results: [{ id: 'root', status: 'ok' }] };
+                },
+            },
+        });
+        client = h.client;
+        h.identity.resolve();
+        await h.client.open(USER);
+        await h.client.ready();
+        await h.client.rotate({ ...root, name: 'Drive' } as never).catch(() => {});
+        expect(h.index('driveRotateNodes')).toBeGreaterThan(-1);
+        expect(h.index('driveRotateCommit')).toBeGreaterThan(h.index('driveRotateNodes'));
+        expect(h.index('driveRotateDrop')).toBeGreaterThan(h.index('driveRotateNodes'));
+        expect(h.client.workspace).toBeUndefined();
+    });
+});
+
+/*
+ * Another drive in place of the one drawn is a reset (another account's copy, or a misbehaving
+ * server): nothing asked of the drawn one is retargeted at it, and a check that waited on it is
+ * refused with it, never read as Couldn't check and acted on.
+ */
+describe('what was asked of a drive the server replaced', () => {
+    const other = () =>
+        ({ ...view('other'), workspaceId: 'ws-2', root: { ...root, id: 'root-2' } }) as never;
+
+    test('emptying the Trash goes nowhere, least of all to the other drive', async () => {
+        const emptied: string[] = [];
+        const h = await setup('saved', {
+            api: {
+                emptyTrash: async (ws: string) => {
+                    emptied.push(ws);
+                    return { remaining: 0 };
+                },
+            },
+        });
+        await h.client.open(USER);
+        h.identity.resolve();
+        const emptying = h.client.emptyTrash();
+        h.server.resolve(other());
+        await expect(emptying).rejects.toThrow();
+        expect(emptied).toEqual([]);
+    });
+
+    test('a rename of a row of it is refused, not checked as someone else’s and sent', async () => {
+        const renamed: string[] = [];
+        const h = await setup('saved', {
+            api: {
+                rename: async (ws: string) => {
+                    renamed.push(ws);
+                    return { node: { ...root, metadataVersion: 2 } };
+                },
+            },
+        });
+        await h.client.open(USER);
+        h.identity.resolve();
+        const renaming = h.client.rename({ ...root, name: 'Drive' } as DriveNode, 'Mine');
+        h.server.resolve(other());
+        await expect(renaming).rejects.toThrow();
+        // Open again: the other drive is confirmed now, and still nothing of the old one goes.
+        await h.client.open(USER);
+        await expect(
+            h.client.rename({ ...root, name: 'Drive' } as DriveNode, 'Mine'),
+        ).rejects.toThrow(/drive changed/);
+        expect(h.index('driveSealMetadata')).toBe(-1);
+        expect(renamed).toEqual([]);
+    });
+
+    test('a share stopped while it waits for the drive is never sent', async () => {
+        let asked = 0;
+        const later = deferred<ReturnType<typeof view>>();
+        const sent: string[] = [];
+        let told = 0;
+        const refusal = new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+        let client!: ReturnType<typeof createDriveClient>;
+        const stop = new AbortController();
+        const h = await setup('saved', {
+            api: {
+                workspace: () => (++asked === 1 ? Promise.resolve(view('saved')) : later.promise),
+                changes: async () => {
+                    throw refusal;
+                },
+                share: async () => {
+                    sent.push('share');
+                    return { share: { id: 's1' } };
+                },
+            },
+            // The feed refuses the drive while the share is sealed: it waits for the drive again.
+            sealing: () => client.buildCatalogue(WS),
+        });
+        client = h.client;
+        h.identity.resolve();
+        await client.open(USER);
+        await client.ready();
+        const sharing = client.share(
+            { ...root, name: 'Drive' } as DriveNode,
+            { userId: 'sam', encryptionPublicKey: 'x', kemPublicKey: 'k' },
+            'viewer',
+            {
+                signal: stop.signal,
+                onSend: () => {
+                    told++;
+                },
+            },
+        );
+        await vi.waitFor(() => expect(asked).toBe(2));
+        stop.abort();
+        later.resolve(view('saved'));
+        await expect(sharing).rejects.toThrow();
+        expect(sent).toEqual([]);
+        expect(told).toBe(0);
+    });
+});
+
+/*
+ * What a confirmation that failed for a while leaves behind: rows whose checks waited on it are
+ * checked once it stands, a stop that couldn't be sent leaves the sharing ledger as it was, and a
+ * late refusal of an attempt voided since never undoes the one that stood.
+ */
+describe('after a confirmation that failed', () => {
+    const child: NodeView = { ...root, id: 'notes', parentId: 'root', kind: 'file', changeSeq: 2 };
+    const feed = (): ChangeFeed => ({
+        changes: [root, child].map((node) => ({ kind: 'node', changeSeq: node.changeSeq!, node })),
+        nextCursor: 2,
+        hasMore: false,
+        resync: false,
+        head: 2,
+        droppedThrough: 0,
+    });
+    const refusal = new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+
+    test('rows whose checks waited on it are checked once it stands, and are found', async () => {
+        let reachable = false;
+        const h = await setup('saved', {
+            api: {
+                // Out of reach while the tree opens, there once it is back.
+                workspace: async () => {
+                    if (!reachable) throw new TypeError('Failed to fetch');
+                    return view('saved');
+                },
+                changes: async () => feed(),
+            },
+        });
+        h.identity.resolve();
+        await h.client.open(USER);
+        await h.client.buildCatalogue(WS);
+        expect(h.client.catalogueState.phase).toBe('ready');
+        expect(h.client.rowSettled('notes')).toBe(false);
+        // The app asks again (DriveRuntime's retry): the drive is confirmed.
+        reachable = true;
+        await h.client.ready();
+        await vi.waitFor(() => expect(h.client.rowSettled('notes')).toBe(true));
+        expect(h.client.search('Drive').map((hit) => hit.node.id)).toContain('notes');
+    });
+
+    test('a stop refused right before it is sent puts the ledger back, and sends nothing', async () => {
+        let asked = 0;
+        let client!: ReturnType<typeof createDriveClient>;
+        const sent: string[] = [];
+        const shares: Record<string, string[]> = { notes: ['sam'] };
+        const links: Record<string, string> = { l1: 'notes' };
+        const h = await setup('saved', {
+            api: {
+                workspace: async () => {
+                    if (++asked > 1) throw refusal;
+                    return view('saved');
+                },
+                changes: async () => {
+                    throw refusal;
+                },
+                revokeShare: async () => void sent.push('share'),
+                revokeLink: async () => void sent.push('link'),
+            },
+            ledger: {
+                read: async () => ({ shares, links }),
+                addShare: async (node, person) => void (shares[node] = [person]),
+                // The feed refuses the drive while the ledger is saved.
+                removeShare: async (node) => {
+                    delete shares[node];
+                    await client.buildCatalogue(WS);
+                },
+                addLink: async (id, node) => void (links[id] = node),
+                removeLink: async (id) => {
+                    delete links[id];
+                    await client.buildCatalogue(WS);
+                },
+            },
+        });
+        client = h.client;
+        h.identity.resolve();
+        await client.open(USER);
+        await client.ready();
+        const node = { ...child, name: 'notes' } as DriveNode;
+        await expect(
+            client.revokeShare(node, { id: 's1', grantee: { id: 'sam' } } as never),
+        ).rejects.toBe(refusal);
+        expect(shares).toEqual({ notes: ['sam'] });
+        expect(sent).toEqual([]);
+    });
+
+    test('a late refusal of an attempt a withdrawal voided leaves the one that stood', async () => {
+        let asked = 0;
+        const first = deferred<ReturnType<typeof view>>();
+        const h = await setup('saved', {
+            api: {
+                workspace: () => (++asked === 1 ? first.promise : Promise.resolve(view('saved'))),
+                changes: async () => {
+                    throw refusal;
+                },
+            },
+        });
+        h.identity.resolve();
+        await h.client.open(USER);
+        // The feed refuses while the first attempt is out; a fresh one then stands.
+        await h.client.buildCatalogue(WS);
+        await h.client.ready();
+        expect(h.client.workspace?.workspaceId).toBe(WS);
+        first.reject(refusal);
+        await new Promise((done) => setTimeout(done, 20));
+        expect(h.client.workspace?.workspaceId).toBe(WS);
+        expect((await h.mirror.savedWorkspace!(USER))?.workspaceId).toBe(WS);
+    });
+});
+
+describe('readiness coming back, and a refusal heard on the feed', () => {
+    const child: NodeView = { ...root, id: 'notes', parentId: 'root', kind: 'file', changeSeq: 2 };
+    const feed = (): ChangeFeed => ({
+        changes: [root, child].map((node) => ({ kind: 'node', changeSeq: node.changeSeq!, node })),
+        nextCursor: 2,
+        hasMore: false,
+        resync: false,
+        head: 2,
+        droppedThrough: 0,
+    });
+    const refusal = new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+
+    test('rows checked again once the identity, failing after the drive confirmed, opens', async () => {
+        let opens = false;
+        const h = await setup('saved', {
+            api: { workspace: async () => view('saved'), changes: async () => feed() },
+            openIdentity: async () => {
+                if (!opens) throw new Error('The identity didn’t open.');
+            },
+        });
+        await h.client.open(USER);
+        await vi.waitFor(() => expect(h.client.workspace?.workspaceId).toBe(WS));
+        await h.client.buildCatalogue(WS);
+        expect(h.client.rowSettled('notes')).toBe(false);
+        // The app asks again: the identity opens this time, and the drive was confirmed already.
+        opens = true;
+        await h.client.ready();
+        await vi.waitFor(() => expect(h.client.rowSettled('notes')).toBe(true));
+        expect(h.client.search('Drive').map((hit) => hit.node.id)).toContain('notes');
+    });
+
+    test('a refusal on the feed is said to the app, and the next open asks the server', async () => {
+        let asked = 0;
+        const told: unknown[] = [];
+        const h = await setup('saved', {
+            api: {
+                workspace: async () => {
+                    if (++asked > 1) throw refusal;
+                    return view('saved');
+                },
+                changes: async () => {
+                    throw refusal;
+                },
+            },
+        });
+        h.client.subscribeWorkspace((news) => told.push(news));
+        h.identity.resolve();
+        await h.client.open(USER);
+        await h.client.ready();
+        await h.client.buildCatalogue(WS);
+        expect(told).toEqual([{ error: refusal }]);
+        await expect(h.client.open(USER)).rejects.toBe(refusal);
+        expect(asked).toBe(2);
+    });
+});

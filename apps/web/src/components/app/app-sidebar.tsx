@@ -469,9 +469,10 @@ function usePlace(pathname: string) {
         placeholderData: undefined,
         enabled: false,
     });
-    if (!folderId || !driveClient.workspace) return pathname;
+    const own = driveClient.drawnWorkspace;
+    if (!folderId || !own) return pathname;
     const workspaceId = data?.folder.workspaceId ?? driveClient.workspaceFor(folderId);
-    return workspaceId === driveClient.workspace.workspaceId ? pathname : '/app/shared';
+    return workspaceId === own.workspaceId ? pathname : '/app/shared';
 }
 
 export function AppSidebar({

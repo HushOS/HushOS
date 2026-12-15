@@ -1,5 +1,6 @@
 import { guardRowId, openGuardRow, sealGuardRow, type GuardRowKind } from './trust/contact-guard';
 import { CryptoError, RefusedError } from './primitives/errors';
+import { sameBytes } from './primitives/canonical';
 import { recoveryStepKey, signTwoStepPhrase } from './account/two-step';
 import { checkPassword, normalizePassword } from './primitives/password';
 import {
@@ -518,8 +519,10 @@ type BaseRequests = {
      * Drive: opens the workspace key from the member's grant and keeps it in
      * the worker. Never a group's area: those open through groupOpenArea,
      * which checks their version against the group's member list.
+     * `workspaceId`: the workspace the caller takes the grant for; a grant
+     * bound to another (its id is sealed into it) is refused.
      */
-    driveOpenWorkspace: { userId: string; grant: WorkspaceKeyEnvelope };
+    driveOpenWorkspace: { userId: string; workspaceId: string; grant: WorkspaceKeyEnvelope };
     /*
      * A workspace document (the tag registry) sealed under the workspace key
      * the workspace is written under (a group area's latest version on its
@@ -1099,6 +1102,13 @@ export type WorkspaceSetup = { id: string; grant: WorkspaceKeyEnvelope };
 type Message = {
     [K in keyof CryptoRequests]: { id: number; operation: K; input: CryptoRequests[K] };
 }[keyof CryptoRequests];
+
+/* A workspace grant sealed for another workspace than the one it is served as: never taken. */
+const WORKSPACE_GRANT_ELSEWHERE =
+    'This drive’s key belongs to another drive. Nothing was opened. Tell your operator if it keeps happening.';
+/* A workspace grant that opens to another key than the one already held at its version: never taken. */
+const WORKSPACE_GRANT_CHANGED =
+    'Your drive’s key isn’t the one this browser opened. Nothing was changed. Reload, and tell your operator if it keeps happening.';
 
 /* A part's PUT is given up after this long with no byte of it moving (then tried again). */
 export const PART_SILENCE_MS = 10 * 60_000;
@@ -2891,20 +2901,32 @@ export function createCryptoSession() {
                 if (!accountKey || unlockedUserId !== message.input.userId)
                     throw new CryptoError('Unlock your account to open Drive.');
                 const { grant } = message.input;
+                // The grant's workspace is the one it is sealed for (its context): it must be the
+                // one asked for, or a grant of another drive would open under that one's name.
+                if (grant.workspaceId !== message.input.workspaceId)
+                    throw new CryptoError(WORKSPACE_GRANT_ELSEWHERE);
                 // A family folder this session opened (its id derived under its family) served as a
                 // personal workspace would skip its version checks. A family's roster merely naming
                 // the workspace is no reason: a hostile family could name the person's own drive.
                 if (ledger.openedByFamily(grant.workspaceId)) throw new CryptoError(FAMILY_FOLDER);
                 // Opened under the account root as a personal grant, a context no family's key opens
                 // under: the account's own workspace, never an area, whatever a family's roster lists.
-                if (ledger.workspaceKey(grant.workspaceId, grant.workspaceKeyVersion))
-                    return {
-                        workspaceId: grant.workspaceId,
-                        workspaceKeyVersion: grant.workspaceKeyVersion,
-                    };
+                // Opened every time, also at a version already held (a grant kept on the device opens
+                // first, the server's after it): an envelope that does not open is refused, and one
+                // that opens to another key than the one held at its version is too, never taken.
+                const held = ledger.workspaceKey(grant.workspaceId, grant.workspaceKeyVersion);
                 const root = accountKey.slice();
                 try {
                     const key = await openWorkspaceKey(root, unlockedUserId, grant);
+                    if (held) {
+                        const same = sameBytes(held, key);
+                        key.fill(0);
+                        if (!same) throw new CryptoError(WORKSPACE_GRANT_CHANGED);
+                        return {
+                            workspaceId: grant.workspaceId,
+                            workspaceKeyVersion: grant.workspaceKeyVersion,
+                        };
+                    }
                     ledger.openPersonalWorkspace(
                         grant.workspaceId,
                         grant.workspaceKeyVersion,

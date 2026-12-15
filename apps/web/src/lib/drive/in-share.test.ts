@@ -15,8 +15,8 @@ afterEach(() => {
 });
 
 test('only a workspace that is neither one’s own nor a family folder’s is someone else’s drive', () => {
-    const own = vi.spyOn(driveClient, 'workspace', 'get');
-    own.mockReturnValue({ workspaceId: 'my-ws' } as DriveClient['workspace']);
+    const own = vi.spyOn(driveClient, 'drawnWorkspace', 'get');
+    own.mockReturnValue({ workspaceId: 'my-ws' } as DriveClient['drawnWorkspace']);
     registerSpace('family-ws', {
         client: { close() {}, knows: () => false } as unknown as DriveClient,
         groupId: 'g1',

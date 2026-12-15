@@ -1,5 +1,6 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { describe, expect, test } from 'vitest';
+import { shownIntegrity } from '@hushos/drive/trust';
 import { headerRow, markedRow, nextRead } from '@/lib/editor/editor-marks';
 
 /*
@@ -31,18 +32,20 @@ describe('the marks while editing', () => {
         const read = row('v2', 'verified');
         const restored = nextRead({ row: read, versionId: 'v2' }, 'v2', undefined, true);
         const marked = markedRow(read, read, restored);
-        expect(marked.integrity?.version).toBe('unchecked');
+        expect(shownIntegrity(marked.integrity)?.version).toBe('unchecked');
         // The name record is still this row's.
-        expect(marked.integrity?.metadata).toBe('verified');
+        expect(shownIntegrity(marked.integrity)?.metadata).toBe('verified');
         // A save of the restored text is the person's own version again: its own verdict speaks.
         const saved = nextRead(restored, 'v3', row('v3', 'verified'));
-        expect(markedRow(row('v3', 'verified'), read, saved).integrity?.version).toBe('verified');
+        expect(
+            shownIntegrity(markedRow(row('v3', 'verified'), read, saved).integrity)?.version,
+        ).toBe('verified');
     });
 
     test('another device’s newer version never takes the warning off the text read', () => {
         const theirs = row('v2', 'verified');
         const marked = markedRow(theirs, opened, { row: opened, versionId: 'v1' });
-        expect(marked.integrity?.version).toBe('unverified');
+        expect(shownIntegrity(marked.integrity)?.version).toBe('unverified');
     });
 
     test('the listing speaks for the text once it lists the very version the editor holds', () => {
@@ -74,7 +77,7 @@ describe('the marks while editing', () => {
         // Without an editor, the listing's row as it is: the new name with its own Unverified record.
         const viewing = headerRow(listed, listed, null);
         expect(viewing?.name).toBe('renamed.txt');
-        expect(viewing?.integrity?.metadata).toBe('unverified');
+        expect(shownIntegrity(viewing!.integrity)?.metadata).toBe('unverified');
     });
 
     test('after Save as a copy the header names the copy, once its row lists the version published', () => {

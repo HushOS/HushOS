@@ -372,7 +372,11 @@ describe('shares through the session', () => {
         const owner = await person(OWNER);
         const guest = await person(GUEST);
         const grant = await createWorkspaceGrant(owner.root, OWNER, WS, 1);
-        await owner.call('driveOpenWorkspace', { userId: OWNER, grant });
+        await owner.call('driveOpenWorkspace', {
+            userId: OWNER,
+            workspaceId: grant.workspaceId,
+            grant,
+        });
         const created = (await owner.call('driveCreateNodes', {
             workspaceId: WS,
             nodes: [

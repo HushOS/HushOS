@@ -157,6 +157,8 @@ export function harness(
         completeHold?: () => Promise<void>;
         /* A rewrap held until it resolves (a cancel or a lock while it is on its way). */
         rewrapHold?: () => Promise<void>;
+        /* What an upload into a workspace waits for (DriveClient.ready, through the app). */
+        writable?: TransferManagerOptions['writable'];
         /* The account's session (a sign-out closes it). */
         session?: TransferManagerOptions['session'];
         /* How many part addresses a begin hands back (all by default), and a lookup of more held until it resolves. */
@@ -574,6 +576,7 @@ export function harness(
         keyChangeGiveUpMs: options.keyChangeGiveUpMs,
         onEvent: options.onEvent,
         session: options.session,
+        writable: options.writable,
         onPublished: (n) => published.push(n.id),
         // Ids as the server derives them, minted without Web Crypto's real-time digest,
         // which fake timers would never let resolve.

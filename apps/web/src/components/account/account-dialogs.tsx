@@ -252,6 +252,10 @@ export function ReplaceSharingKeysDialog({
         setError('');
         try {
             await queryClient.fetchQuery(driveOpenQueryOptions(userId));
+            // The drive as the server confirms it, before anything is replaced: the shares are
+            // sealed again under the new keys there, and a drive drawn from this device's copy alone
+            // can't be.
+            await driveClient.ready();
             await succeedIdentity(queryClient, userId);
             let resealed = 0;
             let failed = false;

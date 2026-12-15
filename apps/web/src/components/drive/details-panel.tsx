@@ -1,5 +1,5 @@
 import { contentSize, tagsOf, type DriveNode } from '@hushos/drive/client';
-import { integrityIssues, type IntegrityIssue } from '@hushos/drive/trust';
+import { integrityIssues, shownIntegrity, type IntegrityIssue } from '@hushos/drive/trust';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDownIcon, DownloadIcon, PackageIcon, XIcon } from 'lucide-react';
 import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
@@ -412,7 +412,7 @@ export function ItemDetails({
     // A re-keyed item names both people: who wrote it and who locked it again.
     const rekeyed = rekeyedLines(node, names);
     const dropped = droppedLines(node, names);
-    const notes = node.integrity?.rekeyed;
+    const notes = shownIntegrity(node.integrity)?.rekeyed;
     const status =
         version === null
             ? null

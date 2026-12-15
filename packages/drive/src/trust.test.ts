@@ -10,6 +10,7 @@ import {
     keysPassedThrough,
     signatureFormFor,
     pinAfterSuccession,
+    PENDING,
     replacementUnseen,
     signersFromPins,
     type Pin,
@@ -442,6 +443,14 @@ describe('what a copy, a rename or a recreated folder is signed with', () => {
         expect(copySignatureForms({ kind: 'folder', integrity: null }, 'link').metadata).toBe(
             'saved',
         );
+    });
+
+    test('a check still to run is no verdict: nothing is copied from it, by link or from the drive', () => {
+        for (const source of ['link', 'drive'] as const)
+            for (const kind of ['file', 'folder'] as const)
+                expect(() => copySignatureForms({ kind, integrity: PENDING }, source)).toThrow(
+                    /still checking/,
+                );
     });
 
     test('otherwise: ordinary only for what verified, saved only for what verified as saved', () => {

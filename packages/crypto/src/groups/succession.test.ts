@@ -472,6 +472,7 @@ describe('succession in the worker', () => {
         await friend('identityOpen', { userId: FRIEND, identity: friendIdentity });
         await friend('driveOpenWorkspace', {
             userId: FRIEND,
+            workspaceId: WS,
             grant: await createWorkspaceGrant(friendRoot, FRIEND, WS, 1),
         });
         await friend('driveCreateNodes', {
@@ -508,6 +509,7 @@ describe('succession in the worker', () => {
         // My own record, signed by the first identity.
         await me('driveOpenWorkspace', {
             userId: USER,
+            workspaceId: C,
             grant: await createWorkspaceGrant(root, USER, C, 1),
         });
         const mine = (await me('driveCreateNodes', {
