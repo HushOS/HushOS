@@ -97,7 +97,7 @@ export const mayShareNow = (node: Pick<DriveNode, 'workspaceId'>) =>
  * workspace nor a family folder's, open here or forgotten. Not known while Drive is shut.
  */
 export function inShare(target: { workspaceId: string }) {
-    const own = driveClient.workspace?.workspaceId;
+    const own = driveClient.drawnWorkspace?.workspaceId;
     return own !== undefined && target.workspaceId !== own && !spaces.has(target.workspaceId);
 }
 /*
@@ -154,7 +154,10 @@ export const driveKeys = {
     versions: (nodeId: string) => ['drive', 'versions', nodeId] as const,
 };
 
-/* Opens the workspace in the worker and makes sure the root exists. */
+/*
+ * Opens the workspace in the worker for drawing: from the copy this device kept when it has one,
+ * the server's confirming it behind (DriveClient.open), and on a first open makes the root.
+ */
 export const driveOpenQueryOptions = (userId: string) =>
     queryOptions({
         queryKey: driveKeys.open(userId),

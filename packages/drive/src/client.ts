@@ -73,8 +73,10 @@ import { rotationParts } from './rotation-parts';
 import { holdFolder, takeFolders } from './walk-holds';
 import {
     GranteeRefusedError,
+    PENDING,
     signatureFormFor,
     type NodeIntegrity,
+    type Pending,
     type RecordIntegrity,
     type RekeyNote,
     type SignatureForm,
@@ -114,9 +116,11 @@ export type DriveNode = NodeView & {
      * Who wrote the metadata and the current version, checked against the keys
      * this person trusts (see docs/integrity-design.md). Null only where there
      * is nothing to check: a link visitor's view, or an item that would not
-     * open. A check that could not run is `unchecked`, never null.
+     * open. A check that could not run is `unchecked`, never null. PENDING on
+     * a catalogue row filed before its check ran (`settleVerdicts`): no mark,
+     * and no action until it is in (`rowSettled`).
      */
-    integrity: NodeIntegrity | null;
+    integrity: NodeIntegrity | Pending | null;
 };
 
 /* The version as the worker wants it: envelope, suite, and suite 1's row size. */
@@ -337,7 +341,8 @@ export type DriveClientOptions = {
     rotationPartBytes?: number;
     /*
      * Opens this account's identity in the worker: every write is signed with
-     * it. Called by `open` before anything else.
+     * it, and every check and share needs it. Started by `open`, and waited for
+     * by everything but drawing (`ready`).
      */
     openIdentity?: (userId: string) => Promise<unknown>;
     /* Grantees whose pin followed a succession: what was shared with them waits to be sealed to their new keys. */
@@ -625,9 +630,34 @@ function accessRefused(error: unknown) {
     return error instanceof DriveApiError && [401, 403, 404, 410].includes(error.status);
 }
 
-export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientOptions = {}) {
+/* What `open` answers: the workspace drawn, its top folder, and the change it stands at. */
+export type OpenedDrive = { workspaceId: string; root: NodeView; changeSeq: number };
+
+/* What the worker is asked to draw with: the workspace's grant and the rows. Nothing else runs before `ready`. */
+const DRAWING: ReadonlySet<string> = new Set(['driveOpenWorkspace', 'driveOpenNodes']);
+
+export function createDriveClient(worker: Rpc, api: DriveApi, options: DriveClientOptions = {}) {
+    /*
+     * The workspace as the server serves it this session: the only one anything but the first draw
+     * uses (docs/fast-open-design.md, rule 9). `kept` is the copy this device kept, drawn from
+     * until the server's answers (`confirm`); it may hold a grant the server has replaced.
+     */
     let workspace: WorkspaceView | undefined;
-    let opening: Promise<{ workspaceId: string; root: NodeView; changeSeq: number }> | undefined;
+    let kept: WorkspaceView | undefined;
+    let opening: Promise<OpenedDrive> | undefined;
+    let confirming: Promise<WorkspaceView> | undefined;
+    let identity: Promise<unknown> | undefined;
+    /* Bumped by close(): an answer that lands after a lock is nobody's. */
+    let session = 0;
+    /*
+     * Every call to the worker but drawing waits until the server's workspace is open in it and the
+     * identity is too (`ready`): a write wraps and signs only under what the server confirmed this
+     * session, and a check or a share needs the identity. Drawing never waits for either.
+     */
+    const rpc: Rpc = async (operation, input, rpcOptions) => {
+        if (!DRAWING.has(operation)) await ready();
+        return worker(operation, input, rpcOptions);
+    };
     /*
      * Nodes whose keys the worker holds since the workspace was last opened, at the epoch each was
      * opened at and, mid-rotation, the previous one: a key from the device's copy may be older
@@ -647,16 +677,18 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     /* Workspaces reached through a link: their writers are not this visitor's business, and the server names none. */
     const linkWorkspaces = new Set<string>();
 
-    function workspaceId() {
-        if (!workspace) throw new Error('Open Drive first.');
-        return workspace.workspaceId;
-    }
     /* The workspace a node lives in, as far as this client has seen; one's own by default. */
     function workspaceFor(nodeId: string) {
         const known = workspaceOf.get(nodeId);
         if (known) return known;
-        if (!workspace && guestWorkspaceId) return guestWorkspaceId;
-        return workspaceId();
+        const own = workspace ?? kept;
+        if (!own && guestWorkspaceId) return guestWorkspaceId;
+        if (!own) throw new Error('Open Drive first.');
+        return own.workspaceId;
+    }
+    /* This account's own workspace's id, from the server's view or the copy drawn from: for telling one's own from a share. */
+    function ownWorkspaceId() {
+        return (workspace ?? kept)?.workspaceId;
     }
     function remember(nodes: { id: string; workspaceId: string }[]) {
         for (const node of nodes) workspaceOf.set(node.id, node.workspaceId);
@@ -684,11 +716,13 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     /*
      * Rows of the device's copy, opened for the catalogue. Every row is filed where it says, so
      * the tree is one moment's whole; one at an older key epoch than the worker was sent is not
-     * sent to it, and is filed unopened, not shown, until the feed brings it as it now is.
+     * sent to it, and is filed unopened, not shown, until the feed brings it as it now is. `defer`
+     * (a build's first draw): each is filed as soon as it opens, its check to follow (PENDING,
+     * `settleVerdicts`).
      */
-    async function openCurrent(rows: NodeView[]) {
+    async function openCurrent(rows: NodeView[], defer = false) {
         const opened = new Map(
-            (await decorate(rows.filter(isCurrent))).map((node) => [node.id, node]),
+            (await decorate(rows.filter(isCurrent), { defer })).map((node) => [node.id, node]),
         );
         return rows.map(
             (row): DriveNode =>
@@ -703,8 +737,12 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         );
     }
 
-    /* Opens node keys and metadata in the worker. Callers pass parents before children. */
-    async function decorate(nodes: NodeView[]): Promise<DriveNode[]> {
+    /*
+     * Opens node keys and metadata in the worker. Callers pass parents before children. `defer`:
+     * the rows come back as soon as they open, their checks PENDING, for the caller to settle once
+     * filed (`settleVerdicts`).
+     */
+    async function decorate(nodes: NodeView[], { defer = false } = {}): Promise<DriveNode[]> {
         if (!nodes.length) return [];
         const startedIn = generation;
         remember(nodes);
@@ -733,7 +771,10 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
               })
             : { nodes: [] };
         const results = new Map(known.map((node, index) => [node, opened[index]!]));
-        const checked = await verify(nodes.filter((node) => !results.get(node)?.error));
+        const open = nodes.filter((node) => !results.get(node)?.error);
+        // A link's rows are never checked: nothing is pending there.
+        const pending = defer && open.length > 0 && !linkWorkspaces.has(open[0]!.workspaceId);
+        const checked = pending ? new Map<string, NodeIntegrity>() : await verify(open);
         return nodes.map((node) => {
             const result = results.get(node) ?? {
                 error: 'Made by a newer version of HushOS. Update to open it.',
@@ -751,8 +792,30 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                 content: 'content' in result ? (result.content ?? null) : null,
                 name: metadata?.name ?? (node.parentId === null ? ROOT_NAME : 'Unreadable item'),
                 openError: result.error ?? null,
-                integrity: checked.get(node.id) ?? null,
+                integrity: pending && !result.error ? PENDING : (checked.get(node.id) ?? null),
             };
+        });
+    }
+
+    /*
+     * The checks of rows the catalogue filed before them (PENDING), once the people this person
+     * trusts are loaded: each verdict goes onto the row as it was checked (one the feed changed
+     * since was filed again, and is checked on its own), never over one filed meanwhile
+     * (recheckIntegrity's). A check that can't run reads `unchecked`, as anywhere else.
+     */
+    async function settleVerdicts(nodes: DriveNode[], startedIn: number) {
+        const due = nodes.filter((node) => node.integrity === PENDING);
+        if (!due.length) return;
+        await verify(due).then((checked) => {
+            if (generation !== startedIn) return;
+            let changed = false;
+            for (const node of due) {
+                const held = catalogue.get(node.id);
+                if (held?.changeSeq !== node.changeSeq || held.integrity !== PENDING) continue;
+                catalogue.upsert({ ...held, integrity: checked.get(node.id) ?? null });
+                changed = true;
+            }
+            if (changed) setCatalogueState({});
         });
     }
 
@@ -815,6 +878,11 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         }
         return out;
     }
+    /* A row's verdict, checked now when its check is still to run: a write never goes by a pending one. */
+    async function verdictOf(node: DriveNode): Promise<NodeIntegrity | null> {
+        if (node.integrity !== PENDING) return node.integrity;
+        return (await verify([node])).get(node.id) ?? null;
+    }
     /* Records checked by the client's verifier: the family's member list, or the personal trust set. */
     async function checkRecords(workspaceId: string, nodes: DriveSignedNode[]) {
         if (options.verify) return options.verify(workspaceId, nodes);
@@ -843,72 +911,209 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     }
 
     /*
-     * Loads the workspace, opens its key in the worker and makes sure the root
-     * exists. The root is created on first open, in the request that stores its
-     * envelope; a race with another tab is settled by the server, which returns
-     * the root that won.
+     * Opens the workspace for drawing (docs/fast-open-design.md, rules 1 and 3): from the copy this
+     * device kept when it has one, its grant opened in the worker with no round trip, while the
+     * server is asked behind it (`confirm`); otherwise from the server. The identity opens beside
+     * it, and nothing waits for it but what needs it (`ready`). A first open makes the root, in the
+     * request that stores its envelope; a race with another tab is settled by the server, which
+     * returns the root that won.
      */
     function open(userId: string) {
         currentUserId = userId;
-        opening ??= (async () => {
+        opening ??= (async (): Promise<OpenedDrive> => {
             if (options.view) {
                 // Opened elsewhere (a family folder's sync): its key is in the worker already, and
                 // its root is made with the folder itself, never here.
                 const view = await options.view();
                 if (!view.root) throw new Error('This folder isn’t ready yet. Try again later.');
                 workspace = view;
-                await options.openIdentity?.(userId);
-                return {
-                    workspaceId: view.workspaceId,
-                    root: view.root,
-                    changeSeq: view.changeSeq,
-                };
+                await openIdentity();
+                return opened(view, view.root);
             }
-            // The identity opens while the workspace is fetched: neither needs the other, and the
-            // worker still holds the identity before it opens the workspace key below.
-            const identity = options.openIdentity?.(userId);
-            identity?.catch(() => {});
-            const view = await api.workspace();
-            if (!view.grant)
-                throw new Error('This account has no workspace key yet. Finish account setup.');
-            workspace = view;
-            await identity;
-            await rpc('driveOpenWorkspace', { userId, grant: view.grant });
-            let root = view.root;
-            if (!root) {
-                const { from } = await api.allocateEpochs(view.workspaceId, 1);
-                const { id, seed } = await newId('node', view.workspaceId);
-                const { nodes } = await rpc('driveCreateNodes', {
-                    workspaceId: view.workspaceId,
-                    nodes: [
-                        {
-                            id,
-                            kind: 'folder',
-                            parentId: view.workspaceId,
-                            parentKeyEpoch: view.grant.workspaceKeyVersion,
-                            keyEpoch: from,
-                            metadata: { name: ROOT_NAME, mime: null, size: null, modified: null },
-                        },
-                    ],
-                });
-                const result = await api.createRoot(view.workspaceId, {
-                    id,
-                    idSeed: seed,
-                    keyEpoch: from,
-                    parentKeyEpoch: view.grant.workspaceKeyVersion,
-                    keyEnvelope: nodes[0]!.keyEnvelope,
-                    metadataEnvelope: nodes[0]!.metadataEnvelope,
-                    metadataSignature: nodes[0]!.metadataSignature,
-                });
-                root = result.root;
-                workspace = { ...view, root };
+            void openIdentity().catch(() => {});
+            const saved = await savedWorkspace(userId);
+            if (saved) {
+                kept = saved;
+                void confirm().catch(() => {});
+                return opened(saved, saved.root!);
             }
-            return { workspaceId: view.workspaceId, root, changeSeq: view.changeSeq };
+            const view = await confirm();
+            return opened(view, view.root!);
         })().catch((error: unknown) => {
             opening = undefined;
             throw error;
         });
         return opening;
+    }
+    function opened(view: WorkspaceView, root: NodeView): OpenedDrive {
+        return { workspaceId: view.workspaceId, root, changeSeq: view.changeSeq };
+    }
+    /* This account's identity in the worker, once per session; tried again after a failure. */
+    function openIdentity() {
+        if (!currentUserId || !options.openIdentity) return Promise.resolve();
+        if (!identity) {
+            const attempt = options.openIdentity(currentUserId).catch((error: unknown) => {
+                if (identity === attempt) identity = undefined;
+                throw error;
+            });
+            identity = attempt;
+        }
+        return identity;
+    }
+    /* The copy this device kept, its grant opened in the worker; null without one, or when it won't open. */
+    async function savedWorkspace(userId: string) {
+        const saved = await options.mirror?.savedWorkspace?.(userId).catch(() => null);
+        if (!saved?.grant || !saved.root) return null;
+        try {
+            await worker('driveOpenWorkspace', { userId, grant: saved.grant });
+        } catch {
+            // Sealed under an account key this account has since replaced: the server's opens.
+            return null;
+        }
+        return saved;
+    }
+    /*
+     * The workspace as the server serves it, opened in the worker, its root made on a first open:
+     * what writes, documents, rotations and shares use (rule 9), asked once per session and again
+     * after a failure. Kept on the device for the next load. When it differs from the copy drawn
+     * from, what was drawn is drawn again (`redraw`); when the server refuses it, the copy and
+     * everything drawn from it are withdrawn.
+     */
+    function confirm() {
+        if (workspace) return Promise.resolve(workspace);
+        if (!confirming) {
+            const attempt = confirmNow().finally(() => {
+                if (confirming === attempt) confirming = undefined;
+            });
+            confirming = attempt;
+        }
+        return confirming;
+    }
+    async function confirmNow(): Promise<WorkspaceView> {
+        const userId = currentUserId;
+        if (!userId) throw new Error('Open Drive first.');
+        const startedIn = session;
+        let view: WorkspaceView;
+        try {
+            view = await api.workspace();
+        } catch (error) {
+            if (session === startedIn && accessRefused(error)) await refused(userId, error);
+            throw error;
+        }
+        const ended = () => {
+            if (session !== startedIn) throw new Error('Unlock your account first.');
+        };
+        ended();
+        if (!view.grant) {
+            const error = new Error('This account has no workspace key yet. Finish account setup.');
+            await refused(userId, error);
+            throw error;
+        }
+        await worker('driveOpenWorkspace', { userId, grant: view.grant });
+        let root = view.root;
+        if (!root) {
+            // Signed by the identity: the only part of opening that waits for it.
+            await openIdentity();
+            ended();
+            const { from } = await api.allocateEpochs(view.workspaceId, 1);
+            const { id, seed } = await newId('node', view.workspaceId);
+            const { nodes } = await worker('driveCreateNodes', {
+                workspaceId: view.workspaceId,
+                nodes: [
+                    {
+                        id,
+                        kind: 'folder',
+                        parentId: view.workspaceId,
+                        parentKeyEpoch: view.grant.workspaceKeyVersion,
+                        keyEpoch: from,
+                        metadata: { name: ROOT_NAME, mime: null, size: null, modified: null },
+                    },
+                ],
+            });
+            const result = await api.createRoot(view.workspaceId, {
+                id,
+                idSeed: seed,
+                keyEpoch: from,
+                parentKeyEpoch: view.grant.workspaceKeyVersion,
+                keyEnvelope: nodes[0]!.keyEnvelope,
+                metadataEnvelope: nodes[0]!.metadataEnvelope,
+                metadataSignature: nodes[0]!.metadataSignature,
+            });
+            root = result.root;
+        }
+        ended();
+        const confirmed = { ...view, root };
+        const drawn = kept;
+        workspace = confirmed;
+        kept = undefined;
+        void options.mirror?.keepWorkspace?.(userId, confirmed).catch(() => {});
+        if (drawn && !sameDrive(drawn, confirmed)) redraw(drawn, confirmed);
+        return confirmed;
+    }
+    /*
+     * The server refused this account the workspace (signed out, no longer its own) or serves it
+     * without a grant: the copy kept here goes, and so does everything drawn from it, as a refused
+     * feed withdraws the catalogue. The next open asks the server.
+     */
+    async function refused(userId: string, error: unknown) {
+        await options.mirror?.forgetWorkspace?.(userId).catch(() => {});
+        const drawn = kept;
+        if (!drawn) return;
+        kept = undefined;
+        opening = undefined;
+        await withdraw(drawn.workspaceId, error);
+        tellWorkspace({ error });
+    }
+    /* Whether the server's view draws as the copy did: the same drive, top folder and grant. */
+    function sameDrive(drawn: WorkspaceView, served: WorkspaceView) {
+        return (
+            drawn.workspaceId === served.workspaceId &&
+            drawn.root?.id === served.root?.id &&
+            JSON.stringify(drawn.grant) === JSON.stringify(served.grant)
+        );
+    }
+    /*
+     * The server's workspace isn't the one drawn from the device's copy (another grant, top folder
+     * or drive): what was drawn under the copy answers for nothing now. The catalogue is built
+     * again, from the device's rows for the same drive and from nothing for another, and the app is
+     * told, so it draws the server's (`subscribeWorkspace`).
+     */
+    function redraw(drawn: WorkspaceView, served: WorkspaceView) {
+        if (drawn.workspaceId !== served.workspaceId)
+            void withdraw(drawn.workspaceId, new Error('Your drive changed. Opening it again.'));
+        else {
+            const building = catalogueWorkspace === served.workspaceId;
+            resetCatalogue({ phase: 'idle', pulled: 0, opened: 0, error: null });
+            if (building) void buildCatalogue(served.workspaceId);
+        }
+        tellWorkspace({ opened: opened(served, served.root!) });
+    }
+    type WorkspaceNews = { opened: OpenedDrive } | { error: unknown };
+    const workspaceListeners = new Set<(news: WorkspaceNews) => void>();
+    function tellWorkspace(news: WorkspaceNews) {
+        for (const listener of workspaceListeners) listener(news);
+    }
+    /* Told when what `open` answered no longer stands: the server's workspace to draw instead, or its refusal. */
+    function subscribeWorkspace(listener: (news: WorkspaceNews) => void) {
+        workspaceListeners.add(listener);
+        return () => {
+            workspaceListeners.delete(listener);
+        };
+    }
+    /*
+     * What anything but drawing waits for: the server's workspace open in the worker (when the drive
+     * was drawn from the device's copy) and the identity. At once for a client never opened (a link
+     * visitor's).
+     */
+    async function ready() {
+        await openIdentity();
+        if (!workspace && (kept || confirming)) await confirm();
+    }
+    /* The server's workspace, for writes and documents (rule 9): waits for it when drawn from the device. */
+    async function serverWorkspace() {
+        if (workspace) return workspace;
+        if (!kept && !confirming) throw new Error('Open Drive first.');
+        return confirm();
     }
 
     /*
@@ -1025,7 +1230,11 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         heldBack = new Set(rows.flatMap((row) => (row.parentId ? [row.id, row.parentId] : row.id)));
     }
 
-    /* Opens rows in batches, parents first, and files them; keys stay in the worker. */
+    /*
+     * Opens rows in batches, parents first, and files them, checked; keys stay in the worker. What
+     * the feed brings once the tree stands: a row already shown is never put back to a check still
+     * to run, which would hold it back from every action again.
+     */
     async function fileRows(rows: NodeView[], startedIn: number) {
         for (let index = 0; index < rows.length; index += OPEN_BATCH) {
             const opened = await openCurrent(rows.slice(index, index + OPEN_BATCH));
@@ -1180,6 +1389,8 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             outcome: { pulled: Pulled } | { error: unknown } | null;
         } = { settled: null, outcome: null };
         let failure: { error: unknown } | null = null;
+        // The rows' checks, each batch's running while the next opens: the tree is whole once they are in.
+        const checks: Promise<void>[] = [];
         const follow = (work: Promise<Pulled>) => {
             feed.settled = work.then(
                 (pulled) => void (feed.outcome = { pulled }),
@@ -1226,16 +1437,18 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
                     await feed.settled;
                     continue;
                 }
+                await Promise.all(checks);
                 if (failure) throw failure.error;
                 return;
             }
-            const opened = await openCurrent(batch);
+            const opened = await openCurrent(batch, true);
             if (generation !== startedIn) return;
             // Refused while the batch opened: nothing of it is shown.
             const meanwhile = feed.outcome as { error: unknown } | { pulled: Pulled } | null;
             if (meanwhile && 'error' in meanwhile && accessRefused(meanwhile.error))
                 throw meanwhile.error;
             for (const node of opened) catalogue.upsert(node);
+            checks.push(settleVerdicts(opened, startedIn));
             for (const row of batch) {
                 if (!ongoing.todo.delete(row.id) || row.parentId === null) continue;
                 const left = ongoing.todoIn.get(row.parentId)! - 1;
@@ -1311,23 +1524,28 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         return work;
     }
     async function withdrawNow(workspaceId: string, error: unknown) {
-        // Every pull, batch and poll under way stops where it is, as a lock stops them.
+        const pulling = feedChain;
+        resetCatalogue({
+            phase: 'failed',
+            error: error instanceof Error ? error.message : 'Please try again.',
+        });
+        // Nor is the workspace drawn from the copy kept here again (`savedWorkspace`).
+        if (currentUserId) await options.mirror?.forgetWorkspace?.(currentUserId).catch(() => {});
+        // Cleared once a pull on its way has stopped, so none of it is written back after.
+        await pulling;
+        await options.mirror?.clear(workspaceId).catch(() => {});
+    }
+    /* Every answer of the catalogue taken back; every pull, batch and poll under way stops where it is, as a lock stops them. */
+    function resetCatalogue(state: Partial<CatalogueState>) {
         generation++;
         atHead = false;
         building = undefined;
-        const pulling = feedChain;
         catalogue.clearNodes();
         plan = null;
         standing = false;
         answered.clear();
         recentAnswered = 0;
-        setCatalogueState({
-            phase: 'failed',
-            error: error instanceof Error ? error.message : 'Please try again.',
-        });
-        // Cleared once a pull on its way has stopped, so none of it is written back after.
-        await pulling;
-        await options.mirror?.clear(workspaceId).catch(() => {});
+        setCatalogueState(state);
     }
 
     /* A withdrawal still clearing the device's copy: a build waits for it. */
@@ -1347,11 +1565,12 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     }
     /*
      * Whether a row the catalogue shows may be acted on: the pull is at the head and taken in,
-     * and the row isn't waiting to open again for a change the pull brought (its old record
-     * still shown).
+     * the row isn't waiting to open again for a change the pull brought (its old record still
+     * shown), and its check is in (never PENDING: what is signed, shared or copied from a row
+     * goes by its verdict).
      */
     function rowSettled(nodeId: string) {
-        return atHead && !plan?.todo.has(nodeId);
+        return atHead && !plan?.todo.has(nodeId) && catalogue.get(nodeId)?.integrity !== PENDING;
     }
 
     function buildCatalogue(workspaceId: string): Promise<void> {
@@ -1711,9 +1930,9 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         return { value, base: value, version: document.version };
     }
     async function tags(fresh = false) {
-        if (!workspace) throw new Error('Open Drive first.');
+        const ws = (await serverWorkspace()).workspaceId;
         if (!registry || fresh) {
-            registry = await readRegistry(workspace.workspaceId);
+            registry = await readRegistry(ws);
             catalogue.setTags(registry.value);
         }
         return registry.value;
@@ -1723,8 +1942,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         return registry ? registryTagsOf(registry.value, nodeId) : [];
     }
     async function saveTags(next: TagRegistry) {
-        if (!workspace) throw new Error('Open Drive first.');
-        const ws = workspace.workspaceId;
+        const ws = (await serverWorkspace()).workspaceId;
         const current = registry ?? (await readRegistry(ws));
         let attempt = { value: next, base: current.base, version: current.version };
         for (let tries = 0; tries < 3; tries++) {
@@ -1805,11 +2023,12 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         let chain = await decorate([...first!.ancestors, first!.folder]);
         // Someone else's folder whose owner changed its key since the share was mounted: its top opens
         // only by the share's own envelope, which the owner sealed again to this account with it.
+        const own = ownWorkspaceId();
         if (
             chain[0]!.openError &&
-            workspace &&
+            own !== undefined &&
             !options.view &&
-            ws !== workspace.workspaceId &&
+            ws !== own &&
             !linkWorkspaces.has(ws)
         ) {
             await mountShares(true);
@@ -1881,7 +2100,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             })),
         );
         // Never under a key a walk's batch holds pending in `parent` (walk-holds.ts).
-        const { nodes } = await holdFolder(rpc, ws, parent, () =>
+        const { nodes } = await holdFolder(worker, ws, parent, () =>
             rpc('driveCreateNodes', {
                 workspaceId: ws,
                 nodes: specs.map((spec, index) => ({
@@ -2047,7 +2266,8 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     /* One item as the server has it now, its key opened again; undefined when it isn't there. */
     async function lookAgain(node: DriveNode): Promise<DriveNode | undefined> {
         // A file shared on its own has no folder here to list: its share says what it is now.
-        if (!options.view && workspace && node.workspaceId !== workspace.workspaceId) {
+        const own = ownWorkspaceId();
+        if (!options.view && own !== undefined && node.workspaceId !== own) {
             const mount = (await mountShares(true)).find((each) => each.node.id === node.id);
             if (mount) return mount.node;
         }
@@ -2063,7 +2283,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     async function move(node: DriveNode, destination: DriveNode) {
         const ws = node.workspaceId;
         // Never under a key a walk's batch holds pending in `destination` (walk-holds.ts).
-        const { keyEnvelope } = await holdFolder(rpc, ws, destination, () =>
+        const { keyEnvelope } = await holdFolder(worker, ws, destination, () =>
             rpc('driveRewrapNode', {
                 workspaceId: ws,
                 nodeId: node.id,
@@ -2097,7 +2317,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         const signers = await trustedSigners();
         const group = options.rotationTrust ? await options.rotationTrust() : null;
         // Never under a key a walk's batch holds pending in `destination` (walk-holds.ts).
-        const sealed = await holdFolder(rpc, ws, destination, () =>
+        const sealed = await holdFolder(worker, ws, destination, () =>
             rpc('driveCopyFile', {
                 workspaceId: ws,
                 // The source's records are checked in the worker before anything is re-signed.
@@ -2172,9 +2392,10 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         }
         // A folder's name is re-signed as this person's only when the source's verified
         // (and stays saved only when it verified as saved from a link).
-        const signAs = (folder: DriveNode) => signatureFormFor(folder.integrity?.metadata);
+        const signAs = async (folder: DriveNode) =>
+            signatureFormFor((await verdictOf(folder))?.metadata);
         const [made] = await createFolderPath(destination, [name], {
-            signAs: signAs(node),
+            signAs: await signAs(node),
             attributes: node.metadata?.attributes,
         });
         tick();
@@ -2185,7 +2406,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             for (const child of listing.children) {
                 if (child.kind === 'folder') {
                     const [folder] = await createFolderPath(target, [child.name], {
-                        signAs: signAs(child),
+                        signAs: await signAs(child),
                         attributes: child.metadata?.attributes,
                     });
                     stack.push({ source: child, target: folder! });
@@ -2481,7 +2702,8 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         grant: { record?: ShareRecordView | null; recordDigest?: string | null },
     ) {
         if (options.familyShares) return;
-        if (familyGrant(grant) || (workspace && workspace.workspaceId !== ws))
+        const own = ownWorkspaceId();
+        if (familyGrant(grant) || (own !== undefined && own !== ws))
             throw new Error(FAMILY_FOLDER_CLOSED);
     }
     /*
@@ -3161,7 +3383,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
             // derives a key under these nodes (walk-holds.ts): the worker hands their pending keys
             // to whatever it wraps under them at the target, and the server may refuse them yet.
             const release = await takeFolders(
-                rpc,
+                worker,
                 ws,
                 sending.map((n) => ({ id: n.id, keyEpoch: targetEpoch })),
             );
@@ -3693,7 +3915,7 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         const ws = node.workspaceId;
         beforeSend?.();
         if (!toRoot) return withPlace(node, (await api.restore(ws, node.id)).node);
-        const { keyEnvelope } = await holdFolder(rpc, ws, toRoot, () =>
+        const { keyEnvelope } = await holdFolder(worker, ws, toRoot, () =>
             rpc('driveRewrapNode', {
                 workspaceId: ws,
                 nodeId: node.id,
@@ -3733,19 +3955,19 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     }
     /* One batch of the trash; returns how many roots are still waiting. */
     async function emptyTrash() {
-        return api.emptyTrash(workspaceId());
+        return api.emptyTrash((await serverWorkspace()).workspaceId);
     }
     /* What could be freed without losing anything current. */
     async function storageBreakdown() {
-        return api.storageBreakdown(workspaceId());
+        return api.storageBreakdown((await serverWorkspace()).workspaceId);
     }
     /* One batch of earlier versions removed; returns how many remain. */
     async function discardSupersededVersions() {
-        return api.discardSupersededVersions(workspaceId());
+        return api.discardSupersededVersions((await serverWorkspace()).workspaceId);
     }
 
     async function listTrash(): Promise<TrashItem[]> {
-        const ws = workspaceId();
+        const ws = (await serverWorkspace()).workspaceId;
         const items: Awaited<ReturnType<DriveApi['trashListing']>>['items'] = [];
         let cursor: string | undefined;
         do {
@@ -3821,7 +4043,11 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
      */
     function close() {
         workspace = undefined;
+        kept = undefined;
         opening = undefined;
+        confirming = undefined;
+        identity = undefined;
+        session++;
         openedNodes.clear();
         newestEpoch.clear();
         workspaceOf.clear();
@@ -3847,6 +4073,8 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
     return {
         open,
         close,
+        ready,
+        subscribeWorkspace,
         /* Whether the worker holds this node's key, so a caller can skip re-listing its folder. */
         isOpen: (nodeId: string, keyEpoch?: number) =>
             keyEpoch === undefined ? openedNodes.has(nodeId) : holdsKey(nodeId, keyEpoch),
@@ -3859,8 +4087,13 @@ export function createDriveClient(rpc: Rpc, api: DriveApi, options: DriveClientO
         seenFamilyShares,
         rekeyItem,
         rekeyDue,
+        /* The server's workspace this session: what writes and documents go by. Unset until it answers. */
         get workspace() {
             return workspace;
+        },
+        /* The workspace drawn: the server's, or until it answers the copy this device kept. For drawing only. */
+        get drawnWorkspace() {
+            return workspace ?? kept;
         },
         openNode,
         exportKeys,

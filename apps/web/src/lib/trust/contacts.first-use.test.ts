@@ -611,11 +611,11 @@ describe('the guard (2.8)', () => {
         await deleteContactGuard(w.guardName);
         let release!: () => void;
         const held = withGuardLock(ME, () => new Promise<void>((done) => (release = done)));
-        // A verdict reads the settings (K0), then waits for the lock.
+        // A verdict waits for the lock, and reads the settings (K0 now) only once it holds it.
         const reads = auth.settings.mock.calls.length;
         const judged = trustedSigners(ME);
-        await vi.waitFor(() => expect(auth.settings.mock.calls.length).toBeGreaterThan(reads));
         await new Promise((done) => setTimeout(done, 50));
+        expect(auth.settings.mock.calls.length).toBe(reads);
         // Meanwhile another tab continues to K1: its pending record and the settings land, and it
         // is interrupted before it writes the guard.
         const after = await startOver(w);
@@ -659,8 +659,9 @@ describe('the guard (2.8)', () => {
         const reads = auth.settings.mock.calls.length;
         const judged = trustedSigners(ME);
         const standings = contacts.contactStandings(ME);
-        await vi.waitFor(() => expect(auth.settings.mock.calls.length).toBeGreaterThan(reads));
+        // Neither reads the settings before it holds the lock.
         await new Promise((done) => setTimeout(done, 50));
+        expect(auth.settings.mock.calls.length).toBe(reads);
         // Another device removes her meanwhile.
         await w.replace({
             ...(await w.stored()),

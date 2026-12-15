@@ -214,6 +214,8 @@ if (stashAvailable()) void uploadStash.dropPlaintext();
 
 export const transfers = createTransferManager({
     rpc: authClient.rpc,
+    // Keys and signatures wait for the server's workspace and the identity (DriveClient.ready).
+    writable: () => driveClient.ready(),
     api: driveApi,
     journal: typeof indexedDB === 'undefined' ? undefined : createIndexedDbJournal(),
     // Nothing is queued from a sign-out until the next sign-in, nor by work begun before one.

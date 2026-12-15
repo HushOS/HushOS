@@ -1,6 +1,11 @@
 import type { DriveNode } from '@hushos/drive/client';
 import type { Signer } from '@hushos/drive/api';
-import { integrityIssues, signersFromPins, type IntegrityIssue } from '@hushos/drive/trust';
+import {
+    integrityIssues,
+    shownIntegrity,
+    signersFromPins,
+    type IntegrityIssue,
+} from '@hushos/drive/trust';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { cn } from 'cn';
 import { ShieldAlertIcon, ShieldQuestionIcon } from 'lucide-react';
@@ -93,9 +98,9 @@ export function SavedFromLinkLine({
     className?: string;
 }) {
     const userId = useAuthView((state) => state.unlockedUserId);
+    const integrity = shownIntegrity(node.integrity);
     const saved =
-        node.integrity?.metadata === 'saved-from-link' ||
-        node.integrity?.version === 'saved-from-link';
+        integrity?.metadata === 'saved-from-link' || integrity?.version === 'saved-from-link';
     const names = useSignerNames(userId, saved);
     const text = saved ? savedLine(node, names) : null;
     if (!text) return null;

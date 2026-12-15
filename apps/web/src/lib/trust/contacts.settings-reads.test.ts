@@ -1,6 +1,7 @@
 // @vitest-environment node
 import 'fake-indexeddb/auto';
 import type { Settings, SettingsEnvelope } from '@hushos/crypto';
+import { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { account } from '@/lib/groups/worker-testkit';
 
@@ -54,9 +55,16 @@ vi.mock('@/lib/auth/auth-client', () => ({ authClient: { ...auth, store } }));
 vi.mock('@/lib/drive/drive-api', () => ({ onStaleIdentity: () => {} }));
 vi.mock('@/lib/trust/own-identity', () => ({ openOwnIdentity: () => identity.open() }));
 
-const { compareAndSetSettings, readSettingsForFamilies, readSettingsForWrite, sharingLedger } =
-    await import('./contacts');
-const { rememberSettingsSeen } = await import('./rollback-marks');
+const {
+    bindContactsToQueries,
+    compareAndSetSettings,
+    readSettingsForFamilies,
+    readSettingsForWrite,
+    settingsQueryOptions,
+    sharingLedger,
+    trustedSigners,
+} = await import('./contacts');
+const { identitySeen, MARKS_UNREADABLE, rememberSettingsSeen } = await import('./rollback-marks');
 
 /* This account, its worker, and the server's settings row with its compare-and-set. */
 async function world() {
@@ -93,7 +101,7 @@ async function world() {
         server.version = at;
         server.envelope = envelope as SettingsEnvelope;
     };
-    return { server, elsewhere, device };
+    return { me, server, elsewhere, device };
 }
 
 const fetches = () => auth.settings.mock.calls.length;
@@ -297,5 +305,85 @@ describe('the reuse window', () => {
         const back = vi.spyOn(Date, 'now').mockImplementation(() => wall - 60_000);
         expect(named(await readSettingsForFamilies(USER))).toEqual(['clock set back']);
         back.mockRestore();
+    });
+});
+
+describe('the trust set Drive checks writers against', () => {
+    test('reads the settings once, under the guard’s lock, and the settings query takes that read', async () => {
+        await world();
+        const queries = new QueryClient();
+        bindContactsToQueries(queries);
+        await Promise.all([trustedSigners(USER), trustedSigners(USER)]);
+        expect(fetches()).toBe(1);
+        // A listing asking again, and the settings query, are answered from it.
+        await trustedSigners(USER);
+        await queries.fetchQuery(settingsQueryOptions(USER));
+        expect(fetches()).toBe(1);
+    });
+
+    test('settings another device saved are read once the held copy goes stale', async () => {
+        const w = await world();
+        const queries = new QueryClient();
+        bindContactsToQueries(queries);
+        await trustedSigners(USER);
+        await w.elsewhere(withName('other-device'));
+        const wall = Date.now();
+        const stale = vi.spyOn(Date, 'now').mockImplementation(() => wall + 60_000);
+        const clock = later();
+        await trustedSigners(USER);
+        stale.mockRestore();
+        clock.mockRestore();
+        expect(fetches()).toBe(2);
+        expect(named(queries.getQueryData(settingsQueryOptions(USER).queryKey)!)).toEqual([
+            'other-device',
+        ]);
+    });
+});
+
+describe('the rollback marks’ key', () => {
+    /* A first read here keeps the marks, and the settings key's envelope beside them; then a new unlock. */
+    async function marked() {
+        const w = await world();
+        await readSettingsForFamilies(USER);
+        store.set({ unlockedUserId: null });
+        store.set({ unlockedUserId: USER });
+        return w;
+    }
+
+    test('opens from the envelope kept beside the marks, with the settings request still out', async () => {
+        await marked();
+        const before = fetches();
+        auth.settings.mockImplementation(() => new Promise(() => {}));
+        await expect(
+            Promise.race([
+                identitySeen(USER),
+                new Promise((_, fail) => setTimeout(() => fail(new Error('waited')), 200)),
+            ]),
+        ).resolves.toBe(0);
+        expect(fetches()).toBe(before);
+    });
+
+    test('a settings key the server serves that the marks don’t open under is refused, as before', async () => {
+        const w = await marked();
+        await identitySeen(USER);
+        // Another key, sealed for this account under the same account key: not the one the marks are under.
+        const kept = w.me.stored.key;
+        w.me.stored.key = null;
+        await w.me.device();
+        const other = w.me.stored.key;
+        w.me.stored.key = kept;
+        auth.settings.mockImplementation(async () => ({
+            settings: w.server.envelope,
+            settingsKey: other,
+            settingsVersion: w.server.version,
+        }));
+        await expect(readSettingsForFamilies(USER)).rejects.toThrow(MARKS_UNREADABLE);
+    });
+
+    test('the same key served is taken, and the marks go on opening', async () => {
+        await marked();
+        await identitySeen(USER);
+        expect(named(await readSettingsForFamilies(USER))).toEqual([]);
+        expect(await identitySeen(USER)).toBe(0);
     });
 });

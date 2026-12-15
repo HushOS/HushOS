@@ -113,25 +113,55 @@ export function DriveRuntime({ user }: { user: SessionUser }) {
     }, [unlocked, user.id]);
     const workspaceId = opened.data?.workspaceId;
     useChangeFeed(workspaceId ?? null, opened.data?.changeSeq ?? 0);
+    // The drive may be drawn from the workspace this device kept; when the server's turns out
+    // another (a new grant or top folder), or refuses it, what was drawn is drawn again.
+    useEffect(
+        () =>
+            driveClient.subscribeWorkspace((news) => {
+                if ('opened' in news)
+                    queryClient.setQueryData(driveKeys.open(user.id), news.opened);
+                else void queryClient.resetQueries({ queryKey: driveKeys.open(user.id) });
+                void queryClient.invalidateQueries({ queryKey: ['drive', 'folder'] });
+            }),
+        [queryClient, user.id],
+    );
     useEffect(() => {
         if (!workspaceId) return;
-        void restoreTransfers(workspaceId);
-        void restoreSharedTransfers();
-        // A tool's save a closed tab left behind: offered to delete or keep.
-        void lookForInterrupted(queryClient);
-        prepareDownloads();
-        resumePendingRotation(queryClient);
         // The catalogue: the tree mirrored on this device and opened, resumed from wherever it stopped.
         void driveClient.buildCatalogue(workspaceId);
-        // Shares sealed to a contact's keys before a succession this person followed, or to
-        // keys of their own they replaced, are sealed again. Nothing here follows a contact's
-        // served keys: only the person's own Check again does.
-        void driveClient.upgradeShares().catch(() => {});
-        // Consent for this account's own earlier key replacements that went up without it:
-        // families check it on the links they follow (docs/groups-server.md 5).
-        void backfillOwnConsent(user.id).catch(() => {});
+        prepareDownloads();
         // Every viewer and grammar, at idle: what is fetched no longer says what was opened.
         preloadViewers();
+        // What writes, seals or signs waits for the server's workspace and the identity
+        // (DriveClient.ready), never the first draw; tried again while it can't be had.
+        let stopped = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const resume = () =>
+            void driveClient.ready().then(
+                () => {
+                    if (stopped) return;
+                    void restoreTransfers(workspaceId);
+                    void restoreSharedTransfers();
+                    // A tool's save a closed tab left behind: offered to delete or keep.
+                    void lookForInterrupted(queryClient);
+                    resumePendingRotation(queryClient);
+                    // Shares sealed to a contact's keys before a succession this person followed,
+                    // or to keys of their own they replaced, are sealed again. Nothing here follows
+                    // a contact's served keys: only the person's own Check again does.
+                    void driveClient.upgradeShares().catch(() => {});
+                    // Consent for this account's own earlier key replacements that went up without
+                    // it: families check it on the links they follow (docs/groups-server.md 5).
+                    void backfillOwnConsent(user.id).catch(() => {});
+                },
+                () => {
+                    if (!stopped) timer = setTimeout(resume, 10_000);
+                },
+            );
+        resume();
+        return () => {
+            stopped = true;
+            clearTimeout(timer);
+        };
     }, [workspaceId, queryClient, user.id]);
     // Families, app-wide: what the outbox holds is sent again and every family synced, so a
     // change made on another page (or before a reload) lands, and family folders open checked.

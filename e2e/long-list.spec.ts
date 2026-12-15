@@ -1,5 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
-import { grip, newFolder, newPage, openFolder, registerAccount, rightClick } from './helpers';
+import {
+    grip,
+    listSettled,
+    newFolder,
+    newPage,
+    openFolder,
+    registerAccount,
+    rightClick,
+} from './helpers';
 
 /*
  * A folder long enough that the list draws only the rows near the screen (components/drive/
@@ -80,6 +88,7 @@ async function otherTab(p: Page) {
     const other = await p.context().newPage();
     await other.goto(p.url());
     await expect(other.locator('table')).toBeVisible({ timeout: 60_000 });
+    await listSettled(other);
     await other.keyboard.press('Escape');
     return other;
 }

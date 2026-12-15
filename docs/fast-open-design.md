@@ -111,7 +111,9 @@ Traced through the code on 2026-12-14, and timed on an iPhone. No client draws f
     - `localListing` answers for a folder as soon as its chain and children are open, not once the whole tree is.
     - The feed pull follows.
     - Decryption starts as each page of a listing arrives.
-    - The settings are fetched once.
+    - The workspace the server last served is kept in the mirror's database, per account (`workspace:<user>`, beside the phones' `workspace:<user>` document). A reload opens its grant and draws; the server's is asked behind it, and a different grant or top folder draws the drive again. Everything but drawing (writes, documents, checks, shares, uploads, the upgrade and rotation passes) waits for the server's workspace and the identity (`DriveClient.ready`). A refusal deletes the kept copy with the rest.
+    - The first draw files catalogue rows as they open, their signature checks pending: a pending row shows no mark and takes no action until its verdict is in. What the feed brings after is filed checked, so a row once settled never goes back to waiting.
+    - The settings are fetched once: the trust set's read under the guard's lock is the one the settings query holds. The rollback marks open with the settings key kept beside them, and the server's is compared when the settings arrive.
     - The worker gets a priority queue, and thumbnail fetches leave it.
     - User Timing marks: `open:unlocked`, `open:drive-opened`, `open:first-rows` (the page shown with its rows) and `open:catalogue-ready`.
 

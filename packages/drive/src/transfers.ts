@@ -271,6 +271,11 @@ export class SignedOutError extends Error {
 
 export type TransferManagerOptions = {
     rpc: Rpc;
+    /*
+     * What an upload's keys and signatures wait for: the server's workspace and the identity open
+     * in the worker (DriveClient.ready), when the drive was drawn before them. Without it, nothing.
+     */
+    writable?: () => Promise<void>;
     api: DriveApi;
     journal?: UploadJournal;
     /* Without one, every enqueue is taken (tests, and pages with no account). */
@@ -698,9 +703,22 @@ export const FEED_RESTART =
 /* How long sign-out waits for the server to hear of each stopped upload before it forgets them anyway. */
 const FORGET_TIMEOUT_MS = 5_000;
 
+/* What an upload asks the worker that wraps a key or signs: it waits for `writable`. */
+const SEALING: ReadonlySet<string> = new Set([
+    'driveCreateNodes',
+    'driveUploadPrepare',
+    'driveUploadReopen',
+    'driveUploadRewrap',
+]);
+
 export function createTransferManager(options: TransferManagerOptions) {
+    // The worker itself, by which a walk's holds are kept (walk-holds.ts): never the wrapper below.
+    const worker = options.rpc;
+    const rpc: Rpc = async (operation, input, rpcOptions) => {
+        if (options.writable && SEALING.has(operation)) await options.writable();
+        return worker(operation, input, rpcOptions);
+    };
     const {
-        rpc,
         api,
         journal,
         maxPartsInFlight = 4,
@@ -1639,7 +1657,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 } else {
                     const from = await takeEpoch(workspaceId);
                     // Never under a key a walk's batch holds pending in the folder (walk-holds.ts).
-                    const { nodes } = await holdFolder(rpc, workspaceId, parent, () =>
+                    const { nodes } = await holdFolder(worker, workspaceId, parent, () =>
                         rpc('driveCreateNodes', {
                             workspaceId,
                             nodes: [
@@ -2182,7 +2200,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             u.produced || (u.item.shared && entry.newNode)
                 ? u.item.name
                 : conflictCopyName(u.item.name);
-        const { nodes } = await holdFolder(rpc, workspaceId, parent, () =>
+        const { nodes } = await holdFolder(worker, workspaceId, parent, () =>
             rpc('driveCreateNodes', {
                 workspaceId,
                 nodes: [

@@ -256,7 +256,27 @@ const ROLLED_BACK =
  * the other one stored.
  */
 function settingsKeyReady(userId: string, served: SettingsKeyEnvelope | null, create: boolean) {
-    if (settingsKeyOpened?.userId === userId) return settingsKeyOpened.promise;
+    if (settingsKeyOpened?.userId === userId) {
+        const opened = settingsKeyOpened.promise;
+        // Opened from the envelope kept beside the rollback marks, before the server answered
+        // (marksKeyReady): the server's, now here, is opened as it would have been first, and the
+        // marks are read under it next (freshSettings), refused there when they don't open.
+        const unconfirmed = keyEnvelope?.userId === userId && keyEnvelope.kept;
+        if (!served || !unconfirmed) return opened;
+        keyEnvelope = { userId, envelope: keyEnvelope!.envelope };
+        if (sameEnvelope(served, keyEnvelope.envelope)) return opened;
+        const promise = opened
+            .then(() => authClient.rpc('settingsKeyOpen', { userId, settingsKey: served }))
+            .then(() => {
+                keyEnvelope = { userId, envelope: served };
+            })
+            .catch((error: unknown) => {
+                if (settingsKeyOpened?.promise === promise) settingsKeyOpened = undefined;
+                throw error;
+            });
+        settingsKeyOpened = { userId, promise };
+        return promise;
+    }
     if (!served && !create) return Promise.resolve();
     const promise = (async () => {
         if (served) {
@@ -282,17 +302,24 @@ function settingsKeyReady(userId: string, served: SettingsKeyEnvelope | null, cr
     return promise;
 }
 
-/* The settings key envelope the worker opened this unlock, which the rollback marks keep. */
-let keyEnvelope: { userId: string; envelope: SettingsKeyEnvelope } | undefined;
+/*
+ * The settings key envelope the worker opened this unlock, which the rollback marks keep. `kept`:
+ * opened from the one beside the marks, and not yet compared with the server's (settingsKeyReady).
+ */
+let keyEnvelope: { userId: string; envelope: SettingsKeyEnvelope; kept?: true } | undefined;
+const sameEnvelope = (a: SettingsKeyEnvelope, b: SettingsKeyEnvelope) =>
+    a.nonce === b.nonce && a.ciphertext === b.ciphertext;
 
 /*
  * The settings key in the worker for the rollback marks (lib/trust/rollback-marks.ts), which are
  * sealed under it; answers the envelope it was opened from, for the marks to keep beside them.
- * The server's envelope first. When the server does not answer, or serves none, the one `kept`
- * beside the marks opens the same key, so marks read while the settings cannot be fetched (a
- * server error, or one withheld) and a replayed account key still finds its key on the server.
- * `create` only when no marks are kept here yet: an account with no settings key at all gets
- * one then. Otherwise none is made, and marks that are there stay unopened, and refused.
+ * The one `kept` beside the marks first, so reading them waits on no round trip (opening the
+ * identity checks them): the server's is compared with it when the next settings read brings it,
+ * and taken in its place when it differs, as if it had been opened first (settingsKeyReady), so
+ * marks that don't open under it are refused as they always were. Without a kept one that opens
+ * (none yet, or one wrapped under an account key since replaced), the server's. `create` only
+ * when no marks are kept here yet: an account with no settings key at all gets one then.
+ * Otherwise none is made, and marks that are there stay unopened, and refused.
  */
 export async function marksKeyReady(
     userId: string,
@@ -304,27 +331,19 @@ export async function marksKeyReady(
         await settingsKeyOpened.promise;
         return keyEnvelope?.userId === userId ? keyEnvelope.envelope : null;
     }
-    // Opened from the kept envelope, the key stays the worker's for this unlock: a later
-    // answer from the server never swaps in another one under the marks without proof that
-    // the marks open under it (lib/trust/rollback-marks.ts refuses rather than seal them over).
-    const fromKept = async () => {
-        if (kept === null) return false;
+    // A key the server later serves is never sealed over the marks without proof that they open
+    // under it: lib/trust/rollback-marks.ts refuses rather than seal them over.
+    if (kept !== null) {
         const { opened } = await authClient.rpc('rollbackMarksKey', { userId, settingsKey: kept });
-        if (!opened) return false;
-        keyEnvelope = { userId, envelope: kept };
-        settingsKeyOpened = { userId, promise: Promise.resolve() };
-        return true;
-    };
-    let served: SettingsKeyEnvelope | null;
-    try {
-        // At unlock this is the same request as the first settings read's (fetchSettings).
-        served = (await fetchSettings()).settingsKey;
-    } catch (error) {
-        if (await fromKept()) return kept;
-        throw error;
+        if (opened) {
+            keyEnvelope = { userId, envelope: kept, kept: true };
+            settingsKeyOpened = { userId, promise: Promise.resolve() };
+            return kept;
+        }
     }
+    // At unlock this is the same request as the first settings read's (fetchSettings).
+    const served = (await fetchSettings()).settingsKey;
     requireUnlocked(userId);
-    if (!served && (await fromKept())) return kept;
     await settingsKeyReady(userId, served, create);
     return keyEnvelope?.userId === userId ? keyEnvelope.envelope : null;
 }
@@ -502,11 +521,12 @@ function loadSettingsNow(userId: string) {
     return readSettings(userId, false, true);
 }
 
+const SETTINGS_STALE_MS = 30_000;
 export const settingsQueryOptions = (userId: string) =>
     queryOptions({
         queryKey: contactKeys.settings(userId),
         queryFn: () => loadSettings(userId),
-        staleTime: 30_000,
+        staleTime: SETTINGS_STALE_MS,
         retry: 1,
     });
 
@@ -992,7 +1012,8 @@ async function rememberKeys(
  */
 async function guardedView(userId: string) {
     return withGuardLock(userId, async () => {
-        const { settings, version: at } = await loadSettingsNow(userId);
+        const loaded = await loadSettingsNow(userId);
+        const { settings, version: at } = loaded;
         const { store } = contactGuard();
         const read = async () => {
             try {
@@ -1021,7 +1042,7 @@ async function guardedView(userId: string) {
             }
             [entries] = await read();
         }
-        return { contacts: settings.contacts, entries };
+        return { loaded, contacts: settings.contacts, entries };
     });
 }
 
@@ -2064,17 +2085,32 @@ export async function trustGranter(
  * account's lock, with acts left pending settled and pins the guard holds
  * nothing for written to it first (guardedView). A guard that cannot be read
  * or written fails the set, so every item reads Couldn't check rather than as
- * anyone's. Cached with the
- * settings query and the guard's writes, so a listing does not refetch them.
+ * anyone's.
+ *
+ * One settings read: the one under the lock, which the settings query then
+ * holds, so the set is kept with it and with the guard's writes, and a
+ * listing does not fetch them again. Callers that ask while it is worked out
+ * share it.
  */
 const signersCache = new WeakMap<object, { writes: number; signers: Promise<DriveSigners> }>();
+let signersLoading:
+    | { userId: string; generation: number; writes: number; signers: Promise<DriveSigners> }
+    | undefined;
 export async function trustedSigners(userId: string) {
-    const loaded = await cachedSettings(userId);
-    const held = signersCache.get(loaded.settings);
+    const current = heldSettings(userId);
+    const held = current && signersCache.get(current.settings);
     if (held && held.writes === guardWrites) return held.signers;
+    const loading = signersLoading;
+    if (
+        loading?.userId === userId &&
+        loading.generation === settingsGeneration &&
+        loading.writes === guardWrites
+    )
+        return loading.signers;
+    const writes = guardWrites;
     const signers = (async () => {
         // Judged only from pins and entries read under the lock, acts left pending settled first.
-        const { contacts, entries } = await guardedView(userId);
+        const { loaded, contacts, entries } = await guardedView(userId);
         const effective: Record<string, Pin> = {};
         for (const [key, pin] of Object.entries(contacts)) {
             const entry = entries.get(pin.userId.toLowerCase()) ?? null;
@@ -2094,14 +2130,33 @@ export async function trustedSigners(userId: string) {
                     previousSigningKeys: entry.previousSigningKeys,
                 };
         }
-        return signersFromPins(effective);
+        const set = signersFromPins(effective);
+        signersCache.set(holdSettings(userId, loaded).settings, {
+            writes,
+            signers: Promise.resolve(set),
+        });
+        return set;
     })();
-    const record = { writes: guardWrites, signers };
-    signersCache.set(loaded.settings, record);
-    signers.catch(() => {
-        if (signersCache.get(loaded.settings) === record) signersCache.delete(loaded.settings);
-    });
+    const record = { userId, generation: settingsGeneration, writes, signers };
+    signersLoading = record;
+    const done = () => {
+        if (signersLoading === record) signersLoading = undefined;
+    };
+    signers.then(done, done);
     return signers;
+}
+
+/* The settings the query layer holds now, while they are fresh: what the trust set was worked out from. */
+function heldSettings(userId: string): LoadedSettings | undefined {
+    const state = boundQueryClient?.getQueryState<LoadedSettings>(contactKeys.settings(userId));
+    if (!state?.data || state.isInvalidated) return undefined;
+    return Date.now() - state.dataUpdatedAt < SETTINGS_STALE_MS ? state.data : undefined;
+}
+/* A read made under the lock, handed to the settings query, so its readers don't fetch them again; what it holds after. */
+function holdSettings(userId: string, loaded: LoadedSettings): LoadedSettings {
+    if (!boundQueryClient) return loaded;
+    boundQueryClient.setQueryData(contactKeys.settings(userId), loaded);
+    return boundQueryClient.getQueryData<LoadedSettings>(contactKeys.settings(userId)) ?? loaded;
 }
 
 /* The settings as the query layer holds them, so a listing does not open them again. */

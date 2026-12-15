@@ -1,6 +1,6 @@
 import type { NodeView } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
-import type { NodeIntegrity } from '@hushos/drive/trust';
+import { PENDING, type NodeIntegrity } from '@hushos/drive/trust';
 import { endRun, OWN_WRITING, type RunPlan, type SaveRun } from '@hushos/drive/save-runs';
 
 /*
@@ -265,7 +265,9 @@ export async function saveCopy(
         rows.map(async (row) => {
             const node = await now(row);
             // The text's own version is the one that can't be told: its name record still checks.
-            if (!sourceUnknown || row !== edit.source) return { node };
+            // A row whose check is still to run stays so, and is never signed from (copySignatureForms).
+            if (!sourceUnknown || row !== edit.source || node.integrity === PENDING)
+                return { node };
             return {
                 node: {
                     ...node,

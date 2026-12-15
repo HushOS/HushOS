@@ -10,6 +10,7 @@ import {
 } from './api';
 import { createDriveClient, type Rpc } from './client';
 import { createIndexedDbMirror, createMemoryMirror, type TreeMirror } from './mirror';
+import { integrityIssues, PENDING, shownIntegrity } from './trust';
 
 /*
  * Recent, search and tags answer from the catalogue each tab keeps in memory,
@@ -815,16 +816,18 @@ describe('a reload on a device that holds the tree', () => {
         expect(client.catalogueState.pulled).toBe(0);
         expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
         expect(client.localListing('docs')!.ancestors.map((node) => node.id)).toEqual(['root']);
-        // Marked as the catalogue would mark them: the unknown writer says so.
-        expect(
-            client
-                .localListing('docs')!
-                .children.map((node) => [node.id, node.integrity?.metadata])
-                .sort(([a], [b]) => (a! < b! ? -1 : 1)),
-        ).toEqual([
-            ['a.md', 'verified'],
-            ['b.md', 'unknown-signer'],
-        ]);
+        // Marked as the catalogue would mark them, once checked: the unknown writer says so.
+        await expect
+            .poll(() =>
+                client
+                    .localListing('docs')!
+                    .children.map((node) => [node.id, shownIntegrity(node.integrity)?.metadata])
+                    .sort(([a], [b]) => (a! < b! ? -1 : 1)),
+            )
+            .toEqual([
+                ['a.md', 'verified'],
+                ['b.md', 'unknown-signer'],
+            ]);
         // What hasn't opened is not answered from a part of the tree.
         expect(client.localListing('photos')).toBeNull();
         expect(client.localListing('root')).toBeNull();
@@ -1537,5 +1540,86 @@ describe('news a poll heard while the build’s pull was on its way', () => {
         await building;
         expect(client.rowSettled('b.md')).toBe(true);
         expect(client.search('renamed').map((hit) => hit.node.id)).toEqual(['a.md']);
+    });
+});
+
+/*
+ * Rows are drawn as they open, before their writers are checked (docs/fast-open-design.md, rule
+ * 3): a check still to run shows no mark, and the row takes no action, until its verdict is in. A
+ * check that ran and failed still reads Couldn't check (docs/integrity-design.md, round 3).
+ */
+describe('rows filed before their check', () => {
+    function heldVerdicts(answer: () => Promise<'verified' | 'unknown-signer'>) {
+        const s = drive();
+        let release!: () => void;
+        const held = new Promise<void>((done) => (release = done));
+        const client = createDriveClient(rpc, s.api, {
+            mirror: createMemoryMirror(),
+            verify: async (_ws, nodes) => {
+                await held;
+                const verdict = await answer();
+                return nodes.map((n) => ({
+                    id: n.id,
+                    metadata: n.id === 'notes.md' ? verdict : ('verified' as const),
+                    via: null,
+                    metadataRekey: null,
+                    versions: [],
+                }));
+            },
+        });
+        return { client, release };
+    }
+
+    test('show no mark and take no action while the check is out, then carry its verdict', async () => {
+        const { client, release } = heldVerdicts(async () => 'unknown-signer');
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.localListing('root')?.children.length ?? 0).toBe(1);
+        const [notes] = client.localListing('root')!.children;
+        expect(notes!.integrity).toBe(PENDING);
+        expect(integrityIssues(notes!)).toEqual([]);
+        expect(client.rowSettled('notes.md')).toBe(false);
+        expect(client.search('notes')).toEqual([]);
+
+        release();
+        await building;
+        const checked = client.localListing('root')!.children[0]!;
+        expect(checked.integrity).toMatchObject({ metadata: 'unknown-signer', version: null });
+        expect(integrityIssues(checked).map((issue) => issue.integrity)).toEqual([
+            'unknown-signer',
+        ]);
+        expect(client.rowSettled('notes.md')).toBe(true);
+        expect(client.search('notes').map((hit) => hit.node.id)).toEqual(['notes.md']);
+    });
+
+    test('a check that ran and failed reads Couldn’t check, never nothing', async () => {
+        const { client, release } = heldVerdicts(async () => {
+            throw new Error('HushOS couldn’t load the people you trust.');
+        });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.localListing('root')?.children.length ?? 0).toBe(1);
+        release();
+        await building;
+        const checked = client.localListing('root')!.children[0]!;
+        expect(checked.integrity).toMatchObject({ metadata: 'unchecked', version: null });
+        expect(integrityIssues(checked).map((issue) => issue.integrity)).toEqual(['unchecked']);
+    });
+
+    test('a verdict checked under an older trust set never lands over a recheck’s', async () => {
+        // The first check, under the trust as it was, answers last.
+        let asked = 0;
+        const { client, release } = heldVerdicts(async () => {
+            if (++asked > 1) return 'verified';
+            await new Promise((done) => setTimeout(done, 30));
+            return 'unknown-signer';
+        });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.localListing('root')?.children.length ?? 0).toBe(1);
+        // The person checks the writer meanwhile: the recheck is asked after the first check.
+        const rechecked = client.recheckIntegrity();
+        release();
+        await Promise.all([building, rechecked]);
+        expect(shownIntegrity(client.localListing('root')!.children[0]!.integrity)?.metadata).toBe(
+            'verified',
+        );
     });
 });
