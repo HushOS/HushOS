@@ -431,14 +431,11 @@ class DriveViewModelTest {
     }
 
     /*
-     * Another device added Notes.txt to Trips before this start. The next start draws Trips from the device, without it, and
-     * the person picks a file named Notes.txt: on those rows its name looks free. Once the feed is read it isn't, so nothing
-     * is queued to sit beside the other Notes.txt unasked, and the person is told. Fails if a name judged free on the
-     * device's rows is uploaded without checking it against the feed.
+     * The next start with the feed's answer held until `release`: Trips drawn from the device, `act` run on that model, then
+     * the feed let go and `settled` waited for. What the device holds is from before anything the test does to the server
+     * first. Notices are recorded as they show (`seen`), since a passing one is replaced by the next.
      */
-    @Test
-    fun aNameFreeOnTheDevicesRowsIsCheckedAgainstTheFeed() {
-        server.file(trips, "Notes.txt", "theirs".toByteArray())
+    private fun withDeviceRows(act: (DriveViewModel) -> Unit, settled: (DriveViewModel) -> Boolean, seen: MutableList<String> = ArrayList()): DriveViewModel {
         model.viewModelScope.cancel()
         val app = RuntimeEnvironment.getApplication()
         val held = java.util.concurrent.CountDownLatch(1)
@@ -448,21 +445,117 @@ class DriveViewModelTest {
             until(next, "signed in") { next.state.value.gate == Gate.SIGNED_IN }
             next.loadRoot()
             next.refresh(trips)
-            until(next, "Trips drawn from the device") { next.state.value.folders[trips]?.map { it.name } == listOf("Trip.txt") }
-            val picked = android.net.Uri.parse("content://picked/Notes.txt")
-            shadowOf(app.contentResolver).registerInputStream(picked, java.io.ByteArrayInputStream("mine".toByteArray()))
-            val children = next.state.value.folders.getValue(trips)
-            val (free, asked) = next.sortPicked(listOf(picked to "Notes.txt"), trips, "Trips", children, children.map { it.name.lowercase() }.toMutableSet())
-            assertEquals("free on the device's rows", listOf("Notes.txt"), free.map { it.name })
-            assertEquals(emptyList<DriveViewModel.Clash>(), asked)
-            val upload = next.upload(free, trips)
+            until(next, "Trips drawn from the device") { next.state.value.folders[trips]?.any { it.id == photo } == true }
+            act(next)
             held.countDown()
-            until(next, "the upload decided") { upload.isCompleted }
-            val queued = androidx.work.WorkManager.getInstance(app).getWorkInfosByTag(com.hushos.app.data.TransferQueue.TAG).get()
-            assertEquals("nothing queued beside the Notes.txt there now", emptyList<androidx.work.WorkInfo>(), queued)
+            until(next, "settled") {
+                next.state.value.notice?.text?.let { if (seen.lastOrNull() != it) seen.add(it) }
+                settled(next)
+            }
+            return next
         } finally {
             held.countDown()
             server.beforeAnswer = null
+            next.viewModelScope.cancel()
+        }
+    }
+
+    private fun queuedNames(): List<String> {
+        val app = RuntimeEnvironment.getApplication()
+        val jobs = androidx.work.WorkManager.getInstance(app).getWorkInfosByTag(com.hushos.app.data.TransferQueue.TAG).get()
+        return jobs.map { com.hushos.app.data.transfers.JobNames.of(app).get(it.id.toString()) ?: "?" }.sorted()
+    }
+
+    private fun picked(name: String, bytes: String): android.net.Uri = android.net.Uri.parse("content://picked/$name").also {
+        shadowOf(RuntimeEnvironment.getApplication().contentResolver).registerInputStream(it, java.io.ByteArrayInputStream(bytes.toByteArray()))
+    }
+
+    /*
+     * Another device added Photo.jpg to Trips before this start, which draws Trips from the device without it. A photo taken
+     * now is named Photo.jpg on those rows; once the feed is read, the name is a file's, so it is queued as Photo (2).jpg, and
+     * the camera's copy goes only after it is queued. Fails if a capture whose name turned out to be taken is dropped (its
+     * only copy deleted) or uploaded as a second Photo.jpg.
+     */
+    @Test
+    fun aCaptureWhoseNameIsTakenLandsUnderTheNextFreeName() {
+        servesFiles()
+        server.file(trips, "Photo.jpg", "theirs".toByteArray())
+        val app = RuntimeEnvironment.getApplication()
+        val shot = java.io.File(app.cacheDir, "camera/Photo.jpg").apply { parentFile?.mkdirs(); writeText("mine") }
+        shadowOf(app.contentResolver).registerInputStream(
+            androidx.core.content.FileProvider.getUriForFile(app, "${app.packageName}.shared", shot), java.io.ByteArrayInputStream("mine".toByteArray()))
+        var taken: kotlinx.coroutines.Job? = null
+        // Whether a job was queued when the shot was first seen gone.
+        var queuedWhenGone: Boolean? = null
+        withDeviceRows({ next -> taken = next.uploadTaken(shot, trips) }, { _ ->
+            if (queuedWhenGone == null && !shot.exists()) queuedWhenGone = queuedNames().isNotEmpty()
+            taken?.isCompleted == true
+        })
+        assertEquals(listOf("Photo (2).jpg"), queuedNames())
+        assertEquals("the camera's copy goes, and only once queued", true, queuedWhenGone)
+    }
+
+    /*
+     * Another device made a folder Day 1 in Trips before this start. A file named Day 1 picked now goes under its own name:
+     * a file may share a folder's name. Fails if a name only a folder has is taken for a file's.
+     */
+    @Test
+    fun aFileNamedLikeAFolderThereKeepsItsName() {
+        server.folder(trips, "Day 1")
+        var upload: kotlinx.coroutines.Job? = null
+        withDeviceRows({ next -> upload = next.upload(listOf(DriveViewModel.Outgoing(picked("Day 1", "notes"), "Day 1")), trips) }, { upload?.isCompleted == true })
+        assertEquals(listOf("Day 1"), queuedNames())
+    }
+
+    /*
+     * One batch: a Replace of a file another device has since moved away, and a new file whose name another device has since
+     * given to a file there. Both are said, in one notice: a passing notice replaces the one before it. Fails if either
+     * outcome is lost from what the person is shown.
+     */
+    @Test
+    fun aMixedBatchSaysWhatChangedInOneNotice() {
+        server.moveAs(photo, server.folder(server.root, "Elsewhere"))
+        server.file(trips, "Notes.txt", "theirs".toByteArray())
+        val seen = ArrayList<String>()
+        var upload: kotlinx.coroutines.Job? = null
+        withDeviceRows({ next ->
+            val row = next.state.value.folders.getValue(trips).single { it.id == photo }
+            upload = next.upload(listOf(DriveViewModel.Outgoing(picked("Trip.txt", "new"), "Trip.txt", row), DriveViewModel.Outgoing(picked("Notes.txt", "mine"), "Notes.txt")), trips)
+        }, { upload?.isCompleted == true }, seen)
+        assertEquals("only the new file queued, under the next free name", listOf("Notes (2).txt"), queuedNames())
+        assertTrue("one notice says both: $seen", seen.any { "wasn’t replaced" in it && "Notes (2).txt" in it })
+    }
+
+    /*
+     * The session ends (a 401) while an upload checks its names against the server: nothing of it is staged or queued, and
+     * no transfer row is added. Fails if an upload goes on after its check lost the session.
+     */
+    @Test
+    fun aSessionEndedDuringTheNameCheckStagesNothing() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        val armed = java.util.concurrent.atomic.AtomicBoolean(false)
+        // The workspace isn't confirmed at the start (a failure), and the upload's check, which asks for it again, meets a 401.
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments == listOf("drive", "workspace")) (if (armed.get()) 401 else 500) to org.json.JSONObject().put("message", "No")
+            else null
+        }
+        val next = DriveViewModel(app)
+        try {
+            until(next, "signed in") { next.state.value.gate == Gate.SIGNED_IN }
+            next.loadRoot()
+            next.refresh(trips)
+            until(next, "Trips drawn") { next.state.value.folders[trips]?.isNotEmpty() == true && next.searchesEverything() }
+            armed.set(true)
+            val upload = next.upload(listOf(DriveViewModel.Outgoing(picked("New.txt", "mine"), "New.txt")), trips)
+            until(next, "the upload decided") { upload.isCompleted }
+            assertEquals("signed out", Gate.SIGNED_OUT, next.state.value.gate)
+            assertEquals(emptyList<String>(), queuedNames())
+            assertEquals("nothing staged or queued", emptyList<String>(),
+                listOf(java.io.File(app.cacheDir, "staged"), java.io.File(app.filesDir, "queue")).flatMap { it.walkTopDown().filter { f -> f.isFile }.map { f -> f.path }.toList() })
+            assertEquals(emptyList<TransferItem>(), next.state.value.transfers)
+        } finally {
+            server.extraRoutes = null
             next.viewModelScope.cancel()
         }
     }

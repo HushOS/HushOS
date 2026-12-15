@@ -69,7 +69,7 @@ import com.hushos.app.data.drive.openFromDevice
 import com.hushos.app.data.drive.openRecentFromDevice
 import com.hushos.app.data.drive.notReplaceableIn
 import com.hushos.app.data.drive.requireAtHead
-import com.hushos.app.data.drive.takenIn
+import com.hushos.app.data.drive.namesNowIn
 import com.hushos.app.data.drive.recentFromDevice
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.account.SessionUser
@@ -4324,43 +4324,68 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         else familyFolderOf(folder)?.let { family ->
             vault?.item(family.workspaceId, folder)?.let { com.hushos.app.data.drive.Places.used(context, com.hushos.app.data.drive.Places.Folder(folder, it.name, family.groupId, family.workspaceId)) }
         }
-        // A Replace was chosen from the rows on screen, which may be the device's own from before the feed was read, and a
-        // replacement goes by id: it would follow the file wherever it went since. So it goes ahead only for a file still
-        // there as chosen once the feed is read to its head; one moved, renamed or gone isn't replaced, and is said so, to
-        // be added again and chosen afresh. Unchecked (no connection), none is replaced.
+        // Every name and Replace here was decided on the rows on screen, which may be the device's own from before the feed
+        // was read. So they are checked once it is read to its head, by the vault they were decided under:
+        // - a replacement goes by id, and would follow the file wherever it went since: it goes ahead only for a file still
+        //   there as chosen; one moved, renamed or gone isn't replaced, and is said so, to be added again and chosen afresh;
+        // - a name taken as free that a file there has now takes the next free name (UploadNames.settle), never a second
+        //   file of that name beside it, and never dropped: a camera's or a scanner's file has no other copy.
+        // Unchecked for want of a network, none is replaced and the names go as they are. Another session by then, or this
+        // one ended: nothing is staged or added.
+        val from = vault ?: return@launch
         val chosen = items.mapNotNull { it.replacing }
-        val changed = if (chosen.isEmpty() || !ownDrive(folder)) emptySet()
-            else io { v -> v.notReplaceableIn(folder, chosen) } ?: chosen.mapTo(HashSet()) { it.id }
-        if (changed.isNotEmpty()) {
-            val names = items.filter { it.replacing?.id in changed }.map { it.name }
-            notify(if (names.size == 1) "“${names[0]}” wasn’t replaced: it changed since you chose. Add it again to choose what to do."
-                else "${names.size} files weren’t replaced: they changed since you chose. Add them again to choose what to do.")
+        var changed: Set<String> = emptySet()
+        var names = items.map { it.name }
+        if (ownDrive(folder) && items.isNotEmpty()) {
+            val checked = try {
+                withContext(Dispatchers.IO) { (if (chosen.isEmpty()) emptySet() else from.notReplaceableIn(folder, chosen)) to from.namesNowIn(folder) }
+            } catch (error: Exception) {
+                error.rethrowIfCancelled()
+                if (vault !== from) return@launch
+                if (error is NotAuthenticated) { sessionLost(); return@launch }
+                if (!com.hushos.app.data.platform.Problems.offline(error)) { requestFailed(error, null); return@launch }
+                _state.update { it.copy(unreachable = true) }
+                null
+            }
+            if (vault !== from) return@launch
+            changed = checked?.first ?: chosen.mapTo(HashSet()) { it.id }
+            checked?.second?.let { now ->
+                val fresh = items.indices.filter { items[it].replacing == null }
+                val settled = com.hushos.app.data.transfers.UploadNames.settle(fresh.map { items[it].name }, now.files, now.all)
+                names = names.toMutableList().also { list -> fresh.zip(settled).forEach { (at, name) -> list[at] = name } }
+            }
         }
-        // A name taken as free was judged by the same rows: once the feed is read, a file of that name may be there. It isn't
-        // added beside it unasked; it is said, to be added again and asked about. Unchecked (no connection), they go as named.
-        val fresh = items.filter { it.replacing == null }.map { it.name }
-        val taken = if (fresh.isEmpty() || !ownDrive(folder)) emptySet() else quietly { v -> v.takenIn(folder, fresh) }.orEmpty()
-        if (taken.isNotEmpty()) {
-            val names = items.filter { it.replacing == null && it.name.lowercase() in taken }.map { it.name }
-            notify(if (names.size == 1) "“${names[0]}” wasn’t added: a file of that name is there now. Add it again to choose what to do."
-                else "${names.size} files weren’t added: files of their names are there now. Add them again to choose what to do.")
-        }
-        for (item in items) {
+        uploadNotice(items.filter { it.replacing?.id in changed }.map { it.name },
+            items.indices.filter { names[it] != items[it].name }.map { items[it].name to names[it] })?.let { notify(it) }
+        for ((at, item) in items.withIndex()) {
             if (item.replacing?.id in changed) continue
-            if (item.replacing == null && item.name.lowercase() in taken) continue
+            val name = names[at]
             val staged = withContext(Dispatchers.IO) { stage(item.uri) } ?: continue
             // A family folder's: queued too, its job opening the family itself (FamilyUploads), so it finishes after the app closes.
             val family = familyFolderOf(folder)
             if (ownDrive(folder) || family != null) {
                 // Queued: it waits for a network and finishes even if the app is closed; the panel shows it.
-                com.hushos.app.data.TransferQueue.upload(context, staged.first, item.name, staged.third, folder, item.replacing?.id, family)
+                com.hushos.app.data.TransferQueue.upload(context, staged.first, name, staged.third, folder, item.replacing?.id, family)
                 // The queue moved the copy into its own folder; the one it was staged in is empty now.
                 dropStaged(staged.first)
                 continue
             }
             // A shared folder lives in someone else's drive: uploaded here and now, as before.
-            if (!uploadNow(staged.first, item.name, staged.third, folder, item.replacing)) break
+            if (!uploadNow(staged.first, name, staged.third, folder, item.replacing)) break
         }
+    }
+
+    /*
+     * One notice for what an upload's check changed (one passing notice replaces another, so two would lose the first): the
+     * Replaces not made, and the files put under the next free name.
+     */
+    private fun uploadNotice(skipped: List<String>, renamed: List<Pair<String, String>>): String? {
+        val parts = ArrayList<String>()
+        if (skipped.size == 1) parts += "“${skipped[0]}” wasn’t replaced: it changed since you chose. Add it again to choose what to do."
+        else if (skipped.size > 1) parts += "${skipped.size} files weren’t replaced: they changed since you chose. Add them again to choose what to do."
+        if (renamed.size == 1) parts += "“${renamed[0].first}” was added as “${renamed[0].second}”: a file of that name is there now."
+        else if (renamed.size > 1) parts += "${renamed.size} files were added under new names: files of their names are there now."
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(" ")
     }
 
     /* One picked file whose name a file in its destination already has, and that file. */
