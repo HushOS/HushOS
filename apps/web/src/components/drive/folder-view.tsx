@@ -14,7 +14,7 @@ import {
 } from '@/lib/drive/folder-capabilities';
 import { CreateFolderDialog } from '@/components/drive/dialogs/create-folder-dialog';
 import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
-import { isPendingRow, usePendingRows } from '@/lib/drive/pending-rows';
+import { isPendingRow, markPendingShown, usePendingRows } from '@/lib/drive/pending-rows';
 import { useUploadsInto } from '@/lib/drive/transfers/transfers';
 import { DetailsPanel } from '@/components/drive/details-panel';
 import { FolderColourDialog } from '@/components/drive/dialogs/folder-colour-dialog';
@@ -383,7 +383,7 @@ const ListRow = memo(function ListRow({
     const tagIds = registry ? tagsOf(registry, node.id) : [];
     return (
         <tr
-            ref={pending ? undefined : calls.dragRef(node)}
+            ref={pending ? markPendingShown : calls.dragRef(node)}
             aria-selected={selected}
             aria-rowindex={index + 2}
             // Not a node yet: nothing that finds rows by their node (keys, menus, a box) finds it.
@@ -485,7 +485,7 @@ const GridTile = memo(function GridTile({
 }: ItemProps & { count: number }) {
     return (
         <li
-            ref={pending ? undefined : calls.dragRef(node)}
+            ref={pending ? markPendingShown : calls.dragRef(node)}
             aria-posinset={index + 1}
             aria-setsize={count}
             data-node-id={pending ? undefined : node.id}

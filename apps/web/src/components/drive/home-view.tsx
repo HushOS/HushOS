@@ -57,7 +57,7 @@ import {
     useCataloguesVersion,
     wantRecent,
 } from '@/lib/drive/drive';
-import { isPendingRow, usePendingRows } from '@/lib/drive/pending-rows';
+import { isPendingRow, markPendingShown, usePendingRows } from '@/lib/drive/pending-rows';
 import { useUploadsInto } from '@/lib/drive/transfers/transfers';
 import { nodeTarget } from '@/lib/drive/everywhere';
 import { usePaletteOpen } from '@/lib/drive/palette';
@@ -461,6 +461,11 @@ export function HomeView() {
                                                                 aria-busy={
                                                                     unsettled.has(node.id) ||
                                                                     undefined
+                                                                }
+                                                                ref={
+                                                                    isPendingRow(node.id)
+                                                                        ? markPendingShown
+                                                                        : undefined
                                                                 }
                                                                 // A pending row is no node yet (lib/drive/pending-rows.ts).
                                                                 data-node-id={

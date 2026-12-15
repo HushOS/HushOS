@@ -1,7 +1,7 @@
 import type { DriveNode } from '@hushos/drive/client';
 import type { UploadItem } from '@hushos/drive/transfers';
 import { PENDING } from '@hushos/drive/trust';
-import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 
 /*
  * Rows this session is adding that the server has not confirmed yet: a folder being made (from
@@ -103,8 +103,13 @@ const UNDERWAY = new Set<UploadItem['status']>([
     'paused',
     'completing',
 ]);
-/* A finished upload's row is put into the listing a moment after it is done; until then it stays drawn. */
+/*
+ * A finished upload's row is put into the listing a moment after it is done; until then it stays
+ * drawn, for this long at most. Once its own row has been listed, or the time is up, it is retired
+ * for good: a listing that later lacks the file (moved, trashed) brings no placeholder back.
+ */
 const LANDING_MS = 5_000;
+const landed = new Set<string>();
 
 /*
  * The pending rows of `folder`: folders being made in it, and files on their way into it. An
@@ -117,6 +122,7 @@ export function pendingRowsIn(
     uploads: readonly UploadItem[],
     held: readonly Entry[] = entries,
     now = Date.now(),
+    retired: Set<string> = landed,
 ): DriveNode[] {
     const ids = new Set(listed.map((node) => node.id));
     const files = new Set(
@@ -125,12 +131,17 @@ export function pendingRowsIn(
     const rows = held.filter((entry) => entry.parentId === folder.id).map(nodeOf);
     for (const upload of uploads) {
         if (upload.parentId !== folder.id || upload.move) continue;
-        const landing =
-            upload.status === 'done' &&
-            upload.nodeId &&
-            !ids.has(upload.nodeId) &&
-            upload.finishedAt !== null &&
-            now - upload.finishedAt < LANDING_MS;
+        let landing = false;
+        if (upload.status === 'done' && !retired.has(upload.id)) {
+            if (
+                !upload.nodeId ||
+                ids.has(upload.nodeId) ||
+                upload.finishedAt === null ||
+                now - upload.finishedAt >= LANDING_MS
+            )
+                retired.add(upload.id);
+            else landing = true;
+        }
         if (!UNDERWAY.has(upload.status) && !landing) continue;
         if (files.has(upload.name.toLowerCase())) continue;
         rows.push(
@@ -148,9 +159,21 @@ export function pendingRowsIn(
     return rows;
 }
 
+/* When the first finished upload still drawn in `folder` stops being drawn by itself, if any. */
+function nextExpiry(folderId: string, uploads: readonly UploadItem[]) {
+    let next = Infinity;
+    for (const upload of uploads)
+        if (
+            upload.parentId === folderId &&
+            upload.status === 'done' &&
+            upload.finishedAt !== null &&
+            !landed.has(upload.id)
+        )
+            next = Math.min(next, upload.finishedAt + LANDING_MS);
+    return next;
+}
+
 const NONE: DriveNode[] = [];
-/* Pending rows already marked as drawn. */
-const marked = new Set<string>();
 export function usePendingRows(
     folder: Pick<DriveNode, 'id' | 'workspaceId'> | null | undefined,
     listed: readonly DriveNode[] | undefined,
@@ -161,22 +184,34 @@ export function usePendingRows(
         () => entries,
         () => entries,
     );
+    // Moved on when a finished upload's time to land is up, so its row goes without waiting for news.
+    const [tick, setTick] = useState(0);
     const rows = useMemo(
         () => (folder && listed ? pendingRowsIn(folder, listed, uploads, held) : NONE),
-        [folder, listed, uploads, held],
+        // oxlint-disable-next-line react-hooks/exhaustive-deps -- `tick` asks for the rows again at an expiry
+        [folder, listed, uploads, held, tick],
     );
-    // Once each is drawn, as a mark: how long after Create (or the pick) a row was on screen.
-    useLayoutEffect(() => {
-        for (const row of rows) {
-            if (marked.has(row.id) || typeof performance === 'undefined' || !performance.mark)
-                continue;
-            marked.add(row.id);
-            performance.mark(
-                row.id.startsWith(`${PENDING_ROW}upload:`)
-                    ? 'upload:pending-shown'
-                    : 'create:row-shown',
-            );
-        }
-    }, [rows]);
+    const expiry = folder ? nextExpiry(folder.id, uploads) : Infinity;
+    useEffect(() => {
+        if (expiry === Infinity) return;
+        const timer = setTimeout(() => setTick((n) => n + 1), Math.max(0, expiry - Date.now()));
+        return () => clearTimeout(timer);
+    }, [expiry, tick]);
     return rows;
+}
+
+/* Pending rows already marked as drawn. */
+const marked = new Set<string>();
+/*
+ * On the element a pending row is drawn as (a row's or a tile's ref): the first time each is on
+ * screen, a mark of how long after Create (or the pick) that was. Not for rows filtered out or
+ * not drawn for scrolling, which never call it.
+ */
+export function markPendingShown(element: HTMLElement | null) {
+    const id = element?.dataset.pendingRow;
+    if (!id || marked.has(id) || typeof performance === 'undefined' || !performance.mark) return;
+    marked.add(id);
+    performance.mark(
+        id.startsWith(`${PENDING_ROW}upload:`) ? 'upload:pending-shown' : 'create:row-shown',
+    );
 }
