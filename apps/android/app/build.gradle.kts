@@ -272,6 +272,14 @@ tasks.withType<Test>().configureEach {
     // The JVM's HttpURLConnection has no PATCH (Android's has): FamilyFixture.allowPatch adds it to the test JVM only,
     // so route 18's role changes run in unit tests as on a phone.
     jvmArgs("--add-opens=java.base/java.net=ALL-UNNAMED")
+    // A temp folder of the tests' own, emptied before each run: the machine's is shared with everything else, and a test
+    // that looks for plaintext the app left behind (SaveResultTest) reads what is in it.
+    val temp = layout.buildDirectory.dir("tmp/test-jvm/$name").get().asFile
+    systemProperty("java.io.tmpdir", temp.path)
+    doFirst {
+        temp.deleteRecursively()
+        temp.mkdirs()
+    }
 }
 
 /*
