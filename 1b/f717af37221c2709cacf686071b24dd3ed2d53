@@ -1,0 +1,41 @@
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_1f7d0c13211be9 838,1038-1043
+apps/ios/App/Account/TwoStep.swift
+  s_4677cab5ae2f49::t_9e128e0c13d150 585
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_770b288d1c00da 30-31,133-135,688-690
+apps/ios/App/HushOSApp.swift
+  s_4677cab5ae2f49::t_2da45a9531586f 62-64
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/ConfirmedAccount.swift
+  s_67cd6580727af5::t_eb45bb0c91c66e 31
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/SessionVerdict.swift
+  s_4677cab5ae2f49::t_03bfb082c238d4 122-123,127-128,130,177-182
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/SessionVerdictTests.swift
+  s_4677cab5ae2f49::t_e0f1b204c042c6 211-212,321-324,326-327,330
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/TwoStepTests.swift
+  s_4677cab5ae2f49::t_81b0655331ec68 990-991
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1bf717af37221c2709cacf686071b24dd3ed2d53",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_67cd6580727af5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27573-5e37-77d2-b638-baa0b181a5c2",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
