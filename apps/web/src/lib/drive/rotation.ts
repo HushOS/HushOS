@@ -114,7 +114,13 @@ export async function currentNode(queryClient: QueryClient, node: DriveNode): Pr
 /* On opening Drive: a rotation left unfinished, by this tab or another device. */
 export function resumePendingRotation(queryClient: QueryClient) {
     if (!driveClient.pendingRotation() || running) return;
-    running = quietly(queryClient, null, () => driveClient.resumeRotation()).finally(() => {
-        running = null;
+    const resumed: Promise<void> = quietly(queryClient, null, () =>
+        driveClient.resumeRotation(),
+    ).finally(() => {
+        // Only if nothing was queued behind it: a link stopped meanwhile (rotateAfterRevoke) has
+        // its rotation chained on, and until that one ends rotationSettled must wait for it, or a
+        // link made now is sealed under the key that rotation replaces, and stops with it.
+        if (running === resumed) running = null;
     });
+    running = resumed;
 }

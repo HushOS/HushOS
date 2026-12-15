@@ -1063,7 +1063,7 @@ function ShareForm({
                 node={node}
                 made={made}
                 creating={creating}
-                busy={pending === 'share' || cleaning}
+                busy={pending !== null || cleaning}
                 onCreate={() => submit({ kind: 'link', choice: choiceNow() })}
                 turningOff={pending}
                 onOptions={(link) => setOver({ kind: 'link-options', link })}
@@ -1581,7 +1581,10 @@ function LinksSection({
     /* Addresses of links made here, known without asking the server to rebuild them. */
     made: Made;
     creating: boolean;
-    /* Something else is being shared or cleaned: no new link meanwhile. */
+    /*
+     * Something else is under way (a share, a role, a share or link being stopped) or being
+     * cleaned: no new link meanwhile, as submit would drop the press.
+     */
     busy: boolean;
     onCreate: () => void;
     /* The id of the link being turned off, while it is. */
