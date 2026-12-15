@@ -1,0 +1,21 @@
+apps/web/src/routes/apps/route.tsx
+  s_067b36db06379d::t_0a70fe5a523765 5
+apps/web/src/routes/sitemap[.]xml.ts
+  s_067b36db06379d::t_0a70fe5a523765 1,36-42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0734eefe29d1b903294fa4abf611d556552ea303",
+  "prompts": {},
+  "sessions": {
+    "s_067b36db06379d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5783435c-edda-4a25-9cb3-03e85f310efe",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
