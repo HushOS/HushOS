@@ -303,10 +303,13 @@ fun Vault.wantFolder(folderId: String): Boolean = earlyLock.withLock {
 private fun Vault.openEarly(rows: Collection<NodeView>, workspaceId: String) {
     val found = HashMap<String, String>()
     val fresh = rows.filter { row -> row.workspaceId == workspaceId && catalogueEarly.add(row.id) }
-    for (row in fresh) row.parentId?.let { parent -> if (parents[row.id] != parent) found[row.id] = parent }
-    // What the screen waits for: on every core (Batch.kt).
+    // What the screen waits for: on every core (Batch.kt). Each where the row kept says it is: a newer one held (a listing's,
+    // a build's) may be in another folder than the device's copy read before, and the index never takes that copy's word.
     for ((row, opened) in fresh.zip(openAll(fresh, replace = false, forget = false, parallelism = OpenThreads.WANTED))) {
-        (opened?.node ?: row).parentId?.let { parent -> catalogueChildren.getOrPut(parent) { ConcurrentHashMap.newKeySet() }.add(row.id) }
+        (opened?.node ?: row).parentId?.let { parent ->
+            catalogueChildren.getOrPut(parent) { ConcurrentHashMap.newKeySet() }.add(row.id)
+            if (parents[row.id] != parent) found[row.id] = parent
+        }
     }
     rememberParents(found)
 }
