@@ -119,10 +119,16 @@ struct MovePicker: View {
 
     private var here: String { trail.last?.name ?? "Files" }
 
-    /* On a folder whose listing failed (gone, refused): back to the one above it, or to Files. Files itself stays, said. */
+    /*
+     * On a folder whose listing failed (gone, refused): back to the one above it, or to the top of where the items may move
+     * (Files, or the share they are in: never Files from inside a share). With nowhere left (Files itself, a share's top
+     * folder) it stays, said (`MoveRecovery`).
+     */
     private func leaveUnavailable() {
-        guard let current = at, store.folders[current] == nil, store.folderProblems[current] == .failed, current != store.rootId else { return }
-        at = trail.dropLast().last?.id ?? store.rootId
+        guard let current = at, store.folders[current] == nil, store.folderProblems[current] == .failed,
+              let next = MoveRecovery.from(current, trail: trail.map(\.id), filesRoot: store.rootId, inShare: inShare, shareRoot: itemsMount)
+        else { return }
+        at = next
     }
     private var alreadyHere: Bool { items.allSatisfy { $0.node.parentId == at } }
 

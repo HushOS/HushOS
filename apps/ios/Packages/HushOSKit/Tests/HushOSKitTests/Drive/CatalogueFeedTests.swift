@@ -468,6 +468,32 @@ extension OnFakeDrive {
         if case .live = await vault.standing(of: NodeRef(workspaceId: server.workspace, nodeId: server.g)) { Issue.record("Info still shows it") }
     }
 
+    /*
+     * The Move picker was on A when a withdrawal took A and B off the screens (`OwedListings`), and A was trashed on another
+     * device before the pull that lists them again. The catalogue keeps the trash, so it still lists what A holds as if A
+     * were live; A's standing says it isn't, and A is owed nothing more (the picker leaves it), while B is put back. Fails if
+     * an owed folder's answer is put back without its standing (the picker stayed in a trashed folder to move into).
+     */
+    @Test func anOwedFolderTrashedElsewhereIsNotPutBackFromTheCatalogue() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        var owed = OwedListings()
+        owed.withdrawn(server.a)
+        owed.withdrawn(server.b)
+        feed.trash(server.a, at: 7)
+        _ = try await vault.sync()
+        #expect(try await vault.contents(of: server.a).items.map(\.id) == [server.f])
+        let a = await vault.standing(of: NodeRef(workspaceId: server.workspace, nodeId: server.a))
+        let b = await vault.standing(of: NodeRef(workspaceId: server.workspace, nodeId: server.b))
+        let answerA = owed.answered(server.a, standing: a)
+        let answerB = owed.answered(server.b, standing: b)
+        #expect(answerA == .gone)
+        #expect(answerB == .show)
+        #expect(owed.ids == [server.b])
+    }
+
     /* Files keeps the id of a folder it listed: one inside a folder deleted for good answers nothing from here. */
     @Test func aFolderInsideOneDeletedForGoodListsNothing() async throws {
         let feed = try FeedServer()
