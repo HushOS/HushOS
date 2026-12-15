@@ -432,6 +432,8 @@ struct FolderView: View {
         } else if store.folders[folderId] == nil {
             // Made or queued during a slow first listing: on screen already, above the skeleton.
             ForEach(pending) { item in PendingItemRow(item: item).itemRow() }
+            // Made here and confirmed while the first listing is still out: real rows, merged into it when it lands.
+            ForEach(store.confirmedRows(in: folderId)) { item in row(item) }
             ForEach(0 ..< 6, id: \.self) { index in SkeletonRow(index: index).itemRow() }
         } else if children.isEmpty && unreadable.isEmpty && pending.isEmpty {
             emptyState.bareRow(top: Alpine.Space.s12)
@@ -449,6 +451,7 @@ struct FolderView: View {
         } else if store.folders[folderId] == nil {
             LazyVGrid(columns: Self.tileColumns, spacing: Self.tileGap) {
                 ForEach(pending) { item in PendingItemTile(item: item) }
+                ForEach(store.confirmedRows(in: folderId)) { item in tile(item) }
                 ForEach(0 ..< 6, id: \.self) { index in SkeletonTile(index: index) }
             }
         } else if children.isEmpty && unreadable.isEmpty && pending.isEmpty {

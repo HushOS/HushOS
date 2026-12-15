@@ -46,84 +46,169 @@ public final class PendingFolders {
     }
 }
 
-/* An upload as the queue holds it now: its stage, by the queue's record id. */
-public struct QueuedUpload: Sendable {
+/* An upload as the queue holds it now, for its folder's pending row. */
+public struct QueuedUpload: Sendable, Equatable {
     public enum Stage: Sendable { case waiting, sending, finishing, done, failed }
     public let id: UUID
+    public let name: String
+    public let folderId: String?
+    public let replacing: Bool
     public let stage: Stage
+    /* The node the server gave it at begin, in its drive (nil until sealed). */
+    public let node: NodeRef?
+    /* The account signed in now is the one it belongs to (TransferOwnership's `run`). */
+    public let mine: Bool
 
-    public init(id: UUID, stage: Stage) {
+    public init(id: UUID, name: String, folderId: String?, replacing: Bool, stage: Stage, node: NodeRef?, mine: Bool) {
         self.id = id
+        self.name = name
+        self.folderId = folderId
+        self.replacing = replacing
         self.stage = stage
+        self.node = node
+        self.mine = mine
     }
+
+    var drawn: Bool { mine && !replacing && folderId != nil }
 }
 
 /*
- * Files on their way into a folder, drawn from the moment the queue takes them until the folder lists their real row,
- * kept apart from the transfer panel (whose finished rows go after a few seconds, or at once on Clear): a file is retired
- * the first time its folder lists its node, and never drawn again, so a move or a trash after that brings nothing back.
- * A replacement gets none (the file's own row stands); a failure or a cancel takes it off (the queue says why), and a Retry
- * draws it again while it is still waiting to land.
+ * Files on their way into a folder, read from the queue as it is now (so an upload restored at a relaunch, or handed over by
+ * Save to HushOS, is drawn like one picked here), kept apart from the transfer panel: a landed file stays drawn after the
+ * panel lets its row go, until it is retired for good. It is retired the first time its folder lists its node (opened or
+ * not, landed or not yet acknowledged), when its row didn't open in this process, or when its node is confirmed moved
+ * elsewhere or gone. A listing that lacks it proves nothing. A replacement gets none (the file's own row stands), nor does
+ * another account's upload; a failure or a cancel takes it off (the queue says why), and a Retry draws it again.
  */
 @MainActor
 @Observable
 public final class PendingUploads {
-    private struct Entry {
-        let id: UUID
-        let name: String
-        let folderId: String
-        var nodeId: String?
-    }
-    private var entries: [Entry] = []
+    /* Landed, still waiting for their row, in the order they landed: the queue's last word on them. */
+    private var landedUploads: [UUID: (order: Int, upload: QueuedUpload)] = [:]
+    private var landings = 0
+    private var retired: Set<UUID> = []
 
     public init() {}
 
-    public func queued(_ id: UUID, name: String, in folderId: String) {
-        guard !entries.contains(where: { $0.id == id }) else { return }
-        entries.append(Entry(id: id, name: name, folderId: folderId))
+    /* The queue says it landed; `opened` false: its row didn't open in this process, so there is no row to wait for. */
+    public func landed(_ upload: QueuedUpload, opened: Bool) {
+        guard upload.drawn, !retired.contains(upload.id) else { return }
+        if !opened || upload.node == nil {
+            retire(upload.id)
+            return
+        }
+        landings += 1
+        landedUploads[upload.id] = (landedUploads[upload.id]?.order ?? landings, upload)
     }
 
-    /* Landed as `nodeId`; nil (its row didn't open in this process) leaves nothing to wait for, so it goes. */
-    public func landed(_ id: UUID, as nodeId: String?) {
-        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
-        if let nodeId { entries[index].nodeId = nodeId } else { entries.remove(at: index) }
+    /* What may still be drawn: the queue's own files, then landed ones the queue has let go of. */
+    private func waiting(_ queue: [QueuedUpload]) -> [QueuedUpload] {
+        let queued = Set(queue.map(\.id))
+        let gone = landedUploads.values.filter { !queued.contains($0.upload.id) && !retired.contains($0.upload.id) }.sorted { $0.order < $1.order }
+        return queue.filter { $0.drawn && !retired.contains($0.id) } + gone.map(\.upload)
     }
 
-    /* Whether any landed file waits for its folder to list it (what `retire` would look at). */
-    public var awaitingRows: Bool { entries.contains { $0.nodeId != nil } }
+    /*
+     * A listing of `folderId` (its rows and the ones that don't open here): every file waiting for it whose node it holds is
+     * retired. Linear in the listing and the queue.
+     */
+    public func listed(_ nodeIds: some Sequence<String>, in folderId: String, queue: [QueuedUpload]) {
+        let folder = folderId.lowercased()
+        let candidates = waiting(queue).filter { $0.folderId?.lowercased() == folder && $0.node != nil }
+        guard !candidates.isEmpty else { return }
+        let ids = Set(nodeIds.map { $0.lowercased() })
+        for upload in candidates where upload.node.map({ ids.contains($0.nodeId.lowercased()) }) == true { retire(upload.id) }
+        prune(queue)
+    }
 
-    /* Retires each landed file whose folder now lists its node: the real row has taken its place, for good. */
-    public func retire(listed: (String) -> [Opened]?) {
-        guard awaitingRows else { return }
-        entries.removeAll { entry in
-            guard let nodeId = entry.nodeId?.lowercased(), let rows = listed(entry.folderId) else { return false }
-            return rows.contains { $0.id.lowercased() == nodeId }
+    /* The files waiting with a node, and the folder each is drawn in: what a store asks the vault about (`settle`). */
+    public func awaiting(_ queue: [QueuedUpload]) -> [(id: UUID, folderId: String, node: NodeRef)] {
+        waiting(queue).compactMap { upload in
+            guard let folderId = upload.folderId, let node = upload.node else { return nil }
+            return (upload.id, folderId, node)
         }
     }
 
-    /* The folder's pending files, as the queue holds them now: a failed or cancelled one isn't drawn. */
+    /*
+     * Where the vault says its node stands now: trashed, gone, or live in another folder retires it; live in its own folder
+     * or not held here says nothing (its folder's listing will).
+     */
+    public func settle(_ id: UUID, drawnIn folderId: String, standing: RowStanding) {
+        switch standing {
+        case .held, .removed: retire(id)
+        case .live(let row): if row.node.parentId?.lowercased() != folderId.lowercased() { retire(id) }
+        case .absent: break
+        }
+    }
+
+    /* The folder's pending files: a failed one isn't drawn. */
     public func rows(in folderId: String, queue: [QueuedUpload]) -> [PendingRow] {
         let folder = folderId.lowercased()
-        let mine = entries.filter { $0.folderId.lowercased() == folder }
-        guard !mine.isEmpty else { return [] }
-        let stages = Dictionary(queue.map { ($0.id, $0.stage) }, uniquingKeysWith: { first, _ in first })
-        return mine.compactMap { entry in
-            switch stages[entry.id] {
-            case .failed: return nil
-            // Off the queue: landed (and the panel let its row go) if a node was named, else cancelled or dropped.
-            case nil: if entry.nodeId == nil { return nil }
-            default: break
-            }
-            return PendingRow(id: "pending-upload-" + entry.id.uuidString, folderId: folderId, name: entry.name, kind: .file)
+        return waiting(queue).compactMap { upload in
+            guard upload.folderId?.lowercased() == folder, upload.stage != .failed else { return nil }
+            return PendingRow(id: "pending-upload-" + upload.id.uuidString, folderId: folderId, name: upload.name, kind: .file)
         }
     }
 
-    public func reset() { entries = [] }
+    public func reset() {
+        landedUploads = [:]
+        retired = []
+    }
+
+    private func retire(_ id: UUID) {
+        retired.insert(id)
+        landedUploads[id] = nil
+    }
+
+    /* A retired id is kept only while the queue still holds its record (a done row lingers): nothing else could bring it back. */
+    private func prune(_ queue: [QueuedUpload]) {
+        guard retired.count > 64 else { return }
+        let queued = Set(queue.map(\.id))
+        retired = retired.filter { queued.contains($0) }
+    }
+}
+
+/*
+ * Folders made here whose parent's listing hasn't shown them yet: drawn as real rows while the parent's first listing is
+ * under way (an older one in flight is refused, `ListingOrder`), known by id, and merged once into the listing that lands.
+ * A family's are let go of when the family is cleared, and all of them when the session changes.
+ */
+public struct ConfirmedFolders: Sendable {
+    private var held: [Opened] = []
+
+    public init() {}
+
+    public var isEmpty: Bool { held.isEmpty }
+
+    public mutating func confirm(_ made: Opened) {
+        held.removeAll { $0.ref == made.ref }
+        held.append(made)
+    }
+
+    public func row(_ id: String) -> Opened? { held.first { $0.id == id } }
+
+    public func rows(in parentId: String) -> [Opened] { held.filter { $0.node.parentId == parentId } }
+
+    /* The parent's listing as it lands, with what was made here and isn't in it yet; those are then let go of. */
+    public mutating func merge(_ items: [Opened], in parentId: String) -> [Opened] {
+        let mine = rows(in: parentId)
+        guard !mine.isEmpty else { return items }
+        held.removeAll { $0.node.parentId == parentId }
+        let listed = Set(items.map(\.ref))
+        return items + mine.filter { !listed.contains($0.ref) }
+    }
+
+    /* A family cleared: what was made in its folders goes. */
+    public mutating func clear(workspaces: Set<String>) {
+        held.removeAll { workspaces.contains($0.node.workspaceId.lowercased()) }
+    }
+
+    public mutating func reset() { held = [] }
 }
 
 /* What a finished transfer changed on screen: an upload, its own folder; a keep, every list (its kept mark). */
 public enum Landing: Sendable {
-    case upload(id: UUID, folderId: String?, nodeId: String?)
+    case upload(QueuedUpload, opened: Bool)
     case keep
 
     /*
@@ -132,8 +217,8 @@ public enum Landing: Sendable {
      */
     public func folders(listed: some Collection<String>, loading: some Collection<String>) -> [String] {
         switch self {
-        case .upload(_, let folderId, _):
-            guard let folderId else { return [] }
+        case .upload(let upload, _):
+            guard let folderId = upload.folderId else { return [] }
             let id = folderId.lowercased()
             return (listed.first { $0.lowercased() == id } ?? loading.first { $0.lowercased() == id }).map { [$0] } ?? []
         case .keep:

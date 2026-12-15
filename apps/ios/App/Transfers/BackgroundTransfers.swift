@@ -85,8 +85,8 @@ final class BackgroundTransfers {
         var keepMark: String?
 
         var total: Int { sealed?.partCount ?? plan?.chunkCount ?? 0 }
-        /* As its folder's pending row reads it. */
-        var queued: QueuedUpload {
+        /* As its folder's pending row reads it, for the account `signedIn`. */
+        func queued(signedIn: AccountOwner?) -> QueuedUpload {
             let stage: QueuedUpload.Stage = switch state {
             case .waiting: .waiting
             case .sending: .sending
@@ -94,7 +94,9 @@ final class BackgroundTransfers {
             case .done: .done
             case .failed: .failed
             }
-            return QueuedUpload(id: id, stage: stage)
+            return QueuedUpload(id: id, name: name, folderId: kind == .upload ? folderId : nil, replacing: replacingId != nil, stage: stage,
+                                node: sealed.map { NodeRef(workspaceId: $0.workspaceId, nodeId: $0.nodeId) },
+                                mine: TransferOwnership.of(owner, signedIn: signedIn) == .run)
         }
         var landed: Int { kind == .upload ? etags.count : fetched.count }
     }
@@ -419,7 +421,7 @@ final class BackgroundTransfers {
                 }
             } catch is UploadLanded {
                 // The server completed it; only its row didn't open in this process.
-                land(id)
+                land(id, opened: false)
             } catch {
                 fail(id, error)
             }
@@ -843,7 +845,8 @@ final class BackgroundTransfers {
 
     // MARK: - Bookkeeping
 
-    private func land(_ id: UUID) {
+    /* `opened` false: completed, but its row didn't open in this process (UploadLanded). */
+    private func land(_ id: UUID, opened: Bool = true) {
         update(id) { $0.state = .done }
         // Saved at once: a background launch is suspended soon after, and a record left `finishing` would be finished again.
         save()
@@ -856,7 +859,11 @@ final class BackgroundTransfers {
         }
         endMark(id)
         try? FileManager.default.removeItem(at: folder(id))
-        onLanded?(landed?.kind == .upload ? .upload(id: id, folderId: landed?.folderId, nodeId: landed?.sealed?.nodeId) : .keep)
+        if let landed, landed.kind == .upload {
+            onLanded?(.upload(landed.queued(signedIn: landed.owner), opened: opened))
+        } else {
+            onLanded?(.keep)
+        }
         // Finished rows linger so the result is seen.
         Task {
             try? await Task.sleep(for: .seconds(4))
