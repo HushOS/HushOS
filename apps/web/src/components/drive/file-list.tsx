@@ -202,6 +202,8 @@ export function useListSelection(ids: string[], root: RefObject<HTMLElement | nu
             additive: boolean;
             base: Set<string>;
             row: string | null;
+            /* What may be picked: a row drawn but not in `ids` (Home's, not yet settled) is not. */
+            selectable: Set<string>;
             /* The second press of a double click: it opens, it never lets go. */
             second: boolean;
             modifiers: Modifiers;
@@ -230,6 +232,7 @@ export function useListSelection(ids: string[], root: RefObject<HTMLElement | nu
                 additive: event.metaKey || event.ctrlKey || event.shiftKey,
                 base: new Set(latest.current.selected),
                 row: pressed,
+                selectable: new Set(latest.current.ids),
                 second:
                     pressed !== null &&
                     lastClick?.row === pressed &&
@@ -260,13 +263,15 @@ export function useListSelection(ids: string[], root: RefObject<HTMLElement | nu
             });
             const hit = new Set(start.additive ? start.base : []);
             for (const row of element.querySelectorAll<HTMLElement>('[data-node-id]')) {
+                const id = row.dataset.nodeId!;
+                if (!start.selectable.has(id)) continue;
                 const rect = row.getBoundingClientRect();
                 const inside =
                     rect.left < right &&
                     rect.right > left &&
                     rect.top < bottom &&
                     rect.bottom > top;
-                if (inside) hit.add(row.dataset.nodeId!);
+                if (inside) hit.add(id);
             }
             setSelected(hit);
             event.preventDefault();
