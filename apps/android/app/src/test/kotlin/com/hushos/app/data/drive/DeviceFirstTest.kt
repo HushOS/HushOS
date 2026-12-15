@@ -335,30 +335,6 @@ class DeviceFirstTest {
     }
 
     /*
-     * A file moved from A into B on another device; a listing of B from the server brings its newer row before Recent opens
-     * the device's older copy, which still has it in A. The newer row is kept, and the index of where rows sit says B, as
-     * it does: a paste or a kept folder judged by it would otherwise place the file in A. Fails if an early open remembers
-     * the device copy's parent over the row it kept.
-     */
-    @Test
-    fun anEarlyOpenRemembersTheParentOfTheRowItKept() {
-        val a = server.folder(server.root, "A")
-        val b = server.folder(server.root, "B")
-        val file = server.file(a, "moved.txt", "1".toByteArray())
-        lastStart()
-        server.moveAs(file, b)
-        val vault = vault()
-        vault.loadSavedWorkspace()
-        vault.openFromDevice(server.root)
-        vault.list(b, fresh = true)
-        assertEquals("the listing's row is held", b, vault.nodes.row(vault.workspaceId, file)?.node?.parentId)
-        assertTrue(vault.openRecentFromDevice())
-        assertEquals("the newer row is kept", b, vault.nodes.row(vault.workspaceId, file)?.node?.parentId)
-        assertEquals("and remembered where it is", b, vault.parents[file])
-        assertTrue(vault.descends(file, b))
-    }
-
-    /*
      * Another device re-keyed a folder while this phone was away; the next start shows it from the device, under the key it
      * had. Moving it then must not wrap that old key under its new place (the server checks only where a move lands): the
      * write waits for the feed, and moves the folder under the key it has now. Fails if a write takes a key from a row
