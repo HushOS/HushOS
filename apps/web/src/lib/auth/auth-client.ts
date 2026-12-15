@@ -10,11 +10,21 @@ import { afterSignOut } from '@/lib/auth/sign-in-gate';
 import { describeBrowser } from '@/lib/account/device-name';
 import { passkeys } from '@/lib/auth/passkeys';
 
+/*
+ * Workers that check signatures beside the one that holds the keys (docs/fast-open-design.md,
+ * rule 6): a pool of two to four in all, one core left to the page, none on a two-core device.
+ */
+function signatureHelpers() {
+    const cores = typeof navigator === 'undefined' ? 1 : navigator.hardwareConcurrency || 1;
+    return Math.min(4, Math.max(1, cores - 1)) - 1;
+}
+
 export const authClient = afterSignOut(
     createAuthClient(
         () =>
             createBrowserCryptoTransport(
                 () => new Worker(new URL('./auth.worker.ts', import.meta.url), { type: 'module' }),
+                { helpers: signatureHelpers() },
             ),
         createBrowserDeviceKeyStore(),
         authApi,

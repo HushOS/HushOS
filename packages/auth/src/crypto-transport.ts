@@ -1,4 +1,5 @@
 import type { CryptoRequests, CryptoResults } from '@hushos/crypto';
+import { INTEGRITIES } from '@hushos/crypto/protocol';
 
 // The auth coordinator depends on this boundary, not Worker or a UI framework.
 // Native shells can supply an IPC/JSI bridge to a crypto implementation.
@@ -23,6 +24,18 @@ export type RequestOptions = {
 
 /* How long a lock waits for requests asked for just before it (drainOnLock) before the worker goes. */
 export const LOCK_DRAIN_MS = 1_000;
+/* Fewer records than this are checked where they were asked; more are shared across the pool. */
+export const POOL_MIN_RECORDS = 48;
+
+export type TransportOptions = {
+    /*
+     * Helper workers for checking signatures (docs/fast-open-design.md, rule 6): the page's crypto
+     * runs in one worker, and a listing's or the catalogue's driveVerify is split across these. They
+     * hold no keys at all: they are told public keys and public records, and nothing else is ever
+     * sent to them. 0 (the default) keeps everything in the one worker.
+     */
+    helpers?: number;
+};
 
 export interface CryptoTransport {
     request<K extends keyof CryptoRequests>(
@@ -48,7 +61,8 @@ type WorkerMessage = {
     started?: boolean;
 };
 
-export function createBrowserCryptoTransport(createWorker: () => Worker): CryptoTransport {
+/* One worker, its requests answered in the order they were asked. */
+function workerChannel(createWorker: () => Worker): CryptoTransport {
     const worker = createWorker();
     let sequence = 0;
     let closed = false;
@@ -179,6 +193,172 @@ export function createBrowserCryptoTransport(createWorker: () => Worker): Crypto
                     lock();
                 }
             });
+        },
+    };
+}
+
+/* A verdict as the Integrity contract has them, and nothing else. */
+const VERDICTS: ReadonlySet<unknown> = new Set(INTEGRITIES);
+/*
+ * Whether a helper's answer holds a verdict the contract knows for every record and version it was
+ * asked about, at the same place and nowhere else. Read from what was asked, so a missing or empty
+ * place (a sparse array) is no answer either. Anything else, and the keyed worker is asked.
+ */
+function answersFor(
+    result: CryptoResults['driveVerify'],
+    nodes: CryptoRequests['driveVerify']['nodes'],
+) {
+    const answered: unknown = result?.nodes;
+    if (!Array.isArray(answered) || answered.length !== nodes.length) return false;
+    for (let at = 0; at < nodes.length; at++) {
+        if (!Object.hasOwn(answered, at)) return false;
+        const node = answered[at] as CryptoResults['driveVerify']['nodes'][number] | undefined;
+        const asked = nodes[at]!;
+        if (!node || node.id !== asked.id || !VERDICTS.has(node.metadata)) return false;
+        const versions: unknown = node.versions;
+        const wanted = asked.versions ?? [];
+        if (!Array.isArray(versions) || versions.length !== wanted.length) return false;
+        for (let which = 0; which < wanted.length; which++) {
+            if (!Object.hasOwn(versions, which)) return false;
+            const version = versions[which] as { id?: unknown; integrity?: unknown } | undefined;
+            if (!version || version.id !== wanted[which]!.id || !VERDICTS.has(version.integrity))
+                return false;
+        }
+    }
+    return true;
+}
+
+/*
+ * The page's crypto: one worker that holds the keys and does everything, and, with `helpers`, a
+ * few more that only check signatures. A listing's or a catalogue batch's driveVerify is mostly
+ * Ed25519 checks over public records (about nine tenths of a batch's time in the worker; opening
+ * the rows is the rest), and none of it needs a key except a re-keyed record's, which stays with
+ * the worker that has its node key. Before a helper is told anything, the keyed worker runs every
+ * check driveVerify makes before the signatures (driveOwnSigner: a family folder is refused there,
+ * which a helper's empty ledger can't tell). A helper that errs, stops answering, or answers with
+ * anything but verdicts for exactly what it was asked is dropped, and what it had is checked by
+ * the keyed worker instead, so a failure costs time, never a verdict.
+ */
+export function createBrowserCryptoTransport(
+    createWorker: () => Worker,
+    options: TransportOptions = {},
+): CryptoTransport {
+    const primary = workerChannel(createWorker);
+    const wanted = Math.max(0, Math.floor(options.helpers ?? 0));
+    let helpers: CryptoTransport[] | null = null;
+    let closed = false;
+    // The keyed worker gone (a lock, or it failed): the helpers go with it.
+    primary.onLock(() => {
+        closed = true;
+        for (const helper of helpers ?? []) helper.lock();
+        helpers = [];
+    });
+    /* The helpers, started once Drive is about to need them. */
+    function pool() {
+        if (closed || wanted === 0) return [];
+        if (!helpers) {
+            helpers = [];
+            for (let index = 0; index < wanted; index++) {
+                let helper: CryptoTransport;
+                try {
+                    helper = workerChannel(createWorker);
+                } catch {
+                    break;
+                }
+                helper.onLock(() => {
+                    helpers = helpers?.filter((other) => other !== helper) ?? null;
+                });
+                helpers.push(helper);
+            }
+        }
+        return helpers;
+    }
+    async function verify(
+        input: CryptoRequests['driveVerify'],
+        options: RequestOptions,
+    ): Promise<CryptoResults['driveVerify']> {
+        const keyed = (nodes: CryptoRequests['driveVerify']['nodes']) =>
+            primary.request('driveVerify', { ...input, nodes }, options);
+        const plain: number[] = [];
+        const rekeyed: number[] = [];
+        input.nodes.forEach((node, index) =>
+            (node.metadataRekey || node.versions?.some((version) => version.rekey)
+                ? rekeyed
+                : plain
+            ).push(index),
+        );
+        const available = [...pool()];
+        if (!available.length || plain.length < POOL_MIN_RECORDS) return keyed(input.nodes);
+        let self: CryptoResults['driveOwnSigner'];
+        try {
+            // Refused (a family folder, a trust set that doesn't read): the keyed check answers.
+            self = await primary.request('driveOwnSigner', {
+                workspaceId: input.workspaceId,
+                signers: input.signers,
+            });
+        } catch {
+            return keyed(input.nodes);
+        }
+        const shares = Math.min(available.length, Math.ceil(plain.length / POOL_MIN_RECORDS));
+        const size = Math.ceil(plain.length / shares);
+        const parts: { indices: number[]; check: Promise<CryptoResults['driveVerify']> }[] = [];
+        for (let share = 0; share < shares; share++) {
+            const indices = plain.slice(share * size, (share + 1) * size);
+            const nodes = indices.map((index) => input.nodes[index]!);
+            const helper = available[share]!;
+            parts.push({
+                indices,
+                check: helper
+                    .request(
+                        'driveVerifyAs',
+                        { workspaceId: input.workspaceId, signers: input.signers, self, nodes },
+                        { idleTimeoutMs: options.idleTimeoutMs },
+                    )
+                    .then((result) => {
+                        if (!answersFor(result, nodes))
+                            throw new Error('A helper answered for other records.');
+                        return result;
+                    })
+                    .catch(() => {
+                        // A helper that failed, refused or answered amiss is not asked again: it
+                        // holds no keys, and every check it should have made a keyed one can.
+                        helper.lock();
+                        return keyed(nodes);
+                    }),
+            });
+        }
+        if (rekeyed.length)
+            parts.push({
+                indices: rekeyed,
+                check: keyed(rekeyed.map((index) => input.nodes[index]!)),
+            });
+        // Every part observed at once: after a lock each one's fallback is refused too.
+        const answers = await Promise.all(parts.map((part) => part.check));
+        const out: CryptoResults['driveVerify']['nodes'] = Array.from({
+            length: input.nodes.length,
+        });
+        parts.forEach((part, which) =>
+            part.indices.forEach((index, at) => {
+                out[index] = answers[which]!.nodes[at]!;
+            }),
+        );
+        return { nodes: out };
+    }
+    return {
+        lock: () => primary.lock(),
+        onLock: (listener) => primary.onLock(listener),
+        request<K extends keyof CryptoRequests>(
+            operation: K,
+            input: CryptoRequests[K],
+            options: RequestOptions = {},
+        ) {
+            // Drive is opening: the helpers start now, ready for its first listing's checks.
+            if (operation === 'driveOpenWorkspace') pool();
+            if (operation === 'driveVerify')
+                return verify(input as CryptoRequests['driveVerify'], options) as Promise<
+                    CryptoResults[K]
+                >;
+            return primary.request(operation, input, options);
         },
     };
 }

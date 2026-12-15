@@ -580,6 +580,24 @@ type BaseRequests = {
         signers: DriveSigners;
         nodes: DriveSignedNode[];
     };
+    /*
+     * The same check in a helper worker of the page's pool (docs/fast-open-design.md, rule 6),
+     * which holds no keys: it is told this account's own signing keys (`self`, read from the
+     * session that opened the identity with driveOwnSigner), and refuses a re-keyed record,
+     * whose origin opens only with the node's key.
+     */
+    driveVerifyAs: {
+        workspaceId: string;
+        signers: DriveSigners;
+        self: DriveOwnSigner;
+        nodes: DriveSignedNode[];
+    };
+    /*
+     * This account's own signing keys, current and earlier, public: what driveVerifyAs is told,
+     * answered only after every check driveVerify makes before the signatures (`verifyPreflight`)
+     * passed here, where the keys and the family ledger are: a helper knows neither.
+     */
+    driveOwnSigner: { workspaceId: string; signers: DriveSigners };
     /* The same node key rewrapped under another parent's key, for a move. */
     driveRewrapNode: {
         workspaceId: string;
@@ -818,6 +836,8 @@ export type DriveNodeInput = {
  * what they sign reads `seen`, never `verified`. See TrustedSigner.
  */
 export type DriveSigners = Record<string, { current: string; retired: string[]; seen?: boolean }>;
+/* This account's own signing keys, as driveOwnSigner reads them from the open identity. */
+export type DriveOwnSigner = { userId: string; current: string; retired: string[] };
 /* A node's signed records as the server serves them, for driveVerify. */
 export type DriveSignedNode = {
     id: string;
@@ -1022,6 +1042,8 @@ type BaseResults = {
     driveOpenNodes: { nodes: DriveOpenedNode[] };
     driveSealMetadata: { metadataEnvelope: string; metadataSignature: string };
     driveVerify: { nodes: DriveVerifiedNode[] };
+    driveVerifyAs: { nodes: DriveVerifiedNode[] };
+    driveOwnSigner: DriveOwnSigner;
     driveRewrapNode: { keyEnvelope: string };
     driveUploadPrepare: {
         contentNonce: string;
@@ -1300,12 +1322,12 @@ export function createCryptoSession() {
      * refused outright rather than checked against in part: the caller shows
      * every record as unchecked, and a rotation or copy stops and retries.
      */
-    function trustSet(signers: DriveSigners | null | undefined) {
+    function trustSet(signers: DriveSigners | null | undefined, self?: DriveOwnSigner) {
         if (!signers || typeof signers !== 'object')
             throw new CryptoError(
                 'HushOS couldn’t load the people you trust, so nothing was checked. Try again.',
             );
-        if (!identityKey) throw new CryptoError('Open your identity first.');
+        if (!self && !identityKey) throw new CryptoError('Open your identity first.');
         const trusted = new Map<string, TrustedSigner>();
         for (const [userId, keys] of Object.entries(signers))
             try {
@@ -1319,11 +1341,43 @@ export function createCryptoSession() {
                     'A key of someone you trust could not be read, so nothing was checked.',
                 );
             }
-        trusted.set(identityKey.userId.toLowerCase(), {
-            current: decode(identityKey.signingPublicKey, 32),
-            retired: identityHistory.map((earlier) => decode(earlier.signingPublicKey, 32)),
-        });
+        const own = self ?? ownSigner();
+        try {
+            trusted.set(own.userId.toLowerCase(), {
+                current: decode(own.current, 32),
+                retired: own.retired.map((key) => decode(key, 32)),
+            });
+        } catch {
+            throw new CryptoError(
+                'Your own signing key could not be read, so nothing was checked.',
+            );
+        }
         return trusted;
+    }
+    /*
+     * What driveVerify checks before any signature: never a family folder, whose records are
+     * judged only as its member list says (groupVerify), since by personal pins alone a former
+     * member's record could read verified and be signed again as this person's own; and a trust
+     * set that reads. A pool helper's ledger is empty, so this runs in the keyed worker before
+     * the helpers are told anything (driveOwnSigner), and again wherever it can tell.
+     */
+    function verifyPreflight(
+        workspaceId: string,
+        signers: DriveSigners | null | undefined,
+        self?: DriveOwnSigner,
+    ) {
+        if (isArea(workspaceId))
+            throw new CryptoError('A family folder is checked only with the family’s member list.');
+        return trustSet(signers, self);
+    }
+    /* This account's own signing keys, public, from the open identity. */
+    function ownSigner(): DriveOwnSigner {
+        if (!identityKey) throw new CryptoError('Open your identity first.');
+        return {
+            userId: identityKey.userId,
+            current: identityKey.signingPublicKey,
+            retired: identityHistory.map((earlier) => earlier.signingPublicKey),
+        };
     }
     /*
      * One record's verdict, as a reading shows it. A signature present but
@@ -3070,24 +3124,34 @@ export function createCryptoSession() {
                     ),
                 };
             }
-            case 'driveVerify': {
+            case 'driveOwnSigner':
+                verifyPreflight(message.input.workspaceId, message.input.signers);
+                return ownSigner();
+            case 'driveVerify':
+            case 'driveVerifyAs': {
                 const { workspaceId } = message.input;
-                // A family folder's records are judged only as its member list says (groupVerify):
-                // by personal pins alone a former member's record could read verified and be
-                // signed again as this person's own.
-                if (isArea(workspaceId))
-                    throw new CryptoError(
-                        'A family folder is checked only with the family’s member list.',
-                    );
-                const trusted = trustSet(message.input.signers);
+                // A pool helper holds no keys (rule 6): told whose records are this account's
+                // own, and refusing what only a node's key can check, so the page asks the
+                // session that holds the keys instead. Never a guess at a re-keyed record.
+                const keyless = message.operation === 'driveVerifyAs';
+                const trusted = verifyPreflight(
+                    workspaceId,
+                    message.input.signers,
+                    keyless ? message.input.self : undefined,
+                );
                 // Never a family folder here: origins are read only where rekeyedFor reaches, so a
                 // personal row read as shipped apps read it, by its legacy columns, whatever is served.
                 const readsOrigins = rekeyedFor({ ownerKind: 'personal' });
                 const nodes: DriveVerifiedNode[] = [];
                 for (const node of message.input.nodes) {
+                    if (
+                        keyless &&
+                        (node.metadataRekey || node.versions?.some((version) => version.rekey))
+                    )
+                        throw new CryptoError('A re-keyed record is checked where its key is.');
                     // A re-keyed record reads as its origin, opened with the node's key at its epoch.
                     const key =
-                        node.keyEpoch === undefined
+                        keyless || node.keyEpoch === undefined
                             ? null
                             : keyAtEpoch(workspaceId, node.id, node.keyEpoch);
                     const rekeyed = async (

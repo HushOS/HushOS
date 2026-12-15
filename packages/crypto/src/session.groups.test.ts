@@ -3281,6 +3281,20 @@ describe('group verdicts', () => {
                 nodes: [folderOf.signed],
             }),
         ).rejects.toThrow(/family’s member list/);
+        // Nor through the page's pool (fast-open rule 6): a helper's ledger is empty, so it can't
+        // tell a family folder and would call the record verified by the pin. The keyed worker
+        // refuses before the helpers are told anything, and the page then asks it instead.
+        const helper = createCryptoSession();
+        const self = { userId: ALICE, current: f.alice.served.signingPublicKey, retired: [] };
+        const helped = (await helper.handle({
+            id: 1,
+            operation: 'driveVerifyAs',
+            input: { workspaceId: f.ws, signers: personal, self, nodes: [folderOf.signed] },
+        })) as { nodes: { metadata: string }[] };
+        expect(helped.nodes[0]!.metadata).toBe('verified');
+        await expect(
+            f.alice.call('driveOwnSigner', { workspaceId: f.ws, signers: personal }),
+        ).rejects.toThrow(/family’s member list/);
         // Nor copied with its records re-signed on personal pins.
         await expect(
             f.alice.call('driveCopyFile', {
@@ -3310,10 +3324,13 @@ describe('group verdicts', () => {
                 versionId: LATER,
             }),
         ).rejects.toThrow(/only with the family’s trust/);
-        // Her own workspace is still checked as ever.
+        // Her own workspace is still checked as ever, and the pool told her own keys for it.
         await expect(
             f.alice.call('driveVerify', { workspaceId: OTHER_WS, signers: personal, nodes: [] }),
         ).resolves.toEqual({ nodes: [] });
+        await expect(
+            f.alice.call('driveOwnSigner', { workspaceId: OTHER_WS, signers: personal }),
+        ).resolves.toEqual(self);
     });
 
     test('verified through the family, through one’s own check, a key conflict, and a bad signature only when the links loaded', async () => {
