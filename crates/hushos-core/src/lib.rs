@@ -30,6 +30,7 @@ pub use account::opaque::*;
 pub use account::recovery::*;
 pub use account::signup::*;
 pub use account::two_step::*;
+pub use drive::batch::*;
 pub use drive::colour::*;
 pub use drive::drive::*;
 pub use drive::links::*;

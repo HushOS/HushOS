@@ -97,8 +97,10 @@ Traced through the code on 2026-12-14, and timed on an iPhone. No client draws f
 
     These are rule changes to the crate, so they come with scenario tests and with the Lean model and random replay updated. Neither app's files change for these rules.
 
+- **The core** (`crates/hushos-core`, `drive/batch.rs`): `open_batch` opens a batch of rows across threads the caller limits, each after the row it is under, through the per-row functions, so the answers are the ones opening them one at a time gives. The apps decide what goes in and file what comes out (rule 6).
 - **HushOSKit**:
     - The workspace is read from the device first.
+    - Rows open in batches (`Vault+Batch.swift`): what the screens asked for on the actor and the performance cores; the rest decoded and opened away from the actor at utility QoS on two threads (rule 4).
     - `refresh(folder:)` draws from the catalogue before it syncs.
     - The open waits on nothing from the network.
     - A `First rows` signpost interval, from the drive's first open to the first rows the top folder or Recent shows, beside `Open drive` and `Build catalogue`.
@@ -106,6 +108,7 @@ Traced through the code on 2026-12-14, and timed on an iPhone. No client draws f
     - The same rules in `Catalogue.kt`: read from SQLite first, open the wanted folder first, answer a folder once its chain is open.
     - The spinner shows only when no session is stored.
     - `Open drive` and `First rows` as `Trace` sections, and their times since the process started in the log (`adb logcat -s HushOS.open`).
+    - Rows open in batches (`data/vault/Batch.kt`): early opens on every core; the build and syncs on two threads at background priority.
 - **Web** (`packages/drive`):
     - The catalogue reads the snapshot in IndexedDB first.
     - `localListing` answers for a folder as soon as its chain and children are open, not once the whole tree is.
