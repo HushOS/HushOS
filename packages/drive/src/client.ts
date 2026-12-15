@@ -1168,8 +1168,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         workspace = confirmed;
         kept = undefined;
         void options.mirror?.keepWorkspace?.(userId, confirmed).catch(() => {});
-        // Rows whose checks waited on this and were refused are checked now.
-        settleStranded();
         if (drawn && !sameDrive(drawn, confirmed)) redraw(confirmed);
         return confirmed;
     }
@@ -1233,6 +1231,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function ready(target?: string) {
         try {
             await readyNow(target);
+            // Ready again, whichever of the drive and the identity came back last: rows whose checks
+            // were refused meanwhile are checked now.
+            settleStranded();
         } catch (error) {
             if (error instanceof Object) notReady.add(error);
             throw error;
@@ -1685,6 +1686,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             workspace = undefined;
             kept = undefined;
             confirming = undefined;
+            // Nor does the next open answer with it: the app is told, and opens it from the server.
+            opening = undefined;
+            tellWorkspace({ error });
         }
         resetCatalogue({
             phase: 'failed',

@@ -72,6 +72,7 @@ async function setup(
         trustGrantee?: DriveClientOptions['trustGrantee'];
         /* Runs while a share is sealed in the worker. */
         sealing?: () => Promise<void>;
+        openIdentity?: () => Promise<unknown>;
     } = {},
 ) {
     const mirror = createMemoryMirror();
@@ -147,7 +148,7 @@ async function setup(
         trustGranter: extra.trustGranter,
         ledger: extra.ledger,
         trustGrantee: extra.trustGrantee,
-        openIdentity: () => identity.promise,
+        openIdentity: extra.openIdentity ?? (() => identity.promise),
     });
     const opened = (tag: string) =>
         calls.findIndex(
@@ -847,5 +848,61 @@ describe('after a confirmation that failed', () => {
         await new Promise((done) => setTimeout(done, 20));
         expect(h.client.workspace?.workspaceId).toBe(WS);
         expect((await h.mirror.savedWorkspace!(USER))?.workspaceId).toBe(WS);
+    });
+});
+
+describe('readiness coming back, and a refusal heard on the feed', () => {
+    const child: NodeView = { ...root, id: 'notes', parentId: 'root', kind: 'file', changeSeq: 2 };
+    const feed = (): ChangeFeed => ({
+        changes: [root, child].map((node) => ({ kind: 'node', changeSeq: node.changeSeq!, node })),
+        nextCursor: 2,
+        hasMore: false,
+        resync: false,
+        head: 2,
+        droppedThrough: 0,
+    });
+    const refusal = new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+
+    test('rows checked again once the identity, failing after the drive confirmed, opens', async () => {
+        let opens = false;
+        const h = await setup('saved', {
+            api: { workspace: async () => view('saved'), changes: async () => feed() },
+            openIdentity: async () => {
+                if (!opens) throw new Error('The identity didn’t open.');
+            },
+        });
+        await h.client.open(USER);
+        await vi.waitFor(() => expect(h.client.workspace?.workspaceId).toBe(WS));
+        await h.client.buildCatalogue(WS);
+        expect(h.client.rowSettled('notes')).toBe(false);
+        // The app asks again: the identity opens this time, and the drive was confirmed already.
+        opens = true;
+        await h.client.ready();
+        await vi.waitFor(() => expect(h.client.rowSettled('notes')).toBe(true));
+        expect(h.client.search('Drive').map((hit) => hit.node.id)).toContain('notes');
+    });
+
+    test('a refusal on the feed is said to the app, and the next open asks the server', async () => {
+        let asked = 0;
+        const told: unknown[] = [];
+        const h = await setup('saved', {
+            api: {
+                workspace: async () => {
+                    if (++asked > 1) throw refusal;
+                    return view('saved');
+                },
+                changes: async () => {
+                    throw refusal;
+                },
+            },
+        });
+        h.client.subscribeWorkspace((news) => told.push(news));
+        h.identity.resolve();
+        await h.client.open(USER);
+        await h.client.ready();
+        await h.client.buildCatalogue(WS);
+        expect(told).toEqual([{ error: refusal }]);
+        await expect(h.client.open(USER)).rejects.toBe(refusal);
+        expect(asked).toBe(2);
     });
 });
