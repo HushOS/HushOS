@@ -100,7 +100,7 @@ final class AppModel {
         guard SharedKeychain.sessionInUse == session else { return false }
         // Signed in before the store recorded owners: what is on the phone is this account's (another's goes).
         AccountStore.shared.adopt(AccountOwner(session))
-        guard signedIn(user, at: session.origin) else { return false }
+        guard signedIn(user) else { return false }
         // A session from before devices describes this phone and gets its key.
         if let device { Task { try? await Auth.registerDevice(if: device, userId: user.id, email: user.email) } }
         return true
@@ -184,8 +184,6 @@ final class AppModel {
     func signIn(email: String, password: String, stepLater: Bool = false, holding: (phrase: String, recoverySalt: String)? = nil) async throws -> Bool {
         removedNotice = false
         signInGeneration += 1
-        // The server this sign-in goes to, as it began: another chosen meanwhile is not the one that answers.
-        let origin = self.origin
         await wiping?.value
         let previous = AccountStore.shared.owner()
         // The session is stored only once signed in; another account's data goes then (AccountStore.claim).
@@ -197,7 +195,7 @@ final class AppModel {
         switch taken {
         case .signedIn(let user):
             await anotherAccount(since: previous)
-            signedIn(user, at: origin)
+            signedIn(user)
             return true
         case .step(let pending):
             if !stepLater { awaitStep(pending) }
@@ -247,7 +245,7 @@ final class AppModel {
         let previous = AccountStore.shared.owner()
         let user = try await Auth.answerStep(pending, sending: sending, key: PasskeySheet.assert, made: made)
         await anotherAccount(since: previous)
-        signedIn(user, at: pending.origin)
+        signedIn(user)
     }
 
     /*
@@ -273,35 +271,22 @@ final class AppModel {
         TransferNotices.shared.clear()
     }
 
-    /*
-     * False when the stored session isn't one in use (refused since it was made): the launch looks again, or sign-in stays.
-     * `origin`: the server the sign-in went to, as it began. Its account must be the stored session's: Files may have stored
-     * another while it was out, and then nothing of this answer is shown or kept (its user, its address); the stored one is
-     * followed instead.
-     */
+    /* False when the stored session isn't one in use (refused since it was made): the launch looks again, or sign-in stays. */
     @discardableResult
-    private func signedIn(_ user: SessionUser, at origin: String) -> Bool {
-        let account = AccountOwner(userId: user.id, origin: origin)
-        guard AccountOwner.signedIn == account else {
-            Task { await checkAccount() }
-            return false
-        }
-        guard openDrive(as: user, for: account), let session = vault?.api.session else { return false }
+    private func signedIn(_ user: SessionUser) -> Bool {
+        guard openDrive(as: user) else { return false }
         // Words checked with no session to say so (a rotation's, a reset's): recorded now, if they were this sign-in's.
         // Best effort: unrecorded, they are only asked about again. The server refuses any version but the current one.
         if let version = ownChange.signedIn(userId: user.id, origin: origin) {
             Task { try? await Auth.confirmRecovery(recoveryVersion: version) }
         }
-        confirmed(user, at: origin, of: session)
+        // The session this sign-in stored, unless Files stored another since: `confirmed` keeps to this server's account.
+        confirmed(user, at: origin, of: SharedKeychain.session)
         return true
     }
 
-    /*
-     * The stored session's drive on screen, for `user` as far as they are known: only with a vault for it in hand, made for
-     * the session still in use once it is made (the keychain read again: Files may have stored another while the vault
-     * opened), and, given `account`, a vault of that account's. Its owner, the vault and `user` are published only then.
-     */
-    private func openDrive(as user: SessionUser, for account: AccountOwner? = nil) -> Bool {
+    /* The stored session's drive on screen, for `user` as far as they are known: only with a vault for it in hand. */
+    private func openDrive(as user: SessionUser) -> Bool {
         // A step left waiting (answered now, or passed over by a sign-in from the Files sheet) is done with.
         pendingStep = nil
         stepNotice = ""
@@ -309,24 +294,13 @@ final class AppModel {
         lastOwner = nil
         // The queue opens its own vault from the keychain until the drive hands it the new one.
         BackgroundTransfers.shared.vault = nil
-        let claimed = AccountOwner.signedIn
+        self.user = user
+        owner = AccountOwner.signedIn
         // Decrypted copies this process kept for another account go before this one opens anything, and before its
         // vault is made: a claim ends the copies' session, and a vault keeps to the session it was made in.
-        TemporaryCopies.claim(claimed)
-        guard let made = Vault.fromKeychain() else {
-            vault = nil
-            return false
-        }
-        guard SharedKeychain.sessionInUse == made.api.session, AccountOwner(made.api.session) == claimed,
-              account.map({ AccountOwner(made.api.session) == $0 }) ?? true else {
-            // Replaced while the vault opened, or not the account signed in: the stored session is followed instead.
-            vault = nil
-            if account != nil { Task { await checkAccount() } }
-            return false
-        }
-        owner = claimed
-        vault = made
-        self.user = user
+        TemporaryCopies.claim(owner)
+        vault = Vault.fromKeychain()
+        guard vault != nil else { return false }
         // A new account (or a recovery) whose words this phone made and nobody checked yet: they come before the drive.
         wordsWaiting = WordsWaiting.isWaiting(for: user.id)
         state = .signedIn
@@ -699,7 +673,6 @@ final class AppModel {
             if let url = linkAfterCreating { linkAfterCreating = nil; open(url) }
         }
         signInGeneration += 1
-        let origin = self.origin
         await wiping?.value
         let previous = AccountStore.shared.owner()
         // Marks the words as waiting (WordsWaiting) before the account is sent, not after its answer.
@@ -712,7 +685,7 @@ final class AppModel {
         }
         await anotherAccount(since: previous)
         signupDone()
-        signedIn(user, at: origin)
+        signedIn(user)
         return true
     }
 
@@ -728,14 +701,12 @@ final class AppModel {
      */
     func rotateKeys(password: String, twoStep: StepAnswer?) async throws -> Auth.RotatedKeys {
         guard let email = user?.email else { throw AuthError.message(ErrorWords.generic) }
-        // The rotation signs in again on the server of the session it was made under.
-        let origin = vault?.api.session.origin ?? self.origin
         signInGeneration += 1
         let previous = AccountStore.shared.owner()
         let made = try await Auth.rotateKeysKit(email: email, password: password, twoStep: twoStep)
         if let user = made.user {
             await anotherAccount(since: previous)
-            signedIn(user, at: origin)
+            signedIn(user)
         }
         return made
     }
@@ -764,13 +735,7 @@ final class AppModel {
         // held until they are saved (`recoveredSignedOut`).
         if let user = account.user {
             await anotherAccount(since: previous)
-            // Files stored another account's session meanwhile: nothing of this sign-in stands (`signedIn` follows the stored
-            // one). The words are shown as for a reset that left the app signed out, and checked here only, never confirmed
-            // under that account; nothing is held for a sign-in of this one's that didn't happen.
-            guard signedIn(user, at: enrollment.origin) else {
-                ownChange.released()
-                return account.signedOut()
-            }
+            signedIn(user)
         } else {
             ownChange.hold()
         }

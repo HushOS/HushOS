@@ -864,6 +864,27 @@ extension OnFakeDrive {
     }
 
     /*
+     * The store's first sync on a new vault waits for the build, whose first batch is about to be written when the vault is
+     * superseded here (another session adopted). The sync is cancelled, never refused as the session's end: the store would
+     * report the stored session ended and stop polling. Fails if a build that lost its copies leaves a 401 for the sync.
+     */
+    @Test func aSyncWaitingOnASupersededBuildIsCancelled() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let account = CopyEpoch()
+            let vault = try await vault(feed, account: account)
+            let raced = HookLog<Int>()
+            await vault.setBeforeMirrorCommit {
+                guard raced.all.isEmpty else { return }
+                raced.add(1)
+                TemporaryCopies.endAccount(account)
+            }
+            await #expect(throws: CancellationError.self) { _ = try await vault.sync() }
+            #expect(raced.all.count == 1)
+        }
+    }
+
+    /*
      * A first build's batch is about to be written to the mirror when the account ends (another session adopted) and the
      * mirror is wiped for the next one. The batch is not written after the wipe: the mirror stays empty. Fails if a batch
      * whose session ended between its check and its write puts the old account's rows back.

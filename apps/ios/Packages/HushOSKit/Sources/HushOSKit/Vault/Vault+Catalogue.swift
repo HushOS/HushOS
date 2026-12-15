@@ -220,7 +220,9 @@ extension Vault {
      */
     func withdrawCatalogue(because error: Error) {
         catalogueWithdrawals &+= 1
-        catalogueBuildError = error
+        // On a vault superseded here, a sync waiting for the build hears a cancellation, never the session's end: the
+        // session stored now is another's, and nothing refused it.
+        catalogueBuildError = copySession.stands ? error : CancellationError()
         catalogueCaughtUp = false
         if Self.failure(error) == .outdated || Self.outdated(error) { catalogueBlocked = ErrorWords.say(error) ?? ErrorWords.generic }
         savedWorkspace = nil
