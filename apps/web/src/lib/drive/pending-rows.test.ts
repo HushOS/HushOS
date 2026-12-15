@@ -93,3 +93,28 @@ test('a pending row is marked as shown when it is drawn, not when it is merely l
     markPendingShown(row);
     expect(performance.getEntriesByName('upload:pending-shown')).toHaveLength(1);
 });
+
+test('a finished move into the folder sets no timer: the page isn’t drawn again and again', () => {
+    vi.useFakeTimers({ now: NOW });
+    // A copy between workspaces, done a while ago, still in the transfers panel.
+    const moved = upload({
+        id: 'u-moved',
+        status: 'done',
+        nodeId: 'm',
+        finishedAt: NOW - 60_000,
+        move: { sourceId: 's' } as unknown as UploadItem['move'],
+    });
+    const uploads = [moved];
+    const listed: DriveNode[] = [];
+    let renders = 0;
+    renderHook(() => {
+        renders++;
+        return usePendingRows(docs, listed, uploads);
+    });
+    // Twenty moments pass: a timer due at once, set again at every render, would draw it each time.
+    for (let moment = 0; moment < 20; moment++)
+        act(() => {
+            vi.advanceTimersByTime(5);
+        });
+    expect(renders).toBeLessThan(5);
+});

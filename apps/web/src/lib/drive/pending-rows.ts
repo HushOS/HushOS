@@ -159,17 +159,25 @@ export function pendingRowsIn(
     return rows;
 }
 
-/* When the first finished upload still drawn in `folder` stops being drawn by itself, if any. */
-function nextExpiry(folderId: string, uploads: readonly UploadItem[]) {
+/*
+ * When the first finished upload still drawn in `folder` stops being drawn by itself, if any: only
+ * those `pendingRowsIn` draws (never a move's copy), and only a time still to come, so a timer
+ * that fires always has something to take away and never sets another for the same moment.
+ */
+function nextExpiry(folderId: string, uploads: readonly UploadItem[], now = Date.now()) {
     let next = Infinity;
-    for (const upload of uploads)
+    for (const upload of uploads) {
         if (
-            upload.parentId === folderId &&
-            upload.status === 'done' &&
-            upload.finishedAt !== null &&
-            !landed.has(upload.id)
+            upload.parentId !== folderId ||
+            upload.move ||
+            upload.status !== 'done' ||
+            upload.finishedAt === null ||
+            landed.has(upload.id)
         )
-            next = Math.min(next, upload.finishedAt + LANDING_MS);
+            continue;
+        const at = upload.finishedAt + LANDING_MS;
+        if (at > now) next = Math.min(next, at);
+    }
     return next;
 }
 
