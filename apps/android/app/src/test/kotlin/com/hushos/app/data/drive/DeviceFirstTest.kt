@@ -250,6 +250,40 @@ class DeviceFirstTest {
     }
 
     /*
+     * Recent's rows open from the device's copy, many of them, and the person opens another folder meanwhile: it opens
+     * between two parts of Recent's, never after all of them. Fails if a folder on screen waits for Recent to finish opening.
+     */
+    @Test
+    fun aFolderOpenedWhileRecentOpensDoesNotWaitForIt() {
+        val photos = server.folder(server.root, "Photos")
+        (0 until 150).forEach { i ->
+            server.file(photos, "p$i.txt", "$i".toByteArray()).also { server.changedAt(it, "2026-11-30T00:%02d:%02dZ".format(i / 60, i % 60)) }
+        }
+        val other = server.folder(server.root, "Other")
+        server.file(other, "inside.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.openFromDevice(server.root)
+        val recentParts = java.util.concurrent.atomic.AtomicInteger()
+        var partsBeforeFolder = -1
+        var folder: Thread? = null
+        vault.whileBatchOpens = {
+            if (Thread.currentThread() === folder) partsBeforeFolder = recentParts.get()
+            else if (recentParts.incrementAndGet() == 1) {
+                // The person opens Other while Recent's first part is opening.
+                folder = Thread { vault.wantFolder(other) }.also { it.start() }
+                Thread.sleep(300)
+            }
+        }
+        assertTrue(vault.openRecentFromDevice())
+        folder!!.join(10_000)
+        vault.whileBatchOpens = null
+        assertTrue("the folder opened after part $partsBeforeFolder of ${recentParts.get()}", partsBeforeFolder in 1 until recentParts.get())
+        assertEquals(listOf("inside.txt"), names(vault, other))
+    }
+
+    /*
      * Another device re-keyed a folder while this phone was away; the next start shows it from the device, under the key it
      * had. Moving it then must not wrap that old key under its new place (the server checks only where a move lands): the
      * write waits for the feed, and moves the folder under the key it has now. Fails if a write takes a key from a row

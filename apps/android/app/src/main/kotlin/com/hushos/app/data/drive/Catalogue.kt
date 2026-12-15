@@ -9,6 +9,7 @@ import com.hushos.app.data.vault.UnreadTrash
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.openAll
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.concurrent.withLock
 
 /*
  * The catalogue, as the web builds one from its mirror: the whole workspace
@@ -190,7 +191,7 @@ internal class RecentCut(val ids: Set<String>, val from: Long?)
  * place. Nothing when the device holds no whole tree (a first open, a first fill or refill not finished) or the catalogue
  * is already built. Returns whether it read the device's copy.
  */
-fun Vault.openFromDevice(folderId: String): Boolean = synchronized(earlyLock) {
+fun Vault.openFromDevice(folderId: String): Boolean = earlyLock.withLock {
     if (catalogueState == CatalogueState.READY || catalogueDevice != null) return false
     val ws = workspaceId
     val at = mirror.state(ws)
@@ -238,6 +239,9 @@ internal fun Vault.requireAtHead() {
 /* The most of Recent's candidates opened from the device's copy before Recent waits for the whole tree instead. */
 internal const val RECENT_EARLY_MOST = 2_000
 
+/* How many of Recent's rows open in one turn of the early lock: a folder opened meanwhile waits for one part at most. */
+internal const val RECENT_PART = 64
+
 /*
  * Recent's rows from the device's copy without opening the rest (docs/fast-open-design.md, rule 8): the newest candidates
  * by the server's plain updated time, every one tied with the last taken, so collapseRecents walks exactly the start of the
@@ -245,9 +249,12 @@ internal const val RECENT_EARLY_MOST = 2_000
  * them are. A walk that still hasn't filled it past `most` (a folder changed lately holding thousands of what changed just
  * before it) stops there, and Recent waits for the build. Returns whether Recent answers from the device now.
  */
-fun Vault.openRecentFromDevice(limit: Int = 60, most: Int = RECENT_EARLY_MOST): Boolean = synchronized(earlyLock) {
-    val tree = catalogueDevice ?: return false
-    if (catalogueRecent != null) return true
+fun Vault.openRecentFromDevice(limit: Int = 60, most: Int = RECENT_EARLY_MOST): Boolean {
+    val tree = earlyLock.withLock {
+        val tree = catalogueDevice ?: return false
+        if (catalogueRecent != null) return true
+        tree
+    }
     val candidates = tree.recentCandidates()
     var take = limit * 2
     var answers = false
@@ -258,12 +265,20 @@ fun Vault.openRecentFromDevice(limit: Int = 60, most: Int = RECENT_EARLY_MOST): 
         // Each with the folders above it, top down: a key opens only under its parent's.
         val rows = LinkedHashSet<String>()
         for ((row, _) in picked) for (step in tree.chain(row.id).orEmpty()) rows.add(step.id)
-        openEarly(tree.rows(rows), workspaceId)
-        catalogueRecent = RecentCut(picked.mapTo(HashSet()) { it.first.id }, cut)
-        answers = cut == null || earlyRecents(limit, { true }, families = false) != null
-        if (!answers) { catalogueRecent = null; take *= 4 }
+        // In parts, each in its own turn of the lock: a folder the person opens meanwhile (wantFolder) opens between two
+        // parts, never after all of Recent's rows. The build may put the whole tree in place between them: then that answers.
+        for (part in tree.rows(rows).chunked(RECENT_PART)) earlyLock.withLock {
+            if (catalogueDevice !== tree) return false
+            openEarly(part, workspaceId)
+        }
+        earlyLock.withLock {
+            if (catalogueDevice !== tree) return false
+            catalogueRecent = RecentCut(picked.mapTo(HashSet()) { it.first.id }, cut)
+            answers = cut == null || earlyRecents(limit, { true }, families = false) != null
+            if (!answers) { catalogueRecent = null; take *= 4 }
+        }
     }
-    answers
+    return answers
 }
 
 /*
@@ -271,7 +286,7 @@ fun Vault.openRecentFromDevice(limit: Int = 60, most: Int = RECENT_EARLY_MOST): 
  * opened (opening another folder puts it first). False when there is no such copy (the catalogue is whole, or was never
  * read from the device) or it doesn't hold the folder: then it lists as before, from the catalogue or the server.
  */
-fun Vault.wantFolder(folderId: String): Boolean = synchronized(earlyLock) {
+fun Vault.wantFolder(folderId: String): Boolean = earlyLock.withLock {
     val tree = catalogueDevice ?: return false
     if (folderId in catalogueAnswers) return true
     val chain = tree.chain(folderId)?.takeIf { it.last().isFolder } ?: return false
@@ -370,7 +385,7 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
         }
         beforeHandoff?.invoke()
         // The whole tree in place of what opened early, each folder in one step, so none lists half its rows.
-        synchronized(earlyLock) {
+        earlyLock.withLock {
             // Opened early from the device's copy and gone from the mirror since: a tombstone this pull applied, the head
             // reached or not (a pull cut off after a page). Nothing that answers (Recent, search, a folder) keeps it. Under
             // the lock every early open takes, so none lands between this and the handoff.

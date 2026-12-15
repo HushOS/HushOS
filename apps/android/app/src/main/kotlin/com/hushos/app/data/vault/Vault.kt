@@ -420,7 +420,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val catalogueAnswers: MutableSet<String> = ConcurrentHashMap.newKeySet()
     internal val catalogueEarly: MutableSet<String> = ConcurrentHashMap.newKeySet()
     @Volatile internal var catalogueRecent: com.hushos.app.data.drive.RecentCut? = null
-    internal val earlyLock = Any()
+    /* Fair, so a folder asked for while Recent's rows open takes the next turn between their parts (openRecentFromDevice). */
+    internal val earlyLock = java.util.concurrent.locks.ReentrantLock(true)
     /*
      * Held by every batch of rows the catalogue opens, from its plan to its filing (Batch.kt), and by a rotation from its first
      * staged key to its last commit (`rotate`), so neither ever meets the other's keys half changed. Taken after `syncLock`
