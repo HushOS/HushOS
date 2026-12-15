@@ -325,6 +325,35 @@ test('a box drawn across the list picks only the settled rows', async () => {
     expect(rowOf('theirs')).toHaveAttribute('aria-selected', 'false');
 });
 
+test('a row that settles while a box is being drawn is picked when the box reaches it', async () => {
+    world.families = [];
+    world.rows = [recentRow('notes', 'mine')];
+    world.settled = false;
+    const client = new QueryClient();
+    const tree = () => (
+        <QueryClientProvider client={client}>
+            <HomeView />
+        </QueryClientProvider>
+    );
+    const { rerender } = render(tree());
+    await vi.waitFor(() => expect(rowOf('notes')).toHaveAttribute('inert'));
+    const list = rowOf('notes').closest('table')!;
+    await act(async () => {
+        list.dispatchEvent(
+            new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: -10, clientY: -10 }),
+        );
+    });
+    // The pull is in while the pointer is still down.
+    world.settled = true;
+    rerender(tree());
+    await vi.waitFor(() => expect(rowOf('notes')).not.toHaveAttribute('inert'));
+    await act(async () => {
+        window.dispatchEvent(new MouseEvent('pointermove', { clientX: 50, clientY: 50 }));
+        window.dispatchEvent(new MouseEvent('pointerup', { clientX: 50, clientY: 50 }));
+    });
+    expect(rowOf('notes')).toHaveAttribute('aria-selected', 'true');
+});
+
 test('the preview’s arrows step only through settled files', async () => {
     world.families = [];
     world.rows = [recentRow('mine', 'mine'), recentRow('theirs', 'family')];
