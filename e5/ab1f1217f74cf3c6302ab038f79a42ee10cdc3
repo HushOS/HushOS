@@ -1,0 +1,34 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/ConfirmedAccount.swift
+  s_4677cab5ae2f49::t_64013e9f367785 1-31,34
+  s_4677cab5ae2f49::t_b7f44ce6a05e33 32-33
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_b076e66588e593 739-740,744,755,835-840,882,944-945,969,1010,1050
+apps/ios/App/Account/SignupView.swift
+  s_4677cab5ae2f49::t_69ad8d5308beb0 341
+apps/ios/App/Account/TwoStep.swift
+  s_4677cab5ae2f49::t_7b8861f4f60629 547,564,566,568,574,579-593,642,663,669,695
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_472ffbb9377769 686-687
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Account.swift
+  s_4677cab5ae2f49::t_70d44c387304e8 361-367,400,557-558,571-573,635-636,639-640
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Auth.swift
+  s_4677cab5ae2f49::t_8146d7a314b0a0 356-359,477,480
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/TwoStepTests.swift
+  s_4677cab5ae2f49::t_12c03d012cfd46 891-895,954,975-997
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e5ab1f1217f74cf3c6302ab038f79a42ee10cdc3",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
