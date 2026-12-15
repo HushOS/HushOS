@@ -57,6 +57,8 @@ import {
     useCataloguesVersion,
     wantRecent,
 } from '@/lib/drive/drive';
+import { isPendingRow, markPendingShown, usePendingRows } from '@/lib/drive/pending-rows';
+import { useUploadsInto } from '@/lib/drive/transfers/transfers';
 import { nodeTarget } from '@/lib/drive/everywhere';
 import { usePaletteOpen } from '@/lib/drive/palette';
 import { placeTagsQueryOptions, tagsQueryOptions } from '@/lib/drive/tags';
@@ -103,6 +105,10 @@ export function HomeView() {
     // Recent's rows open first in every catalogue, family folders' as they come.
     useEffect(() => wantRecent(LIMIT), [catalogues]);
     const top = useQuery(folderQueryOptions(rootId));
+    // Folders being made in the top folder and files on their way into it, drawn at once and
+    // never acted on (lib/drive/pending-rows.ts).
+    const uploads = useUploadsInto(top.data?.folder.id);
+    const pendingRows = usePendingRows(top.data?.folder, top.data?.children, uploads);
     const registry = useQuery(tagsQueryOptions).data ?? null;
     const tags = registry?.tags ?? [];
     const [tagId, setTagId] = useState<string | null>(null);
@@ -123,10 +129,14 @@ export function HomeView() {
             // its folders as its own place's catalogue knows them (a family folder's too).
             (gone.size === 0 || !ancestorsOf(node).some((folder) => gone.has(folder.id))) &&
             (!tag || (registry !== null && tagsOf(registry, node.id).includes(tag.id)));
-        return recentEverywhere(LIMIT, keep, [...back.values(), ...(top.data?.children ?? [])]);
+        return recentEverywhere(LIMIT, keep, [
+            ...pendingRows,
+            ...back.values(),
+            ...(top.data?.children ?? []),
+        ]);
         // The catalogue states stand in for the catalogues' contents, which they follow.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [catalogue, catalogues, top.data, tag, registry, gone, back]);
+    }, [catalogue, catalogues, top.data, tag, registry, gone, back, pendingRows]);
     useMarkFirstRows(rows.length);
     // Rows drawn from the device's copy are for showing: none is acted on until it is settled
     // (DriveClient.rowSettled: its catalogue's pull at the server's head and taken in, the row
@@ -136,6 +146,7 @@ export function HomeView() {
     const unsettled = useMemo(() => {
         const fresh = new Set([...back.keys(), ...(top.data?.children ?? []).map((c) => c.id)]);
         const settled = (node: DriveNode) => {
+            if (isPendingRow(node.id)) return false;
             if (fresh.has(node.id)) return true;
             try {
                 return clientFor(node.workspaceId).rowSettled(node.id);
@@ -451,7 +462,22 @@ export function HomeView() {
                                                                     unsettled.has(node.id) ||
                                                                     undefined
                                                                 }
-                                                                data-node-id={node.id}
+                                                                ref={
+                                                                    isPendingRow(node.id)
+                                                                        ? markPendingShown
+                                                                        : undefined
+                                                                }
+                                                                // A pending row is no node yet (lib/drive/pending-rows.ts).
+                                                                data-node-id={
+                                                                    isPendingRow(node.id)
+                                                                        ? undefined
+                                                                        : node.id
+                                                                }
+                                                                data-pending-row={
+                                                                    isPendingRow(node.id)
+                                                                        ? node.id
+                                                                        : undefined
+                                                                }
                                                                 {...reveal(index)}
                                                                 onDoubleClick={() => open(node)}
                                                                 onContextMenu={(event) => {

@@ -30,6 +30,8 @@ import { asSaved } from '@/lib/drive/saved-here';
 import { restoreBatch, trashBatch, type TrashParts } from '@/lib/drive/trash-batch';
 import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
 import { sharedRefusal } from '@/lib/drive/shared-folder';
+import { folderKey, forgetConfirmed, listingAsked, withConfirmed } from '@/lib/drive/listing-cache';
+export { putListed } from '@/lib/drive/listing-cache';
 import { createSpaceRegistry } from '@/lib/drive/space-registry';
 import {
     buildingAcross,
@@ -52,6 +54,8 @@ function unlockedUser() {
 }
 
 export const driveClient = createDriveClient(authClient.rpc, driveApi, {
+    // The drive it opens is this account's own, a personal drive: its new folders need not ask for epochs.
+    lowEpochs: true,
     mirror: typeof indexedDB === 'undefined' ? undefined : createIndexedDbMirror(),
     trustGranter,
     // The server names the grantee here (a rotation, the re-seal pass): a legacy pin whose
@@ -67,6 +71,10 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     linkApi,
     reportApi,
     ledger: sharingLedger(() => authClient.store.getState().unlockedUserId),
+});
+// A lock, an unlock or a sign-out: no write's rows are held over from the session before.
+authClient.store.subscribe((state, previous) => {
+    if (state.unlockedUserId !== previous.unlockedUserId) forgetConfirmed();
 });
 // Another tab continued, checked or added someone: the catalogue's verdicts are judged again.
 onGuardMovedElsewhere(() => void recheckAllIntegrity());
@@ -149,7 +157,7 @@ export const driveKeys = {
     shared: ['drive', 'shared'] as const,
     mine: ['drive', 'mine'] as const,
     open: (userId: string) => ['drive', 'open', userId] as const,
-    folder: (folderId: string) => ['drive', 'folder', folderId] as const,
+    folder: folderKey,
     trash: ['drive', 'trash'] as const,
     versions: (nodeId: string) => ['drive', 'versions', nodeId] as const,
 };
@@ -177,7 +185,15 @@ export const driveOpenQueryOptions = (userId: string) =>
 export const folderQueryOptions = (folderId: string, workspaceId?: string | null) =>
     queryOptions({
         queryKey: driveKeys.folder(folderId),
-        queryFn: () => clientFor(workspaceId).listFolder(folderId),
+        // With what a write answered that this read may not know yet (lib/drive/listing-cache.ts).
+        queryFn: async () => {
+            const asked = listingAsked();
+            return withConfirmed(
+                folderId,
+                asked,
+                await clientFor(workspaceId).listFolder(folderId),
+            );
+        },
         placeholderData: () => clientFor(workspaceId).settledListing(folderId) ?? undefined,
         staleTime: 15_000,
         retry: 1,
@@ -322,6 +338,12 @@ async function invalidateListings(queryClient: QueryClient, folderIds: (string |
 /* After a change: the folders that show the node, and the trash, are stale. */
 export async function invalidateFolders(queryClient: QueryClient, ...folderIds: (string | null)[]) {
     await invalidateListings(queryClient, folderIds);
+    void catchUpCatalogues();
+}
+
+/* What a write changes beside its folder's rows: Recent, search and tags (the feed), and room used. */
+export function settleAfterWrite(queryClient: QueryClient, { storage = true } = {}) {
+    if (storage) void queryClient.invalidateQueries({ queryKey: ['auth', 'storage'] });
     void catchUpCatalogues();
 }
 

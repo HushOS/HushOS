@@ -600,6 +600,13 @@ function useDrawnSize<T>(
 }
 
 /*
+ * What a row or tile is drawn as, for its size: one of a node, or a pending one (a folder being
+ * made, a file on its way, lib/drive/pending-rows.ts), which is drawn the same size but is no node
+ * to pick or keep in place.
+ */
+const DRAWN = '[data-node-id], [data-pending-row]';
+
+/*
  * The distance from one row to the next, borders included. Read across the longest run of
  * drawn rows that follow each other, not from one row: WebKit snaps each table row to whole
  * pixels where it falls, so a single row reads 56 or 57 by its position, and a size that
@@ -607,8 +614,8 @@ function useDrawnSize<T>(
  * Layout positions (offsetTop), not drawn ones: a row coming in is drawn 6px low for its
  * first 0.3s (row-in in styles.css), and its settling resizes nothing to read again.
  */
-function rowHeight(body: HTMLElement) {
-    const drawn = [...body.querySelectorAll<HTMLElement>('[data-node-id]')];
+export function rowHeight(body: HTMLElement) {
+    const drawn = [...body.querySelectorAll<HTMLElement>(DRAWN)];
     let best: [HTMLElement, HTMLElement, number] | null = null;
     for (let start = 0; start < drawn.length;) {
         let end = start;
@@ -679,11 +686,11 @@ export function VirtualTableBody({
 type GridShape = { columns: number; height: number; gap: number };
 
 /* The grid's columns from its own template, the gap between rows, and a drawn tile's height. */
-function gridShape(grid: HTMLElement): GridShape | null {
+export function gridShape(grid: HTMLElement): GridShape | null {
     const style = getComputedStyle(grid);
     const columns = style.gridTemplateColumns.split(' ').length;
     const gap = parseFloat(style.rowGap) || 0;
-    const height = grid.querySelector('[data-node-id]')?.getBoundingClientRect().height ?? 0;
+    const height = grid.querySelector(DRAWN)?.getBoundingClientRect().height ?? 0;
     return height > 0 && columns > 0 ? { columns, height, gap } : null;
 }
 

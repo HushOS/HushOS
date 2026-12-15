@@ -117,13 +117,16 @@ async function upload(p: Page, names: string[]) {
     // The panel draws every upload; folded away, the page does not redraw a row per byte.
     const fold = p.getByRole('button', { name: 'Collapse transfers', exact: true });
     if (await fold.isVisible().catch(() => false)) await fold.click();
+    // Every file is drawn at once, pending; the panel's Close comes once all of them are in, as
+    // the count once did: the same five minutes in all.
+    const close = p.getByRole('button', { name: 'Close transfers', exact: true });
+    await expect(close).toBeVisible({ timeout: 300_000 });
     await expect(p.locator('table')).toHaveAttribute(
         'aria-rowcount',
         String(count + names.length),
-        { timeout: 240_000 },
+        { timeout: 60_000 },
     );
-    const close = p.getByRole('button', { name: 'Close transfers', exact: true });
-    await expect(close).toBeVisible({ timeout: 60_000 });
+    await expect(p.locator('[data-pending-row]')).toHaveCount(0);
     await close.click();
 }
 

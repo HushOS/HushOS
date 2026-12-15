@@ -1,4 +1,5 @@
 import type { DriveClient, DriveNode } from '@hushos/drive/client';
+import type { NodeView } from '@hushos/drive/api';
 import { createIndexedDbJournal, type JournalEntry, type QueuedEntry } from '@hushos/drive/journal';
 import { abandonRuns, resultsWaiting } from '@hushos/drive/save-runs-live';
 import {
@@ -10,7 +11,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import { onSignedOutElsewhere } from '@/lib/account/device-data';
-import { deviceSession } from '@/lib/account/device-session';
+import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { renderThumbnail } from '@/lib/viewers/thumbnails';
 import {
     clientFor,
@@ -19,14 +20,19 @@ import {
     inShare,
     invalidateFolders,
     nextName,
+    putListed,
     refreshKeyChange,
     refuseWrite,
+    settleAfterWrite,
     waitsForKeyChange,
 } from '@/lib/drive/drive';
 import { noteSaved } from '@/lib/drive/saved-here';
 import { driveApi } from '@/lib/drive/drive-api';
 import { lostAccess, openForWriting, sharedRefusal } from '@/lib/drive/shared-folder';
 import { askCollision } from '@/lib/drive/transfers/collisions';
+import { createLanding } from '@/lib/drive/transfers/landing';
+import { createUploadsInto, NO_UPLOADS } from '@/lib/drive/transfers/uploads-into';
+import { markUpload } from '@/lib/drive/transfers/upload-marks';
 import { stashAvailable, uploadStash } from '@/lib/drive/transfers/stash';
 import { backoffDelay } from '@/lib/groups/walks';
 import { holdPageWhile } from '@/lib/platform/leave-guard';
@@ -238,9 +244,10 @@ export const transfers = createTransferManager({
     // sealed again under the folder's new keys once the walk is done, and goes by itself.
     keyChangePause,
     thumbnail: (file, mime) => renderThumbnail(file, mime),
-    onPublished: (node) => {
+    onPublished: (node, parentId) => {
+        markUpload('upload:complete');
         if (!queryClient) return;
-        refreshFolderSoon(queryClient, node.parentId);
+        putPublished(queryClient, node, node.parentId ?? parentId);
         // A new version of a file whose Versions are open: the list read while it was still on its
         // way is stale (it showed the old version as current and no earlier one).
         void queryClient.invalidateQueries({ queryKey: driveKeys.versions(node.id) });
@@ -278,25 +285,42 @@ async function settleMove() {
 }
 
 /*
- * A folder's listing is refetched once for a burst of finished uploads, not
- * once per file: a thousand small files would otherwise fetch a growing
- * listing a thousand times, which is most of what made them slow.
+ * A finished upload's row goes into its folder's listing from the completion's answer
+ * (transfers/landing.ts), not by listing the folder again. What else an upload changes is settled
+ * once for a burst: the room used, Shared's By me, and Recent, search and tags through the feed.
  */
-const refreshes = new Map<string | null, ReturnType<typeof setTimeout>>();
-const REFRESH_AFTER_MS = 400;
-function refreshFolderSoon(client: QueryClient, parentId: string | null) {
-    const pending = refreshes.get(parentId);
-    if (pending) clearTimeout(pending);
-    refreshes.set(
-        parentId,
-        setTimeout(() => {
-            refreshes.delete(parentId);
-            void invalidateFolders(client, parentId);
-            // Shared's By me lists files too, and would wait for the feed.
-            void client.invalidateQueries({ queryKey: driveKeys.mine });
-        }, REFRESH_AFTER_MS),
-    );
+let landing: ReturnType<typeof createLanding> | undefined;
+function putPublished(client: QueryClient, node: NodeView, parentId: string) {
+    landing ??= createLanding({
+        open: (nodes) => clientFor(nodes[0]!.workspaceId).openRows(nodes),
+        put: (folderId, rows, stands) => putListed(client, folderId, rows, { stands }),
+        relist: (folderId) => invalidateFolders(client, folderId),
+        landed: () => markUpload('upload:row-shown'),
+    });
+    // The session it was published in, held from now: not the one here when it is opened.
+    landing(node, parentId, sessionNow());
+    settleSoon(client);
 }
+let settling: ReturnType<typeof setTimeout> | undefined;
+const SETTLE_AFTER_MS = 400;
+function settleSoon(client: QueryClient) {
+    clearTimeout(settling);
+    settling = setTimeout(() => {
+        settling = undefined;
+        settleAfterWrite(client);
+        // Shared's By me lists files too, and would wait for the feed.
+        void client.invalidateQueries({ queryKey: driveKeys.mine });
+    }, SETTLE_AFTER_MS);
+}
+
+const begun = new Set<string>();
+transfers.subscribe(() => {
+    for (const item of transfers.getState().uploads)
+        if (item.status === 'uploading' && !begun.has(item.id)) {
+            begun.add(item.id);
+            markUpload('upload:begin');
+        }
+});
 
 /* Anything in the app that wants to react to an upload's fate, such as a refusal for lack of room. */
 export type TransferEvent = Parameters<NonNullable<TransferManagerOptions['onEvent']>>[0];
@@ -330,6 +354,16 @@ export async function restoreSharedTransfers() {
 }
 
 const EMPTY: TransfersState = { uploads: [], active: 0, bytesPerSecond: 0 };
+
+/* The uploads into one folder, for its pending rows (transfers/uploads-into.ts). */
+const into = createUploadsInto(transfers.getState, transfers.subscribe);
+export function useUploadsInto(folderId: string | undefined) {
+    return useSyncExternalStore(
+        transfers.subscribe,
+        () => into.of(folderId),
+        () => NO_UPLOADS,
+    );
+}
 
 export function useTransfers() {
     return useSyncExternalStore(transfers.subscribe, transfers.getState, () => EMPTY);

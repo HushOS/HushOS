@@ -56,7 +56,15 @@ const IMAGE_EDITOR = [
 const IMAGES = [...IMAGE_EDITOR, 'clean-copies', 'images-convert', 'images-pdf', 'photo-info'];
 const ARCHIVES = ['archives', 'compress', 'extract', 'tar'];
 const VIEWERS = ['archives', 'links', 'media-preview', 'mobile', 'office', 'preview'];
-const LISTS = ['catalogue', 'drive', 'list-keyboard', 'long-list', 'mobile', 'palette'];
+const LISTS = [
+    'catalogue',
+    'create-folder',
+    'drive',
+    'list-keyboard',
+    'long-list',
+    'mobile',
+    'palette',
+];
 
 const DRIVE = 'apps/web/src/components/drive';
 const LIB = 'apps/web/src/lib';
@@ -130,7 +138,16 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
             `${DRIVE}/dialogs/collision-dialog`,
             `${DRIVE}/dialogs/storage-full-dialog`,
         ],
-        specs: ['account', 'compress', 'drive', 'extract', 'links', 'media-preview', 'tar'],
+        specs: [
+            'account',
+            'compress',
+            'create-folder',
+            'drive',
+            'extract',
+            'links',
+            'media-preview',
+            'tar',
+        ],
     },
     {
         paths: [

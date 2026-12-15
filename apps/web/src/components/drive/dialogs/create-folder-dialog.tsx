@@ -1,8 +1,9 @@
+import { checkName } from '@hushos/crypto/drive';
 import type { DriveNode } from '@hushos/drive/client';
+import { MAX_FOLDER_BATCH } from '@hushos/drive/protocol';
 import { splitPath } from '@hushos/drive/client';
 import { useQueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
-import { PendingLabel } from '@/components/shared/motion';
+import { useEffect, useId, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
     Dialog,
@@ -12,14 +13,26 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { driveError, inShare, invalidateFolders, refuseWrite } from '@/lib/drive/drive';
+import { toast } from '@/components/ui/toast';
+import { sessionNow } from '@/lib/account/device-session';
+import { createFolderRows } from '@/lib/drive/create-folder';
+import {
+    clientFor,
+    driveError,
+    inShare,
+    putListed,
+    refuseWrite,
+    settleAfterWrite,
+} from '@/lib/drive/drive';
 import { makeFolders, untilWritable } from '@/lib/drive/transfers/uploads';
 import { cue } from '@/lib/platform/sounds';
 
 /*
  * One field. "Reports" makes a folder; "Reports/2026/Q3" makes the chain, each
  * folder wrapped under the one before it, in a single request. The form mounts
- * with the dialog, so every opening starts clean.
+ * with the dialog, so every opening starts clean. Create closes it at once: the
+ * folders show in the list as pending until the server has them, and a failure
+ * says so in a toast (lib/drive/create-folder.ts).
  */
 export function CreateFolderDialog({
     parent,
@@ -57,33 +70,57 @@ function CreateFolderForm({
     const queryClient = useQueryClient();
     const id = useId();
     const [value, setValue] = useState('');
-    const [pending, setPending] = useState(false);
     const [error, setError] = useState('');
     const segments = splitPath(value);
+    // While the name is typed: the people this person trusts, which the new folders are checked
+    // against as they come back.
+    useEffect(() => {
+        try {
+            clientFor(parent.workspaceId).prepareFolders();
+        } catch {
+            // A family folder forgotten here: Create says so.
+        }
+    }, [parent.workspaceId]);
 
-    async function submit() {
+    function submit() {
         if (!segments.length) {
             setError('Enter a folder name.');
             return;
         }
-        setPending(true);
-        setError('');
         try {
             const refused = refuseWrite(parent);
             if (refused) throw new Error(refused);
-            // In someone else's drive, the share and the folder's key as they are now.
-            const into = inShare(parent) ? await untilWritable(queryClient, parent) : parent;
-            const nodes = await makeFolders(into, segments);
-            await invalidateFolders(queryClient, parent.id);
-            cue('success');
-            onCreated?.(nodes);
-            onOpenChange(false);
+            if (segments.length > MAX_FOLDER_BATCH)
+                throw new Error(`Create at most ${MAX_FOLDER_BATCH} folders at a time.`);
+            for (const segment of segments) checkName(segment);
         } catch (error) {
             cue('error');
             setError(driveError(error));
-        } finally {
-            setPending(false);
+            return;
         }
+        // Held to the session it is pressed in: an answer after a lock or a sign-out says nothing.
+        const stands = sessionNow();
+        onOpenChange(false);
+        void createFolderRows(queryClient, parent, segments, {
+            stands,
+            make: async (into, names) =>
+                // In someone else's drive, the share and the folder's key as they are now.
+                makeFolders(inShare(into) ? await untilWritable(queryClient, into) : into, names),
+            put: putListed,
+            settle: (client) => settleAfterWrite(client, { storage: false }),
+            done: (nodes) => {
+                cue('success');
+                onCreated?.(nodes);
+            },
+            failed: (error) => {
+                cue('error');
+                toast.add({
+                    type: 'error',
+                    title: `Couldn’t make “${segments.join('/')}”`,
+                    description: driveError(error),
+                });
+            },
+        });
     }
 
     return (
@@ -91,7 +128,7 @@ function CreateFolderForm({
             className="contents"
             onSubmit={(event) => {
                 event.preventDefault();
-                void submit();
+                submit();
             }}
             noValidate
         >
@@ -126,17 +163,10 @@ function CreateFolderForm({
                 </p>
             </div>
             <DialogFooter>
-                <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => onOpenChange(false)}
-                    disabled={pending}
-                >
+                <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
                     Cancel
                 </Button>
-                <Button type="submit" disabled={pending}>
-                    <PendingLabel pending={pending} idle="Create" busy="Creating" />
-                </Button>
+                <Button type="submit">Create</Button>
             </DialogFooter>
         </form>
     );
