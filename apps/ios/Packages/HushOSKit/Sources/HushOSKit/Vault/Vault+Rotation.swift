@@ -275,6 +275,12 @@ extension Vault {
      * alone or to a key nobody checked.
      */
     public func rotate(_ item: Opened, progress: @Sendable (Int) -> Void = { _ in }) async throws -> RotationOutcome {
+        // In the feed's turn, as every write: a batch of the catalogue's rows opening away from the actor never meets a key
+        // this walk stages or commits, and files nothing over it (Vault+Batch).
+        try await withFeedTurn { try await rotateInTurn(item, progress: progress) }
+    }
+
+    private func rotateInTurn(_ item: Opened, progress: @Sendable (Int) -> Void) async throws -> RotationOutcome {
         let ws = item.node.workspaceId
         // A family folder's walk goes only through the area ledger (iOS 4): never this personal rotation.
         try refuseFamilyWrite(ws)

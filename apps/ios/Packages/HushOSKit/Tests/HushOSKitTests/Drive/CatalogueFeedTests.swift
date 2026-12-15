@@ -886,6 +886,37 @@ extension OnFakeDrive {
     }
 
     /*
+     * A rotation of folder A (a share revoked on this phone) is asked for while a sync's batch holding A and its file is
+     * opening away from the actor. The rotation gives A a fresh key and drops A's row, so no newer row stands for it: the
+     * batch must never file the feed's older key of A over the rotation's. The rotation waits for the feed's turn, as every
+     * write does, and A ends with the key the server holds. Fails if a rotation runs while a batch is away.
+     */
+    @Test func aRotationAskedForWhileABatchOpensAwayKeepsItsKey() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed, page: 10)
+        #expect(await vault.buildCatalogue())
+        let item = try #require(await vault.item(server.a))
+        feed.show(server.a, at: 7)
+        feed.show(server.f, at: 8)
+        await vault.openAway(from: 1)
+        let rotated = HookLog<Bool>()
+        let rotation = HookLog<Task<RotationOutcome, Error>>()
+        await vault.setWhileOpeningAway {
+            guard rotation.all.isEmpty else { return }
+            // Detached, as the screens ask for it: never inside the feed's turn this batch holds.
+            rotation.add(Task.detached { defer { rotated.add(true) }; return try await vault.rotate(item) })
+            // As long as a rotation that doesn't wait would take to land.
+            for _ in 0 ..< 100 where rotated.all.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        }
+        _ = try await vault.sync()
+        await vault.setWhileOpeningAway(nil)
+        _ = try await #require(rotation.all.first).value
+        let held = await vault.heldKey(server.a)
+        #expect(held != nil && held == server.currentKey(server.a), "A holds a key the rotation replaced")
+    }
+
+    /*
      * The pull before a write doesn't get through, and a sync that lands while the write is on its way to the server brings
      * the rows up to date: the write was refused before it was prepared, so nothing it made from the device's rows goes out.
      * Fails if a write is prepared from rows the server hasn't been asked about, whatever they are by the time it is sent.
@@ -1387,6 +1418,7 @@ extension Vault {
 
     func pickRecent(_ count: Int) { recentPick = count }
     func openAway(from rows: Int) { openAwayFrom = rows }
+    func heldKey(_ id: String) -> Data? { nodeKeys[NodeRef(workspaceId: workspace?.workspaceId ?? "", nodeId: id)] }
     func setWhileOpeningAway(_ hook: (@Sendable () async -> Void)?) { whileOpeningAway = hook }
     func workspaceRead() async { await confirmingWorkspace?.value }
 }

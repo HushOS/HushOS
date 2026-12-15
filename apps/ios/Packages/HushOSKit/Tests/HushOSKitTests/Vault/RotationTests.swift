@@ -506,6 +506,9 @@ final class FakeDrive: @unchecked Sendable {
         nodes[id] = updated
     }
 
+    /* The key `id` has on the server now, unwrapped from the envelopes it holds (a rotation's from this device included). */
+    func currentKey(_ id: String) -> Data? { locked { try? serverKey(id) } }
+
     /* `id`'s name as another device reads it: its key unwrapped from the envelopes the server holds, from the workspace key down. */
     func record(_ id: String) throws -> String {
         guard let node = nodes[id] else { throw DriveAPIError.notFound("No node \(id)") }
