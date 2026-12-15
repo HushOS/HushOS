@@ -226,7 +226,8 @@ extension OnFakeDrive {
                     stored: { [unowned self] in stored }, verdict: { [unowned self] _ in verdict }, signIns: { [unowned self] in signIns }, editorOpen: { [unowned self] in editorOpen },
                     stands: { [unowned self] _, user, _ in done.append("stands \(user.name)") },
                     ended: { [unowned self] _ in done.append("ended") },
-                    removed: { [unowned self] _ in done.append("removed") }
+                    removed: { [unowned self] _ in done.append("removed") },
+                    replaced: { [unowned self] _ in done.append("replaced") }
                 ))
             }
         }
@@ -331,6 +332,27 @@ extension OnFakeDrive {
             phone.meanwhile = { [weak phone] in phone?.verdict = heard }
             await phone.watch.ask(Self.session())
             #expect(phone.done == [heard == .ended ? "ended" : "removed"])
+        }
+
+        /*
+         * The drive is open and the app asks behind it; before the answer comes, Files stores another session (a sign-in there).
+         * Whatever the answer, or none, it is about nobody: it signs nothing in and ends nothing, and the app is told, once, so
+         * the drive still showing the last account follows the stored session now rather than the next time the app comes to
+         * the front. Signed out instead (nothing stored), there is nothing to follow. Fails if a replacement goes unsaid, or if
+         * an answer about the last session is acted on.
+         */
+        @Test(arguments: [true, false], [Self.maya, .ended, .removed, nil] as [Auth.SessionCheck?]) @MainActor func aSessionFilesStoredMeanwhileIsFollowedAtOnce(replaced: Bool, answer: Auth.SessionCheck?) async {
+            let phone = Phone([answer])
+            phone.meanwhile = { [weak phone] in phone?.stored = replaced ? Self.session("next") : nil }
+            await phone.watch.ask(Self.session())
+            if replaced {
+                #expect(phone.done == ["replaced"])
+                // Done with: coming back on screen asks nothing more about the last session.
+                await phone.watch.again()
+                #expect(phone.asked == 1 && phone.done == ["replaced"])
+            } else {
+                #expect(!phone.done.contains("replaced"))
+            }
         }
 
         /* A sign-in begun while the question was out: whatever it answers is about nobody any more. */

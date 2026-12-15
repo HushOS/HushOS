@@ -120,12 +120,15 @@ public enum SessionLaunch: Equatable, Sendable {
         let stands: (SharedKeychain.Session, SessionUser, SessionDevice?) -> Void
         let ended: (SharedKeychain.Session) -> Void
         let removed: @MainActor (SharedKeychain.Session) async -> Void
+        /* Another session was stored while the question was out (a sign-in from Files): the app looks at that one, never with this answer. */
+        let replaced: @MainActor (SharedKeychain.Session) -> Void
 
         public init(check: @escaping @MainActor (SharedKeychain.Session) async throws -> Auth.SessionCheck, stored: @escaping () -> SharedKeychain.Session?,
                     verdict: @escaping (SharedKeychain.Session) -> SessionVerdict? = SessionVerdicts.of, signIns: @escaping () -> Int, editorOpen: @escaping () -> Bool, stands: @escaping (SharedKeychain.Session, SessionUser, SessionDevice?) -> Void,
-                    ended: @escaping (SharedKeychain.Session) -> Void, removed: @escaping @MainActor (SharedKeychain.Session) async -> Void) {
+                    ended: @escaping (SharedKeychain.Session) -> Void, removed: @escaping @MainActor (SharedKeychain.Session) async -> Void,
+                    replaced: @escaping @MainActor (SharedKeychain.Session) -> Void = { _ in }) {
             (self.check, self.stored, self.verdict, self.signIns, self.editorOpen) = (check, stored, verdict, signIns, editorOpen)
-            (self.stands, self.ended, self.removed) = (stands, ended, removed)
+            (self.stands, self.ended, self.removed, self.replaced) = (stands, ended, removed, replaced)
         }
     }
 
@@ -168,9 +171,16 @@ public enum SessionLaunch: Equatable, Sendable {
             let signIns = acts.signIns()
             let answer = try? await acts.check(session)
             guard open == session else { continue }
-            guard signIns == acts.signIns(), acts.stored().map({ $0 == session }) ?? true else {
+            let stored = acts.stored()
+            guard signIns == acts.signIns(), stored.map({ $0 == session }) ?? true else {
                 // Someone signed in meanwhile: this answer is about nobody. Without one the question stays, as ever.
                 if answer != nil { open = nil }
+                // Stored by another process (a sign-in from Files), under a drive that may still show this session's account:
+                // the app is told, whatever the answer was, and looks at the stored one itself.
+                if signIns == acts.signIns(), let stored, stored != session {
+                    open = nil
+                    acts.replaced(session)
+                }
                 continue
             }
             // An end another process recorded while this was out is final over an older answer, and over none: this request

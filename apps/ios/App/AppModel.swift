@@ -121,7 +121,9 @@ final class AppModel {
                 guard let self, state != .signedIn || driveStore?.error != DriveStore.sessionEnded || SessionVerdicts.of(session) != .ended else { return }
                 sessionLost(ended: session)
             },
-            removed: { [weak self] session in await self?.forgetRemoved(session) }
+            removed: { [weak self] session in await self?.forgetRemoved(session) },
+            // Files stored another session while the launch's question was out: followed as coming back on screen follows it.
+            replaced: { [weak self] _ in Task { await self?.checkAccount() } }
         ))
         accountChecks = OneAtATime { [weak self] in await self?.checkAccountOnce() }
         NetworkWatch.shared.observe { [weak self] online in
@@ -324,8 +326,8 @@ final class AppModel {
     func checkAccount() async { await accountChecks.run() }
 
     /*
-     * One at a time (`accountChecks`): coming back on screen and a session's end that names one no longer stored can both ask,
-     * and two at once each forgot the last session, so one could end the vault the other went on to install.
+     * One at a time (`accountChecks`): coming back on screen, a session's end that names one no longer stored, and the session
+     * question's report that Files stored another (`SessionWatch`, `replaced`) can all ask, and two at once each forgot the last session, so one could end the vault the other went on to install.
      */
     @ObservationIgnored private var accountChecks: OneAtATime!
 

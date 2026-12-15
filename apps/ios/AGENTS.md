@@ -115,7 +115,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - `TransferOwnership` runs them only for that account and keeps them while nobody is signed in. It drops another account's (or an unowned one's) without a request to the server.
 - `AccountStore` keys the group's account data by `AccountOwner`: the same user id on another server is another account.
 - `TemporaryCopies.claim` does the same for each process's temporary folder (the app at sign-in, the Files extension through its gate).
-- The app checks the keychain's account when it comes back on screen (`AppModel.checkAccount`), so a sign-in from the Files sheet replaces what it shows.
+- The app checks the keychain's account when it comes back on screen (`AppModel.checkAccount`), so a sign-in from the Files sheet replaces what it shows. It checks at once, too, when the session question (`SessionWatch`) finds another session stored while it was out (`replaced`).
     - It runs over `SessionChange`: the same account's new session is adopted in place; another account's stops the last one's queue and notices first.
     - Every change but none drops the last session's family sync, ledger keys and vault (`SessionChange.forgetLastSession`).
     - One check runs at a time (`OneAtATime`): an ask while one runs waits for it and shares one more run after it. Two at once each forgot the last session, so one could end the vault the other installed. An adoption whose vault ended while it waited is looked at again, never installed.
