@@ -119,8 +119,9 @@ private fun Vault.file(rows: List<NodeView>, workspaceId: String, into: MutableM
     // waits for: in batches, at background priority (Batch.kt).
     val opening = mine.filter { it.id !in early }
     val opened = HashMap<String, Opened>()
+    // One that didn't open is filed as unread by openAll, in the same pass.
     for ((row, result) in opening.zip(openAll(opening, replace = true, forget = true, parallelism = OpenThreads.BACKGROUND))) {
-        if (result == null) nodes.putUnread(row) else opened[row.id] = result
+        if (result != null) opened[row.id] = result
     }
     // Filed where the row kept says it is: a newer one kept over the feed's copy may be in another folder.
     for (row in mine) (opened[row.id]?.node ?: row).parentId?.let { parent ->
@@ -289,7 +290,6 @@ private fun Vault.openEarly(rows: Collection<NodeView>, workspaceId: String) {
     for (row in fresh) row.parentId?.let { parent -> if (parents[row.id] != parent) found[row.id] = parent }
     // What the screen waits for: on every core (Batch.kt).
     for ((row, opened) in fresh.zip(openAll(fresh, replace = false, forget = false, parallelism = OpenThreads.WANTED))) {
-        if (opened == null) nodes.putUnread(row)
         (opened?.node ?: row).parentId?.let { parent -> catalogueChildren.getOrPut(parent) { ConcurrentHashMap.newKeySet() }.add(row.id) }
     }
     rememberParents(found)

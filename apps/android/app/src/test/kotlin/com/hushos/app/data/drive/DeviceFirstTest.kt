@@ -336,6 +336,30 @@ class DeviceFirstTest {
     }
 
     /*
+     * A rotation of folder A (a share revoked on this phone) runs while the build's batch holding A and its file opens outside
+     * the lock: it gives A a fresh key and drops A's row, so nothing newer is held in its place. The batch must not open the
+     * feed's older row of A and file its key over the rotation's: the rotation and the server hold the new one, and what this
+     * phone wraps under A afterwards must open. Fails if a batch files a key over one the vault was given while it opened.
+     */
+    @Test
+    fun aRotationWhileABatchOpensKeepsItsKey() {
+        val a = server.folder(server.root, "A")
+        server.file(a, "inner.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        var rotated = 0
+        vault.whileBatchOpens = {
+            if (rotated++ == 0) vault.rotate(vault.resolve(a))
+        }
+        vault.buildCatalogue()
+        vault.whileBatchOpens = null
+        assertEquals("the rotation ran while the build's batch opened", true, rotated > 0)
+        assertTrue("A keeps the key the rotation gave it", server.keyOf(a).contentEquals(vault.nodes.key(vault.workspaceId, a)!!))
+        vault.sync()
+        assertEquals(listOf("inner.txt"), vault.listChildren(a).map { it.name })
+    }
+
+    /*
      * An early open lands as the build hands the whole tree over: a folder asked for then, from a device's copy read before
      * the pull (an SQLite without JSON functions keeps the rows it read), opens a file the feed has just deleted. It must
      * not outlive the handoff. Fails if the eviction of deleted early rows runs outside the lock early opens take.
