@@ -1,0 +1,22 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunTest.kt
+  s_4677cab5ae2f49::t_0490f1672a166d 2277-2278,2280
+  s_4677cab5ae2f49::t_fb40bacfb95d79 2241-2270
+apps/android/app/build.gradle.kts
+  s_4677cab5ae2f49::t_0ccbc3f221f228 275-282
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7734300803fcf8a54df1fdb91fa7bb33f31fc871",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
