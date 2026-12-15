@@ -1,0 +1,50 @@
+apps/web/src/lib/drive/pending-rows.ts
+  s_4677cab5ae2f49::t_0d75afb479eaf6 1-158
+  s_4677cab5ae2f49::t_0af33397256137 159-182
+apps/web/src/components/drive/dialogs/create-folder-dialog.test.tsx
+  s_4677cab5ae2f49::t_53628bbc6e3c87 1-131
+  s_4677cab5ae2f49::t_f8a573c4e47f2a 132-137
+packages/drive/src/client.create-folder.test.ts
+  s_4677cab5ae2f49::t_6e153034555c37 1-205
+e2e/create-folder.spec.ts
+  s_4677cab5ae2f49::t_5e83b589e3a781 1-153
+  s_4677cab5ae2f49::t_f273b0db1ba24b 154-160
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_119ef1a2b05553 332-337
+apps/web/src/lib/drive/create-folder.ts
+  s_4677cab5ae2f49::t_00338be6a82ff6 1-53
+  s_4677cab5ae2f49::t_e7d5ea98ca643f 54-62
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_1340b2b3249457 297,2254-2285,2288-2303
+  s_4677cab5ae2f49::t_989d89432a61e2 2286-2287
+  s_4677cab5ae2f49::t_f3b68099d7596f 298-305
+  s_4677cab5ae2f49::t_89492403616047 2304-2306
+apps/web/src/lib/drive/listing-cache.ts
+  s_4677cab5ae2f49::t_190fbaa7f049f6 1-39
+apps/web/src/lib/drive/pending-rows.test.ts
+  s_4677cab5ae2f49::t_ddc0241c8cf81e 1-58
+apps/web/src/lib/drive/transfers/landing.test.ts
+  s_4677cab5ae2f49::t_8a667190b8fcc8 1-88
+apps/web/src/lib/drive/transfers/landing.ts
+  s_4677cab5ae2f49::t_bd3b7659374f5e 1-36
+apps/web/src/lib/drive/transfers/upload-marks.ts
+  s_4677cab5ae2f49::t_d3c4242b6d5537 1-10
+e2e/areas.ts
+  s_4677cab5ae2f49::t_4b8429f3ee2b6d 59-67,141-150
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "529402a1ac2c1517de1996271e729538616a5a1e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
