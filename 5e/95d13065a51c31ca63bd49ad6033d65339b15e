@@ -1,0 +1,25 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/OneAtATime.swift
+  s_4677cab5ae2f49::t_2516595e63635b 1-30
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_6139240e4db29d 738-739,757-758,949-950,1015,1062-1063
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_59bc8cd41ae059 32-45,134,351-359,387,389-390
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Platform/OneAtATimeTests.swift
+  s_4677cab5ae2f49::t_63a3b52ad75009 1-44
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "5e95d13065a51c31ca63bd49ad6033d65339b15e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
