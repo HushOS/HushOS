@@ -517,20 +517,20 @@ object TransferQueue {
      */
     internal fun runUpload(context: Context, vault: Vault, job: String, file: File, name: String, mime: String?, folder: String, replacingId: String?,
                            family: Family?, waits: KeyChangeWaits, pause: (Long) -> Unit, waiting: () -> Unit, progress: (Float) -> Unit,
-                           now: () -> Long = System::currentTimeMillis, waitKey: String = job): Opened {
+                           now: () -> Long = System::currentTimeMillis, waitKey: String = job, onBegun: (String) -> Unit = {}): Opened {
         Reservations.settleAll(context) { uploadId, workspaceId -> vault.api.abortUpload(uploadId, workspaceId) }
         if (Reservations.landed(context, job)) throw Reservations.Landed()
         if (family != null) {
             // The wait is this job's own (`waitKey`, the worker's id, as the panel and the job's end read it), never its ledger key's:
             // a Retry starts its half hour afresh and its row says it is finishing a key change.
             return FamilyUploads.waitingOutKeyChanges(since = { waits.since(waitKey) }, mark = { waits.mark(waitKey, it) }, now = now, pause = pause, waiting = waiting) {
-                FamilyUploads.upload(vault, family.groupId, family.workspaceId, file, name, mime, folder, replacingId, job, progress)
+                FamilyUploads.upload(vault, family.groupId, family.workspaceId, file, name, mime, folder, replacingId, job, onBegun = onBegun, progress = progress)
             }
         }
         // A new version is found by its node, wherever it is now (another device may have moved it, its old folder gone).
         if (replacingId == null && vault.item(folder) == null) vault.resolve(folder)
         val replacing = replacingId?.let { vault.resolve(it) }
-        return vault.upload(file, name, mime, folder, replacing, vault.makeThumbnail(file, mime), job = job, progress = progress)
+        return vault.upload(file, name, mime, folder, replacing, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
     }
 
     /*
@@ -703,6 +703,7 @@ object TransferQueue {
         val queue = File(context.filesDir, "queue")
         if (dir == null || dir.parentFile != queue || !WriteBacks.isSlot(dir.name)) {
             WorkManager.getInstance(context).cancelWorkById(id)
+            com.hushos.app.data.platform.WriteMarks.ended(com.hushos.app.data.platform.WriteMarks.UPLOAD, "cancelled", id.toString())
             return cleanups.submit { dir?.deleteRecursively() }
         }
         // A file's slot: the save it holds as Cancel is pressed is what is cancelled (read now, without its lock); a save
@@ -979,13 +980,25 @@ private fun CoroutineWorker.recordFailure(kind: String, message: String, file: S
     TransferNotices.ended(applicationContext, TransferNotices.Outcome(id.toString(), jobName(), kind == TransferQueue.UPLOAD, TransferQueue.reasonWords(message), inputData.getString("folder")))
 }
 
+/* What an upload job says while it runs (UploadWorker's progress): the node it made, once begun. */
+object UploadOutput {
+    const val NODE = "node"
+}
+
 class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     private val name get() = jobName()
 
     override suspend fun getForegroundInfo() = TransferQueue.foreground(applicationContext, id.hashCode(), 0f)
 
     // One run per job id at a time: a rerun waits for a stopped run still inside the upload (JobLocks).
-    override suspend fun doWork(): Result = JobLocks.run(id.toString()) { work() }
+    override suspend fun doWork(): Result = JobLocks.run(id.toString()) { work() }.also { result ->
+        // A queued upload's span (WriteMarks) ends with the job, however it ends; a retry keeps it open. Not a slot's save.
+        if (inputData.getString("slot") == null) when (result) {
+            is Result.Success -> com.hushos.app.data.platform.WriteMarks.ended(com.hushos.app.data.platform.WriteMarks.UPLOAD, "completed", id.toString(), always = true)
+            is Result.Failure -> com.hushos.app.data.platform.WriteMarks.ended(com.hushos.app.data.platform.WriteMarks.UPLOAD, "failed", id.toString(), always = true)
+            else -> Unit
+        }
+    }
 
     /*
      * A file's slot of saves another app made (WriteBacks), one run per slot at a time: whatever the slot holds is sent,
@@ -1166,10 +1179,12 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             val end = stoppable({ isStopped }) { checkStop ->
                 val mime = inputData.getString("mime")
                 var shown = 0
+                // The node this run made, once begun: the app's pending row is that node's (never matched by name).
+                var begun: String? = null
                 val progress = { fraction: Float ->
                     // A stop (Cancel, or the network constraint lost) abandons the upload here; the vault aborts it.
                     checkStop()
-                    setProgressAsync(workDataOf("fraction" to fraction))
+                    setProgressAsync(workDataOf("fraction" to fraction, UploadOutput.NODE to begun))
                     val percent = (fraction * 100).toInt()
                     if (percent - shown >= 5) {
                         shown = percent
@@ -1180,7 +1195,8 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 TransferQueue.runUpload(applicationContext, vault, ledger, file, name, mime, folder, inputData.getString("replacing"),
                     if (family != null && familyWorkspace != null) TransferQueue.Family(family, familyWorkspace) else null, waits,
                     pause = { ms -> var left = ms; while (left > 0) { checkStop(); Thread.sleep(minOf(left, 1_000L)); left -= 1_000L } },
-                    waiting = { setProgressAsync(workDataOf("fraction" to 0f)) }, progress = progress, waitKey = this@UploadWorker.id.toString())
+                    waiting = { setProgressAsync(workDataOf("fraction" to 0f)) }, progress = progress, waitKey = this@UploadWorker.id.toString(),
+                    onBegun = { node -> begun = node; setProgressAsync(workDataOf("fraction" to 0f, UploadOutput.NODE to node)) })
             }
             when (end) {
                 is JobEnd.Done -> {
@@ -1195,7 +1211,6 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                         // Its landed row (written at the completion) goes last: a death before here ends a rerun as uploaded.
                         Reservations.forgetLanded(applicationContext, ledger)
                     }
-                    com.hushos.app.data.platform.WriteMarks.ended(com.hushos.app.data.platform.WriteMarks.UPLOAD, "completed", this@UploadWorker.id.toString())
                     Result.success()
                 }
                 // Nothing said, nothing recorded: WorkManager drops a cancelled job and reschedules one whose constraint went.

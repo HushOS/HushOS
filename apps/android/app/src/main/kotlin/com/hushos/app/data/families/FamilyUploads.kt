@@ -84,14 +84,14 @@ object FamilyUploads {
      * puts it (another member moved it, and those folders may be gone or in the trash). A new file goes into its folder.
      */
     fun upload(vault: Vault, groupId: String, workspaceId: String, file: File, name: String, mime: String?, folderId: String, replacingId: String?,
-               job: String, progress: (Float) -> Unit): Opened {
+               job: String, onBegun: (String) -> Unit = {}, progress: (Float) -> Unit): Opened {
         open(vault, groupId, workspaceId, folderId.takeIf { replacingId == null })
         val replacing = replacingId?.let { id ->
             val last = vault.item(workspaceId, id)?.node?.parentId
             listedIn(vault, workspaceId, last, id) ?: listedIn(vault, workspaceId, folderId.takeIf { it != last }, id)
                 ?: relocated(vault, workspaceId, id) ?: throw NotFound("This item no longer exists.")
         }
-        return vault.upload(file, name, mime, folderId, replacing, vault.makeThumbnail(file, mime), job = job, progress = progress)
+        return vault.upload(file, name, mime, folderId, replacing, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
     }
 
     /* A folder the server says is gone or in the trash: it holds nothing to look for (never the network's failure). */

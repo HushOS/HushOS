@@ -333,7 +333,9 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     // What is in the folder and doesn't open here: shown after the rest, and never among what can be picked or opened.
     val unread = folderId?.takeIf { loaded }?.let { state.unread[it] }.orEmpty()
     // What is on its way into the folder (a new folder, a queued upload): drawn after its rows, and never picked or opened.
-    val pending = folderId?.takeIf { loaded }?.let { state.pendingIn(it) }.orEmpty()
+    val pending = folderId?.let { state.pendingIn(it) }.orEmpty()
+    // Folders made here while the folder's first listing is still out: drawn over its loading rows, with what is pending.
+    val ahead = folderId?.let { state.aheadOfFirst(it) }.orEmpty()
     val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
     // Sorted once per change of the folder's rows or the order, not on every recomposition (a pick,
     // a menu): a few thousand names take milliseconds to sort.
@@ -530,6 +532,12 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                 }
                             }
                         }
+                        if (!loaded && words.isEmpty() && folderId !in state.failedFolders) {
+                            items(ahead, key = { "ahead:" + it.id }) { made ->
+                                NodeRow(model, state, made, onClick = { if (made.isFolder) { query = ""; stack.add(made) } }, onLongClick = {})
+                            }
+                            items(pending, key = { "pending:" + it.key }) { PendingNodeRow(it) }
+                        }
                         when {
                             // The web's words for a family space someone was removed from (family-space.tsx).
                             removed -> item(key = "removed") {
@@ -594,7 +602,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                         // Where this person may write in the folder on screen, as for any row of it; not while selecting.
                         fun moreFor(node: com.hushos.app.data.drive.NodeView): (() -> Unit)? = if (can.change && !selecting && node.id !in state.trashing) ({ unreadFor = node }) else null
                         // A search and a tag go by names and records these don't have here.
-                        if (words.isEmpty() && tagFilter == null) {
+                        if (loaded && words.isEmpty() && tagFilter == null) {
                             if (grid) items(pending.chunked(columns), key = { "pending:" + it.first().key }) { line -> TileRow(columns, line.size) { slot -> PendingTile(line[slot]) } }
                             else items(pending, key = { "pending:" + it.key }) { PendingNodeRow(it) }
                         }

@@ -227,6 +227,7 @@ fun UnreadableRow(node: NodeView, onMore: (() -> Unit)? = null) {
 @Composable
 fun PendingNodeRow(row: PendingRow) {
     val alpine = Alpine.colors
+    PendingShown(row)
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = AlpineSpace.S4).semantics(mergeDescendants = true) { disabled() },
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(36.dp).alpha(0.5f), contentAlignment = Alignment.Center) { if (row.folder) FolderMark() else PageMark(row.name) }
@@ -238,6 +239,18 @@ fun PendingNodeRow(row: PendingRow) {
 }
 
 internal fun pendingWords(row: PendingRow) = if (row.folder) "Creating" else "Uploading"
+
+/*
+ * Says the row is on screen (WriteMarks' `row-shown`) once it is composed, which a lazy list does only for rows in view: as
+ * the composition is applied, and once (WriteMarks keeps which were said).
+ */
+@Composable
+internal fun PendingShown(row: PendingRow) {
+    androidx.compose.runtime.SideEffect {
+        if (row.folder) com.hushos.app.data.platform.WriteMarks.rowShown(com.hushos.app.data.platform.WriteMarks.CREATE, row.key)
+        else com.hushos.app.data.platform.WriteMarks.rowShown(com.hushos.app.data.platform.WriteMarks.UPLOAD, row.key.removePrefix("upload:"))
+    }
+}
 
 /* A long press and nothing for a tap, which an unreadable row doesn't take. */
 internal fun Modifier.longPress(action: (() -> Unit)?): Modifier =
