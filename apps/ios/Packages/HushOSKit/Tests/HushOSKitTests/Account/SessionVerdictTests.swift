@@ -366,53 +366,15 @@ extension OnFakeDrive {
         /*
          * The drive is open and the app asks behind it; while the question is out, Files or Finder asks too and records that the
          * session ended, or that this phone was removed. The app's own request then says it is signed in, or gets no answer at
-         * all. The recorded end closes the drive, at once, either way. A recorded removal closes it too, but wipes nothing: only
-         * an answer of this app's own does. Fails if the older answer is taken (the app's stands() refuses a session that is
-         * out, so the drive stayed open on it with nobody left to close it), or if what another process heard wipes the phone.
+         * all. The recorded end closes the drive at once, either way (the app's end of a session then does what it always did
+         * with a recorded removal). Fails if the older answer is taken (the app's stands() refuses a session that is out, so the
+         * drive stayed open on it with nobody left to close it), or if a request that failed leaves the drive open on it.
          */
-        @Test(arguments: [SessionVerdict.ended, .removed], [true, false]) @MainActor func anEndAnotherProcessHeardClosesTheDriveAndWipesNothing(heard: SessionVerdict, answered: Bool) async {
+        @Test(arguments: [SessionVerdict.ended, .removed], [true, false]) @MainActor func anEndAnotherProcessHeardClosesTheDriveAtOnce(heard: SessionVerdict, answered: Bool) async {
             let phone = Phone([answered ? Self.maya : nil])
             phone.meanwhile = { [weak phone] in phone?.verdict = heard }
             await phone.watch.ask(Self.session())
             #expect(phone.done == ["ended"])
-        }
-
-        /*
-         * Files heard that this phone was removed; the app's own requests don't get through. The drive closes and the phone is
-         * not wiped, and the question stays open: asked again on reconnecting and coming to the front (`again`), however many
-         * fail, until the server answers the app itself, and wiped then, once. Fails if the removal is wiped on what Files heard,
-         * or if a failed request drops the question (signed out, never asked again, never wiped).
-         */
-        @Test @MainActor func aRemovalHeardElsewhereIsAskedUntilTheAppHearsItItself() async {
-            let phone = Phone([nil, nil, .removed])
-            phone.verdict = .removed
-            await phone.watch.ask(Self.session())
-            #expect(phone.done == ["ended"] && phone.asked == 1)
-            await phone.watch.again()
-            #expect(!phone.done.contains("removed") && phone.asked == 2)
-            await phone.watch.again()
-            #expect(phone.done.last == "removed" && phone.done.filter { $0 == "removed" }.count == 1 && phone.asked == 3)
-            await phone.watch.again()
-            #expect(phone.asked == 3)
-        }
-
-        /*
-         * A launch finds the session recorded as removed (Files heard it). It asks first, for a few seconds: removed again, this
-         * time to the app, it wipes; with no answer it shows sign-in and wipes nothing. Fails if a launch wipes on what another
-         * process heard.
-         */
-        @Test @MainActor func aLaunchWipesOnlyOnItsOwnAnswer() async {
-            let session = Self.session()
-            for answered in [true, false] {
-                var waits: [TimeInterval] = []
-                let next = await SessionLaunch.decide(stored: { session }, verdict: { _ in .removed }) { _, limit in
-                    waits.append(limit)
-                    guard answered else { throw URLError(.timedOut) }
-                    return .removed
-                }
-                #expect(next == (answered ? .wipe(session) : .signIn(session)))
-                #expect(waits == [SessionLaunch.patience])
-            }
         }
 
         /*

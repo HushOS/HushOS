@@ -347,8 +347,8 @@ final class AppModel {
             // Heard of while the app was away (Files met a 401): over, the drive closes now; suspended, the server is asked.
             // Else what is still unanswered is asked again.
             if let shown, !ownChange.mutesSessionEnd, driveStore?.error != DriveStore.sessionEnded, let verdict = SessionVerdicts.of(shown), verdict != .good {
-                // Removed, as another process heard it: asked here too, and wiped only on this app's own answer (SessionWatch).
                 switch verdict {
+                case .removed: await forgetRemoved(shown)
                 case .ended: sessionWatch.end(shown)
                 default: await settle(shown)
                 }
@@ -479,10 +479,7 @@ final class AppModel {
         case .ended:
             SharedKeychain.delete(SharedKeychain.sessionAccount)
         case .removed:
-            // Heard by another process, or this app's answer not acted on yet: the phone is wiped only on this app's own answer.
-            // Until it comes the question stays open, asked again on reconnecting, coming to the front and launching.
-            declinedToken = over.token
-            sessionWatch.keep(over)
+            Task { await forgetRemoved(over) }
         default:
             // Coming back on screen never follows it by itself.
             declinedToken = over.token
