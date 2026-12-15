@@ -312,6 +312,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     override val state: StateFlow<DriveState> = _state
     private var vault: Vault? = null
         set(value) {
+            // Its session ended or was replaced: the drive's load of it stops, and nothing here holds it (its keys, its tree).
+            if (field !== value) endRootLoad()
             field = value
             // A family walk WorkManager runs in this process works through this vault while it is the session's.
             com.hushos.app.data.LiveVaults.app = value
@@ -1401,6 +1403,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private var deviceRecent: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     /* The load under way, and the vault it opens: a second ask for the same vault joins it. */
     private var rootLoad: Pair<Vault, kotlinx.coroutines.Job>? = null
+
+    private fun endRootLoad() {
+        rootLoad?.second?.cancel()
+        rootLoad = null
+        // Whatever waits for it (a refresh, Recent) goes on, and finds the next vault or none.
+        deviceFolders?.complete(Unit)
+        deviceRecent?.complete(Unit)
+    }
 
     fun loadRoot(): kotlinx.coroutines.Job {
         val from = vault ?: return kotlinx.coroutines.Job().apply { complete() }

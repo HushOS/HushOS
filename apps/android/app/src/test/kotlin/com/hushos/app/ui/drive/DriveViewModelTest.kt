@@ -216,6 +216,24 @@ class DriveViewModelTest {
     }
 
     /*
+     * Signed out, the model keeps nothing that reaches the session's vault, which holds the account's keys and its opened
+     * tree. Fails if anything the model holds (the drive's load among them) still reaches it once the session ended.
+     */
+    @Test
+    fun aSignedOutModelHoldsNoVault() {
+        val ended = java.lang.ref.WeakReference(model.currentVault!!)
+        model.signOut()
+        eventually("signed out") { model.state.value.gate == Gate.SIGNED_OUT }
+        val until = System.currentTimeMillis() + 10_000
+        while (ended.get() != null && System.currentTimeMillis() < until) {
+            System.gc()
+            main()
+            Thread.sleep(50)
+        }
+        assertEquals("the ended session's vault is still reachable", null, ended.get())
+    }
+
+    /*
      * A folder on screen is deleted for good on another device: once the feed says so, its rows go rather than staying drawn
      * with an alert. Fails if what was drawn of a folder the server says is gone is kept.
      */
