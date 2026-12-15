@@ -813,6 +813,38 @@ extension OnFakeDrive {
     }
 
     /*
+     * The adoption interleaving again: the old vault's copies ended here, a read withdrew its catalogue, and a refresh still
+     * on it then syncs, with a change waiting on the server. Nothing is asked, nothing built, and nothing written to the
+     * mirror, which is the next session's: the sync is given up as cancelled. Fails if a superseded vault starts a build,
+     * asks for a page or commits one.
+     */
+    @Test func aSupersededVaultsSyncSendsAndWritesNothing() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let file = Self.newMirror()
+            let account = CopyEpoch()
+            let vault = try await vault(feed, at: file, account: account)
+            #expect(try await vault.buildCatalogue())
+            let workspace = server.workspace
+            let cursor = try #require(Mirror(url: file)).state(workspace)?.cursor
+            feed.trash(server.f, at: 50)
+            let sent = HookLog<String>()
+            server.intercept = { method, parts, _ in
+                sent.add("\(method) \(parts.joined(separator: "/"))")
+                return nil
+            }
+            let pages = feed.asked.count
+            TemporaryCopies.endAccount(account)
+            #expect(await vault.catalogueChildren(of: server.root) == nil)
+            await #expect(throws: CancellationError.self) { _ = try await vault.sync() }
+            #expect(sent.all.isEmpty, "\(sent.all)")
+            #expect(feed.asked.count == pages, "the feed was asked")
+            #expect(try #require(Mirror(url: file)).state(workspace)?.cursor == cursor)
+        }
+    }
+
+    /*
      * A folder's only page is on its way when Files hears a 401 (the session suspended). What it brings is neither opened nor
      * indexed, and the listing is refused as the session's end. Fails if a page that landed after the session went out is
      * taken in (a withdrawn folder drawn again under a suspended session).

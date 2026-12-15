@@ -324,6 +324,8 @@ extension Vault {
                     case .readState:
                         step = try feed.answer(answer: mirror.state(workspaceId).map { .state($0) } ?? .failed(.storage))
                     case .ask(let since, let limit):
+                        // Superseded here (another session adopted, a sign-out): nothing more is asked under it.
+                        guard copySession.stands else { throw CancellationError() }
                         let pulling = catalogueMarks.beginInterval("Pull feed", id: mark, "from \(since)")
                         let answer: FeedAnswer
                         do {
@@ -342,6 +344,8 @@ extension Vault {
                             step = try feed.answer(answer: .failed(.malformed))
                             continue
                         }
+                        // Nor kept: the mirror is the next session's now.
+                        guard copySession.stands else { throw CancellationError() }
                         switch mirror.commit(workspaceId, batch) {
                         case .committed: step = try feed.answer(answer: .committed)
                         case .moved: step = try feed.answer(answer: .moved)
@@ -503,6 +507,8 @@ extension Vault {
     /* The build, begun once: callers that arrive meanwhile wait for the same one. Building from here, so they wait. */
     private func startBuild() -> Task<Bool, Never> {
         if let running = catalogueBuilding { return running }
+        // A vault superseded here builds nothing: no request, nothing written to the mirror the next session reads.
+        guard copySession.stands else { return Task { false } }
         if mirror != nil { catalogueState = .building }
         let build = Task {
             let pulled = await self.performBuild()
@@ -532,6 +538,11 @@ extension Vault {
         // The copy kept here may answer for the workspace: the catalogue only draws from it (`displayWorkspace`).
         do { workspaceId = try await displayWorkspace().workspaceId } catch {
             catalogueState = .failed(ErrorWords.say(error) ?? ErrorWords.generic)
+            return false
+        }
+        // Superseded while the workspace was read: the mirror is the next session's, and nothing of it is cleared from here.
+        guard copySession.stands else {
+            catalogueState = .failed(ErrorWords.generic)
             return false
         }
         // One workspace per device: another account's tree is not kept beside this one.
@@ -653,6 +664,8 @@ extension Vault {
     @discardableResult
     public func sync() async throws -> Set<String>? {
         guard mirror != nil else { return nil }
+        // Superseded here: given up, as cancelled, before anything is asked or built (`refuseEndedSession`).
+        guard copySession.stands else { throw CancellationError() }
         // Only this device's workspace copy has answered so far: asked again, in the background (a reconnect brings this here).
         _ = confirmWorkspace()
         if let running = catalogueBuilding ?? (catalogueState == .ready ? nil : startBuild()) {
