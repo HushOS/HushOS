@@ -499,6 +499,30 @@ class DeviceFirstTest {
     }
 
     /*
+     * The drive opened from the device with the feed out of reach, and another device renamed a file meanwhile. The first
+     * write catches up first and files the rename; the next sync still names it, so the screens drawing the old name redraw.
+     * Fails if the changes a write's preflight read are swallowed, which leaves the device's old rows on screen.
+     */
+    @Test
+    fun aWritesPreflightLeavesItsChangesForTheNextSync() {
+        val folder = server.folder(server.root, "Folder")
+        val file = server.file(folder, "old.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.workspaceConfirmed = true
+        vault.openFromDevice(server.root)
+        server.dropReply = { _, path -> path.contains("changes") }
+        assertEquals("built from the device alone", false, vault.buildCatalogue())
+        server.dropReply = null
+        server.renameAs(file, "new.txt")
+        vault.createFolder(server.root, "New")
+        val touched = vault.sync()
+        assertTrue("the rename is named: $touched", touched != null && file in touched && folder in touched)
+        assertEquals(listOf("new.txt"), names(vault, folder))
+    }
+
+    /*
      * The workspace saved on the phone draws the drive, but a write needs the server's: its grant may be one a key change
      * replaced. With the server out of reach, a new folder is refused before anything is sent, as refused, not as a
      * request that may have landed. Fails if a write goes out under the saved workspace alone.

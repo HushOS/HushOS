@@ -227,7 +227,8 @@ internal fun Vault.requireAtHead() {
     try {
         if (!workspaceConfirmed) confirmWorkspace()
         if (earlyOpened && !earlyAtHead) {
-            if (sync() == null) throw Unreachable()
+            // What it brings is owed to the next sync's caller, which redraws it: the screens never heard of it here.
+            synchronized(syncLock) { syncOnce()?.let(owedTouched::addAll) } ?: throw Unreachable()
             earlyAtHead = true
         }
     } catch (error: Exception) {
@@ -433,6 +434,16 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
  * phone alone. Files is told of every folder whose children changed.
  */
 fun Vault.sync(): Set<String>? = synchronized(syncLock) {
+    val touched = syncOnce() ?: return null
+    // And what a write's preflight filed since the last caller was told (requireAtHead).
+    if (owedTouched.isEmpty()) return touched
+    val owed = owedTouched.toSet()
+    owedTouched.removeAll(owed)
+    return touched + owed
+}
+
+/* One sync, under `syncLock`: what it filed, as `sync` says, without what a preflight owes. */
+private fun Vault.syncOnce(): Set<String>? {
     // Not ready with a catalogue already filed (a rebuild threw, or a sync found rows under a folder it never saw):
     // built again against what was filed, so Files hears what changed, as from any sync. A first build tells nobody,
     // since nothing was listed from it yet.
