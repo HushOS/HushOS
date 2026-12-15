@@ -35,7 +35,7 @@ public final class PendingFolders {
         let row = PendingRow(id: "pending-folder-" + UUID().uuidString, folderId: folderId, name: name, kind: .folder)
         let mark = WriteMarks.begin(.createFolder)
         rows.append(row)
-        WriteMarks.event(.rowShown, mark)
+        WriteMarks.event(.rowAdded, mark)
         defer {
             rows.removeAll { $0.id == row.id }
             WriteMarks.end(.createFolder, mark)
@@ -46,69 +46,110 @@ public final class PendingFolders {
     }
 }
 
-/* An upload as the queue holds it, for its folder's pending row. */
+/* An upload as the queue holds it now: its stage, by the queue's record id. */
 public struct QueuedUpload: Sendable {
     public enum Stage: Sendable { case waiting, sending, finishing, done, failed }
     public let id: UUID
-    public let name: String
-    public let folderId: String?
-    public let replacing: Bool
     public let stage: Stage
-    /* The node the server gave it at begin (nil until sealed). */
-    public let nodeId: String?
 
-    public init(id: UUID, name: String, folderId: String?, replacing: Bool, stage: Stage, nodeId: String?) {
+    public init(id: UUID, stage: Stage) {
         self.id = id
-        self.name = name
-        self.folderId = folderId
-        self.replacing = replacing
         self.stage = stage
-        self.nodeId = nodeId
     }
 }
 
-extension PendingRow {
-    /*
-     * The queue's uploads into `folderId` that its list doesn't show yet: from queueing until the real row is listed. A
-     * replacement has its row already; a failure leaves the folder (the queue's row says why and offers Retry).
-     */
-    public static func uploads(_ queue: [QueuedUpload], in folderId: String, listed: [Opened]) -> [PendingRow] {
-        let shown = Set(listed.map { $0.id.lowercased() })
-        return queue.compactMap { upload in
-            guard upload.folderId?.lowercased() == folderId.lowercased(), !upload.replacing, upload.stage != .failed else { return nil }
-            if let nodeId = upload.nodeId, shown.contains(nodeId.lowercased()) { return nil }
-            // Landed without a node to look for (its row didn't open here): the folder's own listing has it.
-            if upload.stage == .done, upload.nodeId == nil { return nil }
-            return PendingRow(id: "pending-upload-" + upload.id.uuidString, folderId: folderId, name: upload.name, kind: .file)
+/*
+ * Files on their way into a folder, drawn from the moment the queue takes them until the folder lists their real row,
+ * kept apart from the transfer panel (whose finished rows go after a few seconds, or at once on Clear): a file is retired
+ * the first time its folder lists its node, and never drawn again, so a move or a trash after that brings nothing back.
+ * A replacement gets none (the file's own row stands); a failure or a cancel takes it off (the queue says why), and a Retry
+ * draws it again while it is still waiting to land.
+ */
+@MainActor
+@Observable
+public final class PendingUploads {
+    private struct Entry {
+        let id: UUID
+        let name: String
+        let folderId: String
+        var nodeId: String?
+    }
+    private var entries: [Entry] = []
+
+    public init() {}
+
+    public func queued(_ id: UUID, name: String, in folderId: String) {
+        guard !entries.contains(where: { $0.id == id }) else { return }
+        entries.append(Entry(id: id, name: name, folderId: folderId))
+    }
+
+    /* Landed as `nodeId`; nil (its row didn't open in this process) leaves nothing to wait for, so it goes. */
+    public func landed(_ id: UUID, as nodeId: String?) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        if let nodeId { entries[index].nodeId = nodeId } else { entries.remove(at: index) }
+    }
+
+    /* Whether any landed file waits for its folder to list it (what `retire` would look at). */
+    public var awaitingRows: Bool { entries.contains { $0.nodeId != nil } }
+
+    /* Retires each landed file whose folder now lists its node: the real row has taken its place, for good. */
+    public func retire(listed: (String) -> [Opened]?) {
+        guard awaitingRows else { return }
+        entries.removeAll { entry in
+            guard let nodeId = entry.nodeId?.lowercased(), let rows = listed(entry.folderId) else { return false }
+            return rows.contains { $0.id.lowercased() == nodeId }
         }
     }
+
+    /* The folder's pending files, as the queue holds them now: a failed or cancelled one isn't drawn. */
+    public func rows(in folderId: String, queue: [QueuedUpload]) -> [PendingRow] {
+        let folder = folderId.lowercased()
+        let mine = entries.filter { $0.folderId.lowercased() == folder }
+        guard !mine.isEmpty else { return [] }
+        let stages = Dictionary(queue.map { ($0.id, $0.stage) }, uniquingKeysWith: { first, _ in first })
+        return mine.compactMap { entry in
+            switch stages[entry.id] {
+            case .failed: return nil
+            // Off the queue: landed (and the panel let its row go) if a node was named, else cancelled or dropped.
+            case nil: if entry.nodeId == nil { return nil }
+            default: break
+            }
+            return PendingRow(id: "pending-upload-" + entry.id.uuidString, folderId: folderId, name: entry.name, kind: .file)
+        }
+    }
+
+    public func reset() { entries = [] }
 }
 
 /* What a finished transfer changed on screen: an upload, its own folder; a keep, every list (its kept mark). */
 public enum Landing: Sendable {
-    case upload(folderId: String?)
+    case upload(id: UUID, folderId: String?, nodeId: String?)
     case keep
 
-    /* The loaded folders to list again: never every folder for one file. */
-    public func folders(among loaded: some Collection<String>) -> [String] {
+    /*
+     * The folders to list again, of those listed and those whose first listing is under way (it may have read the folder
+     * before the file landed): never every folder for one file.
+     */
+    public func folders(listed: some Collection<String>, loading: some Collection<String>) -> [String] {
         switch self {
-        case .upload(let folderId):
+        case .upload(_, let folderId, _):
             guard let folderId else { return [] }
-            return loaded.filter { $0.lowercased() == folderId.lowercased() }
+            let id = folderId.lowercased()
+            return (listed.first { $0.lowercased() == id } ?? loading.first { $0.lowercased() == id }).map { [$0] } ?? []
         case .keep:
-            return Array(loaded)
+            return Array(Set(listed).union(loading))
         }
     }
 }
 
 /*
  * Points of interest for the writes a person waits on, in Instruments and `log show --signpost`: `Create folder` from the
- * name given to the row shown to the server's answer, `Upload start` from queued to the row shown, the begin answered and
- * the file landed.
+ * name given to its pending row added to the server's answer, `Upload start` from queued to its pending row added, the
+ * begin answered and the file landed. The rows are added to the store there; SwiftUI draws them in its next pass.
  */
 public enum WriteMarks {
     public enum Interval: Sendable { case createFolder, uploadStart }
-    public enum Event: Sendable { case rowShown, begun }
+    public enum Event: Sendable { case rowAdded, begun }
     public struct Mark: Sendable {
         let id: OSSignpostID
         let state: OSSignpostIntervalState
@@ -126,7 +167,7 @@ public enum WriteMarks {
 
     public static func event(_ event: Event, _ mark: Mark) {
         switch event {
-        case .rowShown: marks.emitEvent("Row shown", id: mark.id)
+        case .rowAdded: marks.emitEvent("Row added", id: mark.id)
         case .begun: marks.emitEvent("Upload begun", id: mark.id)
         }
     }

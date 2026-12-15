@@ -94,28 +94,39 @@ extension OnFakeDrive {
         }
 
         /*
-         * The new folder's row is on screen while its creation is at the server, and goes when the server refuses it, with
-         * the refusal handed back to be said; nothing is filed. Fails if the row waits for the answer, or outlives a failure.
+         * The new folder's row is on screen from before its creation is sent until after the server answered, and goes when
+         * the server refuses it, with the refusal handed back to be said; nothing is filed. Fails if the row waits for the
+         * answer, or outlives a failure.
          */
         @MainActor @Test func aPendingFolderIsShownBeforeTheAnswerAndGoesOnFailure() async throws {
             let server = try FakeDrive()
             let vault = try await ownVault(server)
             _ = try await vault.listChildren(of: server.root)
             let pending = PendingFolders()
-            final class Seen: @unchecked Sendable { var names: [String]? }
-            let seen = Seen()
+            let asked = Count()
             server.intercept = { method, parts, _ in
                 guard method == "POST", parts.last == "folders" else { return nil }
-                seen.names = DispatchQueue.main.sync { MainActor.assumeIsolated { pending.rows(in: server.root).map(\.name) } }
+                asked.add()
                 return (500, ["message": "Down for a moment."])
             }
+            var before: [String] = []
+            var answered: [String] = []
             var filed: [Opened] = []
             await #expect(throws: (any Error).self) {
                 _ = try await pending.create(named: "Trips", in: server.root, filed: { filed.append($0) }) {
-                    try await vault.createFolder(in: server.root, name: "Trips")
+                    before = pending.rows(in: server.root).map(\.name)
+                    do {
+                        return try await vault.createFolder(in: server.root, name: "Trips")
+                    } catch {
+                        // The server has answered (refused): the row stood through the whole request.
+                        answered = pending.rows(in: server.root).map(\.name)
+                        throw error
+                    }
                 }
             }
-            #expect(seen.names == ["Trips"])
+            #expect(asked.value == 1)
+            #expect(before == ["Trips"])
+            #expect(answered == ["Trips"])
             #expect(pending.rows.isEmpty)
             #expect(filed.isEmpty)
 
@@ -133,45 +144,65 @@ extension OnFakeDrive {
 }
 
 /*
- * The queue's uploads as their folder shows them before they land, and what a landing lists again.
+ * Files on their way as their folder draws them (PendingUploads), and what a landing lists again.
  */
-@Suite struct PendingUploadRowsTests {
-    let folder = "f"
-    func queued(_ name: String, in folderId: String? = "f", replacing: Bool = false, _ stage: QueuedUpload.Stage = .waiting, node: String? = nil) -> QueuedUpload {
-        QueuedUpload(id: UUID(), name: name, folderId: folderId, replacing: replacing, stage: stage, nodeId: node)
+@MainActor @Suite struct PendingUploadRowsTests {
+    func row(_ id: String, in folder: String = "f") -> Opened {
+        Opened(node: NodeView(id: id, workspaceId: "w", parentId: folder, kind: "file", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "",
+                              metadataVersion: 1, metadataEnvelope: "", currentVersion: nil, trashedAt: nil, changeSeq: 1,
+                              createdAt: "2026-12-16T00:00:00.000Z", updatedAt: "2026-12-16T00:00:00.000Z"),
+               metadata: NodeMetadata(name: "a.jpg", mime: nil, size: nil, modified: nil, attributes: [:]), nodeKey: nil)
     }
 
     /*
-     * Queued and not yet sealed, it is in its folder's list by the name picked, and nowhere else; a replacement adds no row
-     * (the file's own stands), and a failure leaves the list. Fails if a queued file waits to land before it shows.
+     * Queued, it is in its folder by the name picked and nowhere else; a failure, or a cancel (off the queue without
+     * landing), takes it off. Fails if a queued file waits to land before it shows, or a failed one stays.
      */
     @Test func aQueuedUploadIsAPendingRowInItsFolderAtOnce() {
-        let queue = [queued("a.jpg"), queued("b.jpg", in: "other"), queued("c.jpg", replacing: true), queued("d.jpg", .failed)]
-        let rows = PendingRow.uploads(queue, in: "F", listed: [])
-        #expect(rows.map(\.name) == ["a.jpg"])
-        #expect(rows.first?.kind == .file)
-        #expect(PendingRow.uploads(queue, in: "other", listed: []).map(\.name) == ["b.jpg"])
+        let pending = PendingUploads()
+        let (a, b) = (UUID(), UUID())
+        pending.queued(a, name: "a.jpg", in: "F")
+        pending.queued(b, name: "b.jpg", in: "other")
+        let waiting = [QueuedUpload(id: a, stage: .waiting), QueuedUpload(id: b, stage: .waiting)]
+        #expect(pending.rows(in: "f", queue: waiting).map(\.name) == ["a.jpg"])
+        #expect(pending.rows(in: "f", queue: waiting).first?.kind == .file)
+        #expect(pending.rows(in: "other", queue: waiting).map(\.name) == ["b.jpg"])
+        #expect(pending.rows(in: "f", queue: [QueuedUpload(id: a, stage: .failed)]).isEmpty)
+        #expect(pending.rows(in: "f", queue: []).isEmpty)
     }
 
-    /* Sealed and on its way it stays; once its folder lists the node, the real row has taken its place. Fails on a gap or a double. */
-    @Test func aPendingUploadGivesWayOnlyToItsRealRow() throws {
+    /*
+     * Landed, it stays drawn after the transfer panel lets its row go, until its folder lists the node; from then on it is
+     * never drawn again, even with its finished record still queued and the file moved or trashed away. Fails on a gap
+     * before the real row, or a placeholder that comes back.
+     */
+    @Test func aPendingUploadGivesWayOnlyToItsRealRowAndNeverReturns() {
+        let pending = PendingUploads()
+        let id = UUID()
         let node = UUID().uuidString.lowercased()
-        let sending = queued("a.jpg", .sending, node: node)
-        #expect(PendingRow.uploads([sending], in: folder, listed: []).count == 1)
-        let landed = queued("a.jpg", .done, node: node)
-        #expect(PendingRow.uploads([landed], in: folder, listed: []).count == 1)
-        let row = Opened(node: NodeView(id: node.uppercased(), workspaceId: "w", parentId: folder, kind: "file", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "",
-                                        metadataVersion: 1, metadataEnvelope: "", currentVersion: nil, trashedAt: nil, changeSeq: 1,
-                                        createdAt: "2026-12-16T00:00:00.000Z", updatedAt: "2026-12-16T00:00:00.000Z"),
-                         metadata: NodeMetadata(name: "a.jpg", mime: nil, size: nil, modified: nil, attributes: [:]), nodeKey: nil)
-        #expect(PendingRow.uploads([landed], in: folder, listed: [row]).isEmpty)
+        pending.queued(id, name: "a.jpg", in: "f")
+        pending.landed(id, as: node)
+        #expect(pending.rows(in: "f", queue: []).map(\.name) == ["a.jpg"])
+        pending.retire { $0 == "f" ? [row("other")] : nil }
+        #expect(pending.rows(in: "f", queue: []).count == 1)
+        pending.retire { $0 == "f" ? [row(node.uppercased())] : nil }
+        #expect(pending.rows(in: "f", queue: []).isEmpty)
+        #expect(!pending.awaitingRows)
+        // Moved away since, its done record still on the panel: nothing comes back.
+        pending.retire { _ in [] }
+        #expect(pending.rows(in: "f", queue: [QueuedUpload(id: id, stage: .done)]).isEmpty)
     }
 
-    /* An upload that lands lists its own folder again, none of the others open; a keep, all of them. Fails if one file relists every folder. */
+    /*
+     * An upload that lands lists its own folder again, on screen or with its first listing under way, and none of the others;
+     * a keep, all of them. Fails if one file relists every folder, or a folder still loading misses it.
+     */
     @Test func aLandedUploadListsOnlyItsFolderAgain() {
-        let loaded = ["root", "F", "photos"]
-        #expect(Landing.upload(folderId: "f").folders(among: loaded) == ["F"])
-        #expect(Landing.upload(folderId: "closed").folders(among: loaded).isEmpty)
-        #expect(Set(Landing.keep.folders(among: loaded)) == Set(loaded))
+        let listed = ["root", "F", "photos"]
+        let upload = { (folder: String) in Landing.upload(id: UUID(), folderId: folder, nodeId: "n") }
+        #expect(upload("f").folders(listed: listed, loading: []) == ["F"])
+        #expect(upload("new").folders(listed: listed, loading: ["NEW"]) == ["NEW"])
+        #expect(upload("closed").folders(listed: listed, loading: ["new"]).isEmpty)
+        #expect(Set(Landing.keep.folders(listed: listed, loading: ["new"])) == Set(listed + ["new"]))
     }
 }
