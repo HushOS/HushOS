@@ -53,8 +53,8 @@ final class DriveStore {
     /* A folder's listing, as the vault just gave it: its rows and the ones that don't open, together. */
     func show(_ contents: FolderContents, in id: String) {
         folders[id] = contents.items
-        // Listed again: whatever a withdrawal took away is back (`withdrawnFolders`).
-        withdrawnFolders.remove(id)
+        // Listed: nothing of it is owed any more (`owedListings`).
+        owedListings.listed(id)
         unreadable[id] = contents.unreadable.isEmpty ? nil : contents.unreadable
     }
 
@@ -140,8 +140,11 @@ final class DriveStore {
     var offline = false
     /* Folder ids being fetched right now. */
     var loading: Set<String> = []
-    /* The own drive's folders a withdrawal of the catalogue took off the screens, until a listing puts each back (`pull`). */
-    @ObservationIgnored private var withdrawnFolders: Set<String> = []
+    /*
+     * The folders a screen waits on with nothing to show, until a listing puts each back (`pull`): the own drive's a withdrawal
+     * of the catalogue took off the screens, and any whose first listing the session's going out stopped (`OwedListings`).
+     */
+    @ObservationIgnored private var owedListings = OwedListings()
     /* A key rotation in progress (after a link is turned off or someone is removed): listings wait for it. */
     private var rotation: Task<Void, Never>?
     /* Folders with nothing to show and a reason: the request failed, or the phone is offline and never listed them. */
@@ -676,7 +679,7 @@ final class DriveStore {
         // Every folder on screen, and every one whose first listing the last session's end dropped (still `loading`, never
         // listed): listed again under the new session, so none stays a skeleton.
         // Those a withdrawal took away too; each stays owed until its listing lands (`show`) or it is gone.
-        let pending = Set(folders.keys).union(loading).union(withdrawnFolders)
+        let pending = Set(folders.keys).union(loading).union(owedListings.ids)
         loading = []
         if rootId == nil { _ = await loadRoot() }
         for id in pending {
@@ -875,11 +878,11 @@ final class DriveStore {
         // while this drive is idle. In the background, after the own drive's lists (`indexFamilies` runs one at a time).
         Task { await indexFamilies(session) }
         // The own drive's folders only (the feed is the own drive's): a family folder is listed through refresh(folder:) alone.
-        // Those a withdrawal took away are listed again whatever changed (FolderRelist). Nothing changed and nothing owed:
-        // nothing to look through.
-        if touched.isEmpty, withdrawnFolders.isEmpty { return touched }
-        let relist = touched.isEmpty ? withdrawnFolders
-            : FolderRelist.after(touched, shown: folders.filter { !isFamilyFolder($0.key) }.mapValues { $0.map(\.id) }, withdrawn: withdrawnFolders)
+        // Those owed a listing (a withdrawal took them away, or the session's going out stopped their first) are listed again
+        // whatever changed (FolderRelist). Nothing changed and nothing owed: nothing to look through.
+        if touched.isEmpty, owedListings.isEmpty { return touched }
+        let relist = touched.isEmpty ? owedListings.ids
+            : FolderRelist.after(touched, shown: folders.filter { !isFamilyFolder($0.key) }.mapValues { $0.map(\.id) }, withdrawn: owedListings.ids)
         // Changes from other devices reach the Files location too, not only this device's own writes.
         if !touched.isEmpty { FilesDomain.signal() }
         for id in relist {
@@ -888,17 +891,27 @@ final class DriveStore {
             let within = workspace(ofFolder: id)
             let found: FolderContents?
             do { found = try await inSession(session, { try await $0.contents(of: id, in: within) }) } catch {
-                // A withdrawn folder gone or trashed since has nothing to put back: said so (a screen still on it, the Move
+                // An owed folder gone or trashed since has nothing to put back: said so (a screen still on it, the Move
                 // picker, leaves it); any other failure is asked again next pull.
-                switch error {
-                case DriveAPIError.notFound, DriveAPIError.trashed:
-                    withdrawnFolders.remove(id)
-                    if folders[id] == nil { folderProblems[id] = .failed }
-                default: break
-                }
+                if owedListings.failed(id, error), folders[id] == nil { folderProblems[id] = .failed }
                 continue
             }
             guard let listed = found, current(session) else { continue }
+            // The catalogue lists what a trashed folder holds: an owed folder is put back only while it is live, so one trashed
+            // on another device while the session was out is said to be gone instead (the Move picker leaves it). Not known
+            // either way: still owed.
+            if owedListings.ids.contains(id) {
+                guard let ws = within ?? myWorkspace,
+                      let standing = try? await inSession(session, { await $0.standing(of: NodeRef(workspaceId: ws, nodeId: id)) }),
+                      current(session) else { continue }
+                switch owedListings.answered(id, standing: standing) {
+                case .show: break
+                case .gone:
+                    if folders[id] == nil { folderProblems[id] = .failed }
+                    continue
+                case .wait: continue
+                }
+            }
             // A family clear that landed meanwhile stands, and a listing begun since that showed first is never covered.
             guard familyListings.admits(mark, states: familyStates), listingOrder.admits(ticket, of: id) else { continue }
             show(listed, in: id)
@@ -928,7 +941,7 @@ final class DriveStore {
             let drive = workspace(ofFolder: id)
             if drive == nil || drive?.lowercased() == myWorkspace?.lowercased() {
                 folders[id] = nil
-                withdrawnFolders.insert(id)
+                owedListings.withdrawn(id)
             }
         }
         catalogueVersion += 1
@@ -1403,9 +1416,13 @@ final class DriveStore {
                 }
                 return
             }
-            // A folder already on screen keeps its rows; one with nothing to show says why instead.
-            if folders[id] == nil {
-                if case DriveAPIError.transport = error { folderProblems[id] = .notOnPhone } else if !isSessionEnd(error) { folderProblems[id] = .failed }
+            // A folder already on screen keeps its rows; one with nothing to show says why instead. A first listing the
+            // session's going out stopped is owed: the next pull that answers lists it, so a screen on it (the Move picker,
+            // whose task runs again only when its folder changes) never waits on a spinner for good.
+            if isSessionEnd(error) {
+                owedListings.interrupted(id, shown: folders[id] != nil)
+            } else if folders[id] == nil {
+                if case DriveAPIError.transport = error { folderProblems[id] = .notOnPhone } else { folderProblems[id] = .failed }
             }
             if folders[id] == nil, folderProblems[id] == .failed { return }
             report(error)
