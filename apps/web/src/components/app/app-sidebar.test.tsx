@@ -15,7 +15,7 @@ import { expect, test, vi } from 'vitest';
  * `mine` is this person's; `theirs` is in the folder of a family they left, shared with them since.
  */
 vi.mock('@/lib/drive/drive', () => ({
-    driveClient: { workspace: { workspaceId: 'own' }, workspaceFor: () => 'own' },
+    driveClient: { drawnWorkspace: { workspaceId: 'own' }, workspaceFor: () => 'own' },
     folderQueryOptions: (id: string) =>
         queryOptions({
             queryKey: ['folder', id],

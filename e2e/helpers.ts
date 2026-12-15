@@ -372,6 +372,15 @@ export async function landedOnHome(page: Page) {
     });
 }
 
+/*
+ * Waits until a folder drawn from the device takes actions: a load draws its rows before the
+ * server has confirmed them and their writers are checked, and until then they are inert
+ * (`aria-busy`), so a click or a key meanwhile goes to nothing.
+ */
+export async function listSettled(page: Page) {
+    await expect(page.locator('[aria-busy=true]')).toHaveCount(0, { timeout: 60_000 });
+}
+
 /* Registers a fresh account and leaves the page on the Drive root, unlocked. */
 export async function registerAccount(
     page: Page,

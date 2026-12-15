@@ -63,7 +63,7 @@ describe('rotation', () => {
         const guestRoot = crypto.getRandomValues(new Uint8Array(32));
         const guestIdentity = await createIdentity(guestRoot, GUEST);
         const owner = await device(USER, root, 'owner');
-        await owner('driveOpenWorkspace', { userId: USER, grant });
+        await owner('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         await owner('identityOpen', { userId: USER, identity });
 
         const created = (await owner('driveCreateNodes', {
@@ -342,7 +342,7 @@ describe('rotation', () => {
 
         // A second device of the owner, fresh: the new envelopes open top-down with no old key anywhere.
         const fresh = await device(USER, root, 'owner-2');
-        await fresh('driveOpenWorkspace', { userId: USER, grant });
+        await fresh('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const reopened = (await fresh('driveOpenNodes', {
             workspaceId: WS,
             nodes: [
@@ -496,7 +496,7 @@ describe('rotation', () => {
         const grant = await createWorkspaceGrant(root, USER, WS, 1);
         const identity = await createIdentity(root, USER);
         const owner = await device(USER, root, 'owner');
-        await owner('driveOpenWorkspace', { userId: USER, grant });
+        await owner('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         await owner('identityOpen', { userId: USER, identity });
         const created = (await owner('driveCreateNodes', {
             workspaceId: WS,
@@ -605,7 +605,7 @@ describe('rotation', () => {
         const grant = await createWorkspaceGrant(root, USER, WS, 1);
         const identity = await createIdentity(root, USER);
         const owner = await device(USER, root, 'owner');
-        await owner('driveOpenWorkspace', { userId: USER, grant });
+        await owner('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         await owner('identityOpen', { userId: USER, identity });
         const created = (await owner('driveCreateNodes', {
             workspaceId: WS,
@@ -773,7 +773,7 @@ describe('rotation', () => {
         const grant = await createWorkspaceGrant(root, USER, WS, 1);
         const identity = await createIdentity(root, USER);
         const owner = await device(USER, root, 'owner');
-        await owner('driveOpenWorkspace', { userId: USER, grant });
+        await owner('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         await owner('identityOpen', { userId: USER, identity });
         const attributes = { colour: 'green', 'zz-later': 'from a newer client' };
         const created = (await owner('driveCreateNodes', {
@@ -835,7 +835,7 @@ describe('rotation', () => {
         await owner('driveRotateCommit', { workspaceId: WS, nodeIds: [B] });
         // Another device of the account reads the rotated record from its envelopes alone.
         const reader = await device(USER, root, 'reader');
-        await reader('driveOpenWorkspace', { userId: USER, grant });
+        await reader('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const { nodes } = (await reader('driveOpenNodes', {
             workspaceId: WS,
             nodes: [
@@ -871,7 +871,7 @@ describe('rotation', () => {
         const grant = await createWorkspaceGrant(root, USER, WS, 1);
         const identity = await createIdentity(root, USER);
         const owner = await device(USER, root, 'owner');
-        await owner('driveOpenWorkspace', { userId: USER, grant });
+        await owner('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         await owner('identityOpen', { userId: USER, identity });
         const created = (await owner('driveCreateNodes', {
             workspaceId: WS,

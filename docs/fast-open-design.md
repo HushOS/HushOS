@@ -63,7 +63,13 @@ Traced through the code on 2026-12-14, and timed on an iPhone. No client draws f
     - the trust set and the rollback marks;
     - sharing, tags, account figures and families.
 
-    Signature marks are checked against the signers and pins stored on the device. A mark that hasn't been checked yet shows nothing; it never shows "Couldn't check" just because the check is still pending. "Couldn't check" is still the only answer for a check that ran and failed, so marks still fail closed (docs/integrity-design.md, round 3).
+    A mark that hasn't been checked yet shows nothing; it never shows "Couldn't check" just because the check is still pending. "Couldn't check" is still the only answer for a check that ran and failed, so marks still fail closed (docs/integrity-design.md, round 3).
+
+    As built (step 3, 2026-12-15):
+    - **The web** draws from its saved workspace and fills in marks when the signers arrive.
+    - **The phones** already drew without the network after step 2.
+    - **Marks are still checked against signers fetched from the server, not stored ones.** Keeping the identity and the settings document on the device, guarded against rollback, would touch the integrity code for marks about a second sooner, so it was left out.
+    - **The iPhone still waits on the server for a session with no recorded verdict** (the first launch after signing in from another app). Opening it at once was built, but four review rounds kept finding P1s in account switching, for a case the measured reopens never hit, so it was dropped (branch `feat/fast-open-apple3`). Three fixes from it that also apply to main are carried separately.
 
 4. **Background work never gets in the way.**
     - On the web, the worker serves the screen first: listings and the rows on screen go ahead of the catalogue batches and the share mounts. Thumbnail downloads move out of the worker, which only decrypts them.
@@ -114,7 +120,9 @@ Traced through the code on 2026-12-14, and timed on an iPhone. No client draws f
     - `localListing` answers for a folder as soon as its chain and children are open, not once the whole tree is.
     - The feed pull follows.
     - Decryption starts as each page of a listing arrives.
-    - The settings are fetched once.
+    - The workspace the server last served is kept in the mirror's database, per account (`workspace:<user>`, beside the phones' `workspace:<user>` document). A reload opens its grant and draws; the server's is asked behind it, and a different grant or top folder draws the drive again. Everything but drawing (writes, documents, checks, shares, uploads, the upgrade and rotation passes) waits for the server's workspace and the identity (`DriveClient.ready`). A refusal deletes the kept copy with the rest.
+    - The first draw files catalogue rows as they open, their signature checks pending: a pending row shows no mark and takes no action until its verdict is in. What the feed brings after is filed checked, so a row once settled never goes back to waiting.
+    - The settings are fetched once: the trust set's read under the guard's lock is the one the settings query holds. The rollback marks open with the settings key kept beside them, and the server's is compared when the settings arrive.
     - The worker gets a priority queue, and thumbnail fetches leave it.
     - User Timing marks: `open:unlocked`, `open:drive-opened`, `open:first-rows` (the page shown with its rows) and `open:catalogue-ready`.
 

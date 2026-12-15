@@ -1,4 +1,5 @@
 import type { DriveNode } from '@hushos/drive/client';
+import { shownIntegrity } from '@hushos/drive/trust';
 
 /*
  * The text the editor holds came from one version: the one it read when it opened, or the one its
@@ -48,7 +49,10 @@ export function markedRow(
     // Text from another version than this row's: no verdict of this row's version speaks for it.
     return {
         ...row,
-        integrity: { metadata: row.integrity?.metadata ?? 'unchecked', version: 'unchecked' },
+        integrity: {
+            metadata: shownIntegrity(row.integrity)?.metadata ?? 'unchecked',
+            version: 'unchecked',
+        },
     };
 }
 

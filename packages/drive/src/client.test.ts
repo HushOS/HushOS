@@ -1303,60 +1303,6 @@ describe('opening', () => {
         return { promise, resolve, reject };
     }
 
-    test('the workspace key opens only after the identity has, though both are asked for at once', async () => {
-        const h = harness();
-        const steps: string[] = [];
-        const identityOpened = deferred();
-        const api = {
-            ...h.api,
-            workspace: async () => {
-                steps.push('workspace');
-                return h.api.workspace();
-            },
-        };
-        const rpc = ((operation: string, input: unknown) => {
-            steps.push(operation);
-            return (h.rpc as (operation: string, input: unknown) => Promise<unknown>)(
-                operation,
-                input,
-            );
-        }) as unknown as Rpc;
-        const client = createDriveClient(rpc, api as DriveApi, {
-            openIdentity: async () => {
-                steps.push('identity');
-                await identityOpened.promise;
-            },
-        });
-        const opening = client.open('owner');
-        await vi.waitFor(() => expect(steps).toContain('workspace'));
-        // Asked for together, and nothing opened under a workspace key while the identity is out.
-        expect(steps).toEqual(['identity', 'workspace']);
-        await new Promise((done) => setTimeout(done, 10));
-        expect(steps).not.toContain('driveOpenWorkspace');
-        identityOpened.resolve();
-        await opening;
-        expect(steps.indexOf('driveOpenWorkspace')).toBeGreaterThan(steps.indexOf('identity'));
-    });
-
-    test('an identity that does not open stops the open before the workspace key', async () => {
-        const h = harness();
-        const steps: string[] = [];
-        const rpc = ((operation: string, input: unknown) => {
-            steps.push(operation);
-            return (h.rpc as (operation: string, input: unknown) => Promise<unknown>)(
-                operation,
-                input,
-            );
-        }) as unknown as Rpc;
-        const client = createDriveClient(rpc, h.api, {
-            openIdentity: async () => {
-                throw new Error('The identity didn’t open.');
-            },
-        });
-        await expect(client.open('owner')).rejects.toThrow('The identity didn’t open.');
-        expect(steps).not.toContain('driveOpenWorkspace');
-    });
-
     test('a lock lets go of a Shared by me request still out: the next account’s pass never joins it', async () => {
         const h = harness();
         let asked = 0;

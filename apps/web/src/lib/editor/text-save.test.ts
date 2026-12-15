@@ -324,7 +324,9 @@ describe('when someone else saved first', () => {
             integrity: { metadata: 'unverified', version: 'verified' },
         } as unknown as DriveNode;
         const check = async (nodes: DriveNode[]) =>
-            new Map(nodes.map((node) => [node.id, node.integrity] as const));
+            new Map(
+                nodes.map((node) => [node.id, node.integrity as NodeIntegrity | null] as const),
+            );
         await saveCopy(
             b.start,
             { file: renamed, source, folder: b.folder, bytes: utf8('mine') },
@@ -376,7 +378,9 @@ describe('when someone else saved first', () => {
             integrity: { metadata: 'verified', version: 'verified' },
         } as unknown as DriveNode;
         const check = async (nodes: DriveNode[]) =>
-            new Map(nodes.map((node) => [node.id, node.integrity] as const));
+            new Map(
+                nodes.map((node) => [node.id, node.integrity as NodeIntegrity | null] as const),
+            );
         // The version just read checks; the draft's text came from an earlier one that can't be checked now.
         await saveCopy(
             b.start,

@@ -57,11 +57,17 @@ function setup(ledgerFails = false) {
         ),
         trash: vi.fn(),
         purge: vi.fn(),
-        workspace: async () => {
-            throw new Error('not in this test');
-        },
+        // The drive opens as the server serves it: every grant waits for that (DriveClient.ready).
+        workspace: async () => ({
+            workspaceId: 'ws',
+            changeSeq: 0,
+            grant: { workspaceKeyVersion: 1 },
+            root: { id: 'root', workspaceId: 'ws', parentId: null },
+            rotation: null,
+        }),
     };
     const rpc = (async (operation: string) => {
+        if (operation === 'driveOpenWorkspace') return {};
         // Sealing takes a while; a test can hold it to stop the act meanwhile.
         if (operation === 'driveSealShare' || operation === 'driveSealLink')
             await new Promise<void>((resolve) => {

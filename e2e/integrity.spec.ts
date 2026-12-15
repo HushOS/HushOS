@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import {
     addContact,
     hydrated,
+    listSettled,
     PASSWORD,
     newContext,
     newFolder,
@@ -67,9 +68,11 @@ test('what the owner adds shows no mark', async () => {
     await maya.locator('input[type=file]').first().setInputFiles([samples.files.markdown]);
     await expect(row(maya, 'notes.md')).toBeVisible({ timeout: 60_000 });
     await expect(mark(maya, 'notes.md')).toHaveCount(0);
-    // Not after a reload either, when the listing is checked from scratch.
+    // Not after a reload either, when the listing is checked from scratch: drawn first, and
+    // checked by the time it takes actions.
     await maya.reload();
     await expect(row(maya, 'notes.md')).toBeVisible({ timeout: 60_000 });
+    await listSettled(maya);
     await expect(mark(maya, 'notes.md')).toHaveCount(0);
 });
 
@@ -98,7 +101,8 @@ test('when the people she trusts can’t load, every row says Couldn’t check, 
     });
     // In a row the mark is a shield; what it says is its name.
     await expect(mark(maya, 'notes.md')).toHaveAccessibleName(/^Couldn’t check:/);
-    // Info says the same, beside who wrote it.
+    // Info says the same, beside who wrote it, once the row takes a click.
+    await listSettled(maya);
     const box = (await row(maya, 'notes.md').boundingBox())!;
     await maya.mouse.click(box.x + box.width * 0.6, box.y + box.height / 2);
     await expect(row(maya, 'notes.md')).toHaveAttribute('aria-selected', 'true');
@@ -262,10 +266,12 @@ test('a copy Sam saves of what Maya shared, which he checked, carries no mark', 
     ).toContainText('Uploaded', { timeout: 60_000 });
     await sam.goto('/app/drive');
     await expect(row(sam, 'README')).toBeVisible({ timeout: 90_000 });
+    await listSettled(sam);
     // Checked when copied, so signed as his own: no mark, and no saved-from-a-link line.
     await expect(mark(sam, 'README')).toHaveCount(0);
     await sam.reload();
     await expect(row(sam, 'README')).toBeVisible({ timeout: 60_000 });
+    await listSettled(sam);
     await expect(mark(sam, 'README')).toHaveCount(0);
     const box = (await row(sam, 'README').boundingBox())!;
     await sam.mouse.click(box.x + box.width * 0.6, box.y + box.height / 2);

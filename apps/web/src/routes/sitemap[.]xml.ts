@@ -1,3 +1,4 @@
+import { appEnv } from '@hushos/env/app';
 import { readFamiliesSold } from '@/lib/billing/billing';
 import { comparisons } from '@/lib/site/compare';
 import { createFileRoute } from '@tanstack/react-router';
@@ -32,10 +33,13 @@ export const Route = createFileRoute('/sitemap.xml')({
         handlers: {
             GET: async () => {
                 const origin = publicOrigin();
-                // The family comparison exists only where family plans are sold.
-                const listed = (await readFamiliesSold())
-                    ? [...pages, { path: '/family-cloud-storage' }]
-                    : pages;
+                // The family comparison exists only where family plans are sold,
+                // and the phone apps page only where this server names a store listing.
+                const listed = [
+                    ...pages,
+                    ...(appEnv.APP_STORE_URL || appEnv.PLAY_STORE_URL ? [{ path: '/apps' }] : []),
+                    ...((await readFamiliesSold()) ? [{ path: '/family-cloud-storage' }] : []),
+                ];
                 const body = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${listed
