@@ -633,8 +633,17 @@ function accessRefused(error: unknown) {
 /* What `open` answers: the workspace drawn, its top folder, and the change it stands at. */
 export type OpenedDrive = { workspaceId: string; root: NodeView; changeSeq: number };
 
-/* What the worker is asked to draw with: the workspace's grant and the rows. Nothing else runs before `ready`. */
-const DRAWING: ReadonlySet<string> = new Set(['driveOpenWorkspace', 'driveOpenNodes']);
+/*
+ * What the worker is asked without waiting for `ready`: drawing (the workspace's grant and the
+ * rows), and cleaning up after a walk's batch (its fresh keys committed or dropped), which must
+ * run whatever became of the workspace meanwhile, or the worker keeps keys the server never took.
+ */
+const NEVER_WAITS: ReadonlySet<string> = new Set([
+    'driveOpenWorkspace',
+    'driveOpenNodes',
+    'driveRotateCommit',
+    'driveRotateDrop',
+]);
 /*
  * The server's answers that only read: everything else the client asks of the server changes
  * something, and waits for `ready` (a request this list doesn't know of waits too).
@@ -688,9 +697,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * session, and a check or a share needs the identity. Drawing never waits for either.
      */
     const rpc: Rpc = async (operation, input, rpcOptions) => {
-        if (!DRAWING.has(operation)) await ready();
+        if (!NEVER_WAITS.has(operation)) await ready(targetOf(input));
         return worker(operation, input, rpcOptions);
     };
+    /* The workspace a request names, by the field or the first argument every one of them names it by. */
+    function targetOf(input: unknown) {
+        if (typeof input === 'string') return input;
+        const named = (input as { workspaceId?: unknown } | null)?.workspaceId;
+        return typeof named === 'string' ? named : undefined;
+    }
     /*
      * The same for what is asked of the server: a change (a trash, a restore, a move, a share)
      * waits for `ready` whatever went before it, so no verdict, failed or not, and no row drawn
@@ -702,7 +717,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             if (typeof value !== 'function') return value;
             if (typeof property === 'string' && READS.has(property)) return value.bind(target);
             return async (...args: unknown[]) => {
-                await ready();
+                await ready(targetOf(args[0]));
                 return (value as (...args: unknown[]) => unknown).apply(target, args);
             };
         },
@@ -1167,9 +1182,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * server's workspace confirmed and open in the worker this session, asked again while it isn't
      * (refused, out of reach). At once for a client never opened (a link visitor's).
      */
-    async function ready() {
+    async function ready(target?: string) {
+        const startedIn = session;
+        const own = ownDrive;
+        const drawn = (workspace ?? kept)?.workspaceId;
         await openIdentity();
-        if (ownDrive && !workspace) await confirm();
+        if (own && !workspace) await confirm();
+        // Asked for before a lock: never sent for the next session, nor as a visitor's.
+        if (session !== startedIn) throw new Error('Unlock your account first.');
+        // Asked of the drive drawn then: only that drive, as the server confirmed it, never the one
+        // it answered with in its place.
+        if (own && target !== undefined && target === drawn && workspace?.workspaceId !== target)
+            throw new Error(
+                'Your drive changed while this waited, so nothing was changed. Try again.',
+            );
     }
     /* The server's workspace, for writes and documents (rule 9): waits for it when drawn from the device. */
     async function serverWorkspace() {
@@ -2175,6 +2201,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             })),
         );
         // Never under a key a walk's batch holds pending in `parent` (walk-holds.ts).
+        // Confirmed before the hold is taken: nothing waits on the server holding a walk up.
+        await ready(ws);
         const { nodes } = await holdFolder(worker, ws, parent, () =>
             rpc('driveCreateNodes', {
                 workspaceId: ws,
@@ -2358,6 +2386,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function move(node: DriveNode, destination: DriveNode) {
         const ws = node.workspaceId;
         // Never under a key a walk's batch holds pending in `destination` (walk-holds.ts).
+        // Confirmed before the hold is taken: nothing waits on the server holding a walk up.
+        await ready(ws);
         const { keyEnvelope } = await holdFolder(worker, ws, destination, () =>
             rpc('driveRewrapNode', {
                 workspaceId: ws,
@@ -2392,6 +2422,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const signers = await trustedSigners();
         const group = options.rotationTrust ? await options.rotationTrust() : null;
         // Never under a key a walk's batch holds pending in `destination` (walk-holds.ts).
+        // Confirmed before the hold is taken: nothing waits on the server holding a walk up.
+        await ready(ws);
         const sealed = await holdFolder(worker, ws, destination, () =>
             rpc('driveCopyFile', {
                 workspaceId: ws,
@@ -2648,6 +2680,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function upgradeShares(input: { all?: boolean } = {}) {
         if (!currentUserId || !options.trustGrantee || !options.ledger)
             return { resealed: 0, refused: 0 };
+        // This account's own drive as the server confirmed it: a pass asked for (Replace sharing
+        // keys) waits for it, and says so when it can't be had, never that nothing was owed.
+        if (ownDrive) await ready();
         // Read once: a lock mid-pass clears `workspace`, and a share must then count as failed
         // (owed again later), never as refused, which would mark its grantee done.
         const ownWorkspace = workspace?.workspaceId;
@@ -2745,6 +2780,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         node: DriveNode,
         share: Pick<ShareView, 'id' | 'record' | 'recordDigest'> & { grantee: { id: string } },
     ) {
+        // The drive confirmed before the ledger is touched: a stop that can't be sent leaves it.
+        await ready(node.workspaceId);
         requireFamilyClient(node.workspaceId, share);
         // Out of the ledger first, so the rotation that follows never seals to them again.
         const person = share.grantee.id;
@@ -3174,6 +3211,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         node: DriveNode,
         link: Pick<LinkView, 'id' | 'record' | 'recordDigest'>,
     ) {
+        // The drive confirmed before the ledger is touched: a stop that can't be sent leaves it.
+        await ready(node.workspaceId);
         requireFamilyClient(node.workspaceId, link);
         if (!familyGrant(link)) await options.ledger?.removeLink(link.id);
         const pair = { nodeId: node.id, grantee: `link:${link.id}` };
@@ -3993,6 +4032,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const ws = node.workspaceId;
         beforeSend?.();
         if (!toRoot) return withPlace(node, (await api.restore(ws, node.id)).node);
+        // Confirmed before the hold is taken: nothing waits on the server holding a walk up.
+        await ready(ws);
         const { keyEnvelope } = await holdFolder(worker, ws, toRoot, () =>
             rpc('driveRewrapNode', {
                 workspaceId: ws,

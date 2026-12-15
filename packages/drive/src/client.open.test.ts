@@ -68,6 +68,8 @@ async function setup(
         api?: Record<string, unknown>;
         signers?: () => Promise<never>;
         trustGranter?: DriveClientOptions['trustGranter'];
+        ledger?: DriveClientOptions['ledger'];
+        trustGrantee?: DriveClientOptions['trustGrantee'];
     } = {},
 ) {
     const mirror = createMemoryMirror();
@@ -114,6 +116,22 @@ async function setup(
                 return { envelope: 'sealed', workspaceKeyVersion: 2 };
             case 'driveSealMetadata':
                 return { metadataEnvelope: 'renamed', metadataSignature: 'sig' };
+            case 'driveRotateNodes':
+                return {
+                    nodes: (input.nodes as unknown[]).map(() => ({
+                        keyEnvelope: 'k',
+                        rewrap: false,
+                        metadataEnvelope: 'm',
+                        metadataSignature: 'msig',
+                        versions: [],
+                        shares: [],
+                        links: [],
+                    })),
+                };
+            case 'driveRotateCommit':
+                return { committed: (input.nodeIds as unknown[]).length };
+            case 'driveRotateDrop':
+                return { dropped: (input.nodeIds as unknown[]).length };
             default:
                 throw new Error(`unexpected ${operation}`);
         }
@@ -122,6 +140,8 @@ async function setup(
         mirror,
         signers: extra.signers ?? (async () => ({})),
         trustGranter: extra.trustGranter,
+        ledger: extra.ledger,
+        trustGrantee: extra.trustGrantee,
         openIdentity: () => identity.promise,
     });
     const opened = (tag: string) =>
@@ -461,5 +481,142 @@ describe('changes asked of the server', () => {
         h.server.resolve(view('saved'));
         await mounting;
         expect(pinned).toEqual(['maya']);
+    });
+});
+
+/*
+ * An operation on this account's own drive starts once the server has confirmed that very drive,
+ * and changes nothing before (docs/fast-open-design.md, rule 9); cleaning up after one already
+ * under way never waits for that.
+ */
+describe('an own-drive operation and the drive it was asked of', () => {
+    const child: NodeView = { ...root, id: 'notes', parentId: 'root', kind: 'file', changeSeq: 2 };
+    const refusal = new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+    const ledger = () => {
+        const removed: string[] = [];
+        return {
+            removed,
+            ledger: {
+                read: async () => ({ shares: { notes: ['sam'] }, links: { l1: 'notes' } }),
+                addShare: async () => {},
+                removeShare: async (_node: string, person: string) => void removed.push(person),
+                addLink: async () => {},
+                removeLink: async (id: string) => void removed.push(id),
+            },
+        };
+    };
+
+    test('a write asked of the drawn drive is refused when the server answers with another', async () => {
+        const trashed: string[][] = [];
+        const h = await setup('saved', {
+            api: {
+                trashBatch: async (_ws: string, ids: string[]) => {
+                    trashed.push(ids);
+                    return { results: [] };
+                },
+            },
+        });
+        await h.client.open(USER);
+        h.identity.resolve();
+        const trashing = h.client.trashMany(WS, ['notes']);
+        h.server.resolve({ ...view('other'), workspaceId: 'ws-2', root: { ...root, id: 'r2' } });
+        await expect(trashing).rejects.toThrow(/drive changed/);
+        expect(trashed).toEqual([]);
+    });
+
+    test('a stop that can’t reach the server leaves the sharing ledger as it was', async () => {
+        const l = ledger();
+        const h = await setup('saved', { ledger: l.ledger });
+        await h.client.open(USER);
+        h.identity.resolve();
+        h.server.reject(refusal);
+        const node = { ...child, name: 'notes' } as DriveNode;
+        await expect(
+            h.client.revokeShare(node, { id: 's1', grantee: { id: 'sam' } } as never),
+        ).rejects.toBe(refusal);
+        await expect(h.client.revokeLink(node, { id: 'l1' } as never)).rejects.toBe(refusal);
+        expect(l.removed).toEqual([]);
+    });
+
+    test('a write asked for before a lock is never sent after it', async () => {
+        const trashed: string[][] = [];
+        const h = await setup('saved', {
+            api: {
+                trashBatch: async (_ws: string, ids: string[]) => {
+                    trashed.push(ids);
+                    return { results: [] };
+                },
+            },
+        });
+        await h.client.open(USER);
+        const trashing = h.client.trashMany(WS, ['notes']);
+        // Locked, and unlocked again: the same drive opens and is confirmed in the next session.
+        h.client.close();
+        await h.client.open(USER);
+        h.identity.resolve();
+        h.server.resolve(view('saved'));
+        await h.client.ready();
+        await expect(trashing).rejects.toThrow(/Unlock/);
+        expect(trashed).toEqual([]);
+    });
+
+    test('sealing shares again after replacing keys waits for the drive, and says when it can’t', async () => {
+        const l = ledger();
+        const h = await setup('saved', {
+            ledger: l.ledger,
+            trustGrantee: async () => ({ encryptionPublicKey: 'x', kemPublicKey: 'k' }),
+        });
+        await h.client.open(USER);
+        h.identity.resolve();
+        const upgrading = h.client.upgradeShares({ all: true });
+        h.server.reject(refusal);
+        await expect(upgrading).rejects.toBe(refusal);
+    });
+
+    test('a walk’s batch commits and drops its keys though the drive is refused meanwhile', async () => {
+        let asked = 0;
+        let client!: ReturnType<typeof createDriveClient>;
+        let batches = 0;
+        const h = await setup('saved', {
+            api: {
+                // Confirmed once; refused from the moment the feed is.
+                workspace: async () => {
+                    if (++asked > 1) throw refusal;
+                    return view('saved');
+                },
+                changes: async () => {
+                    throw refusal;
+                },
+                children: async () => ({
+                    folder: root,
+                    ancestors: [],
+                    children: [],
+                    nextCursor: null,
+                }),
+                startRotation: async () => ({ rotation: { nodeId: 'root', targetEpoch: 9 } }),
+                rotationWork: async () =>
+                    batches++ === 0
+                        ? {
+                              done: false,
+                              nextCursor: null,
+                              nodes: [{ ...root, depth: 0, versions: [], shares: [], links: [] }],
+                          }
+                        : { done: true, nextCursor: null, nodes: [] },
+                rotateNodes: async () => {
+                    // The feed refuses the drive while the batch is on its way.
+                    await client.buildCatalogue(WS);
+                    return { results: [{ id: 'root', status: 'ok' }] };
+                },
+            },
+        });
+        client = h.client;
+        h.identity.resolve();
+        await h.client.open(USER);
+        await h.client.ready();
+        await h.client.rotate({ ...root, name: 'Drive' } as never).catch(() => {});
+        expect(h.index('driveRotateNodes')).toBeGreaterThan(-1);
+        expect(h.index('driveRotateCommit')).toBeGreaterThan(h.index('driveRotateNodes'));
+        expect(h.index('driveRotateDrop')).toBeGreaterThan(h.index('driveRotateNodes'));
+        expect(h.client.workspace).toBeUndefined();
     });
 });
