@@ -118,6 +118,12 @@ struct MovePicker: View {
     }
 
     private var here: String { trail.last?.name ?? "Files" }
+
+    /* On a folder whose listing failed (gone, refused): back to the one above it, or to Files. Files itself stays, said. */
+    private func leaveUnavailable() {
+        guard let current = at, store.folders[current] == nil, store.folderProblems[current] == .failed, current != store.rootId else { return }
+        at = trail.dropLast().last?.id ?? store.rootId
+    }
     private var alreadyHere: Bool { items.allSatisfy { $0.node.parentId == at } }
 
     /* Who will be able to open what is moved, when the place is shared. */
@@ -140,7 +146,11 @@ struct MovePicker: View {
             List {
                 if !trail.isEmpty { crumbs.bareRow(top: 0, bottom: Alpine.Space.s1) }
                 Section {
-                    if let at, store.folders[at] == nil {
+                    if let at, store.folders[at] == nil, store.folderProblems[at] != nil {
+                        // Gone, or not to be listed now: said, never a spinner without end (`leaveUnavailable` moves on from it).
+                        Text("This folder isn’t available.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
+                            .frame(maxWidth: .infinity).padding(.vertical, Alpine.Space.s6).alpineRow()
+                    } else if let at, store.folders[at] == nil {
                         ProgressView().frame(maxWidth: .infinity).listRowBackground(Alpine.surface)
                     } else if folders.isEmpty {
                         Text("No folders in here.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
@@ -217,7 +227,10 @@ struct MovePicker: View {
                 if at == nil { at = items.first?.node.parentId ?? store.rootId }
                 if !store.mountsLoaded { await store.refreshMounts() }
                 if let at, store.folders[at] == nil { await store.refresh(folder: at) }
+                leaveUnavailable()
             }
+            // A folder found gone after it was shown (a withdrawal took it away, and it was trashed or deleted meanwhile).
+            .onChange(of: at.flatMap { store.folderProblems[$0] }) { leaveUnavailable() }
         }
         .presentationDetents([.large])
     }

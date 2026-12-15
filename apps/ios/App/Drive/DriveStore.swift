@@ -888,9 +888,12 @@ final class DriveStore {
             let within = workspace(ofFolder: id)
             let found: FolderContents?
             do { found = try await inSession(session, { try await $0.contents(of: id, in: within) }) } catch {
-                // A withdrawn folder gone or trashed since has nothing to put back; any other failure is asked again next pull.
+                // A withdrawn folder gone or trashed since has nothing to put back: said so (a screen still on it, the Move
+                // picker, leaves it); any other failure is asked again next pull.
                 switch error {
-                case DriveAPIError.notFound, DriveAPIError.trashed: withdrawnFolders.remove(id)
+                case DriveAPIError.notFound, DriveAPIError.trashed:
+                    withdrawnFolders.remove(id)
+                    if folders[id] == nil { folderProblems[id] = .failed }
                 default: break
                 }
                 continue
