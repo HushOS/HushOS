@@ -1,0 +1,65 @@
+apps/web/src/components/drive/dialogs/create-folder-dialog.test.tsx
+  s_4677cab5ae2f49::t_53628bbc6e3c87 1-131
+  s_4677cab5ae2f49::t_f8a573c4e47f2a 132-137
+apps/web/src/lib/drive/pending-rows.test.ts
+  s_4677cab5ae2f49::t_ddc0241c8cf81e 1-58
+e2e/create-folder.spec.ts
+  s_4677cab5ae2f49::t_5e83b589e3a781 1-175
+  s_4677cab5ae2f49::t_f273b0db1ba24b 176-182
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_119ef1a2b05553 332-337
+  s_4677cab5ae2f49::t_4dc5ab21de808e 33-34,57-58,156
+e2e/areas.ts
+  s_4677cab5ae2f49::t_4b8429f3ee2b6d 59-67,141-150
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_1340b2b3249457 297,305,2254-2279
+  s_4677cab5ae2f49::t_f3b68099d7596f 298-304
+  s_4677cab5ae2f49::t_62427bfc87a3e0 2309-2312,4375-4376,4379
+apps/web/src/lib/drive/transfers/landing.ts
+  s_4677cab5ae2f49::t_bd3b7659374f5e 1-36
+apps/web/src/lib/drive/listing-cache.ts
+  s_4677cab5ae2f49::t_190fbaa7f049f6 1-39
+apps/web/src/lib/drive/pending-rows.ts
+  s_4677cab5ae2f49::t_0d75afb479eaf6 1-158
+  s_4677cab5ae2f49::t_0af33397256137 159-182
+apps/web/src/lib/drive/transfers/upload-marks.ts
+  s_4677cab5ae2f49::t_d3c4242b6d5537 1-10
+packages/drive/src/client.create-folder.test.ts
+  s_4677cab5ae2f49::t_6e153034555c37 1-194
+apps/web/src/lib/drive/transfers/landing.test.ts
+  s_4677cab5ae2f49::t_8a667190b8fcc8 1-88
+apps/web/src/lib/drive/create-folder.ts
+  s_4677cab5ae2f49::t_00338be6a82ff6 1-46,53
+  s_4677cab5ae2f49::t_e7d5ea98ca643f 48-52
+  s_4677cab5ae2f49::t_b51c28c18db644 47,54-64
+apps/web/src/components/drive/dialogs/create-folder-dialog.tsx
+  s_4677cab5ae2f49::t_5a14150f7cc92b 1,3,6,16-25,32-34,74-82,84,92-94,98,100-119,127,162,165
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_e0f9e17a5e6409 17-18,329-333,354,386,389-393,395,410-412,484,488,491-494,512-517,594-603,1470,1496-1498,1516,1715,1747,1753,1854,1858,1885,1889,1892,1898
+apps/web/src/components/drive/home-view.test.tsx
+  s_4677cab5ae2f49::t_7d9f6d4e7f3e90 23-27,50-54,175,271-274,376-429
+apps/web/src/components/drive/home-view.tsx
+  s_4677cab5ae2f49::t_7c7b8dfcb48899 60-61,108-111,132-136,139,149,465-475
+apps/web/src/lib/drive/transfers/transfers.ts
+  s_4677cab5ae2f49::t_d872cb2ab94458 2,9,24,27,34-35,247-248,250,288-290,292-312,315-323,357-387
+apps/web/src/lib/drive/transfers/uploads.ts
+  s_4677cab5ae2f49::t_91c55955e5219f 16,35
+e2e/long-list.spec.ts
+  s_4677cab5ae2f49::t_5836be2f39952e 120-123,127,129
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f1fb331656a78a43ab33574240a1ad507ba5edf6",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
