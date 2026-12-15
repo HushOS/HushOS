@@ -63,7 +63,13 @@ Traced through the code on 2026-12-14, and timed on an iPhone. No client draws f
     - the trust set and the rollback marks;
     - sharing, tags, account figures and families.
 
-    Signature marks are checked against the signers and pins stored on the device. A mark that hasn't been checked yet shows nothing; it never shows "Couldn't check" just because the check is still pending. "Couldn't check" is still the only answer for a check that ran and failed, so marks still fail closed (docs/integrity-design.md, round 3).
+    A mark that hasn't been checked yet shows nothing; it never shows "Couldn't check" just because the check is still pending. "Couldn't check" is still the only answer for a check that ran and failed, so marks still fail closed (docs/integrity-design.md, round 3).
+
+    As built (step 3, 2026-12-15):
+    - **The web** draws from its saved workspace and fills in marks when the signers arrive.
+    - **The phones** already drew without the network after step 2.
+    - **Marks are still checked against signers fetched from the server, not stored ones.** Keeping the identity and the settings document on the device, guarded against rollback, would touch the integrity code for marks about a second sooner, so it was left out.
+    - **The iPhone still waits on the server for a session with no recorded verdict** (the first launch after signing in from another app). Opening it at once was built, but four review rounds kept finding P1s in account switching, for a case the measured reopens never hit, so it was dropped (branch `feat/fast-open-apple3`). Three fixes from it that also apply to main are carried separately.
 
 4. **Background work never gets in the way.**
     - On the web, the worker serves the screen first: listings and the rows on screen go ahead of the catalogue batches and the share mounts. Thumbnail downloads move out of the worker, which only decrypts them.
