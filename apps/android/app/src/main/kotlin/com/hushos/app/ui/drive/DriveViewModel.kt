@@ -1134,6 +1134,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         com.hushos.app.data.FamilyWalkWork.cancel(context)
         queueWatch?.cancel(); queueWatch = null
         link = null
+        // A link still waiting for this session's check was this session's: a sign-out chosen here drops it (only a session
+        // ended by the server keeps it for the next sign-in, which the sign-in screen says).
+        pendingLink = null
         // The session's families go with it: the ledger's keys wiped, nothing of them left drawn, and no download of it
         // writes again (before Auth.signOut wipes the account's copies).
         endFamilyCleanups()
@@ -2898,6 +2901,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag(com.hushos.app.data.TransferQueue.TAG)
         queueWatch?.cancel(); queueWatch = null
         link = null
+        pendingLink = null
         // The deleted account's families go with it, on the main thread where they are drawn. Its copies were wiped
         // already: what a download wrote since goes too, and none writes again.
         endFamilyCleanups()

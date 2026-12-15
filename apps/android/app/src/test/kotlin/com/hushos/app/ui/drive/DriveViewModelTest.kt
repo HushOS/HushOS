@@ -632,6 +632,40 @@ class DriveViewModelTest {
         }
     }
 
+    /*
+     * A link followed as the app starts waits for the session check; the person signs out before it answers. Signing in
+     * again (the same account here) opens nothing of the last session's link. Fails if a sign-out the person chose keeps a
+     * waiting link for the next sign-in, which would open it unasked.
+     */
+    @Test
+    fun aSignOutDropsALinkWaitingForTheSessionCheck() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        val first = Shared.session(app)!!
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path == "auth/session") release.await(15, java.util.concurrent.TimeUnit.SECONDS) }
+        val next = DriveViewModel(app)
+        try {
+            next.openLink("hushos://app/trash")
+            until(next, "opened from the stored session") { next.state.value.gate == Gate.SIGNED_IN && next.state.value.sessionPending }
+            next.signOut()
+            until(next, "signed out") { next.state.value.gate == Gate.SIGNED_OUT && Shared.session(app) == null }
+            repeat(50) { main(); Thread.sleep(20) }
+            release.countDown()
+            assertTrue("no link said to wait", !next.state.value.linkWaiting)
+            val again = first.copy(token = "again-" + java.util.UUID.randomUUID())
+            server.renewed.add(again.token)
+            Shared.writeSession(app, again)
+            DriveViewModel::class.java.getDeclaredMethod("signedIn", SessionUser::class.java).apply { isAccessible = true }.invoke(next, SessionUser(first.userId, "", "", 0uL))
+            repeat(20) { main(); Thread.sleep(20) }
+            assertEquals("nothing of the last session's link opened", null, next.state.value.request)
+        } finally {
+            release.countDown()
+            server.beforeAnswer = null
+            next.viewModelScope.cancel()
+        }
+    }
+
     /* The folders the app's FileProvider serves, which it reads from a resource these tests run without. */
     private fun servesFiles() {
         val app = RuntimeEnvironment.getApplication()
