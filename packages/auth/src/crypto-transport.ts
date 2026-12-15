@@ -24,6 +24,17 @@ export type RequestOptions = {
 
 /* How long a lock waits for requests asked for just before it (drainOnLock) before the worker goes. */
 export const LOCK_DRAIN_MS = 1_000;
+/*
+ * What the worker answers a part's send that a cancel overtook (session.ts): not sent, and to be
+ * tried again. The transport answers the same for a send it still held when the cancel came.
+ */
+const PAUSED: CryptoResults['driveUploadSend'] = {
+    ok: false,
+    status: 0,
+    retryable: true,
+    message: 'Paused.',
+    cancelled: true,
+};
 /* Fewer records than this are checked where they were asked; more are shared across the pool. */
 export const POOL_MIN_RECORDS = 48;
 
@@ -265,17 +276,51 @@ export function createBrowserCryptoTransport(
      */
     let waiting = 0;
     let tail: Promise<unknown> = Promise.resolve();
-    function inTurn<T>(post: () => Promise<T>): Promise<T> {
+    /*
+     * Part sends waiting on the page behind a pooled check. An upload's cancel goes to the worker
+     * at once, so one of these would reach it after the cancel and be taken for a resume
+     * (session.ts, cancelledSince): the cancel answers them here instead (`cancelHeld`).
+     */
+    const heldSends = new Set<{
+        input: CryptoRequests['driveUploadSend'];
+        pause: () => void;
+    }>();
+    function inTurn<T>(
+        post: () => Promise<T>,
+        send?: CryptoRequests['driveUploadSend'],
+    ): Promise<T> {
         if (waiting === 0) return post();
         waiting++;
+        let paused = false;
+        let pause!: () => void;
+        const answered = new Promise<T>((resolve) => {
+            pause = () => {
+                paused = true;
+                resolve(PAUSED as T);
+            };
+        });
+        const held = send ? { input: send, pause } : null;
+        if (held) heldSends.add(held);
         let result!: Promise<T>;
         // Posted in its turn, then the next may be: the keyed worker queues them as it always has.
         const posted = tail.then(() => {
             waiting--;
-            result = post();
+            if (held) heldSends.delete(held);
+            if (!paused) result = post();
         });
         tail = posted;
-        return posted.then(() => result);
+        return Promise.race([answered, posted.then(() => (paused ? answered : result))]);
+    }
+    /* A cancel passing the page: the sends it names that wait here are answered as the worker would. */
+    function cancelHeld(cancel: CryptoRequests['driveUploadCancel']) {
+        for (const held of heldSends)
+            if (
+                held.input.objectId === cancel.objectId &&
+                (cancel.index === undefined || held.input.index === cancel.index)
+            ) {
+                heldSends.delete(held);
+                held.pause();
+            }
     }
     function asOne<T>(run: () => Promise<T>): Promise<T> {
         // With nothing ahead it starts at once, its preflight posted now, as a request would be.
@@ -409,9 +454,16 @@ export function createBrowserCryptoTransport(
             // Never held behind a pooled check: a draft sealed as the lock comes, which the lock
             // lets finish only if it was sent (drainOnLock), and an upload's cancel, which the
             // worker takes at once. Neither reads what a check reads.
+            if (operation === 'driveUploadCancel')
+                cancelHeld(input as CryptoRequests['driveUploadCancel']);
             if (options.drainOnLock || operation === 'driveUploadCancel')
                 return primary.request(operation, input, options);
-            return inTurn(() => primary.request(operation, input, options));
+            return inTurn(
+                () => primary.request(operation, input, options),
+                operation === 'driveUploadSend'
+                    ? (input as CryptoRequests['driveUploadSend'])
+                    : undefined,
+            );
         },
     };
 }

@@ -563,3 +563,41 @@ test('the preflight keeps the caller’s idle timeout', async () => {
     expect(primary.terminated()).toBe(true);
     await expect(checking).rejects.toThrow('locked');
 });
+
+test('a part’s send held behind a pooled check never goes out after its cancel; a send asked after the cancel does', async () => {
+    const { transport, primary, helpers } = await opened(1);
+    const checking = transport.request('driveVerify', {
+        workspaceId: 'ws',
+        signers: {},
+        nodes: many(60),
+    } as never);
+    primary.answer(primary.posted.at(-1)!.id, SELF);
+    await vi.waitFor(() => expect(helpers[0]!.posted).toHaveLength(1));
+    // Uploading while the slow helper checks: the part's send waits on the page.
+    const part = { objectId: 'o', index: 0, url: 'https://store/o?part=1' };
+    const held = transport.request('driveUploadSend', part);
+    const other = transport.request('driveUploadSend', { ...part, objectId: 'p' });
+    // Paused: the cancel goes at once, and answers the held send as the worker would.
+    const cancel = transport.request('driveUploadCancel', { objectId: 'o' });
+    expect(primary.posted.at(-1)!.operation).toBe('driveUploadCancel');
+    await expect(held).resolves.toMatchObject({ ok: false, cancelled: true, retryable: true });
+    primary.answer(primary.posted.at(-1)!.id, { cancelled: 0 });
+    await cancel;
+    // Resumed: asked after the cancel, it waits its turn and goes.
+    const resumed = transport.request('driveUploadSend', part);
+    helpers[0]!.answer(helpers[0]!.posted[0]!.id, verdicts(helpers[0]!.posted[0] as Asked, HELPER));
+    await checking;
+    await vi.waitFor(() =>
+        expect(
+            primary.posted
+                .filter((posted) => posted.operation === 'driveUploadSend')
+                .map((posted) => (posted as Posted & { input: typeof part }).input.objectId),
+        ).toEqual(['p', 'o']),
+    );
+    // Only one send of the paused upload reached the worker: the resume, after the cancel.
+    const sends = primary.posted.filter((posted) => posted.operation === 'driveUploadSend');
+    const cancelAt = primary.posted.findIndex((posted) => posted.operation === 'driveUploadCancel');
+    expect(primary.posted.indexOf(sends[1]!)).toBeGreaterThan(cancelAt);
+    for (const send of sends) primary.answer(send.id, { ok: true, etag: 'e' });
+    await Promise.all([other, resumed]);
+});
