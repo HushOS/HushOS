@@ -122,7 +122,8 @@ extension OnFakeDrive {
             let later = try await family.phone(server, records: first.records)
             defer { later.done() }
             server.clearRequests()
-            guard case .landed = await queue(later).finish(&upload, in: directory) else { Issue.record("a landed upload wasn't taken as landed"); return }
+            // Landed, and said to be one whose row didn't open, so its folder's placeholder goes (PendingUploads).
+            guard case .landedUnopened = await queue(later).finish(&upload, in: directory) else { Issue.record("a landed upload wasn't taken as landed unopened"); return }
             let id = try #require(upload.sealed).uploadId
             #expect(server.count("/api/drive/uploads/\(id)/complete", method: "POST") == 1)
             #expect(!server.requested("/api/drive/uploads/\(id)/abort", method: "POST"))
@@ -358,7 +359,8 @@ extension OnFakeDrive {
                 }
                 server.put(theirs)
 
-                guard case .landed = await uploads.finish(&upload, in: directory) else { Issue.record("the repeat (\(change)) wasn't landed"); return }
+                // Answered with the node as another member left it: landed, whether or not that row opens here.
+                guard await uploads.finish(&upload, in: directory).isLanded else { Issue.record("the repeat (\(change)) wasn't landed"); return }
                 #expect(server.sent("/api/drive/nodes/\(family.fileId)/metadata").isEmpty, "\(change): the name record was re-signed")
                 #expect(server.node(family.fileId)?.metadataEnvelope == theirs.metadataEnvelope)
                 #expect(server.node(family.fileId)?.metadataVersion == theirs.metadataVersion)

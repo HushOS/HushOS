@@ -76,11 +76,21 @@ public enum FamilyUploadStep: Sendable {
     /* Sealed: the parts in `sealed` are to be sent. */
     case send
     case landed
+    /* Completed on the server, but its row doesn't open in this process (`UploadLanded`): nothing of it to show here. */
+    case landedUnopened
     /* Aborted after a key change reached it in flight: to be sealed again (its `sealed` and `etags` are cleared). */
     case reseal
     /* No answer or a busy server: nothing changed. */
     case retry(Error)
     case failed(Error)
+
+    /* Completed on the server, whether its row opens here or not. */
+    public var isLanded: Bool {
+        switch self {
+        case .landed, .landedUnopened: true
+        default: false
+        }
+    }
 }
 
 public struct FamilyUploads: Sendable {
@@ -177,7 +187,7 @@ public struct FamilyUploads: Sendable {
         } catch let landed as UploadLanded {
             // Live on the server: the plaintext and the parts go, and nothing is aborted or sent again.
             remove(directory)
-            guard let published = landed.published else { return .landed }
+            guard let published = landed.published else { return .landedUnopened }
             upload.published = published
             upload.keyChangeSince = upload.keyChangeSince ?? now()
             return .retry(landed)

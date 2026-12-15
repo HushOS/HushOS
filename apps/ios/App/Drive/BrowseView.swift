@@ -199,7 +199,8 @@ struct FolderView: View {
             items = store.items(under: folderId).filter { $0.name.localizedCaseInsensitiveContains(needle) }.sorted(by: Opened.byName)
         } else {
             // Sorted in the store once per change; this is read several times a draw.
-            items = store.sortedChildren(of: folderId, by: sortKey, ascending: sortAscending) ?? []
+            // Before the first listing: the folders made here meanwhile (ConfirmedFolders), filtered and selectable like any row.
+            items = store.sortedChildren(of: folderId, by: sortKey, ascending: sortAscending) ?? store.confirmedRows(in: folderId)
         }
         if let tagFilter { items = items.filter { tagList.nodes(with: tagFilter).contains($0.id) } }
         return items
@@ -432,6 +433,8 @@ struct FolderView: View {
         } else if store.folders[folderId] == nil {
             // Made or queued during a slow first listing: on screen already, above the skeleton.
             ForEach(pending) { item in PendingItemRow(item: item).itemRow() }
+            // Made here and confirmed while the first listing is still out: real rows, merged into it when it lands.
+            ForEach(children) { item in row(item) }
             ForEach(0 ..< 6, id: \.self) { index in SkeletonRow(index: index).itemRow() }
         } else if children.isEmpty && unreadable.isEmpty && pending.isEmpty {
             emptyState.bareRow(top: Alpine.Space.s12)
@@ -449,6 +452,7 @@ struct FolderView: View {
         } else if store.folders[folderId] == nil {
             LazyVGrid(columns: Self.tileColumns, spacing: Self.tileGap) {
                 ForEach(pending) { item in PendingItemTile(item: item) }
+                ForEach(children) { item in tile(item) }
                 ForEach(0 ..< 6, id: \.self) { index in SkeletonTile(index: index) }
             }
         } else if children.isEmpty && unreadable.isEmpty && pending.isEmpty {

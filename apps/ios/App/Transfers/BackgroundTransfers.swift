@@ -85,7 +85,7 @@ final class BackgroundTransfers {
         var keepMark: String?
 
         var total: Int { sealed?.partCount ?? plan?.chunkCount ?? 0 }
-        /* As its folder's pending row reads it. */
+        /* As its folder's pending row reads it, with whose it is. */
         var queued: QueuedUpload {
             let stage: QueuedUpload.Stage = switch state {
             case .waiting: .waiting
@@ -94,7 +94,8 @@ final class BackgroundTransfers {
             case .done: .done
             case .failed: .failed
             }
-            return QueuedUpload(id: id, stage: stage)
+            return QueuedUpload(id: id, name: name, folderId: kind == .upload ? folderId : nil, replacing: replacingId != nil, stage: stage,
+                                node: sealed.map { NodeRef(workspaceId: $0.workspaceId, nodeId: $0.nodeId) }, owner: owner)
         }
         var landed: Int { kind == .upload ? etags.count : fetched.count }
     }
@@ -102,8 +103,8 @@ final class BackgroundTransfers {
     private(set) var records: [Record] = []
     /* Bytes in flight per record and piece, for the bars; not persisted. */
     private(set) var inFlight: [UUID: [Int: Double]] = [:]
-    /* Called when an upload or keep lands, so the lists redraw: an upload's own folder, a keep's kept marks. */
-    var onLanded: ((Landing) -> Void)?
+    /* Called when an upload or keep lands: kept until a drive listens, so one finished before any screen exists is still told. */
+    let landings = LandingRelay()
     /* Each upload's `Upload start` mark, from queueing to landing (this process's only: a relaunch starts none). */
     private var uploadMarks: [UUID: WriteMarks.Mark] = [:]
     /* The vault the signed-in app holds; a background launch without the UI makes its own. */
@@ -419,7 +420,7 @@ final class BackgroundTransfers {
                 }
             } catch is UploadLanded {
                 // The server completed it; only its row didn't open in this process.
-                land(id)
+                land(id, opened: false)
             } catch {
                 fail(id, error)
             }
@@ -515,6 +516,8 @@ final class BackgroundTransfers {
             start(id, skipping: [])
         case .landed:
             land(id)
+        case .landedUnopened:
+            land(id, opened: false)
         case .reseal:
             // Sealed again from the kept file, waiting out the key change as before; none of the old parts goes (their
             // tasks are stopped, and a late callback names the old upload, so its ETag is dropped).
@@ -843,7 +846,8 @@ final class BackgroundTransfers {
 
     // MARK: - Bookkeeping
 
-    private func land(_ id: UUID) {
+    /* `opened` false: completed, but its row didn't open in this process (UploadLanded). */
+    private func land(_ id: UUID, opened: Bool = true) {
         update(id) { $0.state = .done }
         // Saved at once: a background launch is suspended soon after, and a record left `finishing` would be finished again.
         save()
@@ -856,7 +860,12 @@ final class BackgroundTransfers {
         }
         endMark(id)
         try? FileManager.default.removeItem(at: folder(id))
-        onLanded?(landed?.kind == .upload ? .upload(id: id, folderId: landed?.folderId, nodeId: landed?.sealed?.nodeId) : .keep)
+        if let landed, landed.kind == .upload {
+            // Its owner travels with it: the drive told checks it against its own account.
+            landings.land(.upload(landed.queued, opened: opened))
+        } else {
+            landings.land(.keep)
+        }
         // Finished rows linger so the result is seen.
         Task {
             try? await Task.sleep(for: .seconds(4))
@@ -886,7 +895,7 @@ final class BackgroundTransfers {
             if record.group != nil || (record.family != nil && Offline.isKept(at)) {
                 Task {
                     await Offline.apart { _ = Offline.recordKeepFailure(at, folder: record.group ?? "", reason: message) }
-                    if record.group != nil { onLanded?(.keep) }
+                    if record.group != nil { landings.land(.keep) }
                 }
             }
         }
