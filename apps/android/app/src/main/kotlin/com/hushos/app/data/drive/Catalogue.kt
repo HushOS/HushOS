@@ -410,6 +410,15 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
                     }
                 }
             }
+            // A row moved after its batch was filed (a listing's newer row, a write's answer) is indexed where the row held
+            // now is: the folder it left wouldn't list it, and the one it is in would miss it until the next sync.
+            for ((parent, children) in filed.entries.toList()) for (id in children.toList()) {
+                val now = heldNode(workspaceId, id)?.parentId ?: continue
+                if (now == parent) continue
+                children.remove(id)
+                filed.getOrPut(now) { ConcurrentHashMap.newKeySet() }.add(id)
+                catalogueParents[id] = now
+            }
             for ((parent, children) in filed) catalogueChildren[parent] = children
             catalogueChildren.keys.retainAll(filed.keys)
             catalogueState = CatalogueState.READY

@@ -394,6 +394,30 @@ class DeviceFirstTest {
     }
 
     /*
+     * Another device moves a file from A into B after the build filed it, and a listing of B from the server lands before
+     * the build hands its tree over, so the row held is the listing's, in B. The handoff indexes it there: B lists it, and A
+     * doesn't. Fails if the handoff files a row by where its batch found it, when the row held has moved since (it would
+     * then be listed nowhere until the next sync).
+     */
+    @Test
+    fun theHandoffIndexesARowMovedDuringTheBuildWhereItIsNow() {
+        val a = server.folder(server.root, "A")
+        val b = server.folder(server.root, "B")
+        val file = server.file(a, "moved.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        vault.beforeHandoff = {
+            vault.beforeHandoff = null
+            server.moveAs(file, b)
+            vault.list(b, fresh = true)
+        }
+        vault.buildCatalogue()
+        assertEquals("the row held is the listing's", b, vault.nodes.row(vault.workspaceId, file)?.node?.parentId)
+        assertEquals(listOf("moved.txt"), names(vault, b))
+        assertEquals(emptyList<String>(), names(vault, a))
+    }
+
+    /*
      * A rotation of folder A (a share revoked on this phone) is asked for, on another thread, while the build's batch holding
      * A and its file opens outside the vault's lock. The rotation gives A a fresh key and drops A's row, so nothing newer is
      * held in its place: were it to run then, the batch would open the feed's older row of A and file its key over the
