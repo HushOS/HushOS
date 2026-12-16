@@ -13,7 +13,8 @@ import { pendingRowsIn } from './pending-rows';
  */
 const docs = { id: 'docs', workspaceId: 'mine' };
 const NOW = 1_000_000;
-const node = (id: string, name = id) => ({ id, name, kind: 'file' }) as DriveNode;
+const node = (id: string, name = id) =>
+    ({ id, name, kind: 'file', parentId: 'docs', workspaceId: 'mine' }) as DriveNode;
 const upload = (over: Partial<UploadItem>) =>
     ({
         id: 'u1',
@@ -111,4 +112,54 @@ test('Home draws the server’s row of a pending one without entering, for as lo
     // Gone from the list, it is no longer held: drawn again later, it enters as any row does.
     rerender({ rows: [a], pending: [] });
     expect([...result.current]).toEqual([]);
+});
+
+test('Home: a file Recent shows before the top listing does takes its pending row’s place', () => {
+    const done = upload({ status: 'done', nodeId: 'f', finishedAt: NOW });
+    const pending = pendingRowsIn(docs, [], [done], [], NOW, new Set());
+    const { result, rerender } = renderHook(
+        ({ rows, pending }: { rows: DriveNode[]; pending: DriveNode[] }) =>
+            useHandedOver(rows, pending),
+        { initialProps: { rows: [...pending, a], pending } },
+    );
+    // The catalogue has the file; the top listing, and so the pending rows, not yet.
+    rerender({ rows: [...pending, file, a], pending });
+    expect([...result.current]).toEqual(['f']);
+    rerender({ rows: [file, a], pending: [] });
+    expect([...result.current]).toEqual(['f']);
+});
+
+test('an upload renamed by Keep both hands over to the file of its new name', () => {
+    vi.useFakeTimers({ now: NOW });
+    const going = upload({ status: 'completing' });
+    const { result, rerender } = opened(pendingRowsIn(docs, [], [going], [], NOW));
+    act(() => {
+        vi.advanceTimersByTime(1_000);
+    });
+    const renamed = pendingRowsIn(docs, [], [{ ...going, name: 'report (1).pdf' }], [], NOW);
+    rerender({ rows: [a], pending: renamed, view: 'list' });
+    rerender({ rows: [a, node('f', 'report (1).pdf')], pending: [], view: 'list' });
+    expect(result.current('f')).toBe(false);
+});
+
+test('a render that changes no list walks none of its rows', () => {
+    let reads = 0;
+    const rows = Array.from(
+        { length: 50 },
+        (_, index) =>
+            ({
+                get id() {
+                    reads++;
+                    return `r${index}`;
+                },
+                name: `r${index}`,
+                kind: 'file',
+            }) as DriveNode,
+    );
+    const pending: DriveNode[] = [];
+    const { rerender } = renderHook(() => useEntrance(rows, pending, 'list'));
+    const settled = reads;
+    // The pointer moved, a marquee grew: the same lists, drawn again.
+    for (let moment = 0; moment < 10; moment++) rerender();
+    expect(reads).toBe(settled);
 });

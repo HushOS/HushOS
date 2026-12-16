@@ -1,5 +1,5 @@
 import type { DriveNode } from '@hushos/drive/client';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { handedOver, isPendingRow, pendingTarget } from '@/lib/drive/pending-rows';
 
 /*
@@ -15,7 +15,7 @@ import { handedOver, isPendingRow, pendingTarget } from '@/lib/drive/pending-row
 type Entrance = {
     rows: readonly DriveNode[] | null;
     pending: readonly DriveNode[];
-    /* What `rows` and `pending` hold (keyOf): lists built anew with the same rows change nothing. */
+    /* What `rows` and `pending` hold (keysOf): lists built anew with the same rows change nothing. */
     key: string | null;
     pendingKey: string;
     view: string;
@@ -36,8 +36,9 @@ export function useEntrance(
     pending: readonly DriveNode[],
     view: string,
 ) {
-    const key = rows && keyOf(rows);
-    const pendingKey = keyOf(pending);
+    // Worked out again only when a list is: a render for the pointer alone walks no rows.
+    const key = useMemo(() => rows && keyOf(rows), [rows]);
+    const pendingKey = useMemo(() => pendingKeyOf(pending), [pending]);
     const [entrance, setEntrance] = useState<Entrance>({
         rows: null,
         pending,
@@ -61,18 +62,25 @@ export function useEntrance(
             fresh,
         );
         const arrivals = fresh.filter((row) => !took.has(row.id)).map((row) => row.id);
+        const all = anew || entrance.all;
         setEntrance({
             rows,
             pending,
             key,
             pendingKey,
             view,
-            all: anew || entrance.all,
+            all,
             arrived: arrivals.length
                 ? new Set([...entrance.arrived, ...arrivals])
                 : entrance.arrived,
-            // Every row is drawn anew with the view, so every one enters then.
-            calm: anew ? NONE : took.size ? new Set([...entrance.calm, ...took]) : entrance.calm,
+            // Read only while every row enters, and kept only then. With the view every row is
+            // drawn anew, so every one enters.
+            calm:
+                all && !anew
+                    ? took.size
+                        ? new Set([...entrance.calm, ...took])
+                        : entrance.calm
+                    : NONE,
         });
     }
     useEffect(() => {
@@ -95,15 +103,18 @@ export function useEntrance(
  */
 export function useHandedOver(rows: readonly DriveNode[], pending: readonly DriveNode[]) {
     // By what they hold, not by identity: a list built anew with the same rows changes nothing.
-    const key = keyOf(rows);
-    const pendingKey = keyOf(pending);
+    const key = useMemo(() => keyOf(rows), [rows]);
+    const pendingKey = useMemo(() => pendingKeyOf(pending), [pending]);
     const [state, setState] = useState({ rows, pending, key, pendingKey, calm: NONE });
     if (state.key !== key || state.pendingKey !== pendingKey) {
         const known = new Set(state.rows.map((row) => row.id));
         const drawn = new Set(pending.map((row) => row.id));
+        // Recent can show an upload's file before the top folder's listing does, while its
+        // pending row is still drawn: one whose node is known stands for it all the same.
         const took = handedOver(
             state.pending.filter((row) => !drawn.has(row.id)),
             rows.filter((row) => !known.has(row.id) && !isPendingRow(row.id)),
+            pending,
         );
         const listed = new Set(rows.map((row) => row.id));
         const kept = [...state.calm].filter((id) => listed.has(id));
@@ -121,7 +132,14 @@ export function useHandedOver(rows: readonly DriveNode[], pending: readonly Driv
     return state.calm;
 }
 
-/* The rows a list holds, and the node each pending one is for where that is known. */
+/* The rows a list holds. */
 function keyOf(rows: readonly DriveNode[]) {
-    return rows.map((row) => `${row.id}>${pendingTarget(row) ?? ''}`).join('\n');
+    return rows.map((row) => row.id).join('\n');
+}
+/*
+ * The pending rows drawn, each with what it is matched by: its name (an upload renamed by Keep
+ * both keeps its id) and the node it is for, where that is known.
+ */
+function pendingKeyOf(rows: readonly DriveNode[]) {
+    return rows.map((row) => `${row.id}>${pendingTarget(row) ?? ''}>${row.name}`).join('\n');
 }

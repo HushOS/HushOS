@@ -67,6 +67,7 @@ export function addPendingFolders(parent: Pick<DriveNode, 'id' | 'workspaceId'>,
 
 export function dropPendingRows(ids: readonly string[]) {
     const gone = new Set(ids);
+    for (const id of ids) targets.delete(id);
     if (entries.some((entry) => gone.has(entry.id)))
         publish(entries.filter((entry) => !gone.has(entry.id)));
 }
@@ -85,6 +86,9 @@ const LANDING_MS = 5_000;
  */
 export function landPendingRow(ids: readonly string[], nodeId: string) {
     const [first, ...rest] = ids;
+    // Known before anything is drawn again: a render that takes the listing's row and drops the
+    // pending one together still knows which row this one is for.
+    if (first) target(first, nodeId);
     publish(
         entries
             .filter((entry) => !rest.includes(entry.id))
@@ -94,29 +98,58 @@ export function landPendingRow(ids: readonly string[], nodeId: string) {
     if (first) setTimeout(() => dropPendingRows([first]), LANDING_MS);
 }
 
-/* The server's node a pending row is for, where it is known: a folder answered, an upload done. */
-const targets = new WeakMap<DriveNode, string>();
-export const pendingTarget = (row: DriveNode) => targets.get(row);
+/*
+ * The server's node a pending row is for, by the pending row's id, where it is known: a folder
+ * answered, an upload done. By id, not by the drawn object, so a row drawn before it was known
+ * still says. A folder's goes with its pending row; an upload's are only ids, the last few kept.
+ */
+const targets = new Map<string, string>();
+const TARGETS_KEPT = 512;
+function target(pendingId: string, nodeId: string) {
+    if (targets.get(pendingId) === nodeId) return;
+    targets.delete(pendingId);
+    targets.set(pendingId, nodeId);
+    if (targets.size > TARGETS_KEPT) targets.delete(targets.keys().next().value!);
+}
+export const pendingTarget = (row: Pick<DriveNode, 'id'>) => targets.get(row.id);
 
 /*
- * Of the rows new in a listing (`fresh`), those that take the place of a pending row that stopped
- * being drawn in the same change (`gone`): the server's row for a folder made or a file uploaded
- * here, which takes that row's place as it is rather than entering (styles.css [data-reveal]),
- * since entering starts it transparent and would blank the item out. A pending row is matched by
- * the node it is for when that is known, and never then by name; otherwise (a listing that shows
- * an upload's file before its completion is answered) by kind and name, as it was hidden by them.
- * Each pending row stands for one row at most.
+ * Of the rows new in a list (`fresh`), those that take the place of a pending row: the server's
+ * row for a folder made or a file uploaded here, which takes that row's place as it is rather than
+ * entering (styles.css [data-reveal]), since entering starts it transparent and would blank the
+ * item out.
+ *
+ * A pending row whose node is known stands for that node only, whether it stopped being drawn in
+ * the same change (`gone`) or is still drawn (`drawn`: a list fed from elsewhere too, as Home's
+ * Recent, can show the node first); those are matched first. One whose node isn't known yet (a
+ * listing that shows an upload's file before its completion is answered) and that stopped being
+ * drawn stands for a row of its kind and name in its own folder, as the listing hid it by those.
+ * Each pending row stands for one row at most, and each row for one pending row.
  */
-export function handedOver(gone: readonly DriveNode[], fresh: readonly DriveNode[]) {
+export function handedOver(
+    gone: readonly DriveNode[],
+    fresh: readonly DriveNode[],
+    drawn: readonly DriveNode[] = [],
+) {
     const took = new Set<string>();
-    for (const row of gone) {
+    const ids = new Set(fresh.map((node) => node.id));
+    const unknown: DriveNode[] = [];
+    for (const row of [...gone, ...drawn]) {
         if (!isPendingRow(row.id)) continue;
-        const target = targets.get(row);
+        const nodeId = targets.get(row.id);
+        if (nodeId === undefined) {
+            if (gone.includes(row)) unknown.push(row);
+        } else if (ids.has(nodeId)) took.add(nodeId);
+    }
+    for (const row of unknown) {
         const name = row.name.toLowerCase();
-        const next = fresh.find((node) =>
-            target !== undefined
-                ? node.id === target
-                : !took.has(node.id) && node.kind === row.kind && node.name.toLowerCase() === name,
+        const next = fresh.find(
+            (node) =>
+                !took.has(node.id) &&
+                node.kind === row.kind &&
+                node.parentId === row.parentId &&
+                node.workspaceId === row.workspaceId &&
+                node.name.toLowerCase() === name,
         );
         if (next) took.add(next.id);
     }
@@ -187,14 +220,15 @@ export function pendingRowsIn(
     // A folder answered stays until the listing has the server's row, which is drawn instead.
     const rows = held
         .filter((entry) => entry.parentId === folder.id && !(entry.nodeId && ids.has(entry.nodeId)))
-        .map((entry) => {
-            const row = nodeOf(entry);
-            if (entry.nodeId) targets.set(row, entry.nodeId);
-            return row;
-        });
+        .map(nodeOf);
     for (const upload of uploads) {
         if (upload.parentId !== folder.id || upload.move) continue;
         let landing = false;
+        // Known as soon as it is done, even in the same change that lists it and retires the row;
+        // until then none (an upload started again under its id publishes another node).
+        const pendingId = `${PENDING_ROW}upload:${upload.id}`;
+        if (upload.status === 'done' && upload.nodeId) target(pendingId, upload.nodeId);
+        else targets.delete(pendingId);
         if (upload.status === 'done' && !retired.has(upload.id)) {
             if (
                 !upload.nodeId ||
@@ -208,7 +242,7 @@ export function pendingRowsIn(
         if (!UNDERWAY.has(upload.status) && !landing) continue;
         if (files.has(upload.name.toLowerCase())) continue;
         const row = nodeOf({
-            id: `${PENDING_ROW}upload:${upload.id}`,
+            id: pendingId,
             parentId: folder.id,
             workspaceId: folder.workspaceId,
             kind: 'file',
@@ -216,7 +250,6 @@ export function pendingRowsIn(
             size: upload.size,
             at: new Date(upload.startedAt ?? now).toISOString(),
         });
-        if (upload.status === 'done' && upload.nodeId) targets.set(row, upload.nodeId);
         rows.push(row);
     }
     return rows;

@@ -8,7 +8,9 @@ import {
     isPendingRow,
     markPendingShown,
     pendingRowsIn,
+    addPendingFolders,
     handedOver,
+    landPendingRow,
     usePendingRows,
 } from './pending-rows';
 
@@ -187,7 +189,8 @@ test('a chain made draws only its first folder, until listed: the rest are insid
  * transparent (styles.css [data-reveal]), which would blank the item out between the two. Which
  * row that is goes by the node the pending row was for, once known, and never then by name.
  */
-const listedFile = (id: string, name: string) => ({ id, name, kind: 'file' }) as DriveNode;
+const listedFile = (id: string, name: string, parentId = 'docs') =>
+    ({ id, name, kind: 'file', parentId, workspaceId: 'mine' }) as DriveNode;
 const ids = (set: Set<string>) => [...set];
 
 test('a folder made here: its server row takes the pending row’s place, and a namesake doesn’t', async () => {
@@ -225,4 +228,37 @@ test('a file listed before its completion is answered takes the upload’s pendi
     expect(handedOver(before, [file, listedFile('g', 'notes.txt')]).size).toBe(1);
     // A folder of that name is no upload's file.
     expect(ids(handedOver(before, [{ ...file, kind: 'folder' } as DriveNode]))).toEqual([]);
+});
+
+/*
+ * The listing takes the answer and the pending row is let go in one turn, and the page may draw
+ * both at once: the row drawn before still says which node it was for, so a namesake made
+ * elsewhere at the same moment is not taken for it.
+ */
+test('a folder answered and listed in one change hands over to its own node, not a namesake', () => {
+    vi.useFakeTimers({ now: NOW });
+    const ids = addPendingFolders(projects, ['Reports']);
+    const before = pendingRowsIn(projects, [], []);
+    landPendingRow(ids, 'ours');
+    const theirs = made('theirs', 'Reports', 'projects');
+    const ours = made('ours', 'Reports', 'projects');
+    expect([...handedOver(before, [theirs, ours])]).toEqual(['ours']);
+});
+
+test('an upload’s pending row stands by name only for a file in its own folder and workspace', () => {
+    const before = pendingRowsIn(docs, [], [upload({ status: 'completing' })], [], NOW);
+    const elsewhere = listedFile('x', 'notes.txt', 'elsewhere');
+    const family = { ...listedFile('y', 'notes.txt'), workspaceId: 'family' } as DriveNode;
+    const own = listedFile('f', 'notes.txt');
+    expect([...handedOver(before, [elsewhere, family, own])]).toEqual(['f']);
+    expect([...handedOver(before, [elsewhere, family])]).toEqual([]);
+});
+
+test('two uploads of one name: the one whose node is known takes it, the other its namesake', () => {
+    const going = upload({ id: 'u1', status: 'completing' });
+    const done = upload({ id: 'u2', status: 'done', nodeId: 'f', finishedAt: NOW - 100 });
+    const before = pendingRowsIn(docs, [], [going, done], [], NOW, new Set());
+    expect(before).toHaveLength(2);
+    const took = handedOver(before, [listedFile('f', 'notes.txt'), listedFile('g', 'notes.txt')]);
+    expect([...took].sort()).toEqual(['f', 'g']);
 });
