@@ -1,0 +1,89 @@
+---
+title: 'Lean at HushOS, part 1: proving the rules your files sync by'
+description: The rules HushOS's shared sync code follows are written again in Lean and proved. Whatever order things happen in, a sync that says it finished has what the server has, a sync cut off halfway leaves nothing wrong behind, and the copy on your device never goes back. How that works, what it assumes, and what it caught.
+date: 2026-12-16
+author: HushOS
+cover: LEAN
+tone: graphite
+---
+
+import { Note } from '../../components/site/mdx';
+
+Some sync bugs are quiet. A file you deleted for good comes back on one device. A change slips past while the app is closed, and that device never hears of it. Nothing crashes: the list of your files is just wrong.
+
+Tests catch a lot of these. For the rules our shared sync code follows, we went a step further: we wrote them out again in Lean and proved that, under these rules, these kinds of mistakes can't happen, in any order of events, with any number of copies of the app running at once. Not "we tried many cases": proved.
+
+This is the shared Rust code that builds your file list in the iPhone app from version 1.15, and in the Mac app we are building. The web and Android apps have their own sync code.
+
+## What Lean is
+
+Lean is a programming language that is also a proof checker. You state something you claim is always true and write a proof, and Lean checks every step mechanically, refusing the proof if a single one doesn't follow. A test checks the cases someone thought to try. A proof covers every case its statement describes.
+
+## The change feed, in brief
+
+Your files live on our server, encrypted. Each device keeps its own copy of the list of them, and keeps it current through the change feed:
+
+- Every change in a workspace gets the next number: a file added, moved, renamed, put in the Trash, deleted for good.
+- A device remembers how far it has read, a bookmark, and asks for everything after it.
+- The answer comes in pages. The device writes each page into its copy on disk, moves its bookmark, and builds the list you see from that copy.
+- A deletion stays in the feed for a while, then the server drops it. A device that was away too long starts over from nothing.
+
+## What we modelled
+
+`Feed/Model.lean` is the Rust sync code (`feed.rs`) written again, function for function. Around it, `Feed/World.lean` describes a world in which anything may happen, in any order:
+
+- **The server** keeps changing. Items are made, changed and deleted for good, deletions are dropped from the feed at any time, and a number can be taken by a write that is then refused.
+- **Any number of app processes** share one copy on disk, the way an app and its Files extension do. Each can start, stop halfway or be killed and start again from nothing.
+- **Anything can fail.** A request fails, another process writes first, the copy is wiped, or a write lands while the app is told it failed.
+
+## What is proved
+
+Three results, in plain words. Each is a theorem in `Feed/Right.lean`, and each holds in every state that world can reach.
+
+1. **A sync that says it finished has what the server has.** If a sync reports that it reached the end, everything that hasn't changed since the sync began is in its list as the server has it: in the same folder, in or out of the Trash, and gone if it was deleted for good. If nothing changed during the sync, the list is the workspace, item for item.
+2. **Being cut off leaves nothing wrong on disk.** At every moment, whatever was interrupted, the copy on disk is right up to its bookmark. So the next sync, asking for what came after the bookmark, misses nothing. The list each process holds in memory is right up to where it stands too.
+3. **The copy on disk never goes back.** Its bookmark only moves forward. The one exception is a clear, which starts a new generation and says so.
+
+Here is the second one as Lean states it. `Knows` means "everything up to this change number is here, exactly as the server has it":
+
+```lean
+theorem the_mirror_is_right_up_to_its_cursor {world : World}
+    (reached : World.Reached ids world) :
+    Knows world.server world.mirrored.disk.state.cursor world.mirrored.disk.rows
+```
+
+`World.Reached` is any state the world can get to, by any of the steps above, in any order. The proofs have no gaps: the build fails if any of them leans on anything beyond Lean's three standard axioms.
+
+## What the proofs take for granted
+
+A proof is only as good as what it starts from:
+
+- **Of the server:** every change takes the next number, an id is never used twice, and each page says how far the workspace had got and how far its deletions had been dropped. A file whose upload hasn't finished is in no feed.
+- **Of the app:** an answer goes to the step that asked for it.
+- **Of the device:** nobody puts an older copy of the disk back in place of the current one. Nothing is assumed about its clock.
+
+## Keeping the model and the code the same
+
+Lean proves things about the Lean model, not about the Rust directly. So we check the two against each other.
+
+The Rust has a random test that invents a server and up to three app processes and takes every step in a random order, writing down everything that happened. A small Lean program replays the same run through the model and stops at the first difference: a step, a write to disk, what a device says it holds, or a page the model's server wouldn't have sent. When we added the proofs, 20,000 runs and 3.87 million steps came out the same.
+
+That check now runs on every change to the sync code, 2,000 runs at a time, beside the proofs themselves. A rule changed in the Rust has to be changed in the model as well, or the check fails. After a rule change we also run hundreds of thousands of random runs against the Rust alone.
+
+## What it caught
+
+- **A clock that could be wrong.** A first sync cut off halfway can carry on later, and the code decided whether it safely could by the device's clock. With a clock months off, it could carry on past a deletion the server had already dropped, keep a file deleted for good, and report that it was done. Unlikely, but we reproduced it, before any app used this code. The fix asks no clock: the sync now goes by how far the server says it had got and how far its deletions have been dropped. The proofs assume less than before.
+- **A gap at the server.** Checking the proofs' assumptions turned up a way for a file whose upload hadn't finished to reach other devices' lists and then vanish without a deletion, leaving them with a file that didn't exist. The server now refuses changes to an unfinished upload.
+- **Proofs and tests catch different mistakes.** We broke the rules on purpose to see. Two changes passed every test across 20,000 random runs, and the proofs failed. Two others failed the tests while the proofs held. So we keep both.
+
+## Why it matters
+
+Your file list is built on your device, from what only your device can read, so the device has to get it right on its own, through every interruption. These rules are what it relies on. Now they are proved, and the code that runs them is checked against them on every change.
+
+<Note title="Where to look">
+    The proofs are in `crates/hushos-client/proofs` in the repository, and `lake build` checks them.
+    How HushOS protects your files, and what each claim on this site rests on, is on the [security
+    page](/security).
+</Note>
+
+Part 2 will look at applying Lean to `hushos-core`, the cryptographic core.
