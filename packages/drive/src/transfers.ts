@@ -18,6 +18,7 @@ import {
 import { ITEM_CHANGED, KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { newId as mintScopedId, type IdKind } from '@hushos/crypto/ids';
 import type { DriveApi, NodeView, PartUrl } from './api';
+import { isUnsent, ROW_UNSETTLED } from './write-gate';
 import type { DriveErrorCode } from './protocol';
 import { DriveApiError, heldCode, LostAccessError } from './api';
 import type { DriveNode, Rpc } from './client';
@@ -215,11 +216,15 @@ export type Produced = {
      * that may be published. Awaited; a rejection stops the attach (the run is stopping).
      */
     onAttach?: (ids: { workspaceId: string; nodeId: string }) => Promise<void> | void;
+    /* The attach `onAttach` recorded was kept back unsent (the write gate): what it recorded goes. */
+    onAttachUnsent?: (ids: { workspaceId: string; nodeId: string }) => void;
     /*
      * Awaited before the completion is sent: the run's row naming this upload must be on disk
      * before anything is published. A rejection fails the upload (its run stops and cleans up).
      */
     beforeComplete?: () => Promise<void>;
+    /* The completion `beforeComplete` recorded was never sent (refused, or stopped at dispatch). */
+    onCompleteUnsent?: () => void;
 };
 
 /* A produced new version whose file moved on to `currentVersionId` (UploadItem.stale). */
@@ -279,6 +284,11 @@ export type TransferManagerOptions = {
      */
     writable?: (workspaceId: string) => Promise<void>;
     api: DriveApi;
+    /*
+     * Sends one write of `api` (the write gate's `dispatch`) with `beforeSend` run once the gate has
+     * admitted it, right before it leaves. Without it, `beforeSend` runs right before the call.
+     */
+    dispatch?: <T>(beforeSend: () => Promise<void>, send: () => Promise<T>) => Promise<T>;
     journal?: UploadJournal;
     /* Without one, every enqueue is taken (tests, and pages with no account). */
     session?: UploadSession;
@@ -674,6 +684,17 @@ function isLockError(error: unknown) {
 
 /* What an upload another tab took up says here. */
 const HELD_ELSEWHERE = 'Another tab is already sending this file.';
+
+/*
+ * The write gate refused a request, unsent, because its place's feed was behind the server's head
+ * (docs/fast-open-design.md, rule 9). It never waits inside a request, so queued work waits here,
+ * in `writable`, where every check this upload makes after an await runs again, and goes once the
+ * feed has caught up: a few times, then it fails with the gate's words.
+ */
+const BEHIND_TRIES = 3;
+function refusedBehind(error: unknown) {
+    return isUnsent(error) && error instanceof Error && error.message === ROW_UNSETTLED;
+}
 
 /* What the worker (or the engine) says when an in-memory upload's bytes are not there to read. */
 const SOURCE_GONE = 'This upload’s bytes are no longer on this device.';
@@ -1604,6 +1625,8 @@ export function createTransferManager(options: TransferManagerOptions) {
             | undefined;
         /* A produced version's begin refused only for its key (its version the same): looked up again once. */
         let keyOnlyLooked = false;
+        /* Begins the write gate kept back while the feed was behind (`refusedBehind`). */
+        let behindTries = 0;
         // Into someone else's drive: looked up once before anything is sealed, whatever was listed
         // (inShare). An editor's save is not, since the server alone says which version is current
         // (see below); it is checked there, and looked up again when refused for a key.
@@ -1787,6 +1810,14 @@ export function createTransferManager(options: TransferManagerOptions) {
                 beginning.set(u, { workspaceId, answer });
                 begun = await request;
             } catch (error) {
+                // Kept back while the feed was behind: nothing was sent. Waited for where its own
+                // checks run again, then sealed afresh from a fresh look.
+                if (refusedBehind(error) && behindTries++ < BEHIND_TRIES) {
+                    await options.writable?.(workspaceId);
+                    if (u.generation !== generation || u.item.status === 'cancelled') return;
+                    if (openNodes && u.queued) u.lookAgain = true;
+                    continue;
+                }
                 // An amend the session's version no longer takes (the server says so: its version
                 // is still the one this save started from): saved as a new version after it, in the
                 // same session, at once. Asked before any key-change wait, which it isn't.
@@ -2066,6 +2097,53 @@ export function createTransferManager(options: TransferManagerOptions) {
         await rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
     }
 
+    /*
+     * The completion, sent again after waiting in `writable` when the write gate kept it back while
+     * the feed was behind (an upload begun before this page, or in a place whose feed fell behind):
+     * cancelled or locked meanwhile, it is not sent.
+     */
+    async function completeWhenCaughtUp(
+        u: Internal,
+        generation: number,
+        parts: { partNumber: number; etag: string }[],
+    ) {
+        // The run's record of what may be published, made once and only where the completion
+        // really leaves (after the write gate admits it), with the cancel checked last.
+        let recorded = false;
+        const beforeSend = async () => {
+            if (!recorded) {
+                await u.produced?.beforeComplete?.();
+                recorded = true;
+            }
+            if (u.generation !== generation || u.item.status === 'cancelled')
+                throw new Error('Cancelled.');
+            checkHeld(u);
+        };
+        const move = u.item.move?.of;
+        for (let tries = 0; ; tries++) {
+            try {
+                // A move deletes its source as it completes: that place's client must still be open
+                // and its feed at the head, as the destination's is (the gate asks both).
+                if (move) {
+                    await options.writable?.(move.workspaceId);
+                    if (u.generation !== generation) throw new Error('Cancelled.');
+                }
+                const send = () => api.completeUpload(workspaceOf(u), u.uploadId!, parts, move);
+                return options.dispatch
+                    ? await options.dispatch(beforeSend, send)
+                    : await (async () => (await beforeSend(), send()))();
+            } catch (error) {
+                if (!refusedBehind(error) || tries >= BEHIND_TRIES) {
+                    // Never sent after the run recorded it: the run forgets it again.
+                    if (recorded && isUnsent(error)) u.produced?.onCompleteUnsent?.();
+                    throw error;
+                }
+                await options.writable?.(workspaceOf(u));
+                if (u.generation !== generation || u.item.status === 'cancelled')
+                    throw new Error('Cancelled.');
+            }
+        }
+    }
     async function complete(u: Internal) {
         const generation = u.generation;
         if (!u.uploadId) return;
@@ -2075,11 +2153,8 @@ export function createTransferManager(options: TransferManagerOptions) {
             .map(([partNumber, part]) => ({ partNumber, etag: part.etag }));
         try {
             let result: { node: NodeView | null };
-            await u.produced?.beforeComplete?.();
-            if (u.generation !== generation) return;
-            checkHeld(u);
             try {
-                result = await api.completeUpload(workspaceOf(u), u.uploadId, parts);
+                result = await completeWhenCaughtUp(u, generation, parts);
             } catch (error) {
                 if (!isConflicted(error)) throw error;
                 // A produced version whose file moved on is stale, never attached as a copy.
@@ -2136,7 +2211,35 @@ export function createTransferManager(options: TransferManagerOptions) {
      * the file yet (409 rotating) is waited out, and the attach starts again from
      * a fresh look, rewrapped under the keys it finds.
      */
+    /*
+     * An attach with its run's record (`onAttach`) and the cancel check made where it really leaves:
+     * once the write gate has let it through (`dispatch`), so a refusal comes before anything is
+     * recorded. Kept back after recording all the same, the run is told what to forget.
+     */
+    async function sendAttach<T>(
+        u: Internal,
+        generation: number,
+        ids: { workspaceId: string; nodeId: string },
+        send: () => Promise<T>,
+    ): Promise<T> {
+        let recorded = false;
+        const beforeSend = async () => {
+            await u.produced?.onAttach?.(ids);
+            recorded = true;
+            if (u.generation !== generation) throw new Error('Cancelled.');
+            checkHeld(u);
+        };
+        try {
+            if (options.dispatch) return await options.dispatch(beforeSend, send);
+            await beforeSend();
+            return await send();
+        } catch (error) {
+            if (recorded && isUnsent(error)) u.produced?.onAttachUnsent?.(ids);
+            throw error;
+        }
+    }
     async function attach(u: Internal, generation: number) {
+        let behindTries = 0;
         for (;;) {
             try {
                 const result = await attachOnce(u, generation);
@@ -2144,6 +2247,9 @@ export function createTransferManager(options: TransferManagerOptions) {
                 return result;
             } catch (error) {
                 if (u.generation !== generation || error instanceof StaleVersionError) throw error;
+                // Kept back while the feed was behind: waited for in `writable` (attachOnce asks it
+                // first), then looked at and rewrapped afresh, a few times at most.
+                if (refusedBehind(error) && behindTries++ < BEHIND_TRIES) continue;
                 // A late `stale` after a pause is the walk reaching the folder or the file between
                 // the look and the attach, as for a begin; the worker refusing a key the change
                 // has not reached yet is the same wait.
@@ -2169,6 +2275,8 @@ export function createTransferManager(options: TransferManagerOptions) {
             throw new Error('This file changed while it was uploading. Upload it again.');
         const workspaceId = workspaceOf(u);
         await options.writable?.(workspaceId);
+        // A move deletes its source as it attaches too: that place's client must still be open.
+        if (u.item.move) await options.writable?.(u.item.move.of.workspaceId);
         if (u.generation !== generation) throw new Error('Cancelled.');
         const lookup = openNodes;
         // Always from the server: the completion was refused because a key or a version moved, so a
@@ -2210,16 +2318,21 @@ export function createTransferManager(options: TransferManagerOptions) {
             // As the sibling attach: a cancel or a lock while it was rewrapped sends nothing, and a
             // produced upload's run is asked first (a stopping run refuses it).
             if (u.generation !== generation) throw new Error('Cancelled.');
-            await u.produced?.onAttach?.({ workspaceId, nodeId: replaces.id });
-            if (u.generation !== generation) throw new Error('Cancelled.');
-            checkHeld(u);
+            const uploadId = u.uploadId;
             try {
-                return await api.attachUpload(workspaceId, u.uploadId, {
-                    mode: 'same-node',
-                    keyEpoch: replaces.keyEpoch,
-                    contentKeyEnvelope,
-                    versionSignature,
-                });
+                return await sendAttach(u, generation, { workspaceId, nodeId: replaces.id }, () =>
+                    api.attachUpload(
+                        workspaceId,
+                        uploadId,
+                        {
+                            mode: 'same-node',
+                            keyEpoch: replaces.keyEpoch,
+                            contentKeyEnvelope,
+                            versionSignature,
+                        },
+                        u.item.move?.of,
+                    ),
+                );
             } catch (error) {
                 // The version moved between the listing and the attach: keep both.
                 if (!isConflicted(error)) throw error;
@@ -2273,24 +2386,29 @@ export function createTransferManager(options: TransferManagerOptions) {
             signAs: u.signAs.version,
         });
         if (u.generation !== generation) throw new Error('Cancelled.');
-        await u.produced?.onAttach?.({ workspaceId, nodeId });
-        if (u.generation !== generation) throw new Error('Cancelled.');
-        checkHeld(u);
-        const result = await api.attachUpload(workspaceId, u.uploadId, {
-            mode: 'sibling',
-            node: {
-                id: nodeId,
-                idSeed: nodeIdSeed,
-                parentId: parent.id,
-                parentKeyEpoch: parent.keyEpoch,
-                keyEpoch: from,
-                keyEnvelope: nodes[0]!.keyEnvelope,
-                metadataEnvelope: nodes[0]!.metadataEnvelope,
-                metadataSignature: nodes[0]!.metadataSignature,
-            },
-            contentKeyEnvelope,
-            versionSignature,
-        });
+        const uploadId = u.uploadId;
+        const result = await sendAttach(u, generation, { workspaceId, nodeId }, () =>
+            api.attachUpload(
+                workspaceId,
+                uploadId,
+                {
+                    mode: 'sibling',
+                    node: {
+                        id: nodeId,
+                        idSeed: nodeIdSeed,
+                        parentId: parent.id,
+                        parentKeyEpoch: parent.keyEpoch,
+                        keyEpoch: from,
+                        keyEnvelope: nodes[0]!.keyEnvelope,
+                        metadataEnvelope: nodes[0]!.metadataEnvelope,
+                        metadataSignature: nodes[0]!.metadataSignature,
+                    },
+                    contentKeyEnvelope,
+                    versionSignature,
+                },
+                u.item.move?.of,
+            ),
+        );
         u.nodeId = nodeId;
         set(u, { name, parentId: parent.id });
         return result;
@@ -2951,8 +3069,11 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.keyChangePauses = 0;
         u.keyChangeSince = null;
         if (u.uploadId && u.file) {
+            // Cancelled (or locked) while its state was asked: the answer revives nothing.
+            const generation = u.generation;
             try {
                 const state = await standing(u, u.prepared || (await reopen(u)));
+                if (u.generation !== generation || u.item.status !== 'failed') return;
                 if (state !== 'ok') {
                     await settleReconciled(u, state);
                     return;

@@ -123,8 +123,24 @@ test('a viewer gets no Edit; an editor of the share edits', async ({ browser }) 
 
 test('a file edited from Shared’s By me downloads there as it was saved', async () => {
     await page.goto('/app/shared?view=by-me');
-    // No feed: only the save itself can tell this page of the new version.
-    await page.route('**/api/drive/**/changes*', (route) => route.abort());
+    // No news from the feed: only the save itself can tell this page of the new version. The app's
+    // polls hear an empty page, never an error: a feed out of reach holds every write back
+    // (docs/fast-open-design.md, rule 9). A catalogue's own pull (it names a page size) goes through.
+    await page.route('**/api/drive/**/changes*', (route) => {
+        const query = new URL(route.request().url()).searchParams;
+        if (query.has('limit')) return route.continue();
+        const since = Number(query.get('since'));
+        return route.fulfill({
+            json: {
+                changes: [],
+                nextCursor: since,
+                hasMore: false,
+                resync: false,
+                head: since,
+                droppedThrough: 0,
+            },
+        });
+    });
     const open = () =>
         page
             .locator('[data-by-me]')

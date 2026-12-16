@@ -24,7 +24,7 @@ import {
     onGuardMovedElsewhere,
 } from '@/lib/trust/contacts';
 import { sessionNow } from '@/lib/account/device-session';
-import { driveApi, linkApi, reportApi } from '@/lib/drive/drive-api';
+import { driveApi, linkApi, reportApi, writeGate } from '@/lib/drive/drive-api';
 import { keyChangeWords } from '@/lib/families/key-change-words';
 import { asSaved } from '@/lib/drive/saved-here';
 import { heldToSession, restoreBatch, trashBatch, type TrashParts } from '@/lib/drive/trash-batch';
@@ -57,6 +57,7 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     // The drive it opens is this account's own, a personal drive: its new folders need not ask for epochs.
     lowEpochs: true,
     mirror: typeof indexedDB === 'undefined' ? undefined : createIndexedDbMirror(),
+    writeGate,
     trustGranter,
     // The server names the grantee here (a rotation, the re-seal pass): a legacy pin whose
     // migration can't be saved for room is sealed to its own keys unsaved, never left out.

@@ -17,6 +17,7 @@ import {
 } from './transfers';
 import { abandonRuns, liveRuns, lockGeneration, lockRuns, resultsWaiting } from './save-runs-live';
 import { sourcesSignatureForms, type ResultSource } from './trust';
+import { isUnsent } from './write-gate';
 import { UploadFeed } from './upload-feed';
 
 /*
@@ -360,6 +361,8 @@ export function ownIdTaken(error: unknown) {
 }
 
 export function refusedOutright(error: unknown) {
+    // Kept back by the write gate: it never left the browser.
+    if (isUnsent(error)) return true;
     return (
         error instanceof DriveApiError &&
         error.status >= 400 &&
@@ -1024,6 +1027,10 @@ function createRun(
             resolve: () => {},
             reject: () => {},
         };
+        // Whether this output's attach put its node on the row (`onAttach`), to take it off unsent.
+        let attachAdded = false;
+        // Whether its completion's record made its node maybe published (`beforeComplete`).
+        let completeAdded = false;
         const settledPromise = new Promise<unknown>((resolve, reject) => {
             output.resolve = resolve;
             output.reject = reject;
@@ -1077,6 +1084,8 @@ function createRun(
                             output.nodeId = nodeId;
                             if (!output.tracked) return;
                             // Both kept until it lands: the begun node never published, the new one may.
+                            attachAdded =
+                                !row.nodeIds.includes(nodeId) && !mayBePublished.has(nodeId);
                             if (!row.nodeIds.includes(nodeId)) row.nodeIds.push(nodeId);
                             void persist();
                             // On disk before the attach is sent, or not sent at all.
@@ -1084,13 +1093,33 @@ function createRun(
                             if (stopping) throw new Error('This save run is stopping.');
                             mayBePublished.add(nodeId);
                         },
+                        // Kept back unsent by the write gate after it was recorded: never made, so
+                        // the clean-up never names it (a gate still behind would refuse the batch).
+                        onAttachUnsent: ({ nodeId }) => {
+                            if (!attachAdded) return;
+                            attachAdded = false;
+                            row.nodeIds = row.nodeIds.filter((id) => id !== nodeId);
+                            mayBePublished.delete(nodeId);
+                            answered(nodeId);
+                            void persist();
+                        },
                         // On disk before the completion is sent: nothing is published that the row
                         // the next open cleans up from does not name.
                         beforeComplete: async () => {
                             await recorded();
                             if (stopping) throw new Error('This save run is stopping.');
                             if (output.uploadId) completing.add(output.uploadId);
+                            completeAdded =
+                                output.nodeId !== null && !mayBePublished.has(output.nodeId);
                             if (output.nodeId) mayBePublished.add(output.nodeId);
+                        },
+                        // Never sent after all (the write gate, a cancel at dispatch): neither
+                        // completing nor maybe published, so a clean-up counts nothing as saved.
+                        onCompleteUnsent: () => {
+                            if (output.uploadId) completing.delete(output.uploadId);
+                            if (completeAdded && output.nodeId)
+                                mayBePublished.delete(output.nodeId);
+                            completeAdded = false;
                         },
                     },
                 },
@@ -1341,6 +1370,18 @@ function createRun(
                             parentNow = fresh;
                         }
                         continue;
+                    }
+                    // Kept back by the write gate: never sent, so never made. Its id leaves the row
+                    // and what may be published, or the clean-up would name it beside what was
+                    // made, and a gate still behind would refuse that whole batch.
+                    if (isUnsent(error)) {
+                        const unsent = sentId ?? mintedId;
+                        if (unsent) {
+                            row.nodeIds = row.nodeIds.filter((id) => id !== unsent);
+                            answered(unsent);
+                            mayBePublished.delete(unsent);
+                            void persist();
+                        }
                     }
                     throw error;
                 } finally {

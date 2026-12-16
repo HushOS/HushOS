@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { UploadPartResult } from '@hushos/crypto';
 import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { generateKey, openMetadata, sealMetadata } from '@hushos/crypto/drive';
+import { DRIVE_CLOSED, WriteRefused } from './write-gate';
 import { DriveApiError, type DriveApi } from './api';
 import type { DriveNode } from './client';
 import { scopedId } from '../../db/src/ids';
@@ -66,6 +67,39 @@ describe('transfer manager', () => {
         for (const operation of ['driveCreateNodes', 'driveUploadPrepare'])
             expect(h.calls).not.toContain(operation);
         expect(h.server.uploads.size).toBe(0);
+    });
+
+    test('an upload whose place closed while it waited for the feed fails alone, never taken for a lock of everything', async () => {
+        // A family folder let go of while its upload waited (DriveClient.admitWrite's refusal).
+        const h = harness({
+            writable: async () => {
+                throw new WriteRefused(DRIVE_CLOSED);
+            },
+        });
+        const [id] = h.manager.enqueue([{ file: fakeFile(CHUNK), parent: node('root', null) }]);
+        await settle(2_000);
+        expect(h.item(id!).status).toBe('failed');
+        expect(h.server.uploads.size).toBe(0);
+    });
+
+    test('a begin the write gate kept back while the feed was behind waits in writable, then goes', async () => {
+        let refusals = 1;
+        let waits = 0;
+        const h = harness({
+            writable: async () => {
+                waits++;
+            },
+        });
+        const begin = h.api.beginUpload.bind(h.api);
+        h.api.beginUpload = (async (ws, input) => {
+            if (refusals-- > 0) throw new WriteRefused();
+            return begin(ws, input);
+        }) as typeof begin;
+        const [id] = h.manager.enqueue([{ file: fakeFile(CHUNK), parent: node('root', null) }]);
+        await settle(2_000);
+        expect(h.item(id!).status).toBe('done');
+        // Asked again for the head after the refusal, before it sealed afresh.
+        expect(waits).toBeGreaterThan(1);
     });
 
     test('an upload waits for its destination to be confirmed, then goes', async () => {
@@ -2240,6 +2274,111 @@ describe('queued rows and stashed copies', () => {
         const moves = second.server.begins.filter((begin) => begin.moveOf);
         expect(moves.map((begin) => begin.moveOf)).toEqual([source]);
         expect(second.item(ids[2]!).move).toEqual({ of: source });
+    });
+
+    test('a move’s completion names the file it moves, so the write gate asks that place too', async () => {
+        const source = { workspaceId: 'mine', nodeId: 'n-1', versionId: 'v-1', changeSeq: 7 };
+        const h = harness();
+        const named: unknown[] = [];
+        const complete = h.api.completeUpload.bind(h.api);
+        h.api.completeUpload = (async (ws, id, parts, moveOf) => {
+            named.push(moveOf);
+            return complete(ws, id, parts);
+        }) as typeof complete;
+        const [id] = h.manager.enqueue([
+            {
+                file: fakeFile(CHUNK, 'moved.bin'),
+                parent: node('root', null),
+                origin: 'copy',
+                move: { of: source },
+            },
+        ]);
+        await settle(2_000);
+        expect(h.item(id!).status).toBe('done');
+        expect(named).toEqual([source]);
+    });
+
+    test('a move’s completion first asks for the head of the place it leaves too', async () => {
+        const source = { workspaceId: 'mine', nodeId: 'n-1', versionId: 'v-1', changeSeq: 7 };
+        const asked: string[] = [];
+        // That place's client was let go of meanwhile: it can't be written.
+        const h = harness({
+            writable: async (workspaceId) => {
+                asked.push(workspaceId);
+                if (workspaceId === 'mine') throw new WriteRefused(DRIVE_CLOSED);
+            },
+        });
+        const completions: string[] = [];
+        const complete = h.api.completeUpload.bind(h.api);
+        h.api.completeUpload = (async (ws, id, parts, moveOf) => {
+            completions.push(id);
+            return complete(ws, id, parts, moveOf);
+        }) as typeof complete;
+        const [id] = h.manager.enqueue([
+            {
+                file: fakeFile(CHUNK, 'moved.bin'),
+                parent: node('root', null),
+                origin: 'copy',
+                move: { of: source },
+            },
+        ]);
+        await settle(2_000);
+        expect(asked).toContain('mine');
+        expect(completions).toEqual([]);
+        expect(h.item(id!).status).toBe('failed');
+    });
+
+    test('a completion the write gate kept back while the feed was behind waits in writable, then goes', async () => {
+        let refusals = 1;
+        let waits = 0;
+        const h = harness({
+            writable: async () => {
+                waits++;
+            },
+        });
+        const complete = h.api.completeUpload.bind(h.api);
+        h.api.completeUpload = (async (ws, id, parts, moveOf) => {
+            if (refusals-- > 0) throw new WriteRefused();
+            return complete(ws, id, parts, moveOf);
+        }) as typeof complete;
+        const [id] = h.manager.enqueue([{ file: fakeFile(CHUNK), parent: node('root', null) }]);
+        await settle(2_000);
+        expect(h.item(id!).status).toBe('done');
+        expect(waits).toBeGreaterThan(1);
+    });
+
+    test('a Retry whose status answer comes after a Cancel stays cancelled, its completion never sent', async () => {
+        const h = harness();
+        // The completion fails once, after every part landed.
+        let failing = true;
+        const completions: string[] = [];
+        const complete = h.api.completeUpload.bind(h.api);
+        h.api.completeUpload = (async (ws, id, parts, moveOf) => {
+            completions.push(id);
+            if (failing) throw new DriveApiError('Nope.', 'invalid', 400);
+            return complete(ws, id, parts, moveOf);
+        }) as typeof complete;
+        const [id] = h.manager.enqueue([{ file: fakeFile(CHUNK), parent: node('root', null) }]);
+        await settle(2_000);
+        expect(h.item(id!).status).toBe('failed');
+        failing = false;
+        completions.length = 0;
+        // Retry asks the server how the upload stands; Cancel comes before the answer.
+        let answer!: () => void;
+        const answered = new Promise<void>((resolve) => (answer = resolve));
+        const state = h.api.uploadState.bind(h.api);
+        h.api.uploadState = (async (ws, uploadId) => (
+            await answered,
+            state(ws, uploadId)
+        )) as typeof state;
+        const retrying = h.manager.retry(id!);
+        await settle(10);
+        await h.manager.cancel(id!);
+        answer();
+        await retrying;
+        await settle(2_000);
+        expect(h.item(id!).status).toBe('cancelled');
+        expect(completions).toEqual([]);
     });
 
     test('a new version names only its version and object: the node is the file it replaces', async () => {

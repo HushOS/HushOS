@@ -20,7 +20,8 @@
         "./tags": "./src/tags.ts",
         "./trust": "./src/trust.ts",
         "./downloads": "./src/downloads.ts",
-        "./jobs": "./src/jobs.ts"
+        "./jobs": "./src/jobs.ts",
+        "./write-gate": "./src/write-gate.ts"
     },
     "scripts": {
         "typecheck": "tsc --noEmit",

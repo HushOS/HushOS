@@ -148,14 +148,15 @@ function countingClient(workspaceId: string | null) {
     return groupOfSpace(workspaceId) === null ? null : clientFor(workspaceId);
 }
 
-/* Live items per tag in a place on this device; recomputed as its catalogue opens rows and as its list arrives. */
+/* Live items per tag in a place on this device, settled ones only (DriveClient.tagCounts); recomputed as its catalogue changes and as its list arrives. */
 export function useTagCounts(workspaceId: string | null = null) {
     const client = countingClient(workspaceId);
     const state = useCatalogueState(client ?? driveClient);
     const registry = useQuery(placeTagsQueryOptions(workspaceId)).data;
     return useMemo(
         () => client?.tagCounts() ?? new Map<string, number>(),
+        // Every change of the catalogue's state, settling included (rows count once settled).
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [client, state.phase, state.opened, registry],
+        [client, state, registry],
     );
 }

@@ -6,6 +6,7 @@ import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
 import type { DriveApi, NodeView, RotateNodeWire, RotationWorkNode, UploadNodeInput } from './api';
 import { DriveApiError } from './api';
 import { createDriveClient, type DriveNode, type Rpc } from './client';
+import { createWriteGate, ROW_UNSETTLED } from './write-gate';
 import { createMemoryMirror } from './mirror';
 import { createTransferManager } from './transfers';
 
@@ -773,7 +774,7 @@ describe('a reload after a folder was re-keyed', () => {
                     hasMore: false,
                 }),
             } as never,
-            { mirror, signers: async () => ({}) },
+            { mirror, signers: async () => ({}), writeGraceMs: 0 },
         );
         await client.open(USER);
         client.want({ folder: S });
@@ -823,12 +824,22 @@ describe('the device’s copy beside a rotation', () => {
             nextCursor: since,
             hasMore: false,
         }),
+        more: { gate?: boolean; rotationPartBytes?: number } = {},
     ) {
         const call = (await h.open('reload-device')) as unknown as Rpc;
+        const api = { ...h.api, changes: async (_ws: string, since: number) => changes(since) };
+        // Through a write gate when asked, as the app's requests go (write-gate.ts).
+        const gate = more.gate ? createWriteGate() : null;
         const client = createDriveClient(
             wrap(call),
-            { ...h.api, changes: async (_ws: string, since: number) => changes(since) } as never,
-            { mirror, signers: async () => ({}) },
+            (gate ? gate.wrap(api as never) : api) as never,
+            {
+                mirror,
+                signers: async () => ({}),
+                writeGraceMs: 0,
+                ...(gate ? { writeGate: gate } : {}),
+                ...(more.rotationPartBytes ? { rotationPartBytes: more.rotationPartBytes } : {}),
+            },
         );
         await client.open(USER);
         return client;
@@ -843,44 +854,70 @@ describe('the device’s copy beside a rotation', () => {
         return nodes.map((n) => n.error ?? n.metadata?.name);
     }
 
-    test('a key the rotation committed is never put back by the device’s copy opened after it', async () => {
+    test('a rotation asked while the device’s copy is drawn is refused before anything is re-keyed, and goes once the feed is in', async () => {
         const h = await setup();
         const mirror = await mirrorOf(copyOf(h));
-        // The device's copy is read once S's new key is committed, and opened before the walk
-        // goes on to S's children.
+        // The device's copy is read only when let: until then the build's pull can't be filed.
         let readCopy!: () => void;
         const copyRead = new Promise<void>((resolve) => (readCopy = resolve));
-        let opened: Promise<void> | null = null;
-        let openedNow!: () => void;
-        const client = await reload(
-            h,
-            { ...mirror, snapshot: async (ws) => (await copyRead, mirror.snapshot(ws)) },
-            (call) =>
-                (async (operation: string, input: { nodeIds?: string[] }) => {
-                    const catalogue = opened && operation === 'driveOpenNodes';
-                    if (opened && !catalogue && operation !== 'driveVerify') await opened;
-                    const result = await (call as (o: string, i: unknown) => Promise<unknown>)(
-                        operation,
-                        input,
-                    );
-                    if (catalogue) openedNow();
-                    if (
-                        operation === 'driveRotateCommit' &&
-                        input.nodeIds?.includes(S) &&
-                        !opened
-                    ) {
-                        opened = new Promise((resolve) => (openedNow = resolve));
-                        readCopy();
-                    }
-                    return result;
-                }) as Rpc,
-        );
+        const client = await reload(h, {
+            ...mirror,
+            snapshot: async (ws) => (await copyRead, mirror.snapshot(ws)),
+        });
         const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
 
-        await client.rotate(h.row(S) as never);
+        // Rule 9: a rotation wraps keys under what the worker holds, which may be the device's.
+        await expect(client.rotate(h.row(S) as never)).rejects.toThrow(ROW_UNSETTLED);
+        for (const id of [S, P, Q, C, D]) expect(h.row(id).keyEpoch).not.toBe(TARGET);
+        readCopy();
         await building;
+        await client.rotate(h.row(S) as never);
         for (const id of [S, P, Q, C, D]) expect(h.row(id).keyEpoch).toBe(TARGET);
         expect(await readable(h)).toEqual(['Files', 'S', 'P', 'Q', 'C', 'D']);
+    });
+
+    test('a rotation batch in flight holds every other write until its keys settle', async () => {
+        const h = await setup();
+        const mirror = await mirrorOf(copyOf(h));
+        // The server's answer to the batch is held: the worker still has S's old key current.
+        let answer!: () => void;
+        const answered = new Promise<void>((resolve) => (answer = resolve));
+        let sent = false;
+        const rotateNodes = h.api.rotateNodes.bind(h.api);
+        h.api.rotateNodes = (async (...args: Parameters<typeof rotateNodes>) => {
+            sent = true;
+            await answered;
+            return rotateNodes(...args);
+        }) as typeof rotateNodes;
+        const client = await reload(h, mirror);
+        await client.buildCatalogue(WS);
+        expect(client.writeRefusal(WS, null)).toBeNull();
+        const rotating = client.rotate(h.row(S) as never);
+        await expect.poll(() => sent).toBe(true);
+        expect(client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+        answer();
+        await rotating;
+        expect(client.writeRefusal(WS, null)).toBeNull();
+    });
+
+    test('a rotation sent in several parts through the write gate holds others back, never its own later parts', async () => {
+        const h = await setup();
+        const mirror = await mirrorOf(copyOf(h));
+        const parts: number[] = [];
+        const rotateNodes = h.api.rotateNodes.bind(h.api);
+        h.api.rotateNodes = (async (...args: Parameters<typeof rotateNodes>) => {
+            parts.push(args[2].length);
+            return rotateNodes(...args);
+        }) as typeof rotateNodes;
+        const client = await reload(h, mirror, undefined, undefined, {
+            gate: true,
+            rotationPartBytes: 1,
+        });
+        await client.buildCatalogue(WS);
+        await client.rotate(h.row(S) as never);
+        expect(parts.length).toBeGreaterThan(1);
+        for (const id of [S, P, Q, C, D]) expect(h.row(id).keyEpoch).toBe(TARGET);
     });
 
     test('a rotation that stopped partway resumes past the older key the device’s copy opened', async () => {
@@ -914,7 +951,7 @@ describe('the device’s copy beside a rotation', () => {
         expect([opened.name, opened.openError]).toEqual(['C', null]);
     });
 
-    test('a move of a folder as the device’s copy has it, before the feed lands, is refused by the server, its key untouched', async () => {
+    test('a move of a folder as the device’s copy has it, before the feed lands, is refused, its key untouched', async () => {
         const h = await setup();
         const mirror = await mirrorOf(copyOf(h));
         // While this device was away, another re-keyed S and everything below it.
@@ -939,13 +976,13 @@ describe('the device’s copy beside a rotation', () => {
         const dragged = client.localListing(S)!.children.find((node) => node.id === P)!;
         const into = client.localListing(ROOT)!.children.find((node) => node.id === M)!;
         expect(dragged.keyEpoch).toBe(3);
-        const moving = client.move(dragged, into);
+        // Not at the head: refused before anything is sealed or sent (docs/fast-open-design.md, rule 9).
+        await expect(client.move(dragged, into)).rejects.toThrow(ROW_UNSETTLED);
         release();
-        // Its key from before the rotation, wrapped under M, names its epoch: the server refuses
-        // it (moveNode), and P's envelope is not replaced. The page never offers this move on a
-        // row from the device (the folder view waits for the server's listing).
-        await expect(moving).rejects.toMatchObject({ code: 'stale' });
         await building;
+        // Asked again with the same row once the feed is in: the worker now holds P's key as it
+        // is, and won't wrap the one from before the rotation.
+        await expect(client.move(dragged, into)).rejects.toThrow('This item changed since');
 
         expect(h.row(P).parentId).toBe(S);
         // A device that never saw any of it still opens P, and what is below it.

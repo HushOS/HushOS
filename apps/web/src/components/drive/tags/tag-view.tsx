@@ -133,7 +133,9 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
                             : 1,
                   )
             : [];
-    const building = catalogue.phase === 'pulling' || catalogue.phase === 'opening';
+    // Still opening rows, or holding rows not settled yet (checks still out): what is listed and
+    // counted may grow, so an empty list is "not yet" and a count is no final word (DriveClient.settling).
+    const building = client.settling();
 
     async function recolour(colour: TagColour) {
         if (!registry.data || !tag) return;
@@ -386,7 +388,10 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
                     <AlertDialogHeader>
                         <AlertDialogTitle>Remove “{tag?.name}”?</AlertDialogTitle>
                         <AlertDialogDescription>
-                            The tag comes off {items.length} {items.length === 1 ? 'item' : 'items'}{' '}
+                            The tag comes off{' '}
+                            {building
+                                ? `every item that has it (${items.length} found so far)`
+                                : `${items.length} ${items.length === 1 ? 'item' : 'items'}`}{' '}
                             and leaves {family ? 'the family’s list' : 'your list'}.
                         </AlertDialogDescription>
                     </AlertDialogHeader>

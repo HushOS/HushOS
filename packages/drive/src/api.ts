@@ -626,15 +626,21 @@ export interface DriveApi {
         from: number,
         count?: number,
     ): Promise<PartUrls>;
+    /*
+     * `moveOf`, never sent: the file a move across places takes out of its workspace when this
+     * publishes, which the write gate asks about too (write-gate.ts). The server knows it from begin.
+     */
     completeUpload(
         workspaceId: string,
         uploadId: string,
         parts: { partNumber: number; etag: string }[],
+        moveOf?: MoveOf,
     ): Promise<{ status: 'completed'; node: NodeView | null }>;
     attachUpload(
         workspaceId: string,
         uploadId: string,
         input: UploadAttachInput,
+        moveOf?: MoveOf,
     ): Promise<{ status: 'completed'; node: NodeView | null }>;
     abortUpload(workspaceId: string, uploadId: string): Promise<{ aborted: boolean }>;
     downloadUrl(

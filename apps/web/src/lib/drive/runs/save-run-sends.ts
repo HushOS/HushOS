@@ -15,9 +15,21 @@ import { purgeBatch, type TrashParts } from '@/lib/drive/trash-batch';
 
 /* The two batch routes a clean-up sends, from the workspace's own client (lib/drive/drive.ts clientFor). */
 export type CleanUpClient = {
-    trashMany: (workspaceId: string, nodeIds: string[]) => Promise<{ results: TrashBatchItem[] }>;
-    purgeMany: (workspaceId: string, nodeIds: string[]) => Promise<{ results: PurgeBatchItem[] }>;
+    /* `beforeSend`: asked where the request really leaves, after any wait for the feed. */
+    trashMany: (
+        workspaceId: string,
+        nodeIds: string[],
+        beforeSend?: () => Promise<void>,
+    ) => Promise<{ results: TrashBatchItem[] }>;
+    purgeMany: (
+        workspaceId: string,
+        nodeIds: string[],
+        beforeSend?: () => Promise<void>,
+    ) => Promise<{ results: PurgeBatchItem[] }>;
 };
+
+/* A family folder refused where the request leaves: nothing was sent, and the items stay refused. */
+class RefusedAtSend extends Error {}
 
 /*
  * A save run's clean-up requests (SaveRunDeps abortUpload, trash, purge), each sent only while
@@ -34,6 +46,12 @@ export function cleanUpSends(
     refuseChange: (workspaceId: string) => Promise<string | null>,
     options: { pause?: (ms: number) => Promise<void> } = {},
 ): Pick<SaveRunDeps, 'abortUpload' | 'trash' | 'purge'> {
+    // The same checks again where each request leaves (the write gate may hold it for the feed).
+    const stillNow = (workspaceId: string) => async () => {
+        if (!stillOn()) throw new RefusedAtSend('Signed out.');
+        const refused = await refuseChange(workspaceId);
+        if (refused) throw new RefusedAtSend(refused);
+    };
     return {
         // An upload still finishing is asked about again for about ten seconds (askAbort).
         abortUpload: (workspaceId, uploadId) =>
@@ -46,11 +64,17 @@ export function cleanUpSends(
                     return fates;
                 }
                 try {
-                    const answer = await clientFor(workspaceId).trashMany(workspaceId, batch);
+                    const answer = await clientFor(workspaceId).trashMany(
+                        workspaceId,
+                        batch,
+                        stillNow(workspaceId),
+                    );
                     for (const [id, fate] of trashFatesOf(answer.results)) fates.set(id, fate);
                 } catch (error) {
+                    if (error instanceof RefusedAtSend)
+                        for (const id of batch) fates.set(id, 'refused');
                     // A family manager's pause is not lost access: kept for after the hold.
-                    if (heldNow(error)) for (const id of batch) fates.set(id, 'held');
+                    else if (heldNow(error)) for (const id of batch) fates.set(id, 'held');
                     else if (deniedWhole(error)) for (const id of batch) fates.set(id, 'denied');
                     else throw error;
                 }
@@ -62,7 +86,7 @@ export function cleanUpSends(
             const refusedWhole = new Set<string>();
             const heldWhole = new Set<string>();
             const send = whileSignedIn(stillOn, (w: string, n: string[]) =>
-                clientFor(w).purgeMany(w, n),
+                clientFor(w).purgeMany(w, n, stillNow(w)),
             );
             const parts: TrashParts = {
                 trash: () => Promise.reject(new Error('not used')),

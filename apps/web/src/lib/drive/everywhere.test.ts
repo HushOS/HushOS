@@ -37,6 +37,7 @@ function node(
 function client(catalogue: Catalogue, phase: 'ready' | 'opening' = 'ready'): Searchable {
     return {
         catalogueState: { phase, pulled: 0, opened: 0, error: null },
+        settling: () => phase === 'opening',
         search: (query, limit, kindOf, top) => catalogue.search({ query, limit, kindOf, top }),
         recentNodes: (keep, fresher) => catalogue.recentNodes(keep, fresher),
         parentOf: (id) => catalogue.parentOf(id),
@@ -193,6 +194,12 @@ describe('whether search is still getting ready', () => {
     test('while a family folder’s catalogue is still opening rows', () => {
         const opening = { ...built(), client: client(new Catalogue(), 'opening') };
         expect(buildingAcross(own(), [built(), opening], false)).toBe(true);
+    });
+
+    test('while one’s own catalogue is built but its rows aren’t settled yet', () => {
+        // Ready, but no pull has settled what it holds: an empty answer is "not yet" (settling).
+        const unsettled = { ...client(new Catalogue()), settling: () => true };
+        expect(buildingAcross(unsettled, [built()], false)).toBe(true);
     });
 
     test('while a family’s folders are yet to be opened at all', () => {

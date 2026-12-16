@@ -26,7 +26,7 @@ import {
     registerSpace,
 } from '@/lib/drive/drive';
 import { FOLDER_GONE } from '@/lib/drive/space-registry';
-import { driveApi } from '@/lib/drive/drive-api';
+import { driveApi, writeGate } from '@/lib/drive/drive-api';
 import { familyContext, type FamilyDetail } from '@/lib/families/families';
 import { checkingFamily, familySynced, onFamilySynced } from '@/lib/families/families-keys';
 import { familyIndexed, forgetFamilyIndex } from '@/lib/families/family-index-state';
@@ -118,6 +118,7 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
     }
     if (held) forgetSpace(workspaceId);
     const client = createDriveClient(authClient.rpc, driveApi, {
+        writeGate,
         mirror:
             typeof indexedDB === 'undefined'
                 ? undefined

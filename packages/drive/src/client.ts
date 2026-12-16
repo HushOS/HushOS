@@ -65,12 +65,21 @@ import {
     type VersionListView,
     type VersionView,
     type WorkspaceView,
+    type ChangeFeed,
     type NodeChange,
     type RekeyView,
 } from './api';
 import { MAX_FOLDER_BATCH, ROOT_NAME } from './protocol';
 import { rotationParts } from './rotation-parts';
 import { holdFolder, takeFolders } from './walk-holds';
+import {
+    isUnsent,
+    markUnsent,
+    DRIVE_CLOSED,
+    ROW_UNSETTLED,
+    WriteRefused,
+    type WriteGate,
+} from './write-gate';
 import {
     GranteeRefusedError,
     PENDING,
@@ -349,6 +358,16 @@ export type DriveClientOptions = {
     /* The most a rotation request's body weighs (`rotationParts`); tests lower it to send each node alone. */
     rotationPartBytes?: number;
     /*
+     * The write gate every Drive request this browser sends goes through (write-gate.ts): the
+     * client answers it for the workspace whose rows it draws (`writeRefusal`, rule 9).
+     */
+    writeGate?: Pick<WriteGate, 'register' | 'gates' | 'dispatch'>;
+    /*
+     * How long a write asked while behind waits for this client's feed to catch up before it is
+     * refused (`admitWrite`); 15 s without it. Tests set 0 to see the refusal at once.
+     */
+    writeGraceMs?: number;
+    /*
      * Opens this account's identity in the worker: every write is signed with
      * it, and every check and share needs it. Started by `open`, and waited for
      * by everything but drawing (`ready`).
@@ -612,6 +631,8 @@ function keyMoved(error: unknown) {
  * have made it.
  */
 export function grantRefused(error: unknown) {
+    // Kept back by the write gate: it never left the browser.
+    if (isUnsent(error)) return true;
     return (
         error instanceof DriveApiError &&
         error.status >= 400 &&
@@ -652,6 +673,24 @@ const NEVER_WAITS: ReadonlySet<string> = new Set([
     'driveOpenNodes',
     'driveRotateCommit',
     'driveRotateDrop',
+]);
+/*
+ * What the client asks of the worker that wraps a key or signs for a write: asked of the write
+ * gate first, as the request it prepares will be (`writeRefusal`), so nothing is sealed while the
+ * feed is behind and then sent once it has caught up (docs/fast-open-design.md, rule 9).
+ */
+const SEALS: ReadonlySet<string> = new Set([
+    'driveCopyFile',
+    'driveCreateNodes',
+    'driveResealLink',
+    'driveRewrapNode',
+    'driveRotateNodes',
+    'driveSealDocument',
+    'driveSealLink',
+    'driveSealMetadata',
+    'driveSealReport',
+    'driveSealShare',
+    'familySharesSign',
 ]);
 /*
  * The server's answers that only read: everything else the client asks of the server changes
@@ -714,6 +753,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      */
     const rpc: Rpc = async (operation, input, rpcOptions) => {
         if (!NEVER_WAITS.has(operation)) await ready(targetOf(input));
+        if (SEALS.has(operation)) {
+            const target = targetOf(input);
+            // Refused at once while behind: nothing waits between the caller's checks and the seal.
+            if (target !== undefined && writeRefusal(target, null)) throw new WriteRefused();
+        }
         return worker(operation, input, rpcOptions);
     };
     /* The workspace a request names, by the field or the first argument every one of them names it by. */
@@ -826,11 +870,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!nodes.length) return [];
         const startedIn = generation;
         remember(nodes);
-        for (const node of nodes) sentEpoch(node.id, node.keyEpoch);
+        // A row at an older key epoch than one the worker was already sent (a late reply, a
+        // listing that crossed the feed) never reaches it: it would put back the key a newer row
+        // replaced. It is answered as not open yet, as the device's older rows are (`openCurrent`).
+        const stale = new Set(nodes.filter((node) => !isCurrent(node)));
+        for (const node of nodes) if (!stale.has(node)) sentEpoch(node.id, node.keyEpoch);
         // A suite this client does not know never reaches the worker: the node stays shut.
         // Rows the device mirrored before nodes carried a suite are suite 1.
         const known = nodes.filter(
-            (node) => (node.envelopeSuite ?? DRIVE_ENVELOPE_SUITE) === DRIVE_ENVELOPE_SUITE,
+            (node) =>
+                !stale.has(node) &&
+                (node.envelopeSuite ?? DRIVE_ENVELOPE_SUITE) === DRIVE_ENVELOPE_SUITE,
         );
         const { nodes: opened } = known.length
             ? await rpc('driveOpenNodes', {
@@ -857,7 +907,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const checked = pending ? new Map<string, NodeIntegrity>() : await verify(open);
         return nodes.map((node) => {
             const result = results.get(node) ?? {
-                error: 'Made by a newer version of HushOS. Update to open it.',
+                error: stale.has(node)
+                    ? NOT_OPEN_YET
+                    : 'Made by a newer version of HushOS. Update to open it.',
             };
             // Not after a lock: the worker forgot every key then.
             if (!result.error && generation === startedIn)
@@ -1020,6 +1072,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      */
     function open(userId: string) {
         currentUserId = userId;
+        // Back on the write gate after a lock let it go.
+        joinGate();
         opening ??= (async (): Promise<OpenedDrive> => {
             if (options.view) {
                 // Opened elsewhere (a family folder's sync): its key is in the worker already, and
@@ -1175,6 +1229,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const confirmed = { ...view, root };
         const drawn = kept;
         workspace = confirmed;
+        // Where the server's feed stood as it answered: writes wait until this catalogue has filed it.
+        if (confirmed.workspaceId === catalogueWorkspace) owe(confirmed.changeSeq);
         kept = undefined;
         void options.mirror?.keepWorkspace?.(userId, confirmed).catch(() => {});
         if (drawn && !sameDrive(drawn, confirmed)) redraw(confirmed);
@@ -1289,6 +1345,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      */
     const FEED_PAGE = 500;
     const OPEN_BATCH = 400;
+    /* A catch-up that kept finding the mirror elsewhere than its pull. */
+    const MIRROR_MOVED = 'Another tab kept changing this browser’s copy of your drive. Try again.';
     const catalogue = new Catalogue();
     let catalogueWorkspace: string | null = null;
     let catalogueState: CatalogueState = { phase: 'idle', pulled: 0, opened: 0, error: null };
@@ -1343,7 +1401,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * A close() in between stops it before the next write: signing out clears the mirror, and
      * a pull still on its way must not write the tree back.
      */
-    function pullFeed(workspaceId: string, from?: number) {
+    function pullFeed(
+        workspaceId: string,
+        from?: number,
+        onPage?: (page: Pick<ChangeFeed, 'changes' | 'resync' | 'head'>) => void,
+    ) {
         const mirror = options.mirror!;
         const startedIn = generation;
         const work = feedChain.then(async () => {
@@ -1351,24 +1413,37 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             let refile = false;
             if (generation !== startedIn) return { arrived, cursor: 0, refile };
             let mirrored = await mirror.cursor(workspaceId);
+            // Another tab's pull put the device's copy past what this catalogue filed: what it
+            // brought may re-key what this tab's worker holds, so writes wait until it is filed.
+            owe(mirrored);
             let cursor = from === undefined ? mirrored : Math.min(from, mirrored);
+            // A fill from nothing holds no older deletion: a resync said partway through it names
+            // nothing it lacks (the first page's head bounds what it fetches), and is let be.
+            let fromNothing = cursor === 0;
             // From nothing, a pull names no deletion: a catalogue that stood anywhere refiles.
             if (cursor === 0 && from) refile = true;
-            let first = true;
             for (;;) {
                 const page = await api.changes(workspaceId, cursor, FEED_PAGE);
                 if (generation !== startedIn) break;
-                if (first && page.resync && cursor > 0) {
+                // Where the server stands, as each page says it: writes wait from the first page,
+                // before the next is awaited or this one reaches the mirror, until it is filed.
+                owe(newsOf(page));
+                heardChanges(workspaceId, page.changes);
+                if (page.changes.length || page.resync) onPage?.(page);
+                // Deletions went by unnamed, on whichever page of an incremental pull it is said:
+                // the mirror may still be current when this pull started from behind it, else it
+                // starts over from nothing.
+                if (page.resync && cursor > 0 && !fromNothing) {
                     refile = true;
                     arrived.length = 0;
                     if (cursor < mirrored) cursor = mirrored;
                     else {
                         await mirror.clear(workspaceId);
                         cursor = mirrored = 0;
+                        fromNothing = true;
                     }
                     continue;
                 }
-                first = false;
                 for (const change of page.changes)
                     if (change.kind === 'node') remember([change.node]);
                 if (!(await mirror.apply(workspaceId, cursor, page.changes, page.nextCursor))) {
@@ -1539,35 +1614,65 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * Opens the plan's rows a batch at a time, what is wanted first, while the feed is pulled
      * (`pull`): when the pull lands, what it brought is taken in from the mirror (`refileFrom`)
      * before the next batch. Throws the pull's failure once every row the device held is open.
+     * Each pull's pages raise what is owed as they come (`owe`); once what it brought is filed, the
+     * failures and resyncs owed when it started are cleared (`caughtUp`); a pull that fails or whose
+     * refile gives up leaves writes behind. A rebuild answers the newest such start, for the build to
+     * let writes through once every row is open again.
      */
     async function openPlanned(
         workspaceId: string,
         startedIn: number,
-        pull?: ReturnType<typeof pullFeed>,
-    ) {
+        pull:
+            | ((
+                  onPage: (page: Pick<ChangeFeed, 'changes' | 'resync' | 'head'>) => void,
+              ) => ReturnType<typeof pullFeed>)
+            | undefined,
+        rebuild: boolean,
+    ): Promise<CatchUpStart | null> {
+        // A rebuild's pulls let writes go only once every row is open again (`buildCatalogue`).
+        let deferred: CatchUpStart | null = null;
         type Pulled = Awaited<ReturnType<typeof pullFeed>>;
         // The pull on its way, and how it ended once it has.
         const feed: {
             settled: Promise<void> | null;
-            outcome: { pulled: Pulled } | { error: unknown } | null;
+            outcome:
+                | { pulled: Pulled; from: CatchUpStart; pull: number }
+                | { error: unknown }
+                | null;
         } = { settled: null, outcome: null };
         let failure: { error: unknown } | null = null;
         // The rows' checks, each batch's running while the next opens: the tree is whole once they are in.
         const checks: Promise<void>[] = [];
-        const follow = (work: Promise<Pulled>) => {
+        // `refile`: a pull again through the mirror, whose rows are filed whatever it brought.
+        // The pull is started here, so the news it sees holds writes as soon as it is seen.
+        const follow = (
+            start: (
+                onPage: (page: Pick<ChangeFeed, 'changes' | 'resync' | 'head'>) => void,
+            ) => Promise<Pulled>,
+            refile = false,
+        ) => {
+            const from = startCatchUp();
+            const pull = ++pullsStarted;
+            const work = start((page) => owe(newsOf(page)));
             feed.settled = work.then(
-                (pulled) => void (feed.outcome = { pulled }),
+                (pulled) =>
+                    void (feed.outcome = {
+                        pulled: { ...pulled, refile: pulled.refile || refile },
+                        from,
+                        pull,
+                    }),
                 (error: unknown) => void (feed.outcome = { error }),
             );
         };
         if (pull) follow(pull);
         for (let attempt = 0; ;) {
-            if (generation !== startedIn) return;
+            if (generation !== startedIn) return deferred;
             // News a poll heard meanwhile: pulled now, and the rows shown wait for it.
             if (heardDuringBuild && !feed.settled && !feed.outcome) {
                 heardDuringBuild = false;
-                atHead = false;
-                follow(pullFeed(workspaceId, catalogueCursor));
+                const refile = resyncHeard;
+                resyncHeard = false;
+                follow((onPage) => pullFeed(workspaceId, catalogueCursor, onPage), refile);
             }
             const done = feed.outcome;
             if (done) {
@@ -1579,18 +1684,38 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     if (accessRefused(done.error)) throw done.error;
                     // The pages it committed before it broke off are in the mirror, deletions and
                     // all: what the device shows stands where the mirror does.
+                    // Writes stay behind until a later pull is filed.
                     failure = done;
+                    failed();
                     const committed = { arrived: [], cursor: catalogueCursor, refile: true };
                     await refileFrom(workspaceId, committed, startedIn, false);
-                } else if (await refileFrom(workspaceId, done.pulled, startedIn, attempt < 2)) {
-                    attempt++;
-                    follow(pullFeed(workspaceId, catalogueCursor));
-                } else if (generation === startedIn) {
-                    // An earlier pull's failure is behind this one, which is in.
-                    failure = null;
-                    // Not past news a poll heard meanwhile: the head waits for that pull too.
-                    if (!heardDuringBuild) reachHead();
+                    continue;
                 }
+                const resume = await refileFrom(workspaceId, done.pulled, startedIn, true);
+                if (generation !== startedIn) return deferred;
+                if (resume !== null) {
+                    // The mirror stood elsewhere than the pull (another tab's pull, or its
+                    // clearing): pulled again from where the mirror is, a few times at most.
+                    // Then nothing of it was filed, and as after a pull that failed, the rows
+                    // shown stay unsettled and writes behind until the feed's next news is in.
+                    if (attempt++ < 2)
+                        follow((onPage) => pullFeed(workspaceId, resume, onPage), true);
+                    else {
+                        failure = { error: new Error(MIRROR_MOVED) };
+                        failed();
+                    }
+                    continue;
+                }
+                // An earlier pull's failure is behind this one, which is in.
+                failure = null;
+                letBuildWaitersGo(done.pull);
+                if (rebuild) deferred = done.from;
+                else {
+                    buildPending = false;
+                    caughtUp(done.from, done.pulled.refile);
+                }
+                // Not past news a poll heard meanwhile: the head waits for that pull too.
+                if (!heardDuringBuild) reachHead();
                 continue;
             }
             const ongoing = plan!;
@@ -1602,10 +1727,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 }
                 await Promise.all(checks);
                 if (failure) throw failure.error;
-                return;
+                return deferred;
             }
             const opened = await openCurrent(batch, true);
-            if (generation !== startedIn) return;
+            if (generation !== startedIn) return deferred;
             // Refused while the batch opened: nothing of it is shown.
             const meanwhile = feed.outcome as { error: unknown } | { pulled: Pulled } | null;
             if (meanwhile && 'error' in meanwhile && accessRefused(meanwhile.error))
@@ -1618,6 +1743,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 if (left) ongoing.todoIn.set(row.parentId, left);
                 else ongoing.todoIn.delete(row.parentId);
             }
+            // Opened as it now is, unless a refile meanwhile planned it again: then the record
+            // just opened is already old, and it waits to reopen like any row a pull changed.
+            for (const row of batch)
+                if (plan?.todo.has(row.id)) reopening.add(row.id);
+                else reopening.delete(row.id);
+            wakeAtHead();
             setCatalogueState({ opened: catalogueState.opened + opened.length });
         }
     }
@@ -1625,28 +1756,36 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /*
      * What a pull during the build brought, taken in from the mirror, as `ingestNow` refiles: what
      * is gone leaves at once, and so does a row moved or trashed since (it comes back where it
-     * now stands when it opens); what changed or is new joins the plan. Answers true when the
-     * mirror was found cleared by another tab meanwhile and should be pulled again.
+     * now stands when it opens); what changed or is new joins the plan, and a row shown that the
+     * pull changed waits to reopen (`reopening`). `throughPull`: filed only from a mirror that
+     * stands exactly where the pull ended; otherwise nothing is filed and the cursor to pull again
+     * from is answered: the mirror's when it is ahead (another tab's pull, maybe partway, whose
+     * next page may hold what its last one waits on), the catalogue's when it is behind (another
+     * tab cleared it). Without it (a pull that broke off), whatever the mirror holds past the
+     * catalogue is filed. Null once filed, or when there was nothing to file.
      */
     async function refileFrom(
         workspaceId: string,
         { arrived, cursor, refile }: Awaited<ReturnType<typeof pullFeed>>,
         startedIn: number,
-        again: boolean,
-    ) {
+        throughPull: boolean,
+    ): Promise<number | null> {
         if (!arrived.length && !refile) {
             catalogueCursor = Math.max(catalogueCursor, cursor);
-            return false;
+            return null;
         }
         const snapshot = await options.mirror!.snapshot(workspaceId);
-        if (generation !== startedIn) return false;
+        if (generation !== startedIn) return null;
         // A part of the tree: what is missing from it is not gone.
-        if (snapshot.cursor < cursor) return again;
+        if (snapshot.cursor < cursor) return throughPull ? catalogueCursor : null;
+        if (throughPull && snapshot.cursor > cursor) return snapshot.cursor;
         const { ordered, hidden, orphans } = parentsFirst(snapshot.rows, snapshot.purged);
         const now = new Map(ordered.map((row) => [row.id, row]));
         let removed = false;
         for (const node of catalogue.values()) {
             const row = now.get(node.id);
+            // Drawn as it was: written against only once it has opened again as it now is.
+            if (row && row.changeSeq !== node.changeSeq) reopening.add(node.id);
             const left =
                 !row ||
                 (row.changeSeq !== node.changeSeq &&
@@ -1657,11 +1796,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const held = catalogue.get(row.id);
             return !held || held.changeSeq !== row.changeSeq || held.openError !== null;
         });
+        // A row purged, or no longer changed, waits for nothing.
+        pruneReopening(plan.todo);
+        waitForStaleKeys(plan);
         catalogueCursor = snapshot.cursor;
         holdBack([...hidden, ...orphans]);
         orphaned = orphans.length;
         if (removed) setCatalogueState({});
-        return false;
+        return null;
     }
 
     /*
@@ -1718,7 +1860,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /* Every answer of the catalogue taken back; every pull, batch and poll under way stops where it is, as a lock stops them. */
     function resetCatalogue(state: Partial<CatalogueState>) {
         generation++;
-        atHead = false;
+        shownAtHead = false;
+        reopening.clear();
+        // Taken back: behind until a build's pull is filed again.
+        buildPending = true;
         building = undefined;
         catalogue.clearNodes();
         plan = null;
@@ -1732,26 +1877,321 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     let withdrawing: Promise<void> | null = null;
     /* A poll's news that came while a build ran: taken in before the build says it is ready. */
     let heardDuringBuild = false;
+    /* That news was a `resync`: the pull that takes it in refiles from the mirror. */
+    let resyncHeard = false;
     /*
-     * Whether this session's pull has reached the server's head and been taken in, in this
-     * generation: the rows shown are then the server's (`rowSettled`), while the rest of the
-     * tree may still be opening. False from a build's start until then, after a refusal or a
-     * lock, and while news a poll heard during the build waits to be taken in.
+     * Whether this build's rows are shown as the server's: false from a build's start until a pull
+     * of it is filed, then true until the next build, a refusal or a lock. Only for what is shown
+     * (`rowSettled`): a row once settled stays settled, so a poll that fails or a catch-up that
+     * gives up changes nothing on screen, and only what the feed says changed or removed a row
+     * moves it (rule 9's first draw). Writes go by `writeRefusal`.
      */
-    let atHead = false;
+    let shownAtHead = false;
     function reachHead() {
-        atHead = true;
+        shownAtHead = true;
         setCatalogueState({});
     }
     /*
-     * Whether a row the catalogue shows may be acted on: the pull is at the head and taken in,
-     * the row isn't waiting to open again for a change the pull brought (its old record still
-     * shown), and its check is in (never PENDING: what is signed, shared or copied from a row
-     * goes by its verdict).
+     * Whether a row the catalogue shows may be acted on: a pull is filed, the row isn't waiting to
+     * open again for a change the pull brought (its old record still shown), and its check is in
+     * (never PENDING: what is signed, shared or copied from a row goes by its verdict).
      */
     function rowSettled(nodeId: string) {
-        return atHead && !plan?.todo.has(nodeId) && catalogue.get(nodeId)?.integrity !== PENDING;
+        return (
+            shownAtHead && !plan?.todo.has(nodeId) && catalogue.get(nodeId)?.integrity !== PENDING
+        );
     }
+
+    /*
+     * Rule 9's write gate, as Android's requireAtHead (docs/fast-open-design.md). Once this client
+     * has drawn rows from the device's copy, or filed its catalogue's first pull (`gating`), a write
+     * to its workspace goes only while its feed is at the server's head with what it brought filed,
+     * and is refused at once otherwise: nothing waits inside an operation (write-gate.ts).
+     *
+     * At the head is a cursor comparison: what is filed (`catalogueCursor`) stands at or past every
+     * change this client has heard of (`owedThrough`: a poll's or a pull's page bringing changes
+     * past it); no build is pending (from its start until its pull is filed, or for a rebuild until
+     * every row has opened again); no failure is owed (a poll that failed, a pull, refile or retry
+     * that failed or gave up: cleared by a catch-up filed that started after it); no resync is owed
+     * (cleared by a refile filed that started after it); and no drawn row waits to reopen after a
+     * pull changed it (`reopening`: the worker holds its old key until it does). This session's own
+     * writes file their news before they resolve (`fileOwn`), so they never leave it behind.
+     */
+    let gating = false;
+    /* A catch-up failed or gave up: the next one refiles from the mirror, whatever it pulls. */
+    let refileOwed = false;
+    let owedThrough = 0;
+    let buildPending = false;
+    let failSeq = 0;
+    let clearedFail = 0;
+    let resyncSeq = 0;
+    let clearedResync = 0;
+    const reopening = new Set<string>();
+    /*
+     * Exemption: items this session made itself (new folders, copies, uploads' new files and the
+     * uploads it began, as the gate learns them from the server's answers). No copy on the device
+     * ever drew them, so they may be written while behind: a save run's clean-up of its own
+     * outputs. Forgotten at a lock.
+     */
+    const createdHere = new Map<string, Map<string, number | null>>();
+    /* The server holds changes up to `seq`, heard of before they are filed. */
+    function owe(seq: number) {
+        if (seq > owedThrough) owedThrough = seq;
+    }
+    /* Where the server stands, as a page says it: its head, else the newest change it brings. */
+    function newsOf(page: Pick<ChangeFeed, 'changes' | 'resync' | 'head'>) {
+        let newest = page.head ?? 0;
+        for (const change of page.changes) newest = Math.max(newest, change.changeSeq);
+        return newest;
+    }
+    /* A poll, pull, refile or retry that failed or gave up: behind until a later catch-up is filed. */
+    function failed() {
+        failSeq++;
+    }
+    type CatchUpStart = { fail: number; resync: number };
+    /* What a catch-up starting now answers for, once filed (`caughtUp`). */
+    function startCatchUp(): CatchUpStart {
+        return { fail: failSeq, resync: resyncSeq };
+    }
+    /* A catch-up that started at `from` filed what it pulled (`refiled`: from the mirror's rows). */
+    function caughtUp(from: { fail: number; resync: number }, refiled: boolean) {
+        clearedFail = Math.max(clearedFail, from.fail);
+        if (refiled) clearedResync = Math.max(clearedResync, from.resync);
+        wakeAtHead();
+    }
+    function atHeadNow() {
+        return settledNow() && keyChanges === 0;
+    }
+    /* At the head but for a key change in flight. */
+    function settledNow() {
+        return (
+            !buildPending &&
+            clearedFail >= failSeq &&
+            clearedResync >= resyncSeq &&
+            catalogueCursor >= owedThrough &&
+            reopening.size === 0
+        );
+    }
+    /*
+     * Key-changing writes in flight (a rotation's batches): from before the first part is sent until
+     * the worker's keys are committed or dropped and the feed filed, no other write to the place goes,
+     * since one would seal under the key the rotation is replacing. The rotation's own parts go
+     * (`sendingRotation`, set for the synchronous call only).
+     */
+    let keyChanges = 0;
+    let sendingRotation = false;
+    /* Why a write to `workspaceId` naming `ids` may not go now, or null (write-gate.ts). */
+    function writeRefusal(workspaceId: string, ids: readonly string[] | null) {
+        if (!gating || workspaceId !== catalogueWorkspace) return null;
+        if (atHeadNow() || (sendingRotation && settledNow())) return null;
+        const made = createdHere.get(workspaceId);
+        if (ids?.length && made && ids.every((id) => made.has(id))) return null;
+        return ROW_UNSETTLED;
+    }
+    function noteCreated(workspaceId: string, ids: readonly string[], stamp?: unknown) {
+        // A reply to a request this session didn't send (one made before a lock): it exempts nothing.
+        if (stamp !== undefined && stamp !== session) return;
+        // By workspace: an id made in one place exempts nothing in another.
+        const made = createdHere.get(workspaceId) ?? new Map<string, number | null>();
+        for (const id of ids) if (!made.has(id)) made.set(id, null);
+        createdHere.set(workspaceId, made);
+    }
+    /* This session's own write changed these (its reply says to what): still this session's own. */
+    function noteChanged(
+        workspaceId: string,
+        nodes: readonly { id: string; changeSeq: number }[],
+        stamp?: unknown,
+        newest = 0,
+    ) {
+        if (stamp !== undefined && stamp !== session) return;
+        // The server stands at least where this reply says: what lies between is news until filed.
+        if (workspaceId === catalogueWorkspace)
+            owe(Math.max(newest, ...nodes.map((node) => node.changeSeq)));
+        const made = createdHere.get(workspaceId);
+        for (const { id, changeSeq } of nodes)
+            if (made?.has(id)) made.set(id, Math.max(made.get(id) ?? 0, changeSeq));
+    }
+    /*
+     * The feed names a later change of an item made here than any of this session's own replies
+     * did: another device or tab changed it (maybe re-keyed it), so it is exempt no more.
+     */
+    function heardChanges(workspaceId: string, changes: readonly NodeChange[]) {
+        const made = createdHere.get(workspaceId);
+        if (!made?.size) return;
+        for (const change of changes) {
+            const id = change.kind === 'node' ? change.node.id : change.nodeId;
+            if (!made.has(id)) continue;
+            const own = made.get(id);
+            if (own === null || own === undefined || change.changeSeq > own) made.delete(id);
+        }
+    }
+    /* Writes waiting for the head (`untilWritable`): woken once it is reached, refused at a lock. */
+    const headWaiters: { resolve: () => void; reject: (error: unknown) => void }[] = [];
+    function wakeAtHead() {
+        if (!atHeadNow()) return;
+        for (const waiter of headWaiters.splice(0)) waiter.resolve();
+    }
+    /*
+     * Resolves once a write to `workspaceId` may go (at once when it may now). Rejected, unsent, when
+     * the session it was asked in ends first (`close`): a lock never lets a waiting write through.
+     */
+    function untilWritable(workspaceId: string): Promise<void> {
+        if (!writeRefusal(workspaceId, null)) return Promise.resolve();
+        const startedIn = session;
+        return new Promise<void>((resolve, reject) => headWaiters.push({ resolve, reject })).then(
+            () => {
+                if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
+                return untilWritable(workspaceId);
+            },
+        );
+    }
+    /*
+     * Lets queued work (the transfer manager's `writable`, before it mints or seals) start now, or
+     * once the feed has caught up: never asked inside an operation, whose own checks would go stale
+     * meanwhile; the transfer manager checks its generation and cancel after every await. One that
+     * can't catch up within the grace (the feed out of reach, a catch-up that keeps failing) is
+     * refused, with nothing sealed or sent. Closed meanwhile (a lock, a family folder let go of):
+     * refused as this place's, never as a lock of everything (`DRIVE_CLOSED`).
+     */
+    async function admitWrite(workspaceId: string, ids: readonly string[] | null) {
+        if (!writeRefusal(workspaceId, ids)) return;
+        const startedIn = session;
+        const deadline = Date.now() + (options.writeGraceMs ?? 15_000);
+        while (writeRefusal(workspaceId, ids)) {
+            const left = deadline - Date.now();
+            if (left <= 0) break;
+            // One registration and one timer per wait, both gone on every way out (the head, the
+            // grace running out, a lock), so a long outage leaves no waiters behind.
+            let entry!: (typeof headWaiters)[number];
+            const reached = new Promise<void>((resolve, reject) => {
+                entry = { resolve, reject };
+                headWaiters.push(entry);
+            });
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+                const timedOut = await Promise.race([
+                    reached.then(() => false),
+                    new Promise<boolean>((resolve) => (timer = setTimeout(resolve, left, true))),
+                ]);
+                if (timedOut) break;
+            } finally {
+                clearTimeout(timer);
+                const at = headWaiters.indexOf(entry);
+                if (at >= 0) headWaiters.splice(at, 1);
+            }
+            if (session !== startedIn) break;
+        }
+        // Closed meanwhile: refused, whatever the gate says of the next session.
+        if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
+        if (writeRefusal(workspaceId, ids)) throw new WriteRefused();
+    }
+    /*
+     * Rows still to open that the worker holds at another key epoch than the row's, from any open
+     * before (a listing, the Trash, a reply): writes wait until they open as they now are, so
+     * nothing is wrapped under the key their new record replaced (`reopening`).
+     */
+    function waitForStaleKeys(current: Plan) {
+        for (const id of current.todo) {
+            const held = openedNodes.get(id);
+            const row = current.byId.get(id);
+            if (held && row && held.epoch !== row.keyEpoch) reopening.add(id);
+        }
+    }
+    /* Drawn rows the pull changed wait to reopen, those the refile dropped or reopened don't (`reopening`). */
+    function pruneReopening(todo: ReadonlySet<string> | null) {
+        for (const id of reopening) if (!todo?.has(id)) reopening.delete(id);
+        wakeAtHead();
+    }
+    /*
+     * Registered with the write gate while this client may draw rows: from its making, and again when
+     * it is opened after a lock. Closed (a lock, a family folder forgotten or pruned, which closes
+     * its client), it leaves, so the gate holds no client a page has let go of.
+     */
+    let leaveGate: (() => void) | null = null;
+    /*
+     * This session's own write to `workspaceId` landed: its feed is filed before the write resolves,
+     * so the operation's next step finds this client at the head, and a poll that reports the
+     * change later finds it filed, which is no news.
+     */
+    async function fileOwn(workspaceId: string) {
+        if (workspaceId !== catalogueWorkspace || !options.mirror) return;
+        // During a build: its next pull takes the write's news in, and the write waits for it.
+        if (!standing && building) {
+            // A pull started after the write: one already on its way may predate it.
+            const after = pullsStarted;
+            const filed = new Promise<void>((resolve) => buildFiled.push({ after, resolve }));
+            heardDuringBuild = true;
+            return filed;
+        }
+        await ingest(workspaceId);
+    }
+    /* Own writes waiting for a build's next filed pull (`fileOwn`); let go when it ends either way. */
+    const buildFiled: { after: number; resolve: () => void }[] = [];
+    /* Build pulls started so far: an own write waits for one started after it (`fileOwn`). */
+    let pullsStarted = 0;
+    /* A build pull numbered `pull` was filed; with none (the build ended), every waiter goes. */
+    function letBuildWaitersGo(pull?: number) {
+        const going = buildFiled.filter((waiter) => pull === undefined || pull > waiter.after);
+        for (const waiter of going) {
+            buildFiled.splice(buildFiled.indexOf(waiter), 1);
+            waiter.resolve();
+        }
+    }
+    function joinGate() {
+        leaveGate ??=
+            options.writeGate?.register({
+                writeRefusal,
+                noteCreated,
+                noteChanged,
+                stamp: () => session,
+                answersFor: (workspaceId) => gating && workspaceId === catalogueWorkspace,
+                fileOwn,
+            }) ?? null;
+    }
+    /*
+     * Sends a write with `beforeSend` (the caller's last checks, its local side effects) run only
+     * once the write gate has admitted it, which may wait for the feed: nothing is checked and then
+     * left standing, or done and then left waiting (`WriteGate.dispatch`). The drive is confirmed
+     * first (`ready`); `send` calls one write of `server` (gated), synchronously. What `beforeSend`
+     * throws leaves the request unsent (`isUnsent`).
+     */
+    async function sendAdmitted<T>(
+        workspaceId: string,
+        beforeSend: (() => void | Promise<void>) | undefined,
+        send: () => Promise<T>,
+        how: { commits?: boolean } = {},
+    ): Promise<T> {
+        await ready(workspaceId);
+        if (!beforeSend) return send();
+        const gate = options.writeGate;
+        if (gate?.gates(server)) return gate.dispatch(beforeSend, send, how);
+        try {
+            await beforeSend();
+        } catch (error) {
+            throw markUnsent(error);
+        }
+        return send();
+    }
+    /* `ready`, by another name for where a local shadows it. */
+    function confirmed(workspaceId: string) {
+        return ready(workspaceId);
+    }
+    /* A grant with its stop and its notice (`GrantOptions`) where the request really leaves. */
+    function atDispatch<T>(ws: string, bound: GrantOptions, send: () => Promise<T>): Promise<T> {
+        return sendAdmitted(
+            ws,
+            () => {
+                bound.signal?.throwIfAborted();
+                bound.onSend?.();
+            },
+            send,
+        );
+    }
+    function retire() {
+        leaveGate?.();
+        leaveGate = null;
+    }
+    joinGate();
 
     function buildCatalogue(workspaceId: string): Promise<void> {
         const mirror = options.mirror;
@@ -1781,22 +2221,61 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 plan = null;
                 standing = false;
                 heardDuringBuild = false;
-                atHead = false;
+                resyncHeard = false;
+                shownAtHead = false;
+                reopening.clear();
+                // Drawn or built before this session (a refusal's withdrawal, a redraw, a failed
+                // build tried again): the worker may still hold keys from then, whatever the device
+                // holds now, so writes wait until every row is open again as it now is.
+                const rebuild = gating;
+                let rebuilt: CatchUpStart | null = null;
+                // Behind until a pull of this build is filed.
+                buildPending = true;
                 const held = (await mirror.cursor(workspaceId)) > 0;
                 if (generation !== startedIn) return;
-                if (held)
+                if (held) {
+                    // Rows are drawn from the device's copy from here: writes wait for the head.
+                    gating = true;
                     setCatalogueState({ phase: 'opening', pulled: 0, opened: 0, error: null });
-                else {
+                }
+                // From nothing: the tree is pulled first, then opened from the mirror.
+                let cold: { from: CatchUpStart; cursor: number } | null = null;
+                if (!held) {
                     setCatalogueState({ phase: 'pulling', pulled: 0, opened: 0, error: null });
-                    await pullFeed(workspaceId);
+                    const from = startCatchUp();
+                    const pulled = await pullFeed(workspaceId, undefined, (page) =>
+                        owe(newsOf(page)),
+                    );
                     if (generation !== startedIn) return;
-                    // What opens from here is the server's as of this pull.
-                    atHead = true;
+                    // The feed keeps what opens from here current: writes go by it from now on.
+                    gating = true;
+                    cold = { from, cursor: pulled.cursor };
                     setCatalogueState({ phase: 'opening' });
                 }
                 const snapshot = await mirror.snapshot(workspaceId);
                 if (generation !== startedIn) return;
+                // What opens is the server's as of the pull only when the mirror still stands where
+                // it ended: another tab may have cleared it or pulled on meanwhile. Then the pull is
+                // taken in again from where the mirror stands, as a refile would (`openPlanned`).
+                // On a first build the worker holds nothing older; on a rebuild, writes wait until
+                // every row has opened again.
+                const reconcile =
+                    cold && snapshot.cursor !== cold.cursor
+                        ? (
+                              onPage: (
+                                  page: Pick<ChangeFeed, 'changes' | 'resync' | 'head'>,
+                              ) => void,
+                          ) => pullFeed(workspaceId, snapshot.cursor, onPage)
+                        : undefined;
                 catalogueCursor = snapshot.cursor;
+                if (cold && !reconcile) {
+                    if (rebuild) rebuilt = cold.from;
+                    else {
+                        buildPending = false;
+                        caughtUp(cold.from, true);
+                    }
+                    shownAtHead = true;
+                }
                 const { ordered, hidden, orphans } = parentsFirst(snapshot.rows, snapshot.purged);
                 // A row without its parent is a page this device missed, or one a pull that broke
                 // off has yet to bring: that pull resumes first, and the tree is started over
@@ -1815,21 +2294,36 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 orphaned = orphans.length;
                 holdBack([...hidden, ...orphans]);
                 plan = planFrom(ordered, () => true);
-                await openPlanned(
+                waitForStaleKeys(plan);
+                const planned = await openPlanned(
                     workspaceId,
                     startedIn,
-                    held ? pullFeed(workspaceId, snapshot.cursor) : undefined,
+                    held ? (onPage) => pullFeed(workspaceId, snapshot.cursor, onPage) : reconcile,
+                    rebuild,
                 );
                 if (generation !== startedIn) return;
                 if (orphaned && !rebuiltOnce) return restart();
                 plan = null;
                 standing = true;
+                // Every row the plan held has opened: none waits to reopen.
+                pruneReopening(null);
+                // A rebuild's rows all open again as the feed now has them: writes may go.
+                const reopened = planned ?? rebuilt;
+                if (rebuild && reopened) {
+                    buildPending = false;
+                    caughtUp(reopened, true);
+                }
                 // News a poll brought while the tree opened, past what the build's pull reached.
+                // Whether it reached the head is the catch-up's to say (`ingest`), never assumed:
+                // one that gave up leaves writes behind, and a tree none of whose rows a pull
+                // settled is no answer yet (the next poll catches it up).
                 if (heardDuringBuild) {
                     heardDuringBuild = false;
-                    await ingest(workspaceId);
+                    const refile = resyncHeard;
+                    resyncHeard = false;
+                    const outcome = await ingest(workspaceId, refile);
                     if (generation !== startedIn) return;
-                    atHead = true;
+                    if (outcome !== 'filed' && !shownAtHead) throw new Error(MIRROR_MOVED);
                 }
                 setCatalogueState({ phase: 'ready' });
                 // The own drive's whole tree open (docs/fast-open-design.md): a User Timing mark, first build of the page
@@ -1847,6 +2341,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 // let through again.
                 if (generation !== startedIn) return;
                 if (accessRefused(error)) return withdraw(workspaceId, error);
+                failed();
                 standing ||= plan !== null && plan.todo.size === 0;
                 setCatalogueState({
                     phase: 'failed',
@@ -1854,6 +2349,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 });
             } finally {
                 if (generation === startedIn) building = undefined;
+                letBuildWaitersGo();
             }
         })();
         return building;
@@ -1862,27 +2358,44 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /*
      * After a page of changes reached the app, bring the mirror and this tab's catalogue up to
      * the head: from wherever the catalogue stands, whichever tab moved the mirror on. One at a
-     * time, so a slower pull never files an older state over a newer one.
+     * time, so a slower pull never files an older state over a newer one. `refile`: the feed
+     * said deletions went by unnamed (`resync`), so the mirror's rows say what is left.
+     *
+     * How it ended: 'filed' (what it pulled is in: writes may go up to the news it started at,
+     * and the rows shown are the server's), 'deferred' (a build is under way and takes the news
+     * in), 'behind' (it gave up: writes stay behind, and the next poll tries again), or 'none'
+     * (no catalogue here to take it in). A throw leaves writes behind too.
      */
-    function ingest(workspaceId: string) {
+    type CatchUp = 'filed' | 'deferred' | 'behind' | 'none';
+    function ingest(workspaceId: string, refile = false): Promise<CatchUp> {
         const startedIn = generation;
         const work = ingesting
-            .then(() => ingestNow(workspaceId))
+            .then(() => ingestNow(workspaceId, refile))
             .then(
-                () => {
-                    // A build whose pull failed, caught up now.
-                    if (
-                        generation !== startedIn ||
-                        !standing ||
-                        catalogueWorkspace !== workspaceId ||
-                        catalogueState.phase !== 'failed'
-                    )
-                        return;
-                    plan = null;
-                    atHead = true;
-                    setCatalogueState({ phase: 'ready', error: null });
+                ({ outcome, from, refiled }) => {
+                    if (generation !== startedIn || catalogueWorkspace !== workspaceId)
+                        return outcome;
+                    if (outcome === 'behind') {
+                        failed();
+                        refileOwed = true;
+                    }
+                    if (outcome !== 'filed') return outcome;
+                    caughtUp(from, refiled);
+                    // A build whose pull failed, or whose catch-up gave up, caught up now.
+                    if (catalogueState.phase === 'failed') {
+                        plan = null;
+                        shownAtHead = true;
+                        setCatalogueState({ phase: 'ready', error: null });
+                    } else if (!shownAtHead) reachHead();
+                    return outcome;
                 },
                 async (error: unknown) => {
+                    // A pull, refile or retry that failed: behind the server until a later poll
+                    // reaches its head.
+                    if (generation === startedIn && catalogueWorkspace === workspaceId) {
+                        failed();
+                        refileOwed = true;
+                    }
                     // Refused now (removed, retired, signed out): withdrawn as a build's refusal is,
                     // and said, so a family's follower checks the family again.
                     if (
@@ -1897,45 +2410,58 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         ingesting = work.catch(() => {});
         return work;
     }
-    async function ingestNow(workspaceId: string) {
+    async function ingestNow(
+        workspaceId: string,
+        forceRefile: boolean,
+    ): Promise<{ outcome: CatchUp; from: CatchUpStart; refiled: boolean }> {
+        // The failures and resyncs this catch-up answers for: anything after this waits for the next.
+        const from = startCatchUp();
+        const ended = (outcome: CatchUp, refiled = false) => ({ outcome, from, refiled });
         if (options.mirror && !standing && building && catalogueWorkspace === workspaceId) {
+            // The build takes it in (`openPlanned`) before it says it is ready.
             heardDuringBuild = true;
-            // The rows shown may be behind that news until the build takes it in.
-            if (atHead) {
-                atHead = false;
-                setCatalogueState({});
-            }
+            if (forceRefile) resyncHeard = true;
+            return ended('deferred');
         }
-        if (!options.mirror || !standing || catalogueWorkspace !== workspaceId) return;
+        if (!options.mirror || !standing || catalogueWorkspace !== workspaceId)
+            return ended('none');
         const startedIn = generation;
         // After a build whose pull broke off, a row may have failed to open for want of its
         // folder's key, which this pull brings with the folder and not with the row: it is
-        // opened again from the mirror, as a refile does.
-        const recovering = catalogueState.phase === 'failed';
-        // A refile that met a mirror another tab cleared meanwhile pulls again at once, a few
-        // times at most: the app pulls next only when the feed has news, which may be long.
+        // opened again from the mirror, as a refile does. So is what a catch-up that gave up
+        // never filed (behind on a standing catalogue), and what a resync says may be gone.
+        let refiling = forceRefile || catalogueState.phase === 'failed' || refileOwed;
+        // A refile that met a mirror standing elsewhere than its pull pulls again at once, from
+        // where the mirror stands when it is ahead, a few times at most: the app pulls next only
+        // when the feed has news, which may be long.
+        let at = catalogueCursor;
         for (let attempt = 0; ; attempt++) {
-            const { arrived, cursor, refile } = await pullFeed(workspaceId, catalogueCursor);
-            if (generation !== startedIn) return;
+            // What the pull brings holds writes back from its first page until it is filed.
+            const { arrived, cursor, refile } = await pullFeed(workspaceId, at, (page) =>
+                owe(newsOf(page)),
+            );
+            if (generation !== startedIn) return ended('none');
             const cameBack = arrived.some(
                 (change) => change.kind === 'node' && heldBack.has(change.node.id),
             );
-            if (!refile && !cameBack && !recovering) return fileArrived(arrived, cursor, startedIn);
-            // Deletions went by that no change names, or something held back has a place now: the
-            // mirror's rows say what is left, and where. Only rows that stand at least where the
-            // pull ended: a mirror another tab cleared since holds a part, and what is missing
-            // from a part is not gone.
-            const snapshot = await options.mirror.snapshot(workspaceId);
-            if (generation !== startedIn) return;
-            if (snapshot.cursor < cursor) {
-                if (attempt < 2) continue;
-                return;
+            refiling ||= refile || cameBack;
+            if (!refiling) {
+                await fileArrived(arrived, cursor, startedIn);
+                return ended(generation === startedIn ? 'filed' : 'none');
             }
-            // Past it: another tab's later pull, maybe partway, and what it committed may wait on a
-            // page it hasn't (files wrapped again under a folder's new key, the folder's own row on
-            // the next page). This pull goes on to where the mirror stands first, a few times at
-            // most, before anything is filed from it.
-            if (snapshot.cursor > cursor && attempt < 2) continue;
+            // Deletions went by that no change names, or something held back has a place now: the
+            // mirror's rows say what is left, and where. Only rows that stand exactly where the
+            // pull ended. Behind it: another tab cleared the mirror meanwhile, and what is missing
+            // from a part is not gone. Past it: another tab's later pull, maybe partway, and what it
+            // committed may wait on a page it hasn't (files wrapped again under a folder's new key,
+            // the folder's own row on the next page): pulled on from there before anything is filed.
+            const snapshot = await options.mirror.snapshot(workspaceId);
+            if (generation !== startedIn) return ended('none');
+            if (snapshot.cursor !== cursor) {
+                if (attempt >= 2) return ended('behind');
+                at = snapshot.cursor > cursor ? snapshot.cursor : catalogueCursor;
+                continue;
+            }
             const { ordered, hidden, orphans } = parentsFirst(snapshot.rows, snapshot.purged);
             // What changed is filed over what was held, so answers stay whole meanwhile; so is
             // what would not open before, which may have been for want of its folder's key.
@@ -1950,13 +2476,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 }),
                 startedIn,
             );
-            if (generation !== startedIn) return;
-            // The rows filed stand where the snapshot does, which may be past the pull.
+            if (generation !== startedIn) return ended('none');
             catalogueCursor = snapshot.cursor;
             holdBack([...hidden, ...orphans]);
+            // Every row the mirror holds is filed as it now is: none waits to reopen.
+            pruneReopening(null);
+            refileOwed = false;
             // What was filed was heard as it opened; a removal alone is heard here.
             if (removed) setCatalogueState({});
-            return;
+            return ended('filed', true);
         }
     }
     async function fileArrived(arrived: NodeChange[], cursor: number, startedIn: number) {
@@ -1986,7 +2514,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * next poll, so Recent, search and tags show it at once. A no-op until the catalogue is built.
      */
     function catchUp() {
-        return catalogueWorkspace ? ingest(catalogueWorkspace) : Promise.resolve();
+        return catalogueWorkspace
+            ? ingest(catalogueWorkspace).then(() => undefined)
+            : Promise.resolve();
     }
 
     /*
@@ -2012,8 +2542,29 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const rows = [listing.folder, ...listing.ancestors, ...listing.children];
         return rows.every((node) => rowSettled(node.id)) ? listing : null;
     }
+    /*
+     * Tags answer as search does: from the rows settled for showing (`rowSettled`), while the
+     * build opens rows and once it is ready. A poll that fails changes nothing here; a row the
+     * feed removed leaves as it leaves the catalogue.
+     */
+    function answersTags() {
+        return catalogueState.phase === 'ready' || catalogueState.phase === 'opening';
+    }
+    const tagged = (node: DriveNode) => shown(node) && rowSettled(node.id);
     function byTags(tagIds: string[]) {
-        return catalogueState.phase === 'ready' ? catalogue.byTags(tagIds).filter(shown) : [];
+        return answersTags() ? catalogue.byTags(tagIds).filter(tagged) : [];
+    }
+    /*
+     * Whether search and tags may still grow: a build is pulling or opening rows, or rows the
+     * catalogue holds aren't settled for showing yet (a ready catalogue no pull has settled, or rows
+     * whose checks are still out). An empty answer is then "not yet", never "no matches".
+     */
+    function settling() {
+        if (catalogueState.phase === 'pulling' || catalogueState.phase === 'opening') return true;
+        if (catalogueState.phase !== 'ready') return false;
+        // Rows whose checks are still out (or wait for the drive to be confirmed to run again,
+        // `settleStranded`) are left out of both until their verdicts are in.
+        return !shownAtHead || plan !== null || catalogue.pendingChecks > 0;
     }
     /*
      * Search answers while the build is still opening rows, since a partial answer beats none.
@@ -2069,7 +2620,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return catalogue.ancestors(nodeId);
     }
     function tagCounts() {
-        return catalogueState.phase === 'ready' ? catalogue.tagCounts() : new Map<string, number>();
+        return answersTags() ? catalogue.tagCounts(tagged) : new Map<string, number>();
     }
     /*
      * Checks again who wrote every item the catalogue holds, after the people
@@ -2763,11 +3314,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // straight before the request goes, with nothing to wait for between. Once sent, what the
         // server did is what this resolves with.
         await ready(ws);
-        bound.signal?.throwIfAborted();
-        bound.onSend?.();
-        const { share } = bound.versionId
-            ? await server.shareVersion(ws, node.id, bound.versionId, input)
-            : await server.share(ws, node.id, input);
+        const { share } = await atDispatch(ws, bound, () =>
+            bound.versionId
+                ? server.shareVersion(ws, node.id, bound.versionId, input)
+                : server.share(ws, node.id, input),
+        );
         // A family share goes on the folder's list, which every key change carries it by, in place
         // of whatever the list held for this item and person (the share it replaces, a new role).
         if (record) {
@@ -2907,20 +3458,34 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const held =
             !familyGrant(share) &&
             ((await options.ledger?.read())?.shares[node.id] ?? []).includes(person);
-        if (!familyGrant(share)) await options.ledger?.removeShare(node.id, person);
         const pair = { nodeId: node.id, grantee: person };
-        // Asked again right before sending: refused, nothing was sent, and the ledger is put back.
-        await unsent(node.workspaceId, () =>
-            held ? options.ledger?.addShare(node.id, person) : undefined,
-        );
+        // Taken off the ledger only once the write gate has admitted the stop (it may wait for the
+        // feed first), then the drive asked again right before sending (`ready`).
+        let removed = false;
         try {
             await endOnServer(node.workspaceId, pair, () =>
-                server.revokeShare(node.workspaceId, share.id),
+                sendAdmitted(
+                    node.workspaceId,
+                    async () => {
+                        if (familyGrant(share)) return;
+                        await options.ledger?.removeShare(node.id, person);
+                        removed = true;
+                        await ready(node.workspaceId);
+                    },
+                    () => server.revokeShare(node.workspaceId, share.id),
+                    // Once off the ledger, sent: the stop the person asked for.
+                    { commits: true },
+                ),
             );
         } catch (error) {
-            // Shared with them again since, on another device: that share stands, and so does what
-            // this account recorded for it, or the next key change would end it.
-            if (held && error instanceof DriveApiError && error.code === 'conflict')
+            // Never sent (refused before it went): the share stands, and so does its ledger entry.
+            // Nor shared with them again since, on another device: that share stands, and so does
+            // what this account recorded for it, or the next key change would end it.
+            if (
+                held &&
+                removed &&
+                (isUnsent(error) || (error instanceof DriveApiError && error.code === 'conflict'))
+            )
                 await options.ledger?.addShare(node.id, person);
             throw error;
         }
@@ -2948,25 +3513,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * removal from a family folder's list is owed before the failure is said. Any other refusal
      * ended nothing and leaves the list alone.
      */
-    /*
-     * The drive confirmed again right before a stop is sent (`ready`), what it took off the ledger
-     * put back (`undo`) when it isn't: then nothing was sent, and the share or link stands.
-     */
-    async function unsent(ws: string, undo: () => Promise<void> | undefined) {
-        try {
-            await ready(ws);
-        } catch (error) {
-            await undo();
-            throw error;
-        }
-    }
     async function endOnServer(ws: string, pair: FamilyPair | null, end: () => Promise<unknown>) {
         try {
             await end();
         } catch (error) {
             if (error instanceof DriveApiError && error.code === 'ended') return;
+            // Kept back by the write gate, or answered with a refusal: nothing ended, nothing owed.
             const refused =
-                error instanceof DriveApiError && error.status >= 400 && error.status < 500;
+                isUnsent(error) ||
+                (error instanceof DriveApiError && error.status >= 400 && error.status < 500);
             if (!refused && pair)
                 pend(ws, (pending) => [...pending.filter((at) => !samePair(at, pair)), pair]);
             throw error;
@@ -3270,11 +3825,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         };
         // As for a share: the stop checked after the drive is confirmed, straight before sending.
         await ready(node.workspaceId);
-        bound.signal?.throwIfAborted();
-        bound.onSend?.();
-        const { link } = bound.versionId
-            ? await server.createVersionLink(node.workspaceId, node.id, bound.versionId, body)
-            : await server.createLink(node.workspaceId, node.id, body);
+        const { link } = await atDispatch(node.workspaceId, bound, () =>
+            bound.versionId
+                ? server.createVersionLink(node.workspaceId, node.id, bound.versionId, body)
+                : server.createLink(node.workspaceId, node.id, body),
+        );
         const made = { link, token: sealed.token, secret: sealed.secret };
         if (sealed.record)
             return {
@@ -3353,14 +3908,27 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         requireFamilyClient(node.workspaceId, link);
         const held =
             !familyGrant(link) && (await options.ledger?.read())?.links[link.id] === node.id;
-        if (!familyGrant(link)) await options.ledger?.removeLink(link.id);
         const pair = { nodeId: node.id, grantee: `link:${link.id}` };
-        await unsent(node.workspaceId, () =>
-            held ? options.ledger?.addLink(link.id, node.id) : undefined,
-        );
-        await endOnServer(node.workspaceId, pair, () =>
-            server.revokeLink(node.workspaceId, link.id),
-        );
+        // As for a share: off the ledger only once admitted, and back on it if never sent.
+        let removed = false;
+        try {
+            await endOnServer(node.workspaceId, pair, () =>
+                sendAdmitted(
+                    node.workspaceId,
+                    async () => {
+                        if (familyGrant(link)) return;
+                        await options.ledger?.removeLink(link.id);
+                        removed = true;
+                        await ready(node.workspaceId);
+                    },
+                    () => server.revokeLink(node.workspaceId, link.id),
+                    { commits: true },
+                ),
+            );
+        } catch (error) {
+            if (held && removed && isUnsent(error)) await options.ledger?.addLink(link.id, node.id);
+            throw error;
+        }
         return { listed: options.familyShares ? await unlist(node.workspaceId, pair) : true };
     }
     async function openLink(token: string, secret: string, password: string | null) {
@@ -3653,6 +4221,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // The mark, or the list to put back, this batch hands over: kept only if the server
             // takes a node of it.
             let listAfter: FamilyListAfter | undefined;
+            // Whether this batch holds other writes back (`keyChanges`), until its keys settle.
+            let heldKeys = false;
             try {
                 const sealed = await rpc('driveRotateNodes', input);
                 listAfter = sealed.familyShares;
@@ -3714,8 +4284,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 }
                 // Sent in parts by size, in order: what one part applied is kept even if a later
                 // part fails, since the server applies each node on its own.
+                keyChanges++;
+                heldKeys = true;
                 for (const part of rotationParts(ws, batch, options.rotationPartBytes)) {
-                    const { results } = await api.rotateNodes(ws, rootId, part);
+                    await confirmed(ws);
+                    sendingRotation = true;
+                    let rotating: ReturnType<DriveApi['rotateNodes']>;
+                    try {
+                        rotating = server.rotateNodes(ws, rootId, part);
+                    } finally {
+                        sendingRotation = false;
+                    }
+                    const { results } = await rotating;
                     for (const r of results)
                         if (r.status === 'ok' || r.status === 'already') kept.add(r.id);
                     applied = kept.size;
@@ -3750,6 +4330,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     });
                 } finally {
                     release();
+                    // The worker's keys settled: its news filed, then other writes may go.
+                    if (heldKeys) {
+                        heldKeys = false;
+                        await fileOwn(ws).catch(() => {});
+                        keyChanges--;
+                        wakeAtHead();
+                    }
                 }
                 // What the server refused may be another device's now, under a key this worker
                 // never held: opened again from the server before anything is wrapped under it.
@@ -3878,6 +4465,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         try {
             page = await api.changes(workspaceId, since);
         } catch (error) {
+            // Not heard from: the server may be ahead, so writes wait for a catch-up that
+            // reaches it (the next poll asks again, even if it brings nothing).
+            if (generation === startedIn && catalogueWorkspace === workspaceId) failed();
             // Refused (removed, retired, signed out): what this device holds of it is withdrawn,
             // as a build's or a catch-up's refusal withdraws it.
             if (
@@ -3891,18 +4481,24 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // Locked or withdrawn meanwhile: nothing of the page is taken in.
         if (generation !== startedIn) return page;
         for (const change of page.changes) if (change.kind === 'node') remember([change.node]);
+        const mine = catalogueWorkspace === workspaceId;
+        if (mine) heardChanges(workspaceId, page.changes);
+        // News: changes past what this catalogue has filed (its own writes', filed as they landed,
+        // are not), or deletions gone by unnamed (`resync`, maybe on an empty page). Writes wait
+        // from now until a catch-up has filed it (`ingest`).
+        const newest = newsOf(page);
+        const news = page.resync || (mine ? newest > catalogueCursor : page.changes.length > 0);
+        if (mine && news) {
+            owe(newest);
+            if (page.resync) resyncSeq++;
+        }
         // The feed answers again after a build that failed before it held anything: built now.
-        if (
-            catalogueWorkspace === workspaceId &&
-            catalogueState.phase === 'failed' &&
-            !standing &&
-            !building
-        )
+        if (mine && catalogueState.phase === 'failed' && !standing && !building)
             void buildCatalogue(workspaceId).catch(() => {});
-        // A build whose pull failed is caught up from where it stands: the poll's cursor is the
-        // app's, so even an empty page says the feed answers again.
-        else if (page.changes.length || (catalogueState.phase === 'failed' && standing))
-            void ingest(workspaceId).catch(() => {});
+        // A build whose pull failed, or a catch-up that failed or gave up, is caught up from where
+        // it stands: the poll's cursor is the app's, so even an empty page says to try again.
+        else if (news || (mine && standing && (catalogueState.phase === 'failed' || !atHeadNow())))
+            void ingest(workspaceId, page.resync).catch(() => {});
         return page;
     }
     async function shareChangesSince(shareId: string, cursor?: string) {
@@ -4175,7 +4771,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function restore(node: DriveNode, toRoot?: DriveNode, beforeSend?: () => void) {
         const ws = node.workspaceId;
         beforeSend?.();
-        if (!toRoot) return withPlace(node, (await api.restore(ws, node.id)).node);
+        // Asked again where the request leaves, after any wait for the feed (`sendAdmitted`).
+        if (!toRoot)
+            return withPlace(
+                node,
+                (await sendAdmitted(ws, beforeSend, () => server.restore(ws, node.id))).node,
+            );
         // Confirmed before the hold is taken: nothing waits on the server holding a walk up.
         await ready(ws);
         const { keyEnvelope } = await holdFolder(worker, ws, toRoot, () =>
@@ -4187,11 +4788,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 keyEpoch: node.keyEpoch,
             }),
         );
-        beforeSend?.();
-        const result = await api.restore(ws, node.id, {
-            parentKeyEpoch: toRoot.keyEpoch,
-            keyEnvelope,
-        });
+        const result = await sendAdmitted(ws, beforeSend, () =>
+            server.restore(ws, node.id, { parentKeyEpoch: toRoot.keyEpoch, keyEnvelope }),
+        );
         return (await decorate([result.node]))[0]!;
     }
 
@@ -4201,15 +4800,30 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * answer for each, in the order sent. The caller merges what moved into
      * the nodes it holds, as `withPlace` does for one.
      */
-    function trashMany(workspaceId: string, nodeIds: string[]) {
-        return api.trashBatch(workspaceId, nodeIds);
+    /* `beforeSend`: the caller's checks, asked where the request leaves (`sendAdmitted`). */
+    function trashMany(
+        workspaceId: string,
+        nodeIds: string[],
+        beforeSend?: () => void | Promise<void>,
+    ) {
+        return sendAdmitted(workspaceId, beforeSend, () => server.trashBatch(workspaceId, nodeIds));
     }
-    function restoreMany(workspaceId: string, nodeIds: string[]) {
-        return api.restoreBatch(workspaceId, nodeIds);
+    function restoreMany(
+        workspaceId: string,
+        nodeIds: string[],
+        beforeSend?: () => void | Promise<void>,
+    ) {
+        return sendAdmitted(workspaceId, beforeSend, () =>
+            server.restoreBatch(workspaceId, nodeIds),
+        );
     }
     /* Delete forever for a selection in this workspace's trash, in one request (api.ts purgeBatch). */
-    function purgeMany(workspaceId: string, nodeIds: string[]) {
-        return api.purgeBatch(workspaceId, nodeIds);
+    function purgeMany(
+        workspaceId: string,
+        nodeIds: string[],
+        beforeSend?: () => void | Promise<void>,
+    ) {
+        return sendAdmitted(workspaceId, beforeSend, () => server.purgeBatch(workspaceId, nodeIds));
     }
 
     /* Delete forever. The server refuses anything not itself in the trash. */
@@ -4217,16 +4831,19 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         await api.purge(node.workspaceId, node.id);
     }
     /* One batch of the trash; returns how many roots are still waiting. */
-    async function emptyTrash() {
-        return api.emptyTrash(ownDriveNow());
+    /* `beforeSend`: the caller's checks, asked where the request leaves (`sendAdmitted`). */
+    async function emptyTrash(beforeSend?: () => void) {
+        const ws = ownDriveNow();
+        return sendAdmitted(ws, beforeSend, () => server.emptyTrash(ws));
     }
     /* What could be freed without losing anything current. */
     async function storageBreakdown() {
         return api.storageBreakdown(ownDriveNow());
     }
     /* One batch of earlier versions removed; returns how many remain. */
-    async function discardSupersededVersions() {
-        return api.discardSupersededVersions(ownDriveNow());
+    async function discardSupersededVersions(beforeSend?: () => void) {
+        const ws = ownDriveNow();
+        return sendAdmitted(ws, beforeSend, () => server.discardSupersededVersions(ws));
     }
 
     async function listTrash(): Promise<TrashItem[]> {
@@ -4329,7 +4946,19 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         answered.clear();
         recentAnswered = 0;
         standing = false;
-        atHead = false;
+        shownAtHead = false;
+        // Nothing drawn now: writes wait for nothing until the next build draws again.
+        gating = false;
+        refileOwed = false;
+        owedThrough = 0;
+        buildPending = false;
+        clearedFail = failSeq;
+        clearedResync = resyncSeq;
+        reopening.clear();
+        createdHere.clear();
+        // Writes still waiting for the feed are refused, unsent: never let through by the lock.
+        for (const waiter of headWaiters.splice(0)) waiter.reject(new WriteRefused(DRIVE_CLOSED));
+        retire();
         heldBack.clear();
         catalogueWorkspace = null;
         catalogueCursor = 0;
@@ -4416,6 +5045,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         buildCatalogue,
         want,
         rowSettled,
+        settling,
+        /* Rule 9's write gate for this client's workspace (write-gate.ts); `untilWritable` waits for it to open. */
+        writeRefusal,
+        untilWritable,
+        admitWrite,
+        /* How many writes are waiting for the feed now (tests). */
+        waitingWrites: () => headWaiters.length,
         recentNodes,
         parentOf,
         recheckIntegrity,

@@ -136,10 +136,12 @@ export function trashRun(
         // Rows carry their own folders: the catalogue leaves out what is in the Trash.
         const above = new Map(items.map((item) => [item.node.id, item.ancestors]));
         return {
+            // Asked again where each request really leaves, after any wait for the feed: a family
+            // refused or unanswered meanwhile, or a session that ended, sends nothing.
             restore: (workspaceId: string, ids: string[]) =>
-                client(workspaceId).restoreMany(workspaceId, ids),
+                client(workspaceId).restoreMany(workspaceId, ids, () => void client(workspaceId)),
             purge: (workspaceId: string, ids: string[]) =>
-                client(workspaceId).purgeMany(workspaceId, ids),
+                client(workspaceId).purgeMany(workspaceId, ids, () => void client(workspaceId)),
             ancestorsOf: (node: DriveNode) => above.get(node.id) ?? [],
             refuse,
             pause,
