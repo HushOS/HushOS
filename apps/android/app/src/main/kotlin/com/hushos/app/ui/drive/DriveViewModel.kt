@@ -191,6 +191,10 @@ data class DriveState(
     val creating: List<PendingRow> = emptyList(),
     /* New files on the transfer queue, until they landed and their folder was drawn again (PendingRow). */
     val adding: List<PendingRow> = emptyList(),
+    /* When the listing each folder is drawn from was begun (DriveState.stamp): one begun earlier is older, and not drawn. */
+    val listedSince: Map<String, Long> = emptyMap(),
+    /* Rows drawn in a folder from a write's answer (withRow), with when: a listing begun before that can't hold them. */
+    val ahead: Map<String, List<Ahead>> = emptyMap(),
     /* Home's Recent rows: the chip's type, a recent folder standing in for what it holds. */
     val recents: List<Opened> = emptyList(),
     /* The newest changes as they are (every type, nothing folded in): what search falls back on before the catalogue. */
@@ -289,22 +293,72 @@ data class DriveState(
     fun tagsIn(workspaceId: String): TagRegistry? =
         if (ownWorkspace != null && workspaceId.equals(ownWorkspace, ignoreCase = true)) tags
         else (familyTags[workspaceId.lowercase()] as? FamilyTags.Ready)?.registry
-    /* With `listed` as the folder's rows. */
-    fun with(folderId: String, listed: com.hushos.app.data.vault.Listed): DriveState =
-        copy(folders = folders + (folderId to listed.rows), unread = if (listed.unread.isEmpty()) unread - folderId else unread + (folderId to listed.unread))
+    /*
+     * With `listed` as the folder's rows, `since` being when that listing was begun (stamp, taken before it was asked for).
+     * Listings overlap (a live sync's, a pull's, a write's own), and each is drawn as it lands: one begun before the listing
+     * drawn already is older than it and isn't drawn at all, and a row drawn from a write's answer after it began stays,
+     * since it can't know of it. Otherwise an older listing landing last takes a new folder or file off the list until
+     * something lists the folder again.
+     */
+    fun with(folderId: String, listed: com.hushos.app.data.vault.Listed, since: Long): DriveState {
+        if (since < (listedSince[folderId] ?: Long.MIN_VALUE)) return this
+        val newer = ahead[folderId].orEmpty().filter { it.at > since }
+        // Nothing drawn ahead of this listing: its rows as they came, unindexed (an ordinary refresh, a large folder's too).
+        val rows = if (newer.isEmpty()) listed.rows else {
+            // What the listing has, opened or not: a row it couldn't open is said as that (unread), never kept as one that can be acted on.
+            val listedIds = HashSet<String>().apply { listed.rows.forEach { add(it.id) }; listed.unread.forEach { add(it.id) } }
+            val shown = folders[folderId]
+            // As drawn now (a rename since included), and not one taken off since (moved to the trash here).
+            val kept = newer.filter { it.row.id !in listedIds }.mapNotNull { early ->
+                if (shown == null) early.row else shown.firstOrNull { it.id == early.row.id && it.node.workspaceId == early.row.node.workspaceId }
+            }
+            if (kept.isEmpty()) listed.rows else listed.rows + kept
+        }
+        return copy(
+            folders = folders + (folderId to rows),
+            unread = if (listed.unread.isEmpty()) unread - folderId else unread + (folderId to listed.unread),
+            listedSince = listedSince + (folderId to since),
+            ahead = if (newer.isEmpty()) ahead - folderId else ahead + (folderId to newer),
+        )
+    }
 
     /* Rows drawn ahead of the server in `folderId`, folders first, each kind in the order it was asked for. */
     fun pendingIn(folderId: String): List<PendingRow> = creating.filter { it.parent == folderId } + adding.filter { it.parent == folderId }
 
-    /* With `item` among the rows of `folderId`, when that folder is drawn: a write's own answer, ahead of the feed. */
+    /*
+     * With `item` among the rows of `folderId`: a write's own answer, ahead of the feed. Drawn now if the folder is, and kept
+     * through any listing begun before this (`with`), the folder's first one included.
+     */
     fun withRow(folderId: String, item: Opened): DriveState {
-        val rows = folders[folderId] ?: return this
-        return copy(folders = folders + (folderId to rows.filterNot { it.id == item.id && it.node.workspaceId == item.node.workspaceId } + item))
+        val at = stamp()
+        val same = { row: Opened -> row.id == item.id && row.node.workspaceId == item.node.workspaceId }
+        val rows = folders[folderId]
+        return copy(
+            folders = if (rows == null) folders else folders + (folderId to rows.filterNot(same) + item),
+            ahead = ahead + (folderId to ahead[folderId].orEmpty().filterNot { same(it.row) } + Ahead(item, at)),
+        )
     }
 
-    /* Without these folders' rows: gone, as the server says. */
-    fun without(folderIds: Set<String>): DriveState =
-        if (folderIds.isEmpty()) this else copy(folders = folders - folderIds, unread = unread - folderIds)
+    /*
+     * Without these folders' rows: gone, as the server says, by answers to listings begun at `since` (stamp), each folder's
+     * own. An answer older than the listing drawn already (a folder restored since) takes nothing away, and a removal is
+     * itself the newest answer, so a listing begun before it never draws the folder again.
+     */
+    fun without(since: Map<String, Long>): DriveState {
+        val gone = since.filter { (id, at) -> at >= (listedSince[id] ?: Long.MIN_VALUE) }
+        if (gone.isEmpty()) return this
+        return copy(folders = folders - gone.keys, unread = unread - gone.keys, ahead = ahead - gone.keys, listedSince = listedSince + gone)
+    }
+
+    /* A row drawn from a write's answer (withRow), and when. */
+    data class Ahead(val row: Opened, val at: Long)
+
+    companion object {
+        private val clock = java.util.concurrent.atomic.AtomicLong()
+
+        /* A moment, later than every one before: taken before a listing is asked for, and when a write's answer is drawn. */
+        fun stamp(): Long = clock.incrementAndGet()
+    }
 
     fun tagsOf(item: Opened): List<com.hushos.app.data.drive.Tag> = tagsIn(item.node.workspaceId)?.tagsOf(item.id).orEmpty()
 }
@@ -707,8 +761,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private suspend fun relistLanded(folders: Collection<String>) {
         val from = vault ?: return
         for (plain in families.relist(folders)) {
+            val since = DriveState.stamp()
             val listed = quietly { it.list(plain) } ?: continue
-            if (vault === from) _state.update { it.with(plain, listed) }
+            if (vault === from) _state.update { it.with(plain, listed, since) }
         }
     }
 
@@ -1777,22 +1832,29 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* What a redraw didn't bring up to date: the folders whose listing failed (not one the server said is gone), and Recent. */
     private class Unredrawn(val folders: Set<String>, val recent: Boolean)
 
+    /* Tests: runs off the main thread once a redraw has asked for a folder's listing, before the next and before any is drawn. */
+    @Volatile internal var redrawListed: ((String) -> Unit)? = null
+
     private suspend fun redraw(folderIds: Collection<String>): Unredrawn {
         val vault = vault ?: return Unredrawn(folderIds.toSet(), recent = true)
         // Family folders are listed through their family (its guards), never merged here.
         val plain = families.relist(folderIds)
         // A folder the server says is gone loses what was drawn of it; any other failure keeps it, and says so.
-        val gone = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        // Each folder's listing with when it was begun (DriveState.stamp): they are asked for one after another, and one
+        // drawn meanwhile by itself may be newer than those before it but older than those after.
+        val gone = java.util.concurrent.ConcurrentHashMap<String, Long>()
         val failed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         val fresh = withContext(Dispatchers.IO) {
             plain.mapNotNull { id ->
-                runCatching { id to vault.list(id) }.onFailure { if (it is com.hushos.app.data.drive.NotFound) gone.add(id) else failed.add(id) }.getOrNull()
+                val since = DriveState.stamp()
+                runCatching { Triple(id, since, vault.list(id)) }.onFailure { if (it is com.hushos.app.data.drive.NotFound) gone[id] = since else failed.add(id) }
+                    .getOrNull().also { redrawListed?.invoke(id) }
             }
         }
         val loaded = withContext(Dispatchers.IO) { runCatching { vault.recents(families = true) }.getOrNull() }
         // Signed out meanwhile: nothing of that account's folders is drawn any more.
         if (this.vault !== vault) return Unredrawn(folderIds.toSet(), recent = true)
-        _state.update { s -> fresh.fold(s.without(gone)) { now, (id, listed) -> now.with(id, listed) } }
+        _state.update { s -> fresh.fold(s.without(gone)) { now, (id, since, listed) -> now.with(id, listed, since) } }
         loaded?.let { families.showRecents(it, vault) }
         return Unredrawn(failed, recent = loaded == null)
     }
@@ -1812,8 +1874,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // device's copy if the tree isn't whole yet. The feed is pulled after, and the folder listed again from it. A pull
         // keeps its spinner until then.
         deviceFolders?.await()
+        val heldSince = DriveState.stamp()
         val held = quietly { it.listFromDevice(folderId) }
-        if (held != null && vault === from) _state.update { s -> s.with(folderId, held).let { if (pulled) it else it.copy(loading = it.loading - folderId) } }
+        if (held != null && vault === from) _state.update { s -> s.with(folderId, held, heldSince).let { if (pulled) it else it.copy(loading = it.loading - folderId) } }
         sync()
         // A pull also looks at kept folders now, shared ones included, rather than at the next tick.
         if (pulled) refreshKeptFolders(withShares = true)
@@ -1821,20 +1884,22 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         var failed: String? = null
         // This listing's own failure: `lastFailure` may be an earlier request's (no network leaves it as it was).
         var error: Throwable? = null
+        val since = DriveState.stamp()
         val listed = io({ failed = it }) { v -> try { v.list(folderId) } catch (thrown: Exception) { error = thrown; throw thrown } }
         // Signed out meanwhile: nothing of that account's folder is drawn any more.
         if (vault !== from) return@launch
-        if (listed != null) _state.update { it.with(folderId, listed) }
+        if (listed != null) _state.update { it.with(folderId, listed, since) }
         // The server says the folder is gone (the feed deleted it): what was drawn of it, from the device too, goes. Any
         // other failure keeps it.
-        if (failed != null && error is com.hushos.app.data.drive.NotFound) _state.update { it.without(setOf(folderId)) }
+        if (failed != null && error is com.hushos.app.data.drive.NotFound) _state.update { it.without(mapOf(folderId to since)) }
         _state.update {
             val shown = it.folders.containsKey(folderId)
             it.copy(
                 loading = it.loading - folderId,
                 failedFolders = if (failed != null && !it.unreachable && !shown) it.failedFolders + folderId else it.failedFolders,
-                // A folder already on screen keeps its rows, so the failure is said the way it was before: in the alert.
-                error = if (failed != null && !it.unreachable && shown) error?.let(com.hushos.app.data.platform.Problems::of) else it.error,
+                // A folder already on screen keeps its rows, so the failure is said the way it was before: in the alert. Not
+                // a "gone" still on screen: a newer listing drew the folder since, and that answer is out of date.
+                error = if (failed != null && !it.unreachable && shown && error !is com.hushos.app.data.drive.NotFound) error?.let(com.hushos.app.data.platform.Problems::of) else it.error,
             )
         }
     }
@@ -3098,7 +3163,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (!ok && failure == null && state.value.unreachable) notify("You’re offline, so that didn’t happen. Try again once you’re connected.")
         // The catalogue answers listings, so pull the feed first: the write is in it already.
         if (landed) sync(restored = restored)
-        if (landed && folder != null) families.relist(listOf(folder)).forEach { plain -> io { it.list(plain) }?.let { listed -> _state.update { it.with(plain, listed) } } }
+        if (landed && folder != null) families.relist(listOf(folder)).forEach { plain ->
+            val since = DriveState.stamp()
+            io { it.list(plain) }?.let { listed -> _state.update { it.with(plain, listed, since) } }
+        }
         if (landed) context.contentResolver.notifyChange(android.provider.DocumentsContract.buildRootsUri("${context.packageName}.documents"), null)
         // A change made here inside a kept folder of a share isn't in this drive's feed: look at those now too.
         if (landed && Offline.folders(context).any { it.shareRoot != null }) refreshKeptFolders(withShares = true)
@@ -3120,7 +3188,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         try {
             write(folder, answered = {
                 val row = made
-                if (row != null && vault === from) _state.update { it.withRow(folder, row).copy(creating = it.creating - pending) }
+                // Not into a family cleared from this phone meanwhile (removed, refused): its names are gone with it.
+                if (row != null && vault === from && families.drawsAnswer(folder, row)) _state.update { it.withRow(folder, row).copy(creating = it.creating - pending) }
                 WriteMarks.ended(WriteMarks.CREATE, "confirmed", pending.key)
             }) { made = it.createFolder(folder, name) }
         } finally {
@@ -3246,7 +3315,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         for (folder in families.relist(folders)) {
             // The folders of the account they were changed in: none is asked of the next one.
             if (vault !== from) return
-            quietly { it.list(folder) }?.let { listed -> _state.update { it.with(folder, listed) } }
+            val since = DriveState.stamp()
+            quietly { it.list(folder) }?.let { listed -> _state.update { it.with(folder, listed, since) } }
         }
         context.contentResolver.notifyChange(android.provider.DocumentsContract.buildRootsUri("${context.packageName}.documents"), null)
         if (Offline.folders(context).any { it.shareRoot != null }) refreshKeptFolders(withShares = true)
@@ -4537,9 +4607,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             suspend fun listing(id: String): List<Opened>? {
                 if (id in made) return emptyList()
                 listings[id]?.let { return it }
+                val since = DriveState.stamp()
                 val listed = io { it.list(id) } ?: return null
                 listings[id] = listed.rows
-                _state.update { it.with(id, listed) }
+                _state.update { it.with(id, listed, since) }
                 return listed.rows
             }
             val places = hashMapOf<List<String>, Pair<String, String>>(emptyList<String>() to (into to intoName))
