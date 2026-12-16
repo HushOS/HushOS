@@ -58,6 +58,7 @@ import {
     wantRecent,
 } from '@/lib/drive/drive';
 import { isPendingRow, markPendingShown, usePendingRows } from '@/lib/drive/pending-rows';
+import { useHandedOver } from '@/lib/drive/entrance';
 import { useUploadsInto } from '@/lib/drive/transfers/transfers';
 import { nodeTarget } from '@/lib/drive/everywhere';
 import { usePaletteOpen } from '@/lib/drive/palette';
@@ -138,6 +139,9 @@ export function HomeView() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [catalogue, catalogues, top.data, tag, registry, gone, back, pendingRows]);
     useMarkFirstRows(rows.length);
+    // Every row enters as it is first drawn, but the server's row for one drawn pending takes its
+    // place as it is (lib/drive/entrance.ts): entering starts it transparent.
+    const calm = useHandedOver(rows, pendingRows);
     // Rows drawn from the device's copy are for showing: none is acted on until it is settled
     // (DriveClient.rowSettled: its catalogue's pull at the server's head and taken in, the row
     // not waiting to open again), or is the server's own (the top folder's listing, one put back
@@ -478,7 +482,9 @@ export function HomeView() {
                                                                         ? node.id
                                                                         : undefined
                                                                 }
-                                                                {...reveal(index)}
+                                                                {...(calm.has(node.id)
+                                                                    ? {}
+                                                                    : reveal(index))}
                                                                 onDoubleClick={() => open(node)}
                                                                 onContextMenu={(event) => {
                                                                     event.stopPropagation();

@@ -58,6 +58,7 @@ const ARCHIVES = ['archives', 'compress', 'extract', 'tar'];
 const VIEWERS = ['archives', 'links', 'media-preview', 'mobile', 'office', 'preview'];
 const LISTS = [
     'catalogue',
+    'create-flicker',
     'create-folder',
     'drive',
     'list-keyboard',
@@ -141,6 +142,7 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
         specs: [
             'account',
             'compress',
+            'create-flicker',
             'create-folder',
             'drive',
             'extract',

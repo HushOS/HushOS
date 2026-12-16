@@ -2,6 +2,7 @@ import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 /*
@@ -46,14 +47,29 @@ vi.mock('@/components/ui/toast', () => ({
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
 
 const { CreateFolderDialog } = await import('./create-folder-dialog');
-const { pendingRowsIn } = await import('@/lib/drive/pending-rows');
+const { pendingRowsIn, usePendingRows } = await import('@/lib/drive/pending-rows');
 
-/* The folder's page, watching its listing: a listing asked for again would be fetched. */
+type Listing = { folder: DriveNode; ancestors: DriveNode[]; children: DriveNode[] };
+/*
+ * The folder's page, watching its listing (a listing asked for again would be fetched) and
+ * drawing it with its pending rows, as FolderView does: every render it commits is noted, by the
+ * names it drew and whether each was pending.
+ */
+const drawn: string[][] = [];
 function Page() {
-    useQuery({ queryKey: ['drive', 'folder', 'top'] });
+    const listing = useQuery<Listing>({ queryKey: ['drive', 'folder', 'top'] });
+    const pending = usePendingRows(listing.data?.folder, listing.data?.children, []);
+    const names = [
+        ...(listing.data?.children ?? []).map((node) => node.name),
+        ...pending.map((node) => `${node.name} (pending)`),
+    ];
+    useLayoutEffect(() => {
+        drawn.push(names);
+    });
     return null;
 }
-const pendingIn = (at: DriveNode) => pendingRowsIn(at, [], []).map((row) => row.name);
+const pendingIn = (at: DriveNode, listed: DriveNode[] = []) =>
+    pendingRowsIn(at, listed, []).map((row) => row.name);
 
 function show() {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -76,12 +92,12 @@ function show() {
     );
     return { client, closed, listings };
 }
-const listed = (client: QueryClient) =>
-    (client.getQueryData(['drive', 'folder', 'top']) as { children: DriveNode[] }).children.map(
-        (child) => child.name,
-    );
+const children = (client: QueryClient) =>
+    (client.getQueryData(['drive', 'folder', 'top']) as Listing).children;
+const listed = (client: QueryClient) => children(client).map((child) => child.name);
 
 beforeEach(() => {
+    drawn.length = 0;
     world.prepared = [];
     world.toasts = [];
     world.session = 0;
@@ -109,8 +125,10 @@ test('Create closes at once and draws each folder pending, then the server’s r
     const made = [folder('r', 'Reports', 'top'), folder('y', '2026', 'r')];
     answer(made);
     await vi.waitFor(() => expect(listed(client)).toEqual(['Reports']));
-    expect(pendingIn(top)).toEqual([]);
+    // Drawn by the listing now, not twice: the server's row in the pending one's place.
+    expect(pendingIn(top, children(client))).toEqual([]);
     expect(pendingIn(reports!)).toEqual([]);
+    await vi.waitFor(() => expect(drawn.at(-1)).toEqual(['Reports']));
     expect(listings.count).toBe(0);
     expect(world.toasts).toEqual([]);
 });
