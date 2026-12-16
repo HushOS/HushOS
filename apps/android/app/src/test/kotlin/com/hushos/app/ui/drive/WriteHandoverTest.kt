@@ -10,12 +10,17 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.TransferQueue
+import com.hushos.app.data.drive.sync
 import com.hushos.app.data.freshMirror
+import com.hushos.app.data.vault.Listed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
@@ -23,6 +28,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.json.JSONObject
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -64,6 +70,7 @@ class WriteHandoverTest {
     fun close() {
         model.redrawListed = null
         server.beforeAnswer = null
+        server.extraRoutes = null
         model.viewModelScope.cancel()
         server.close()
     }
@@ -113,14 +120,22 @@ class WriteHandoverTest {
         }
     }
 
-    /* The next redraw of `folder` holds once it has read its listings, until `go`; `read` says it has, `resumed` that it went on. */
-    private fun holdNextRedraw(folder: String, read: CountDownLatch, go: CountDownLatch, resumed: AtomicBoolean) {
+    /* The folders the held redraw had listed when it stopped, in order. */
+    private val listedBeforeHold = java.util.Collections.synchronizedList(ArrayList<String>())
+
+    /*
+     * The next redraw holds once it has listed `folder` (null: whichever it lists first), until `go`: before it lists the
+     * next, and before it draws any. `read` says it has.
+     */
+    private fun holdNextRedraw(folder: String?, read: CountDownLatch, go: CountDownLatch) {
+        val seen = ArrayList<String>()
         model.redrawListed = { listed ->
-            if (folder in listed) {
+            seen.add(listed)
+            if (folder == null || listed == folder) {
                 model.redrawListed = null
+                listedBeforeHold.addAll(seen)
                 read.countDown()
                 go.await(30, TimeUnit.SECONDS)
-                resumed.set(true)
             }
         }
     }
@@ -160,9 +175,8 @@ class WriteHandoverTest {
         server.folder(server.root, "Other")
         val read = CountDownLatch(1)
         val go = CountDownLatch(1)
-        val resumed = AtomicBoolean(false)
-        holdNextRedraw(server.root, read, go, resumed)
-        model.viewModelScope.launch { model.liveSync() }
+        holdNextRedraw(server.root, read, go)
+        val live = model.viewModelScope.launch { model.liveSync() }
         eventually("the live sync read its listing") { read.count == 0L }
         val created = AtomicBoolean(false)
         val pulled = CountDownLatch(1)
@@ -174,8 +188,9 @@ class WriteHandoverTest {
             eventually("drawn from the answer, its pull held") { "Plans" in names(server.root) && pulling.get() }
             assertEquals("the live sync's listing is still held", 1L, go.count)
             go.countDown()
-            eventually("the live sync went on") { resumed.get() }
-            repeat(10) { main(); Thread.sleep(20) }
+            // Its older listing drawn, before the create's own pull is let go: nothing else lists the folder meanwhile.
+            eventually("the live sync ended") { live.isCompleted }
+            assertEquals("the create's pull is still held", 1L, pulled.count)
         } finally {
             go.countDown()
             pulled.countDown()
@@ -195,9 +210,8 @@ class WriteHandoverTest {
         server.folder(trips, "Maps")
         val read = CountDownLatch(1)
         val go = CountDownLatch(1)
-        val resumed = AtomicBoolean(false)
-        holdNextRedraw(trips, read, go, resumed)
-        model.viewModelScope.launch { model.liveSync() }
+        holdNextRedraw(trips, read, go)
+        val live = model.viewModelScope.launch { model.liveSync() }
         eventually("the live sync read its listing") { read.count == 0L }
         watch(trips)
         val staged = File(app.cacheDir, "staged-${System.nanoTime()}").apply { writeText("packing list") }
@@ -212,12 +226,149 @@ class WriteHandoverTest {
             }
             eventually("Trips drawn with the file") { "Notes.txt" in names(trips) && pending(trips).isEmpty() }
             go.countDown()
-            eventually("the live sync went on") { resumed.get() }
-            repeat(25) { main(); Thread.sleep(20) }
+            eventually("the live sync ended, its older listing drawn") { live.isCompleted }
         } finally {
             go.countDown()
         }
         assertNeverMissing("Notes.txt", once = false)
         assertEquals(listOf("Notes.txt"), names(trips).filter { it == "Notes.txt" })
+    }
+
+    /*
+     * A redraw lists the top folder and Trips one after the other; between the two, the second is listed by itself and
+     * drawn, and a change to it reaches this phone's catalogue with nothing drawing it (as a shared folder's change, which
+     * no feed of this account brings). The redraw's listing of it, asked for after all that, holds the change. Fails if it
+     * counts as begun when the redraw began, older than the one drawn, and isn't drawn.
+     */
+    @Test
+    fun aRedrawsLaterListingIsDrawnOverOneDrawnWhileItsEarlierListingsRan() {
+        // Both folders are redrawn: Trips changed, and the top folder holds Trips.
+        server.folder(trips, "Maps")
+        val read = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        holdNextRedraw(null, read, go)
+        val live = model.viewModelScope.launch { model.liveSync() }
+        val second: String
+        try {
+            eventually("the redraw listed its first folder") { read.count == 0L }
+            val first = listedBeforeHold.single()
+            second = if (first == trips) server.root else trips
+            val refreshed = model.refresh(second)
+            eventually("the second folder listed by itself") { refreshed.isCompleted && second !in model.state.value.loading }
+            server.folder(second, "Tickets")
+            assertTrue(second in model.currentVault!!.sync().orEmpty())
+            assertTrue("Tickets" !in names(second))
+        } finally {
+            go.countDown()
+        }
+        eventually("the live sync ended") { live.isCompleted }
+        assertTrue("the redraw's own listing is drawn: ${names(second)}", "Tickets" in names(second))
+    }
+
+    /* A folder Grace shares with this account, listed by the server (not the catalogue), with one file in it. */
+    private fun sharedFolder(): String {
+        val shared = server.folder(server.graceRoot, "Shared")
+        server.file(shared, "t.txt", "theirs".toByteArray())
+        server.shareWithMe(shared)
+        server.pinGrace()
+        model.refreshShares()
+        eventually("the share is mounted") { model.state.value.shares?.isNotEmpty() == true }
+        val listed = model.refresh(shared)
+        eventually("the share is listed") { listed.isCompleted && names(shared) == listOf("t.txt") }
+        return shared
+    }
+
+    /*
+     * The first of two listings of a shared folder is held at the server and then answered by the given status; the second,
+     * asked for after it, is answered at once. `first` runs once the second refresh ended, before the first is let go.
+     */
+    private fun twoListings(folder: String, firstStatus: Int, secondStatus: Int, first: () -> Unit) {
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val which = ThreadLocal<Int>()
+        val held = CountDownLatch(1)
+        val firstAsked = CountDownLatch(1)
+        server.beforeAnswer = { method, path ->
+            if (method == "GET" && path == "drive/nodes/$folder/children") {
+                val n = asked.incrementAndGet()
+                which.set(n)
+                if (n == 1) { firstAsked.countDown(); held.await(30, TimeUnit.SECONDS) }
+            } else which.remove()
+        }
+        val gone = 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
+        server.extraRoutes = { _, _, _, _ ->
+            when (which.get()) {
+                1 -> if (firstStatus == 404) gone else null
+                2 -> if (secondStatus == 404) gone else null
+                else -> null
+            }
+        }
+        try {
+            val one = model.refresh(folder)
+            eventually("the first listing is asked for") { firstAsked.count == 0L }
+            val two = model.refresh(folder)
+            eventually("the second refresh ended") { two.isCompleted }
+            first()
+            held.countDown()
+            eventually("the first refresh ended") { one.isCompleted }
+        } finally {
+            held.countDown()
+        }
+    }
+
+    /*
+     * A listing of a shared folder that the server answers "gone" late, after a listing begun later drew the folder (it is
+     * back, restored meanwhile). Fails if the older answer takes the folder's rows away.
+     */
+    @Test
+    fun aLateGoneAnswerDoesNotTakeAwayANewerListing() {
+        val shared = sharedFolder()
+        twoListings(shared, firstStatus = 404, secondStatus = 200) {
+            assertEquals(listOf("t.txt"), names(shared))
+        }
+        assertEquals("the newer listing stays drawn", listOf("t.txt"), model.state.value.folders[shared]?.map { it.name })
+        assertNull("an out-of-date answer raises no alert", model.state.value.error)
+    }
+
+    /*
+     * A listing of a shared folder begun before the server said the folder is gone, answered after that: the folder was
+     * taken off by the newer answer. Fails if the older listing draws it again.
+     */
+    @Test
+    fun aListingBegunBeforeTheFolderWentDoesNotBringItBack() {
+        val shared = sharedFolder()
+        twoListings(shared, firstStatus = 200, secondStatus = 404) {
+            assertNull("the newer answer took it away", model.state.value.folders[shared])
+        }
+        assertNull("not drawn again by the older listing", model.state.value.folders[shared])
+    }
+
+    /*
+     * A folder made here is drawn from the create's answer; a listing begun before that has the folder, but couldn't open it
+     * (a changed record), so lists it among what doesn't open. Fails if the folder is also kept as a row that can be opened.
+     */
+    @Test
+    fun aRowTheListingCouldNotOpenIsNotKeptAsOneThatCan() {
+        val made = model.state.value.folders[server.root]!!.single { it.name == "Trips" }
+        val begun = DriveState.stamp()
+        val drawn = DriveState(folders = mapOf("f" to emptyList())).withRow("f", made)
+        assertEquals(listOf("Trips"), drawn.folders["f"]?.map { it.name })
+        val after = drawn.with("f", Listed(emptyList(), listOf(made.node)), begun)
+        assertEquals(emptyList<String>(), after.folders["f"]?.map { it.name })
+        assertEquals(listOf(made.id), after.unread["f"]?.map { it.id })
+    }
+
+    /*
+     * A listing with nothing drawn ahead of it, or nothing it lacks, is drawn as it came: the same list, not a copy built
+     * row by row. Fails if an ordinary refresh rebuilds every folder's rows.
+     */
+    @Test
+    fun aListingWithNothingToKeepIsDrawnAsItCame() {
+        val row = model.state.value.folders[server.root]!!.single { it.name == "Trips" }
+        val plain = Listed(listOf(row))
+        assertSame(plain.rows, DriveState().with("f", plain, DriveState.stamp()).folders["f"])
+        val begun = DriveState.stamp()
+        val ahead = DriveState(folders = mapOf("f" to emptyList())).withRow("f", row)
+        val holding = Listed(listOf(row))
+        assertSame("the listing has the row drawn ahead", holding.rows, ahead.with("f", holding, begun).folders["f"])
     }
 }

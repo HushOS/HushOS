@@ -1206,6 +1206,13 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     fun groupOfFolder(folderId: String): String? = folders.groupOf(folderId, ::workspaceOf)
     fun isFamilyFolder(folderId: String): Boolean = folders.isFamilyFolder(folderId, ::workspaceOf)
+
+    /* Whether a write's answer (`item`, into `folderId`) may be drawn: never into a family this phone no longer admits (removed, refused). */
+    fun drawsAnswer(folderId: String, item: Opened): Boolean {
+        val groupId = folders.groupOfWorkspace(item.node.workspaceId) ?: groupOfFolder(folderId) ?: return true
+        return admits(states[groupId])
+    }
+
     fun isFamilyItem(item: Opened): Boolean = folders.groupOfWorkspace(item.node.workspaceId) != null || model.currentVault?.familyAreas?.containsKey(item.node.workspaceId.lowercase()) == true
     fun familyOf(item: Opened): String? = folders.groupOfWorkspace(item.node.workspaceId)
     fun name(groupId: String): String = list?.firstOrNull { it.id == groupId }?.name ?: names[groupId] ?: "Family"
@@ -2004,7 +2011,10 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 familyTags = st.familyTags.filterKeys { it !in workspaces.map(String::lowercase) },
                 familyGrants = st.familyGrants.filterKeys { it !in workspaces.map(String::lowercase) },
                 trashes = st.trashes - com.hushos.app.ui.drive.TrashPlace.Family(groupId),
-                folders = st.folders.filterKeys { it.lowercase() !in ids }, unread = st.unread.filterKeys { it.lowercase() !in ids }, thumbnails = st.thumbnails.filterKeys { thumbnailItem(it) !in items && thumbnailItem(it) !in ids }, failedFolders = st.failedFolders - ids,
+                folders = st.folders.filterKeys { it.lowercase() !in ids }, unread = st.unread.filterKeys { it.lowercase() !in ids },
+                // Rows drawn from the family's own writes' answers, wherever they wait to be listed.
+                ahead = st.ahead.filterKeys { it.lowercase() !in ids }.mapValues { (_, rows) -> rows.filterNot { theirs(it.row) } }.filterValues { it.isNotEmpty() },
+                thumbnails = st.thumbnails.filterKeys { thumbnailItem(it) !in items && thumbnailItem(it) !in ids }, failedFolders = st.failedFolders - ids,
                 recents = st.recents.filterNot(theirs), latest = st.latest.filterNot(theirs),
                 // A Markdown file of the family's open in the viewer closes with the rest; its copy is deleted below.
                 reading = st.reading?.takeUnless { r -> r.workspace in workspaces || r.node?.lowercase()?.let { it in items || it in ids } == true },
@@ -2034,7 +2044,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         fun removed(): Boolean {
             val groupId = groupOfFolder(id) ?: return false
             if (states[groupId] != FamilyState.Wiped) return false
-            model.updateState { it.copy(folders = it.folders - id, loading = it.loading - id) }
+            model.updateState { it.copy(folders = it.folders - id, ahead = it.ahead - id, loading = it.loading - id) }
             problems[id] = FamilyProblem.Removed
             return true
         }
@@ -2043,7 +2053,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             val groupId = groupOfFolder(id) ?: return false
             val state = states[groupId]
             if (admits(state)) return false
-            model.updateState { it.copy(folders = it.folders - id, loading = it.loading - id) }
+            model.updateState { it.copy(folders = it.folders - id, ahead = it.ahead - id, loading = it.loading - id) }
             if (problems[id] == null) problems[id] = FamilyProblem.Words(FamilySync.checkWordsOf(state))
             return true
         }
@@ -2090,7 +2100,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 // No answer: the folder's own Try again, as any folder's.
                 FamilySync.unanswered(error) -> model.updateState { it.copy(unreachable = true, failedFolders = if (it.folders.containsKey(id)) it.failedFolders else it.failedFolders + id) }
                 // A family folder's refusal is said in the families' words, never as an empty folder.
-                else -> { model.updateState { it.copy(folders = it.folders - id) }; problems[id] = FamilyProblem.Words(FamilyWords.error(error)) }
+                else -> { model.updateState { it.copy(folders = it.folders - id, ahead = it.ahead - id) }; problems[id] = FamilyProblem.Words(FamilyWords.error(error)) }
             }
         }
     }

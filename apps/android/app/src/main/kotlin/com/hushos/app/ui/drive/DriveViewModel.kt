@@ -303,14 +303,19 @@ data class DriveState(
     fun with(folderId: String, listed: com.hushos.app.data.vault.Listed, since: Long): DriveState {
         if (since < (listedSince[folderId] ?: Long.MIN_VALUE)) return this
         val newer = ahead[folderId].orEmpty().filter { it.at > since }
-        val listedIds = listed.rows.mapTo(HashSet()) { it.id }
-        val shown = folders[folderId]
-        // As drawn now (a rename since included), and not one taken off since (moved to the trash here).
-        val kept = newer.filter { it.row.id !in listedIds }.mapNotNull { early ->
-            if (shown == null) early.row else shown.firstOrNull { it.id == early.row.id && it.node.workspaceId == early.row.node.workspaceId }
+        // Nothing drawn ahead of this listing: its rows as they came, unindexed (an ordinary refresh, a large folder's too).
+        val rows = if (newer.isEmpty()) listed.rows else {
+            // What the listing has, opened or not: a row it couldn't open is said as that (unread), never kept as one that can be acted on.
+            val listedIds = HashSet<String>().apply { listed.rows.forEach { add(it.id) }; listed.unread.forEach { add(it.id) } }
+            val shown = folders[folderId]
+            // As drawn now (a rename since included), and not one taken off since (moved to the trash here).
+            val kept = newer.filter { it.row.id !in listedIds }.mapNotNull { early ->
+                if (shown == null) early.row else shown.firstOrNull { it.id == early.row.id && it.node.workspaceId == early.row.node.workspaceId }
+            }
+            if (kept.isEmpty()) listed.rows else listed.rows + kept
         }
         return copy(
-            folders = folders + (folderId to listed.rows + kept),
+            folders = folders + (folderId to rows),
             unread = if (listed.unread.isEmpty()) unread - folderId else unread + (folderId to listed.unread),
             listedSince = listedSince + (folderId to since),
             ahead = if (newer.isEmpty()) ahead - folderId else ahead + (folderId to newer),
@@ -334,9 +339,16 @@ data class DriveState(
         )
     }
 
-    /* Without these folders' rows: gone, as the server says. */
-    fun without(folderIds: Set<String>): DriveState =
-        if (folderIds.isEmpty()) this else copy(folders = folders - folderIds, unread = unread - folderIds, ahead = ahead - folderIds)
+    /*
+     * Without these folders' rows: gone, as the server says, by answers to listings begun at `since` (stamp), each folder's
+     * own. An answer older than the listing drawn already (a folder restored since) takes nothing away, and a removal is
+     * itself the newest answer, so a listing begun before it never draws the folder again.
+     */
+    fun without(since: Map<String, Long>): DriveState {
+        val gone = since.filter { (id, at) -> at >= (listedSince[id] ?: Long.MIN_VALUE) }
+        if (gone.isEmpty()) return this
+        return copy(folders = folders - gone.keys, unread = unread - gone.keys, ahead = ahead - gone.keys, listedSince = listedSince + gone)
+    }
 
     /* A row drawn from a write's answer (withRow), and when. */
     data class Ahead(val row: Opened, val at: Long)
@@ -1820,26 +1832,29 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* What a redraw didn't bring up to date: the folders whose listing failed (not one the server said is gone), and Recent. */
     private class Unredrawn(val folders: Set<String>, val recent: Boolean)
 
-    /* Tests: runs off the main thread once a redraw's listings (of these folders) were read, before they are drawn. */
-    @Volatile internal var redrawListed: ((List<String>) -> Unit)? = null
+    /* Tests: runs off the main thread once a redraw has asked for a folder's listing, before the next and before any is drawn. */
+    @Volatile internal var redrawListed: ((String) -> Unit)? = null
 
     private suspend fun redraw(folderIds: Collection<String>): Unredrawn {
         val vault = vault ?: return Unredrawn(folderIds.toSet(), recent = true)
         // Family folders are listed through their family (its guards), never merged here.
         val plain = families.relist(folderIds)
         // A folder the server says is gone loses what was drawn of it; any other failure keeps it, and says so.
-        val gone = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        // Each folder's listing with when it was begun (DriveState.stamp): they are asked for one after another, and one
+        // drawn meanwhile by itself may be newer than those before it but older than those after.
+        val gone = java.util.concurrent.ConcurrentHashMap<String, Long>()
         val failed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-        val since = DriveState.stamp()
         val fresh = withContext(Dispatchers.IO) {
             plain.mapNotNull { id ->
-                runCatching { id to vault.list(id) }.onFailure { if (it is com.hushos.app.data.drive.NotFound) gone.add(id) else failed.add(id) }.getOrNull()
-            }.also { listed -> redrawListed?.invoke(listed.map { it.first }) }
+                val since = DriveState.stamp()
+                runCatching { Triple(id, since, vault.list(id)) }.onFailure { if (it is com.hushos.app.data.drive.NotFound) gone[id] = since else failed.add(id) }
+                    .getOrNull().also { redrawListed?.invoke(id) }
+            }
         }
         val loaded = withContext(Dispatchers.IO) { runCatching { vault.recents(families = true) }.getOrNull() }
         // Signed out meanwhile: nothing of that account's folders is drawn any more.
         if (this.vault !== vault) return Unredrawn(folderIds.toSet(), recent = true)
-        _state.update { s -> fresh.fold(s.without(gone)) { now, (id, listed) -> now.with(id, listed, since) } }
+        _state.update { s -> fresh.fold(s.without(gone)) { now, (id, since, listed) -> now.with(id, listed, since) } }
         loaded?.let { families.showRecents(it, vault) }
         return Unredrawn(failed, recent = loaded == null)
     }
@@ -1876,14 +1891,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (listed != null) _state.update { it.with(folderId, listed, since) }
         // The server says the folder is gone (the feed deleted it): what was drawn of it, from the device too, goes. Any
         // other failure keeps it.
-        if (failed != null && error is com.hushos.app.data.drive.NotFound) _state.update { it.without(setOf(folderId)) }
+        if (failed != null && error is com.hushos.app.data.drive.NotFound) _state.update { it.without(mapOf(folderId to since)) }
         _state.update {
             val shown = it.folders.containsKey(folderId)
             it.copy(
                 loading = it.loading - folderId,
                 failedFolders = if (failed != null && !it.unreachable && !shown) it.failedFolders + folderId else it.failedFolders,
-                // A folder already on screen keeps its rows, so the failure is said the way it was before: in the alert.
-                error = if (failed != null && !it.unreachable && shown) error?.let(com.hushos.app.data.platform.Problems::of) else it.error,
+                // A folder already on screen keeps its rows, so the failure is said the way it was before: in the alert. Not
+                // a "gone" still on screen: a newer listing drew the folder since, and that answer is out of date.
+                error = if (failed != null && !it.unreachable && shown && error !is com.hushos.app.data.drive.NotFound) error?.let(com.hushos.app.data.platform.Problems::of) else it.error,
             )
         }
     }
@@ -3172,7 +3188,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         try {
             write(folder, answered = {
                 val row = made
-                if (row != null && vault === from) _state.update { it.withRow(folder, row).copy(creating = it.creating - pending) }
+                // Not into a family cleared from this phone meanwhile (removed, refused): its names are gone with it.
+                if (row != null && vault === from && families.drawsAnswer(folder, row)) _state.update { it.withRow(folder, row).copy(creating = it.creating - pending) }
                 WriteMarks.ended(WriteMarks.CREATE, "confirmed", pending.key)
             }) { made = it.createFolder(folder, name) }
         } finally {
