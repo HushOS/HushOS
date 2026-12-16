@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import {
     addContact,
     grip,
+    listSettled,
     newContext,
     newFolder,
     registerAccount,
@@ -195,8 +196,13 @@ test('a tag applied to a folder is found by name and by tag, and a rename reache
     await expect(entry).toContainText('1');
     await owner.goto('/app/drive');
     const target = row(owner, 'Project');
+    // The load draws the row from the device, inert until the feed is in: a click before then
+    // selects nothing, and Info's key opens nothing.
+    await expect(target).toBeVisible();
+    await listSettled(owner);
     const spot = (await target.boundingBox())!;
     await owner.mouse.click(spot.x + spot.width - 60, spot.y + spot.height / 2);
+    await expect(target).toHaveAttribute('aria-selected', 'true');
     await owner.keyboard.press('i');
     const details = owner.locator('[data-details]');
     await expect(details).toContainText('Clients 2026');
