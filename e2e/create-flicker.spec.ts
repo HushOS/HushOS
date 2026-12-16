@@ -9,7 +9,9 @@ import { newFolder, newPage, registerAccount } from './helpers';
  * server's row showing fails it, and so does a row that is in the page but faded out (an
  * entrance replayed for the server's row, which starts it transparent). With latency added, as
  * from a far edge, and without; among other rows, in a subfolder, for a chain ("a/b"), in the
- * grid, on Home, and for uploads.
+ * grid, on Home, and for uploads. Each write is held at the network until the pending row has
+ * been on screen, so the handoff from it to the server's row is what is sampled, however fast
+ * the page or the runner.
  */
 
 test.describe.configure({ mode: 'serial' });
@@ -87,6 +89,8 @@ async function expectNoGap(p: Page, name: string) {
     const seen = (frame: Frame) => Math.max(frame.pending, frame.server) >= SEEN;
     const first = frames.findIndex(seen);
     expect(first, `"${name}" was never drawn`).toBeGreaterThanOrEqual(0);
+    // Drawn pending first: the handoff to the server's row was on screen to be sampled.
+    expect(frames[first]!.pending, `"${name}" drawn pending first`).toBeGreaterThanOrEqual(SEEN);
     const gaps = frames.slice(first).filter((frame) => !seen(frame));
     // Soft: the paths after it still run, so one run names every path that blinks.
     expect
@@ -100,19 +104,49 @@ async function expectNoGap(p: Page, name: string) {
         .toBeGreaterThanOrEqual(SEEN);
 }
 
+/* Holds the next POST to `path` until the returned release is called. */
+async function hold(p: Page, path: RegExp) {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    await p.route(
+        (url) => path.test(url.pathname),
+        async (route) => {
+            expect(route.request().method()).toBe('POST');
+            await released;
+            await route.fallback();
+        },
+        { times: 1 },
+    );
+    return release;
+}
+/* Until the sampler has seen the pending row on screen. */
+const pendingSeen = (p: Page) =>
+    p.waitForFunction(
+        (seen) =>
+            (window as unknown as { __frames: Frame[] }).__frames.some(
+                (frame) => frame.pending >= seen,
+            ),
+        SEEN,
+        { timeout: 30_000 },
+    );
+
 async function createAndWatch(p: Page, typed: string, shown: string) {
     await newFolder(p);
     await p.getByPlaceholder('Reports/2026').fill(typed);
     // Whatever the dialog asked for as it opened has answered, as after a person typed.
     await p.waitForLoadState('networkidle');
+    const release = await hold(p, /^\/api\/drive\/folders$/);
     await startSampling(p, shown);
     await p.keyboard.press('Enter');
+    await pendingSeen(p);
+    release();
     await expectNoGap(p, shown);
     await expect(row(p, shown)).toBeVisible();
 }
 
 async function uploadAndWatch(p: Page, name: string) {
     await p.waitForLoadState('networkidle');
+    const release = await hold(p, /^\/api\/drive\/uploads\/[^/]+\/complete$/);
     await startSampling(p, name);
     await p
         .locator('input[type=file]')
@@ -122,6 +156,8 @@ async function uploadAndWatch(p: Page, name: string) {
             mimeType: 'text/plain',
             buffer: Buffer.from(`${name}\n`),
         });
+    await pendingSeen(p);
+    release();
     await expectNoGap(p, name);
     await expect(row(p, name)).toBeVisible();
 }

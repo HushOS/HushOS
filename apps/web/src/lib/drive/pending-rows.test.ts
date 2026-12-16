@@ -8,7 +8,7 @@ import {
     isPendingRow,
     markPendingShown,
     pendingRowsIn,
-    tookPendingPlace,
+    handedOver,
     usePendingRows,
 } from './pending-rows';
 
@@ -184,22 +184,45 @@ test('a chain made draws only its first folder, until listed: the rest are insid
 
 /*
  * The server's row for one drawn pending takes its place as it is: an arrival enters from
- * transparent (styles.css [data-reveal]), which would blank the item out between the two. Only
- * for those, and only as they land: another new row, or one drawn later, enters as ever.
+ * transparent (styles.css [data-reveal]), which would blank the item out between the two. Which
+ * row that is goes by the node the pending row was for, once known, and never then by name.
  */
-test('the server’s row of a folder made or a file uploaded here takes the pending row’s place', async () => {
+const listedFile = (id: string, name: string) => ({ id, name, kind: 'file' }) as DriveNode;
+const ids = (set: Set<string>) => [...set];
+
+test('a folder made here: its server row takes the pending row’s place, and a namesake doesn’t', async () => {
     vi.useFakeTimers({ now: NOW });
     const [plans] = await create(['Plans']);
-    expect(tookPendingPlace(plans!.id, [])).toBe(true);
-    expect(tookPendingPlace('someone-elses', [])).toBe(false);
+    const before = pendingRowsIn(projects, [], []);
+    const after = pendingRowsIn(projects, [plans!], []);
+    expect(after).toEqual([]);
+    // Someone else's "Plans", listed in the same change, is an arrival: the node id says which.
+    const namesake = made('theirs', 'Plans', 'projects');
+    expect(ids(handedOver(before, [namesake, plans!]))).toEqual([plans!.id]);
+    expect(ids(handedOver(before, [namesake]))).toEqual([]);
+});
+
+test('an upload done: its file takes the pending row’s place by the node it published', () => {
     const done = upload({ status: 'done', nodeId: 'f', finishedAt: NOW - 100 });
-    expect(tookPendingPlace('f', [done])).toBe(true);
-    // A move's copy had no pending row; nor did an upload still going, or one that failed.
-    const move = { sourceId: 's' } as unknown as UploadItem['move'];
-    expect(tookPendingPlace('f', [{ ...done, move }])).toBe(false);
-    expect(tookPendingPlace('f', [{ ...done, status: 'failed' }])).toBe(false);
-    // Long after, the row is an ordinary one: it enters with the rest when the view changes.
-    vi.advanceTimersByTime(5_000);
-    expect(tookPendingPlace(plans!.id, [])).toBe(false);
-    expect(tookPendingPlace('f', [done], NOW + 4_900)).toBe(false);
+    const before = pendingRowsIn(docs, [], [done], [], NOW, new Set());
+    expect(
+        ids(handedOver(before, [listedFile('other', 'notes.txt'), listedFile('f', 'notes.txt')])),
+    ).toEqual(['f']);
+});
+
+/*
+ * A listing asked for as the feed told of the new file can land before the completion is
+ * answered: the upload has no node yet, its pending row is hidden by the name the listing now has,
+ * and that row is the file taking its place.
+ */
+test('a file listed before its completion is answered takes the upload’s pending row’s place', () => {
+    const uploading = upload({ status: 'completing' });
+    const before = pendingRowsIn(docs, [], [uploading], [], NOW);
+    const file = listedFile('f', 'Notes.TXT');
+    expect(pendingRowsIn(docs, [file], [uploading], [], NOW)).toEqual([]);
+    expect(ids(handedOver(before, [file]))).toEqual(['f']);
+    // Two new files of one name: the pending row stands for one of them only.
+    expect(handedOver(before, [file, listedFile('g', 'notes.txt')]).size).toBe(1);
+    // A folder of that name is no upload's file.
+    expect(ids(handedOver(before, [{ ...file, kind: 'folder' } as DriveNode]))).toEqual([]);
 });
