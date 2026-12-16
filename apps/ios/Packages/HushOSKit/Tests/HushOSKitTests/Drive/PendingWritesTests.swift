@@ -380,8 +380,7 @@ private extension Opened {
 
         func land(_ ticket: UInt64, _ items: [Opened], in folder: String) {
             guard order.admits(ticket, of: folder) else { return }
-            folders[folder] = confirmed.merge(items, in: folder)
-            pending.listed(items.map(\.id), in: folder)
+            folders[folder] = pending.listing(confirmed.merge(items, in: folder), in: folder)
             incoming.listed(items.map(\.id), in: folder, queue: queue)
         }
 
@@ -447,12 +446,56 @@ private extension Opened {
         let trips = Self.folder("trips", "Trips", in: "p", seq: 9)
         drive.land(pages, [namesake, trips], in: "p")
         Self.once("trips", in: drive.drawnNodes(in: "p"), "a listing with it lands before the answer")
-        #expect(drive.pending.rows.isEmpty)
+        #expect(drive.pending.rows(in: "p").isEmpty)
 
         try await drive.answer(trips, task)
         Self.once("trips", in: drive.drawnNodes(in: "p"), "answered")
         drive.land(drive.begin(), [namesake, trips], in: "p")
         #expect(drive.drawnNodes(in: "p").sorted() == ["old-trips", "trips"])
+    }
+
+    /*
+     * Two listings out when Create was pressed: the one begun first reads the folder after the server took it and lands
+     * first; the one begun second read the folder before and lands after it, accepted, without it. The real row, once
+     * drawn, stays through it (it began before the answer), and is never drawn twice. A listing refused as older than the
+     * one drawn holds the folder too: it draws nothing, so the pending row stays. Fails if the folder vanishes until the
+     * answer, or comes back as a spinner after its real row was drawn.
+     */
+    @Test func aNewFolderSeenByOneListingSurvivesAnOlderReadLandingAfter() async throws {
+        let drive = Drive()
+        let docs = Self.folder("docs", "Docs", in: "p")
+        drive.land(drive.begin(), [docs], in: "p")
+        let refused = drive.begin()
+        let readBefore = drive.begin()
+
+        let task = await drive.create("Trips", in: "p", node: "trips")
+        let trips = Self.folder("trips", "Trips", in: "p", seq: 9)
+        drive.land(readBefore, [docs], in: "p")
+        drive.land(refused, [docs, trips], in: "p")
+        #expect(drive.folders["p"]?.map(\.id) == ["docs"])
+        Self.once("trips", in: drive.drawnNodes(in: "p"), "a refused listing holding it")
+        #expect(drive.pending.rows(in: "p").count == 1)
+
+        let again = Drive()
+        again.land(again.begin(), [docs], in: "p")
+        let first = again.begin()
+        let second = again.begin()
+        let made = await again.create("Trips", in: "p", node: "trips")
+        Self.once("trips", in: again.drawnNodes(in: "p"), "submitted")
+        again.land(first, [docs, trips], in: "p")
+        Self.once("trips", in: again.drawnNodes(in: "p"), "the listing begun first, read after, lands with it")
+        again.land(second, [docs], in: "p")
+        Self.once("trips", in: again.drawnNodes(in: "p"), "the listing begun second, read before, lands after without it")
+        // Still its real row, not a spinner again.
+        #expect(again.folders["p"]?.map(\.id) == ["docs", "trips"])
+        #expect(again.pending.rows(in: "p").isEmpty)
+        try await again.answer(trips, made)
+        Self.once("trips", in: again.drawnNodes(in: "p"), "answered")
+        again.land(again.begin(), [docs, trips], in: "p")
+        Self.once("trips", in: again.drawnNodes(in: "p"), "settled")
+
+        try await drive.answer(trips, task)
+        Self.once("trips", in: drive.drawnNodes(in: "p"), "answered")
     }
 
     /*

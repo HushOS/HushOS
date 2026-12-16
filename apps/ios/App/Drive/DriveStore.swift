@@ -52,8 +52,10 @@ final class DriveStore {
 
     /* A folder's listing, as the vault just gave it: its rows and the ones that don't open, together. */
     func show(_ contents: FolderContents, in id: String) {
-        // Folders made here that this listing doesn't hold yet are merged in once (ConfirmedFolders).
-        folders[id] = createdFolders.isEmpty ? contents.items : createdFolders.merge(contents.items, in: id)
+        // Folders made here that this listing doesn't hold yet are merged in once (ConfirmedFolders), and a new folder still
+        // at the server whose row an earlier listing drew keeps it (PendingFolders.listing). Every caller shows only a listing
+        // ListingOrder accepted.
+        folders[id] = pendingFolders.listing(createdFolders.isEmpty ? contents.items : createdFolders.merge(contents.items, in: id), in: id)
         reconcileIncoming(contents.items.map(\.id) + contents.unreadable.map(\.id.nodeId), in: id)
         // Listed: nothing of it is owed any more (`owedListings`).
         owedListings.listed(id)
@@ -1431,7 +1433,8 @@ final class DriveStore {
                     // Offline: as its feed last had it (a kept folder opens so), each file not on this phone dimmed.
                     let held = familyIndexed.values.filter { $0.node.parentId?.lowercased() == id.lowercased() }
                     if folders[id] == nil, !held.isEmpty {
-                        folders[id] = held.sorted(by: Opened.byName)
+                        // Accepted above (listingOrder), as every listing shown: a new folder's row seen already stays.
+                        folders[id] = pendingFolders.listing(held.sorted(by: Opened.byName), in: id)
                         reconcileIncoming(held.map(\.id), in: id)
                     }
                     if folders[id] == nil { folderProblems[id] = .notOnPhone }
@@ -1818,9 +1821,8 @@ final class DriveStore {
         BackgroundTransfers.shared.records.compactMap { $0.kind == .upload ? $0.queued : nil }
     }
 
-    /* A listing of `folder` on screen (the server's, this phone's copy or an offline family's): folders and files it holds have their rows. */
+    /* A listing of `folder` on screen (the server's, this phone's copy or an offline family's): files it holds have their rows. */
     private func reconcileIncoming(_ nodeIds: [String], in folder: String) {
-        pendingFolders.listed(nodeIds, in: folder)
         incomingFiles.listed(nodeIds, in: folder, queue: queuedUploads())
     }
 

@@ -20,9 +20,10 @@ public struct PendingRow: Identifiable, Hashable, Sendable {
  * (`filed`) before the pending one goes, so nothing blinks; on a failure the pending row goes and the error is the caller's
  * to say. The busy state is the caller's too: nothing here waits for a sync after the answer.
  *
- * The folder's id is minted on this device before it is sent (`create` is handed `minted` to tell it): a listing that holds
- * that node before the answer comes (one read after the server took it) draws the real row, so the pending one goes with it
- * (`listed`), matched by id and never by name.
+ * The folder's id is minted on this device before it is sent (`create` is handed `minted` to tell it). A listing that holds
+ * that node before the answer comes (one read after the server took it) draws the real row, so the pending one is no longer
+ * drawn (`listing`), matched by id and never by name. Once drawn, the real row stays until the answer: every listing still
+ * out then began before the answer, and one that lacks it (read before the server took it, landing later) gets it back.
  */
 @MainActor
 @Observable
@@ -30,26 +31,40 @@ public final class PendingFolders {
     public private(set) var rows: [PendingRow] = []
     /* Each pending row's minted node id, told from the vault's actor before the creation is sent. */
     @ObservationIgnored private let minted = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
+    /* A pending row's real row, as a listing shown before the answer held it: drawn in its place until the answer. */
+    private var seen: [String: Opened] = [:]
 
     public init() {}
 
+    /* What a folder draws as pending: none whose real row a listing already drew. */
     public func rows(in folderId: String) -> [PendingRow] {
-        rows.filter { $0.folderId.lowercased() == folderId.lowercased() }
+        rows.filter { $0.folderId.lowercased() == folderId.lowercased() && seen[$0.id] == nil }
     }
 
     /* The node id minted for a pending row, once its creation is about to be sent. */
     public func node(of row: PendingRow) -> String? { minted.withLock { $0[row.id] } }
 
-    /* A listing of `folderId` on screen holds these nodes: a pending folder whose minted id is among them is drawn by it now. */
-    public func listed(_ nodeIds: some Sequence<String>, in folderId: String) {
+    /*
+     * A listing of `folderId` the screen accepted (none begun since showed first), as it is about to be drawn: a pending
+     * folder whose minted node it holds is drawn by that row from now on, and one whose real row an earlier listing drew is
+     * put back into a listing that lacks it (it began before the answer, which is still out). Returns the rows to draw.
+     */
+    public func listing(_ items: [Opened], in folderId: String) -> [Opened] {
         let folder = folderId.lowercased()
         let mine = rows.filter { $0.folderId.lowercased() == folder }
-        guard !mine.isEmpty else { return }
-        let nodes = minted.withLock { held in mine.compactMap { row in held[row.id].map { (row.id, $0.lowercased()) } } }
-        guard !nodes.isEmpty else { return }
-        let ids = Set(nodeIds.map { $0.lowercased() })
-        let shown = Set(nodes.filter { ids.contains($0.1) }.map(\.0))
-        if !shown.isEmpty { rows.removeAll { shown.contains($0.id) } }
+        guard !mine.isEmpty else { return items }
+        let nodes = minted.withLock { held in mine.compactMap { row in held[row.id].map { (row: row.id, node: $0.lowercased()) } } }
+        guard !nodes.isEmpty else { return items }
+        let byId = Dictionary(items.map { ($0.id.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
+        var drawn = items
+        for (row, node) in nodes {
+            if let real = byId[node] {
+                if seen[row]?.node.isOlder(than: real.node) != false { seen[row] = real }
+            } else if let real = seen[row] {
+                drawn.append(real)
+            }
+        }
+        return drawn
     }
 
     public func create(named name: String, in folderId: String, filed: (Opened) -> Void,
@@ -60,6 +75,7 @@ public final class PendingFolders {
         WriteMarks.event(.rowAdded, mark)
         defer {
             rows.removeAll { $0.id == row.id }
+            seen[row.id] = nil
             minted.withLock { $0[row.id] = nil }
             WriteMarks.end(.createFolder, mark)
         }
