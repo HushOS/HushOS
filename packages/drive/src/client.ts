@@ -886,24 +886,33 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 !stale.has(node) &&
                 (node.envelopeSuite ?? DRIVE_ENVELOPE_SUITE) === DRIVE_ENVELOPE_SUITE,
         );
-        const { nodes: opened } = known.length
-            ? await rpc('driveOpenNodes', {
-                  workspaceId: nodes[0]!.workspaceId,
-                  nodes: known.map((node) => ({
-                      id: node.id,
-                      parentId: parentRef(node),
-                      parentKeyEpoch: node.parentKeyEpoch,
-                      keyEpoch: node.keyEpoch,
-                      keyEnvelope: node.keyEnvelope,
-                      metadataVersion: node.metadataVersion,
-                      metadataEnvelope: node.metadataEnvelope,
-                      prevKeyEnvelope: node.prevKeyEnvelope,
-                      prevKeyEpoch: node.prevKeyEpoch,
-                      prevParentKeyEpoch: node.prevParentKeyEpoch,
-                      version: node.currentVersion ? versionEnvelopeOf(node.currentVersion) : null,
-                  })),
-              })
-            : { nodes: [] };
+        // Sent, not yet answered: the worker installs these keys whatever is filed meanwhile.
+        const sent = known.map((node) => ({ id: node.id, epoch: node.keyEpoch }));
+        inFlight.push(...sent);
+        const { nodes: opened } = await (
+            known.length
+                ? rpc('driveOpenNodes', {
+                      workspaceId: nodes[0]!.workspaceId,
+                      nodes: known.map((node) => ({
+                          id: node.id,
+                          parentId: parentRef(node),
+                          parentKeyEpoch: node.parentKeyEpoch,
+                          keyEpoch: node.keyEpoch,
+                          keyEnvelope: node.keyEnvelope,
+                          metadataVersion: node.metadataVersion,
+                          metadataEnvelope: node.metadataEnvelope,
+                          prevKeyEnvelope: node.prevKeyEnvelope,
+                          prevKeyEpoch: node.prevKeyEpoch,
+                          prevParentKeyEpoch: node.prevParentKeyEpoch,
+                          version: node.currentVersion
+                              ? versionEnvelopeOf(node.currentVersion)
+                              : null,
+                      })),
+                  })
+                : Promise.resolve({ nodes: [] })
+        ).finally(() => {
+            for (const entry of sent) inFlight.splice(inFlight.indexOf(entry), 1);
+        });
         const results = new Map(known.map((node, index) => [node, opened[index]!]));
         const open = nodes.filter((node) => !results.get(node)?.error);
         // A link's rows are never checked: nothing is pending there.
@@ -2121,11 +2130,22 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
     function waitForStaleKeys(current: Plan) {
         for (const id of current.todo) {
-            const held = openedNodes.get(id);
             const row = current.byId.get(id);
-            if (held && row && held.epoch !== row.keyEpoch) reopening.add(id);
+            if (row && heldElsewhere(row)) reopening.add(id);
         }
     }
+    /*
+     * The worker holds, or is about to install (an open sent and not yet answered, which no floor
+     * stops), this row's key at another epoch than the row's: it must open again as it now is,
+     * after those (the worker answers in order), before anything is written under it.
+     */
+    function heldElsewhere(row: NodeView) {
+        const held = openedNodes.get(row.id);
+        if (held && held.epoch !== row.keyEpoch) return true;
+        return inFlight.some((entry) => entry.id === row.id && entry.epoch !== row.keyEpoch);
+    }
+    /* Opens sent to the worker and not yet answered (`decorate`). */
+    const inFlight: { id: string; epoch: number }[] = [];
     /* Drawn rows the pull changed wait to reopen, those the refile dropped or reopened don't (`reopening`). */
     function pruneReopening(todo: ReadonlySet<string> | null) {
         for (const id of reopening) if (!todo?.has(id)) reopening.delete(id);
@@ -2412,6 +2432,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     }
                     if (outcome !== 'filed') return outcome;
                     caughtUp(from, refiled);
+                    // Every row of the device's copy filed and opened as it now is, with no build
+                    // under way: whatever a build that failed still owed is answered.
+                    if (refiled && building === undefined) {
+                        buildPending = false;
+                        wakeAtHead();
+                    }
                     // A build whose pull failed, or whose catch-up gave up, caught up now.
                     if (catalogueState.phase === 'failed') {
                         plan = null;
@@ -2504,7 +2530,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             await fileRows(
                 ordered.filter((row) => {
                     const held = catalogue.get(row.id);
-                    return !held || held.changeSeq !== row.changeSeq || held.openError !== null;
+                    return (
+                        !held ||
+                        held.changeSeq !== row.changeSeq ||
+                        held.openError !== null ||
+                        heldElsewhere(row)
+                    );
                 }),
                 startedIn,
             );

@@ -2617,6 +2617,71 @@ describe('the write gate', () => {
         expect(client.writeRefusal(WS, null)).toBeNull();
     });
 
+    test('a key the worker installed for a listing whose answer is still out waits for its row to reopen', async () => {
+        const s = shelves();
+        // The listing's open reached the worker (its key is installed) but its answer is held;
+        // the build's batches after its first are held too.
+        const answered = gated<void>();
+        const rest = gated<void>();
+        const mode = { listing: false, held: false, batches: 0 };
+        const opener = (async (operation: string, input: never) => {
+            const listing = mode.listing;
+            const result = await (rpc as (o: string, i: never) => Promise<unknown>)(
+                operation,
+                input,
+            );
+            if (operation === 'driveOpenNodes') {
+                if (listing) {
+                    mode.held = true;
+                    await answered.held;
+                } else if (++mode.batches >= 2) await rest.held;
+            }
+            return result;
+        }) as unknown as Rpc;
+        const { client, base } = gatedTab(s, createMemoryMirror(), { worker: opener });
+        await client.changesSince(WS, 0);
+        const old = s.rows.get('photos')!.node;
+        (base as { children?: unknown }).children = async () => ({
+            folder: old,
+            ancestors: [s.rows.get('root')!.node],
+            children: [],
+            nextCursor: null,
+        });
+        mode.listing = true;
+        const listing = client.listFolder('photos').catch(() => {});
+        await expect.poll(() => mode.held).toBe(true);
+        mode.listing = false;
+        // Re-keyed elsewhere; the build's pull and snapshot have Photos at its new key.
+        s.rekey('photos');
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => mode.batches).toBeGreaterThanOrEqual(2);
+        // Docs is open, but the worker holds Photos' old key: nothing may be written yet.
+        expect(client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+        answered.release();
+        await listing;
+        rest.release();
+        await building;
+        await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
+    });
+
+    test('a build whose pull failed is caught up by the next poll’s refile, not left behind for good', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+        const { client, base } = gatedTab(s, mirror);
+        // The device's rows open; the build's own pull fails.
+        const failing = failingPulls(base);
+        failing.on = true;
+        await client.buildCatalogue(WS).catch(() => {});
+        failing.on = false;
+        expect(client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+        s.rename('a.md', 'a-renamed.md');
+        await client.changesSince(WS, 0);
+        await expect.poll(() => client.catalogueState.phase).toBe('ready');
+        await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
+    });
+
     test('a write during a build waits for a pull that started after it, not one already on its way', async () => {
         const s = shelves();
         const mirror = createMemoryMirror();
