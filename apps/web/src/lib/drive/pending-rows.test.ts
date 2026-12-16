@@ -2,7 +2,15 @@ import type { DriveNode } from '@hushos/drive/client';
 import type { UploadItem } from '@hushos/drive/transfers';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
-import { isPendingRow, markPendingShown, pendingRowsIn, usePendingRows } from './pending-rows';
+import type { QueryClient } from '@tanstack/react-query';
+import { createFolderRows } from './create-folder';
+import {
+    isPendingRow,
+    markPendingShown,
+    pendingRowsIn,
+    tookPendingPlace,
+    usePendingRows,
+} from './pending-rows';
 
 /*
  * A file on its way into a folder is drawn there as soon as it is queued, as a pending row with
@@ -62,6 +70,8 @@ test.each(['failed', 'cancelled'] as const)('an upload %s leaves no row', (statu
 });
 
 afterEach(() => {
+    // Rows a test left pending go as their time runs out, so the next test starts with none.
+    if (vi.isFakeTimers()) vi.runOnlyPendingTimers();
     vi.useRealTimers();
     performance.clearMarks();
 });
@@ -117,4 +127,79 @@ test('a finished move into the folder sets no timer: the page isn’t drawn agai
             vi.advanceTimersByTime(5);
         });
     expect(renders).toBeLessThan(5);
+});
+
+/*
+ * A folder made here: the server's answer goes into the listing, whose page hears of it a moment
+ * later (a task on, or as a read on its way lands). Until the listing has the server's row the
+ * pending one stays drawn, so the folder is never drawn nowhere; once it has, the listing's row
+ * is drawn and the pending one is not, so it is never drawn twice.
+ */
+const made = (id: string, name: string, parentId: string) =>
+    ({ id, name, parentId, workspaceId: 'mine', kind: 'folder', keyEpoch: 1 }) as DriveNode;
+const projects = made('projects', 'Projects', 'root');
+async function create(names: string[]) {
+    const nodes = names.map((name, index) =>
+        made(`n-${name}`, name, index ? `n-${names[index - 1]}` : 'projects'),
+    );
+    await createFolderRows({} as QueryClient, projects, names, {
+        make: async () => nodes,
+        // The answer goes in, and the page has yet to draw it.
+        put: async (_client, _parentId, _nodes, { swap }) => swap(),
+        stands: () => true,
+        settle: () => {},
+        done: () => {},
+        failed: () => {},
+    });
+    return nodes;
+}
+const pendingNames = (listed: DriveNode[] = [], now = Date.now()) =>
+    pendingRowsIn(projects, listed, [], undefined, now).map((row) => row.name);
+
+test('a folder made stays drawn pending until its listing has the server’s row, and not after', async () => {
+    vi.useFakeTimers({ now: NOW });
+    const [reports] = await create(['Reports']);
+    expect(pendingNames()).toEqual(['Reports']);
+    expect(pendingNames([reports!])).toEqual([]);
+});
+
+test('a folder made whose row never reaches the listing stops being drawn when its time is up', async () => {
+    vi.useFakeTimers({ now: NOW });
+    await create(['Stray']);
+    expect(pendingNames()).toEqual(['Stray']);
+    vi.advanceTimersByTime(4_999);
+    expect(pendingNames()).toEqual(['Stray']);
+    vi.advanceTimersByTime(1);
+    expect(pendingNames()).toEqual([]);
+});
+
+test('a chain made draws only its first folder, until listed: the rest are inside it', async () => {
+    vi.useFakeTimers({ now: NOW });
+    await create(['A', 'B']);
+    expect(pendingNames()).toEqual(['A']);
+    // B, inside A's pending row, is gone with the answer: A's own listing will hold it.
+    const [a] = pendingRowsIn(projects, [], []);
+    expect(pendingRowsIn(a!, [], [])).toEqual([]);
+});
+
+/*
+ * The server's row for one drawn pending takes its place as it is: an arrival enters from
+ * transparent (styles.css [data-reveal]), which would blank the item out between the two. Only
+ * for those, and only as they land: another new row, or one drawn later, enters as ever.
+ */
+test('the server’s row of a folder made or a file uploaded here takes the pending row’s place', async () => {
+    vi.useFakeTimers({ now: NOW });
+    const [plans] = await create(['Plans']);
+    expect(tookPendingPlace(plans!.id, [])).toBe(true);
+    expect(tookPendingPlace('someone-elses', [])).toBe(false);
+    const done = upload({ status: 'done', nodeId: 'f', finishedAt: NOW - 100 });
+    expect(tookPendingPlace('f', [done])).toBe(true);
+    // A move's copy had no pending row; nor did an upload still going, or one that failed.
+    const move = { sourceId: 's' } as unknown as UploadItem['move'];
+    expect(tookPendingPlace('f', [{ ...done, move }])).toBe(false);
+    expect(tookPendingPlace('f', [{ ...done, status: 'failed' }])).toBe(false);
+    // Long after, the row is an ordinary one: it enters with the rest when the view changes.
+    vi.advanceTimersByTime(5_000);
+    expect(tookPendingPlace(plans!.id, [])).toBe(false);
+    expect(tookPendingPlace('f', [done], NOW + 4_900)).toBe(false);
 });

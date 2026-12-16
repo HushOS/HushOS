@@ -10,6 +10,9 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
  * them: no selection, menu, key, drag, drop or opening. Their names are the ones typed or picked
  * here and never leave this tab. Each is replaced by the server's own row, put into the folder's
  * listing from the answer (lib/drive/drive.ts, `putListed`), or taken away when the write fails.
+ * A pending row goes in the same render as its folder's listing first has the server's row, never
+ * before (`landPendingRow`), and that row takes its place without entering again
+ * (`tookPendingPlace`): the item never blinks out between the two.
  */
 
 export const PENDING_ROW = 'pending:';
@@ -23,6 +26,8 @@ type Entry = {
     name: string;
     size: number | null;
     at: string;
+    /* The server's own row for it, once the write was answered: drawn until it is listed. */
+    nodeId?: string;
 };
 
 let entries: readonly Entry[] = [];
@@ -66,6 +71,56 @@ export function dropPendingRows(ids: readonly string[]) {
         publish(entries.filter((entry) => !gone.has(entry.id)));
 }
 
+/*
+ * A finished write's row reaches the listing a page draws at its answer, or later: as the read on
+ * its way lands (lib/drive/listing-cache.ts), or as the folder is listed again. Until then the
+ * pending row stays drawn, for this long at most.
+ */
+const LANDING_MS = 5_000;
+/* The server's rows that took a pending row's place, and when: they don't enter as new arrivals. */
+const inPlace = new Map<string, number>();
+
+/*
+ * Pending folders answered by the server: the first (`ids[0]`, the one drawn in the folder Create
+ * was pressed in) stays drawn until its folder's listing has `nodeId`, and goes as that does; the
+ * rest of a chain, drawn nowhere (their parent is pending), go now.
+ */
+export function landPendingRow(ids: readonly string[], nodeId: string) {
+    const [first, ...rest] = ids;
+    const now = Date.now();
+    inPlace.set(nodeId, now);
+    for (const [id, at] of inPlace) if (now - at >= LANDING_MS) inPlace.delete(id);
+    publish(
+        entries
+            .filter((entry) => !rest.includes(entry.id))
+            .map((entry) => (entry.id === first ? { ...entry, nodeId } : entry)),
+    );
+    // A row the listing never gets (a read that failed, a listing asked for again) stops being drawn.
+    if (first) setTimeout(() => dropPendingRows([first]), LANDING_MS);
+}
+
+/*
+ * Whether `nodeId`, new in a folder's listing, is the server's row for one drawn pending a moment
+ * ago (a folder made here, an upload finished): it takes that row's place as it is, rather than
+ * entering as an arrival does, which starts it transparent and would blank the item out.
+ */
+export function tookPendingPlace(
+    nodeId: string,
+    uploads: readonly UploadItem[],
+    now = Date.now(),
+): boolean {
+    const at = inPlace.get(nodeId);
+    if (at !== undefined && now - at < LANDING_MS) return true;
+    return uploads.some(
+        (upload) =>
+            upload.nodeId === nodeId &&
+            upload.status === 'done' &&
+            !upload.move &&
+            upload.finishedAt !== null &&
+            now - upload.finishedAt < LANDING_MS,
+    );
+}
+
 /* What a pending row draws as: a node with a name and nothing the server gave, its check pending. */
 function nodeOf(entry: Entry): DriveNode {
     return {
@@ -104,11 +159,10 @@ const UNDERWAY = new Set<UploadItem['status']>([
     'completing',
 ]);
 /*
- * A finished upload's row is put into the listing a moment after it is done; until then it stays
- * drawn, for this long at most. Once its own row has been listed, or the time is up, it is retired
- * for good: a listing that later lacks the file (moved, trashed) brings no placeholder back.
+ * A finished upload's row likewise, for LANDING_MS at most. Once its own row has been listed, or
+ * the time is up, it is retired for good: a listing that later lacks the file (moved, trashed)
+ * brings no placeholder back.
  */
-const LANDING_MS = 5_000;
 const landed = new Set<string>();
 
 /*
@@ -128,7 +182,10 @@ export function pendingRowsIn(
     const files = new Set(
         listed.filter((node) => node.kind === 'file').map((node) => node.name.toLowerCase()),
     );
-    const rows = held.filter((entry) => entry.parentId === folder.id).map(nodeOf);
+    // A folder answered stays until the listing has the server's row, which is drawn instead.
+    const rows = held
+        .filter((entry) => entry.parentId === folder.id && !(entry.nodeId && ids.has(entry.nodeId)))
+        .map(nodeOf);
     for (const upload of uploads) {
         if (upload.parentId !== folder.id || upload.move) continue;
         let landing = false;
@@ -199,6 +256,13 @@ export function usePendingRows(
         // oxlint-disable-next-line react-hooks/exhaustive-deps -- `tick` asks for the rows again at an expiry
         [folder, listed, uploads, held, tick],
     );
+    // Answered folders the listing now has are drawn by it: their pending entries go.
+    useEffect(() => {
+        if (!listed) return;
+        const ids = new Set(listed.map((node) => node.id));
+        const drawn = held.filter((entry) => entry.nodeId && ids.has(entry.nodeId));
+        if (drawn.length) dropPendingRows(drawn.map((entry) => entry.id));
+    }, [held, listed]);
     const expiry = folder ? nextExpiry(folder.id, uploads) : Infinity;
     useEffect(() => {
         if (expiry === Infinity) return;

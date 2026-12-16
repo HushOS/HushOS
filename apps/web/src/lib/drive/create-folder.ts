@@ -1,6 +1,6 @@
 import type { DriveNode } from '@hushos/drive/client';
 import type { QueryClient } from '@tanstack/react-query';
-import { addPendingFolders, dropPendingRows } from '@/lib/drive/pending-rows';
+import { addPendingFolders, dropPendingRows, landPendingRow } from '@/lib/drive/pending-rows';
 
 /*
  * Making folders from the New folder dialog without waiting on screen for the server: the rows
@@ -59,11 +59,14 @@ export async function createFolderRows(
         dropPendingRows(pending);
         return null;
     }
-    // In the same turn as the listing takes the server's rows: the pending ones never blink out.
+    // As the listing takes the server's row: the pending one stays drawn until the page draws that
+    // row in its place (usePendingRows), so the folder never blinks out. An answer after the
+    // session ended changes nothing, and its rows go.
     await steps
         .put(queryClient, parent.id, nodes.slice(0, 1), {
             swap: () => {
-                dropPendingRows(pending);
+                if (!steps.stands()) return dropPendingRows(pending);
+                landPendingRow(pending, nodes[0]!.id);
                 markCreate('create:confirmed');
             },
             stands: steps.stands,

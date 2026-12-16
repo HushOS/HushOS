@@ -14,7 +14,12 @@ import {
 } from '@/lib/drive/folder-capabilities';
 import { CreateFolderDialog } from '@/components/drive/dialogs/create-folder-dialog';
 import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
-import { isPendingRow, markPendingShown, usePendingRows } from '@/lib/drive/pending-rows';
+import {
+    isPendingRow,
+    markPendingShown,
+    tookPendingPlace,
+    usePendingRows,
+} from '@/lib/drive/pending-rows';
 import { useUploadsInto } from '@/lib/drive/transfers/transfers';
 import { DetailsPanel } from '@/components/drive/details-panel';
 import { FolderColourDialog } from '@/components/drive/dialogs/folder-colour-dialog';
@@ -1435,7 +1440,9 @@ export function FolderView({ folderId }: { folderId: string }) {
     /*
      * Rows enter (styles.css [data-reveal]) as a folder shows, as the view changes, and as
      * items arrive in it, but never as scrolling draws rows that were there all along: for a
-     * second after an opening, and for each arrival until a second passes without another.
+     * second after an opening, and for each arrival until a second passes without another. The
+     * server's row for one drawn pending (a folder made, a file uploaded here) is no arrival: it
+     * takes that row's place as it is, since entering starts it transparent.
      */
     const [entrance, setEntrance] = useState<{
         ids: string[] | null;
@@ -1445,7 +1452,9 @@ export function FolderView({ folderId }: { folderId: string }) {
     }>({ ids: null, view, all: false, arrived: new Set() });
     if (listing.data && (entrance.ids !== ids || entrance.view !== view)) {
         const known = entrance.ids && new Set(entrance.ids);
-        const fresh = known ? ids.filter((id) => !known.has(id)) : [];
+        const fresh = known
+            ? ids.filter((id) => !known.has(id) && !tookPendingPlace(id, uploads))
+            : [];
         setEntrance({
             ids,
             view,
@@ -1462,7 +1471,8 @@ export function FolderView({ folderId }: { folderId: string }) {
         return () => window.clearTimeout(timer);
     }, [entrance.all, entrance.arrived]);
     const held = useMemo(() => new Set(ghost?.nodes.map((node) => node.id)), [ghost?.nodes]);
-    const isEntering = (id: string) => entrance.all || entrance.arrived.has(id);
+    const isEntering = (id: string) =>
+        entrance.arrived.has(id) || (entrance.all && !tookPendingPlace(id, uploads));
     /* What a row or tile shows of the list's state; plain values, so unchanged rows skip rendering. */
     const itemState = (node: DriveNode, index: number, entering: boolean, stagger: number) => ({
         node,

@@ -57,7 +57,12 @@ import {
     useCataloguesVersion,
     wantRecent,
 } from '@/lib/drive/drive';
-import { isPendingRow, markPendingShown, usePendingRows } from '@/lib/drive/pending-rows';
+import {
+    isPendingRow,
+    markPendingShown,
+    tookPendingPlace,
+    usePendingRows,
+} from '@/lib/drive/pending-rows';
 import { useUploadsInto } from '@/lib/drive/transfers/transfers';
 import { nodeTarget } from '@/lib/drive/everywhere';
 import { usePaletteOpen } from '@/lib/drive/palette';
@@ -109,6 +114,15 @@ export function HomeView() {
     // never acted on (lib/drive/pending-rows.ts).
     const uploads = useUploadsInto(top.data?.folder.id);
     const pendingRows = usePendingRows(top.data?.folder, top.data?.children, uploads);
+    // The server's rows that took a pending row's place as they were first drawn: they don't
+    // enter (styles.css [data-reveal]), which starts a row transparent and would blank the item
+    // out. Decided once for each, so a row doesn't enter later when that moment has passed.
+    const [quiet] = useState(() => new Map<string, boolean>());
+    const enters = (id: string) => {
+        let calm = quiet.get(id);
+        if (calm === undefined) quiet.set(id, (calm = tookPendingPlace(id, uploads)));
+        return !calm;
+    };
     const registry = useQuery(tagsQueryOptions).data ?? null;
     const tags = registry?.tags ?? [];
     const [tagId, setTagId] = useState<string | null>(null);
@@ -478,7 +492,9 @@ export function HomeView() {
                                                                         ? node.id
                                                                         : undefined
                                                                 }
-                                                                {...reveal(index)}
+                                                                {...(enters(node.id)
+                                                                    ? reveal(index)
+                                                                    : {})}
                                                                 onDoubleClick={() => open(node)}
                                                                 onContextMenu={(event) => {
                                                                     event.stopPropagation();
