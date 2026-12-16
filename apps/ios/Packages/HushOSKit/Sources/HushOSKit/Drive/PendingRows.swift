@@ -19,28 +19,166 @@ public struct PendingRow: Identifiable, Hashable, Sendable {
  * New folders on their way. The row is drawn at once; `create` sends the folder; on an answer the real row is filed
  * (`filed`) before the pending one goes, so nothing blinks; on a failure the pending row goes and the error is the caller's
  * to say. The busy state is the caller's too: nothing here waits for a sync after the answer.
+ *
+ * The folder's id is minted on this device before it is sent (`create` is handed `minted` to tell it). A listing the screen
+ * accepted that holds that node before the answer comes (one read after the server took it) draws it, so the pending row
+ * is no longer drawn (`listing`), matched by id and never by name: as its real row, or as a row that doesn't open. The real
+ * row stays until the answer: every listing still out then began before the answer, and one that lacks it (read before
+ * the server took it, landing later) gets it back, unless the folder is known to have left (a listing elsewhere holds it,
+ * a move or trash from here, or the vault says so: `left`, `settle`). A family's are let go of when it is cleared, and
+ * all of them when the session changes.
  */
 @MainActor
 @Observable
 public final class PendingFolders {
+    /* What drew a pending folder before its answer came, in its place. */
+    private enum Drawn {
+        case row(Opened)
+        case unreadable
+        case gone
+    }
+
     public private(set) var rows: [PendingRow] = []
+    /* Each pending row's minted node id, told from the vault's actor before the creation is sent. */
+    @ObservationIgnored private let minted = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
+    /* By pending row id: drawn by a listing instead, or known to have left its folder. */
+    private var drawn: [String: Drawn] = [:]
+    /* Each pending row's drive (a family folder's workspace), to let go of with its family. */
+    @ObservationIgnored private var workspaces: [String: String] = [:]
+    /* Real rows put back into a folder's listing and since known to have left it: taken off by `dropStale`. */
+    @ObservationIgnored private var stale: [(folder: String, kept: Opened)] = []
 
     public init() {}
 
+    /* What a folder draws as pending: none a listing draws instead, none known to have left. */
     public func rows(in folderId: String) -> [PendingRow] {
-        rows.filter { $0.folderId.lowercased() == folderId.lowercased() }
+        rows.filter { $0.folderId.lowercased() == folderId.lowercased() && drawn[$0.id] == nil }
     }
 
-    public func create(named name: String, in folderId: String, filed: (Opened) -> Void, _ create: () async throws -> Opened) async throws -> Opened {
+    /* The node id minted for a pending row, once its creation is about to be sent. */
+    public func node(of row: PendingRow) -> String? { minted.withLock { $0[row.id] } }
+
+    /* Pending rows by their minted node: what a listing is looked through for. */
+    private func byNode() -> [String: PendingRow] {
+        guard !rows.isEmpty else { return [:] }
+        let ids = minted.withLock { $0 }
+        var index: [String: PendingRow] = [:]
+        for row in rows { if let node = ids[row.id] { index[node.lowercased()] = row } }
+        return index
+    }
+
+    /*
+     * A listing of `folderId` the screen accepted (none begun since showed first), its rows and the ids of those that don't
+     * open, as it is about to be drawn: a pending folder whose node it holds is drawn by it from now on (one held in another
+     * folder has left this one), and a real row an earlier listing drew is put back into one that lacks it. Returns the
+     * rows to draw. One pass over the listing, keeping only what matches.
+     */
+    public func listing(_ items: [Opened], unreadable: some Sequence<String> = [String](), in folderId: String) -> [Opened] {
+        let index = byNode()
+        guard !index.isEmpty else { return items }
+        let folder = folderId.lowercased()
+        var matched: Set<String> = []
+        func found(_ row: PendingRow, as what: Drawn) {
+            matched.insert(row.id)
+            if case .gone = drawn[row.id] { return }
+            guard row.folderId.lowercased() == folder else { return leave(row) }
+            drawn[row.id] = what
+        }
+        for item in items { if let row = index[item.id.lowercased()] { found(row, as: .row(item)) } }
+        for id in unreadable { if let row = index[id.lowercased()] { found(row, as: .unreadable) } }
+        var shown = items
+        for row in index.values where row.folderId.lowercased() == folder && !matched.contains(row.id) {
+            switch drawn[row.id] {
+            case .row(let real): shown.append(real)
+            // Its row that doesn't open isn't in this listing: the pending row stands for it again.
+            case .unreadable: drawn[row.id] = nil
+            case .gone, nil: break
+            }
+        }
+        return shown
+    }
+
+    /* It left (moved or trashed from here, or the vault says so): never put back. */
+    public func left(_ ids: Set<String>) {
+        let lowered = Set(ids.map { $0.lowercased() })
+        for (node, row) in byNode() where lowered.contains(node) { leave(row) }
+    }
+
+    private func leave(_ row: PendingRow) {
+        if case .row(let kept) = drawn[row.id] { stale.append((row.folderId, kept)) }
+        drawn[row.id] = .gone
+    }
+
+    /* The real rows drawn in place of pending ones, for the vault to say where each stands now (`settle`). */
+    public func awaiting() -> [Opened] {
+        drawn.values.compactMap { state -> Opened? in
+            guard case .row(let real) = state else { return nil }
+            return real
+        }
+    }
+
+    /* Where the vault says a real row drawn in a pending one's place stands: trashed, gone or in another folder, it left. */
+    public func settle(_ node: NodeRef, standing: RowStanding) {
+        for (id, state) in drawn {
+            guard case .row(let real) = state, real.ref == node, let row = rows.first(where: { $0.id == id }) else { continue }
+            switch standing {
+            case .held, .removed: leave(row)
+            case .live(let now): if now.node.parentId?.lowercased() != row.folderId.lowercased() { leave(row) }
+            case .absent: break
+            }
+        }
+    }
+
+    /* Folders' rows with every real row put back and known to have left since taken off: only those that change. */
+    public func dropStale(from folders: [String: [Opened]]) -> [String: [Opened]] {
+        guard !stale.isEmpty else { return [:] }
+        var changed: [String: [Opened]] = [:]
+        for (folder, kept) in stale {
+            guard let rows = changed[folder] ?? folders[folder] else { continue }
+            // Only the copy kept here, or an older one: a newer row a listing drew since stands.
+            let remaining = rows.filter { !($0.ref == kept.ref && !kept.node.isOlder(than: $0.node)) }
+            if remaining.count != rows.count { changed[folder] = remaining }
+        }
+        stale = []
+        return changed
+    }
+
+    /* A family cleared: its pending folders and what drew them go (`workspaces` lowercased). */
+    public func clear(workspaces cleared: Set<String>) {
+        let gone = Set(rows.filter { workspaces[$0.id].map(cleared.contains) == true }.map(\.id))
+        for (id, state) in drawn {
+            if case .row(let real) = state, cleared.contains(real.node.workspaceId.lowercased()) { drawn[id] = nil; stale.removeAll { $0.kept.ref == real.ref } }
+        }
+        guard !gone.isEmpty else { return }
+        rows.removeAll { gone.contains($0.id) }
+        for id in gone { drawn[id] = nil }
+    }
+
+    /* The session changed: nothing of the last one's is drawn. */
+    public func reset() {
+        rows = []
+        drawn = [:]
+        workspaces = [:]
+        stale = []
+        minted.withLock { $0 = [:] }
+    }
+
+    /* `workspace`: the drive `folderId` is in when it isn't the own one (a family folder's), so its family's clearing takes it. */
+    public func create(named name: String, in folderId: String, workspace: String? = nil, filed: (Opened) -> Void,
+                       _ create: (_ minted: @escaping @Sendable (String) -> Void) async throws -> Opened) async throws -> Opened {
         let row = PendingRow(id: "pending-folder-" + UUID().uuidString, folderId: folderId, name: name, kind: .folder)
         let mark = WriteMarks.begin(.createFolder)
         rows.append(row)
+        if let workspace { workspaces[row.id] = workspace.lowercased() }
         WriteMarks.event(.rowAdded, mark)
         defer {
             rows.removeAll { $0.id == row.id }
+            drawn[row.id] = nil
+            workspaces[row.id] = nil
+            minted.withLock { $0[row.id] = nil }
             WriteMarks.end(.createFolder, mark)
         }
-        let made = try await create()
+        let made = try await create { [minted] id in minted.withLock { $0[row.id] = id } }
         filed(made)
         return made
     }
@@ -229,6 +367,20 @@ public struct ConfirmedFolders: Sendable {
     public mutating func confirm(_ made: Opened, parentListed: Bool) {
         held.removeAll { $0.ref == made.ref }
         if !parentListed { held.append(made) }
+    }
+
+    /*
+     * A create's answer, filed in `folder`, whose rows on screen are `listed` (nil while its first listing is out): they take
+     * it now, or it is held and drawn as a real row until that listing lands. Either way a listing of `folder` begun before
+     * this answer read the folder without it, so it shows nothing when it lands (`order`). Returns the rows to show, or nil
+     * when they stay as they are.
+     */
+    public mutating func file(_ made: Opened, in folder: String, listed: [Opened]?, order: inout ListingOrder) -> [Opened]? {
+        confirm(made, parentListed: listed != nil)
+        _ = order.admits(order.begin(), of: folder)
+        guard var rows = listed, !rows.contains(where: { $0.ref == made.ref }) else { return nil }
+        rows.append(made)
+        return rows
     }
 
     /* It left (moved or trashed from here): never merged back. */

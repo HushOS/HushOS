@@ -52,12 +52,21 @@ final class DriveStore {
 
     /* A folder's listing, as the vault just gave it: its rows and the ones that don't open, together. */
     func show(_ contents: FolderContents, in id: String) {
-        // Folders made here that this listing doesn't hold yet are merged in once (ConfirmedFolders).
-        folders[id] = createdFolders.isEmpty ? contents.items : createdFolders.merge(contents.items, in: id)
+        // Folders made here that this listing doesn't hold yet are merged in once (ConfirmedFolders), and a new folder still
+        // at the server is drawn by this listing when it holds it, readable or not, or keeps the row an earlier listing drew
+        // (PendingFolders.listing). Every caller shows only a listing ListingOrder accepted.
+        let items = createdFolders.isEmpty ? contents.items : createdFolders.merge(contents.items, in: id)
+        folders[id] = pendingFolders.listing(items, unreadable: contents.unreadable.map(\.id.nodeId), in: id)
+        dropStalePending()
         reconcileIncoming(contents.items.map(\.id) + contents.unreadable.map(\.id.nodeId), in: id)
         // Listed: nothing of it is owed any more (`owedListings`).
         owedListings.listed(id)
         unreadable[id] = contents.unreadable.isEmpty ? nil : contents.unreadable
+    }
+
+    /* A new folder's row put back into a listing and since known to have left that folder: taken off it. */
+    private func dropStalePending() {
+        for (folder, rows) in pendingFolders.dropStale(from: folders) { folders[folder] = rows }
     }
 
     /* Each folder's rows as last sorted, with the order they were sorted in; emptied whenever `folders` changes. */
@@ -671,6 +680,7 @@ final class DriveStore {
         vault = next
         // Folders made under the last session are this one's to list again, never to know from memory.
         createdFolders.reset()
+        pendingFolders.reset()
         incomingFiles.account = AccountOwner(next.api.session)
         // An open editor's text belonged to the last session: emptied, not handed to this one.
         editorWork.drop()?.box.forget()
@@ -860,8 +870,10 @@ final class DriveStore {
         let touched = await pull(session)
         guard current(session), error != Self.sessionEnded else { return }
         Task { await sharingLoads.afterSync(touched: touched, restored: restored) }
-        // A landed file moved or deleted elsewhere before its folder was listed: its placeholder goes.
+        // A landed file moved or deleted elsewhere before its folder was listed: its placeholder goes. So does the real row of
+        // a new folder drawn before its answer.
         await settleIncoming()
+        await settlePendingFolders()
     }
 
     /*
@@ -1431,7 +1443,9 @@ final class DriveStore {
                     // Offline: as its feed last had it (a kept folder opens so), each file not on this phone dimmed.
                     let held = familyIndexed.values.filter { $0.node.parentId?.lowercased() == id.lowercased() }
                     if folders[id] == nil, !held.isEmpty {
-                        folders[id] = held.sorted(by: Opened.byName)
+                        // Accepted above (listingOrder), as every listing shown: a new folder's row seen already stays.
+                        folders[id] = pendingFolders.listing(held.sorted(by: Opened.byName), in: id)
+                        dropStalePending()
                         reconcileIncoming(held.map(\.id), in: id)
                     }
                     if folders[id] == nil { folderProblems[id] = .notOnPhone }
@@ -1775,24 +1789,23 @@ final class DriveStore {
         let mark = familyListings.mark(familyGroup(ofFolder: folder))
         var shown = false
         do {
-            let made = try await pendingFolders.create(named: name, in: folder, filed: { made in
+            let made = try await pendingFolders.create(named: name, in: folder, workspace: workspace(ofFolder: folder), filed: { made in
                 guard current(session), familyListings.admits(mark, states: familyStates) else { return }
                 shown = true
                 // Known at once, with its family, before anything else asks: a folder import uploads into it next
                 // (DriveStore.upload finds a family folder's queue by it), whether or not its parent is listed.
-                createdFolders.confirm(made, parentListed: folders[folder] != nil)
+                // The vault filed it: the list takes it now (or holds it over a first listing still out), as the next
+                // listing will. A listing begun before this answer can't take it away (ConfirmedFolders.file).
+                let rows = createdFolders.file(made, in: folder, listed: folders[folder], order: &listingOrder)
                 noteFamilyFolders(folder, children: [made])
                 names[made.id] = made.name
-                // The vault filed it: the list takes it now, as the next listing will. A listing begun before this
-                // answer can't take it away (listingOrder).
-                _ = listingOrder.admits(listingOrder.begin(), of: folder)
-                if var rows = folders[folder], !rows.contains(where: { $0.ref == made.ref }) {
-                    rows.append(made)
-                    folders[folder] = rows
+                if let rows { folders[folder] = rows }
+            }) { minted in
+                // Dropped (nil) when the session ended or changed meanwhile: said nowhere. Its id, minted before it is sent,
+                // lets a listing that holds it before the answer comes take the pending row's place (PendingFolders.listed).
+                guard let made = try await inSession(session, { try await $0.createFolder(in: folder, name: name, onMinted: minted) }) else {
+                    throw CancellationError()
                 }
-            }) {
-                // Dropped (nil) when the session ended or changed meanwhile: said nowhere.
-                guard let made = try await inSession(session, { try await $0.createFolder(in: folder, name: name) }) else { throw CancellationError() }
                 return made
             }
             guard shown else { return nil }
@@ -1844,6 +1857,15 @@ final class DriveStore {
         } while settleAgain
     }
 
+    /* Real rows drawn for new folders before their answer: where the vault says each stands now. Moved, trashed or gone, it goes. */
+    private func settlePendingFolders() async {
+        let drawn = pendingFolders.awaiting()
+        guard !drawn.isEmpty else { return }
+        let standings = await vault.standings(of: drawn.map(\.ref))
+        for (ref, standing) in standings { pendingFolders.settle(ref, standing: standing) }
+        dropStalePending()
+    }
+
     func rename(_ item: Opened, to name: String) async {
         let top = isShareTop(item)
         // The top of a share received sits in its owner's folder, which this account can't list: Shared shows it instead.
@@ -1872,7 +1894,10 @@ final class DriveStore {
         // Where it is now: an Undo hands back the item as it was before the move, whose parent is the destination.
         let from = await vault.item(item.id)?.node.parentId ?? item.node.parentId
         let ok = await perform(in: from) { _ = try await vault.move(item.id, to: folder) }
-        if ok { createdFolders.left([item.id]) }
+        if ok {
+            createdFolders.left([item.id])
+            pendingFolders.left([item.id])
+        }
         if ok { await refresh(folder: folder); signalFiles(folder: folder); await caughtUp() }
     }
 
@@ -2453,6 +2478,7 @@ final class DriveStore {
     /* Rows the server agreed are gone: off every folder on screen, Recent and search, without a listing. */
     func dropRows(_ ids: Set<String>) {
         createdFolders.left(ids)
+        pendingFolders.left(ids)
         for (id, rows) in folders where rows.contains(where: { ids.contains($0.id) }) { folders[id] = rows.filter { !ids.contains($0.id) } }
         recents.removeAll { ids.contains($0.id) }
         latest.removeAll { ids.contains($0.id) }
