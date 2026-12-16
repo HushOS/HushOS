@@ -1,0 +1,57 @@
+---
+title: 'Written once: the shared Rust core behind the HushOS apps'
+description: The HushOS apps for iPhone and Android share one core, written in Rust, that locks and opens every file. On iPhone it also decides how your drive stays in sync. The apps behave the same, and a fix made there reaches each of them in its next release.
+date: 2026-12-16
+author: HushOS
+cover: CORE
+tone: graphite
+---
+
+import { Note } from '../../components/site/mdx';
+
+The HushOS apps for iPhone and Android look like they belong on their phones, with each phone's own menus, sheets and search. Underneath, they share one piece of code. The part that locks and opens your files is written once, in Rust, and every app on your phone runs that same code. On iPhone, how your drive stays in sync is written there too.
+
+For you, that means three things. A file locked on one phone opens on the other, because the same code locked it. The rules for locking and opening work the same way in each of them. And when we fix something in that code, every app that runs it gets the fix in its next release.
+
+![The iPhone, Android and Mac apps over one Rust library: hushos-client above hushos-core. The web has its own TypeScript versions, kept in step with the same test files.](/screenshots/blog/one-core/apps-over-one-core.svg)
+
+## The core: locking and opening
+
+`hushos-core` holds everything the apps need to lock and open: signing in without sending your password, your account and folder keys, file contents and thumbnails, sharing with people and with links, recovery, families, reports and two-step sign-in. It does no networking and writes nothing to disk. It only locks, opens and checks, and the apps do the fetching and storing.
+
+That keeps it small enough to run anywhere an app does. The same core runs in the iPhone app and in the extension that puts HushOS in the Files app, and in the Android app and its own place in the phone's Files.
+
+The core also opens many items at once. When your drive first loads, it opens a batch of folders and files across the phone's processor cores, each after the folder it sits in, and gives exactly the answers it would give one at a time.
+
+## The client: keeping your drive in step
+
+`hushos-client` sits above the core and decides how an app keeps up with your drive: which changes to ask the server for, what to keep on the device, and what to open first. It holds no keys and no file names. It hands the app one step at a time, so an app can be stopped between any two steps and carry on later from where it was.
+
+We wrote it because the same logic had been written three times, in Swift, Kotlin and TypeScript, and the three had begun to disagree. One disagreement was a bug you could see. When you deleted a folder for good, the phones forgot only the folder, so the files inside it could come back in Recent and search for up to 15 minutes, until the server's cleanup caught up. The web never showed them. Nothing carried the rule from one app to the other. We fixed it everywhere, and the shared client exists so that this kind of gap has one place to be closed.
+
+The iPhone app now builds its view of your drive from the shared client. It draws the folder on screen from what the phone already holds, then catches up with the server. The Android app runs the shared core today and carries the client in the same library, but keeps its own sync code for now. It moves once we can measure the change on a real Android phone.
+
+The Mac app is built on the client from its first day, so Finder and your phone follow the same rules. It is still in development, and there is nothing to download yet.
+
+## And the web
+
+The web app doesn't run the Rust code. It has its own versions, written in TypeScript: one for locking and opening, and one for keeping in step. They are held to the Rust code from both sides. The web locks test records that a Rust test must open, and the core locks test records that a web test must open, so each must read the other's records byte for byte. Both clients run the same written-down sync scenarios. When one side changes how something is locked, the other changes with it.
+
+## How we check it
+
+- **Tests.** The two Rust crates carry more than 900 tests, each written to fail on a real defect, such as a single flipped byte.
+- **Fuzzing.** Twenty-two fuzz targets feed the core malformed input, every night, on everything that reads bytes a server hands an app. The same inputs go to the web's TypeScript, and the two must reach the same verdict.
+- **Random runs.** Every test run invents 1,000 servers with up to three app processes sharing one device, and takes every step in any order. After a change to a rule, we run 200,000.
+- **Proofs.** The client's sync rules are also written in Lean, a language for mathematical proofs. They show, for example, that what the device keeps never goes backwards unless it was cleared on purpose. That has its own post.
+
+## How it got here
+
+The core arrived with the first native apps, in September, replacing an earlier app. The client crate followed on 3 December, and the same day the core and the client became one library that each app loads. The Mac app started on it a day later. On 14 December, the iPhone moved its view of your drive onto the shared client, and that is in the app today.
+
+Windows and Linux come after the Mac, and they are planned on the same shared client.
+
+<Note title="Where the detail lives">
+    Both crates are open source, in `crates/hushos-core` and `crates/hushos-client`, and
+    `docs/client-design.md` explains why the client is built the way it is. The [security
+    page](/security) says exactly what HushOS protects, and how.
+</Note>

@@ -1,6 +1,6 @@
 ---
 title: 'Fast, and still safe: what had to stay true while HushOS got quicker'
-description: HushOS draws your drive from the copy already on your device and shows new folders and uploads the moment you make them. What we kept true while making it fast, how each app enforces it, and four "flaky" tests that turned out to be real bugs.
+description: HushOS draws your drive from the copy already on your device and shows new folders and uploads the moment you make them. What we kept true while making it fast, and how each app enforces it.
 date: 2026-12-16
 order: 1
 author: HushOS
@@ -48,17 +48,6 @@ Only two things show before the server confirms them: new folders and uploads. E
 These are safe because nothing can depend on a pending row. You can't open it, share it or move it, so a failure leaves nothing behind. Your own drive also stopped asking the server for a key number before each new folder, so the web confirms a folder in one round trip where it used to take four, and the phones take one where they took two.
 
 Sharing and deleting don't work this way. A share that looked done but wasn't would leave someone without access you think they have. An item leaves for Trash when the server says it has, not before.
-
-## Four "flaky" tests that were real bugs
-
-Four browser tests failed now and then when the test machines were busy. It's tempting to call that flakiness and retry. We traced each one, and each was a bug a person could hit.
-
-- **Versions acting on an old list.** Reopening Versions briefly showed the list from last time while a fresh one loaded. Download could reach for a version that no longer existed, and Delete could hit the one you'd just restored. Each opening now has its own list, and its actions show only once that list has loaded.
-- **Busy batches never retried.** Under load the server turns away a large trash or restore batch as busy. Only Delete forever tried again, so moving 248 items could stop at "48 of 248 moved". A busy batch now retries after a second, split in halves, up to three times.
-- **A key change revoking a new link.** When Drive opened and finished an interrupted key change, it cleared the queue too early, so a link made just then could be revoked by the next key change. Key changes now run through one queue that empties only when the last one ends, and New link waits while a stopped link settles.
-- **A duplicate upload across tabs.** Saving a copy while Drive was open in another tab could upload it twice. That one is found and its fix is on the way.
-
-Run repeatedly on busy machines, the link test went from failing 5 times in 20 to none in 19.
 
 <Note title="Where the detail lives">
     The design, rule 9 included, is `docs/fast-open-design.md` in the repository. [How HushOS

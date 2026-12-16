@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" width="1200" height="600" role="img" aria-labelledby="t d">
+    <title id="t">The HushOS apps over one shared Rust library</title>
+    <desc id="d">The iPhone, Android and Mac apps each load one Rust library holding hushos-client above hushos-core. iPhone and Mac use both layers; Android uses hushos-core and carries hushos-client without using it yet. The web runs its own TypeScript versions, joined to the Rust library only by shared test files.</desc>
+    <style>
+        text { font-family: 'Geist Variable', 'Geist', system-ui, sans-serif; fill: #17203a; }
+        .h { font-size: 20px; font-weight: 600; }
+        .s { font-size: 15px; fill: #5a6380; }
+        .m { font-family: 'Geist Mono Variable', 'Geist Mono', ui-monospace, monospace; font-size: 17px; font-weight: 500; }
+        .box { fill: #ffffff; stroke: #e2e5ee; stroke-width: 1.5; }
+        .lib { fill: #f3f4f8; stroke: #e2e5ee; stroke-width: 1.5; }
+        .layer { fill: #ffffff; stroke: #2c428e; stroke-width: 1.5; }
+        .line { stroke: #2c428e; stroke-width: 2; fill: none; }
+        .dash { stroke: #7a8299; stroke-width: 2; stroke-dasharray: 7 6; fill: none; }
+        .dot { stroke: #7a8299; stroke-width: 2; stroke-dasharray: 2 6; stroke-linecap: round; fill: none; }
+    </style>
+    <rect width="1200" height="600" fill="#f3f4f8" />
+
+    <!-- Apps -->
+    <rect class="box" x="40" y="40" width="240" height="96" rx="14" />
+    <text class="h" x="160" y="80" text-anchor="middle">iPhone app</text>
+    <text class="s" x="160" y="106" text-anchor="middle">and its Files extension</text>
+
+    <rect class="box" x="320" y="40" width="240" height="96" rx="14" />
+    <text class="h" x="440" y="80" text-anchor="middle">Mac app</text>
+    <text class="s" x="440" y="106" text-anchor="middle">in development</text>
+
+    <rect class="box" x="600" y="40" width="240" height="96" rx="14" />
+    <text class="h" x="720" y="80" text-anchor="middle">Android app</text>
+    <text class="s" x="720" y="106" text-anchor="middle">and its Files provider</text>
+
+    <!-- One library -->
+    <rect class="lib" x="24" y="216" width="832" height="344" rx="18" />
+    <text class="s" x="440" y="248">One Rust library in each app</text>
+
+    <rect class="layer" x="48" y="270" width="784" height="116" rx="12" />
+    <text class="m" x="72" y="312">hushos-client</text>
+    <text class="s" x="72" y="342">What to ask the server for, what to keep on the device,</text>
+    <text class="s" x="72" y="364">what to open first</text>
+
+    <rect class="layer" x="48" y="414" width="784" height="116" rx="12" />
+    <text class="m" x="72" y="456">hushos-core</text>
+    <text class="s" x="72" y="486">Locks, opens and checks: keys, files, sharing,</text>
+    <text class="s" x="72" y="508">links, recovery, families</text>
+
+    <!-- iPhone and Mac: both layers -->
+    <path class="line" d="M140 136 V270" />
+    <path class="line" d="M420 136 V270" />
+    <!-- through the client to the core -->
+    <path class="line" d="M140 386 V414" />
+    <path class="line" d="M420 386 V414" />
+
+    <!-- Android: core used, client carried -->
+    <path class="dash" d="M700 136 V270" />
+    <text class="s" x="690" y="200" text-anchor="end">built in, not used yet</text>
+    <path class="line" d="M780 136 V170 H844 V472 H832" />
+
+    <!-- Web, apart -->
+    <rect class="box" x="912" y="270" width="264" height="260" rx="14" />
+    <text class="h" x="936" y="308">Web</text>
+    <text class="s" x="936" y="334">The same rules in TypeScript</text>
+    <rect class="layer" x="936" y="356" width="216" height="64" rx="10" />
+    <text class="m" x="952" y="394" style="font-size:15px">packages/drive</text>
+    <rect class="layer" x="936" y="440" width="216" height="64" rx="10" />
+    <text class="m" x="952" y="478" style="font-size:15px">packages/crypto</text>
+
+    <path class="dot" d="M856 400 H912" />
+    <text class="s" x="1044" y="572" text-anchor="middle">Joined only by shared test files,</text>
+    <text class="s" x="1044" y="592" text-anchor="middle">checked from both sides</text>
+</svg>
