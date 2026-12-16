@@ -545,6 +545,7 @@ extension DriveStore {
         for area in areas { familyGrants[area] = nil }
         // Folders made here in its folders go with the rest of its rows (`known` must not find them).
         createdFolders.clear(workspaces: areas)
+        pendingFolders.clear(workspaces: areas)
         familyVersions.cleared(groupId)
         var ids: Set<String> = []
         var folderIds = Set(roots)

@@ -361,6 +361,8 @@ private extension Opened {
         let pending = PendingFolders()
         let incoming = PendingUploads(account: PendingUploadRowsTests.me)
         var queue: [QueuedUpload] = []
+        /* Each listed folder's rows that don't open (DriveStore.unreadable): drawn after its rows. */
+        var unreadable: [String: [String]] = [:]
         /* Set while a create is at the server: answering it resumes the create. */
         var answer: CheckedContinuation<Opened, any Error>?
 
@@ -373,21 +375,31 @@ private extension Opened {
         /* The same by node: a pending folder by the id minted for it (its row id before then), a real row by its own. */
         func drawnNodes(in folder: String) -> [String] {
             pending.rows(in: folder).map { pending.node(of: $0) ?? $0.id } + (folders[folder] ?? confirmed.rows(in: folder)).map(\.id)
+                + (folders[folder] == nil ? [] : unreadable[folder] ?? [])
         }
 
         /* A listing begun now: what it read is handed to `land` later. */
         func begin() -> UInt64 { order.begin() }
 
-        func land(_ ticket: UInt64, _ items: [Opened], in folder: String) {
+        func land(_ ticket: UInt64, _ items: [Opened], unreadable closed: [String] = [], in folder: String) {
             guard order.admits(ticket, of: folder) else { return }
-            folders[folder] = pending.listing(confirmed.merge(items, in: folder), in: folder)
-            incoming.listed(items.map(\.id), in: folder, queue: queue)
+            folders[folder] = pending.listing(confirmed.merge(items, in: folder), unreadable: closed, in: folder)
+            for (id, rows) in pending.dropStale(from: folders) { folders[id] = rows }
+            unreadable[folder] = closed
+            incoming.listed(items.map(\.id) + closed, in: folder, queue: queue)
+        }
+
+        /* A family cleared (DriveStore.clearFamily): its folders' listings and what was made in them go. */
+        func clearFamily(_ workspace: String, folders cleared: [String]) {
+            confirmed.clear(workspaces: [workspace])
+            pending.clear(workspaces: [workspace])
+            for id in cleared { folders[id] = nil; unreadable[id] = nil }
         }
 
         /* Create pressed: returns once its pending row is drawn and its request, `node` minted, is out, waiting for `answer`. */
-        func create(_ name: String, in folder: String, node: String = UUID().uuidString.lowercased()) async -> Task<Opened, any Error> {
+        func create(_ name: String, in folder: String, node: String = UUID().uuidString.lowercased(), workspace: String? = nil) async -> Task<Opened, any Error> {
             let task = Task { @MainActor in
-                try await pending.create(named: name, in: folder, filed: { made in
+                try await pending.create(named: name, in: folder, workspace: workspace, filed: { made in
                     if let rows = self.confirmed.file(made, in: folder, listed: self.folders[folder], order: &self.order) { self.folders[folder] = rows }
                 }) { minted in
                     minted(node)
@@ -406,8 +418,8 @@ private extension Opened {
         }
     }
 
-    static func folder(_ id: String, _ name: String, in parent: String, seq: Int = 1) -> Opened {
-        Opened(node: NodeView(id: id, workspaceId: "w", parentId: parent, kind: "folder", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "",
+    static func folder(_ id: String, _ name: String, in parent: String, seq: Int = 1, workspace: String = "w") -> Opened {
+        Opened(node: NodeView(id: id, workspaceId: workspace, parentId: parent, kind: "folder", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "",
                               metadataVersion: 1, metadataEnvelope: "", currentVersion: nil, trashedAt: nil, changeSeq: seq,
                               createdAt: "2026-12-16T00:00:00.000Z", updatedAt: "2026-12-16T00:00:00.000Z"),
                metadata: NodeMetadata(name: name, mime: nil, size: nil, modified: nil, attributes: [:]), nodeKey: nil)
@@ -595,6 +607,117 @@ private extension Opened {
         drive.land(drive.begin(), [album], in: "p")
         Self.once("2026", in: drive.drawn(in: "album"), "settled")
         Self.once("Album", in: drive.drawn(in: "p"), "settled")
+    }
+
+    /*
+     * A listing out when Create was pressed holds the new folder as a row that doesn't open (its key not readable here yet)
+     * and lands before the answer: that row stands for it, the pending one isn't drawn beside it, and when a listing that
+     * lacks it lands after, the pending row stands for it again. Fails if the folder is drawn twice, as a spinner and an
+     * unreadable row, or not at all.
+     */
+    @Test func aNewFolderListedUnreadableBeforeItsAnswerIsDrawnOnce() async throws {
+        let drive = Drive()
+        let docs = Self.folder("docs", "Docs", in: "p")
+        drive.land(drive.begin(), [docs], in: "p")
+        let first = drive.begin()
+        let second = drive.begin()
+        let task = await drive.create("Trips", in: "p", node: "trips")
+        drive.land(first, [docs], unreadable: ["trips"], in: "p")
+        Self.once("trips", in: drive.drawnNodes(in: "p"), "listed as a row that doesn't open")
+        drive.land(second, [docs], in: "p")
+        Self.once("trips", in: drive.drawnNodes(in: "p"), "a later-landing listing without it")
+        try await drive.answer(Self.folder("trips", "Trips", in: "p"), task)
+        Self.once("trips", in: drive.drawnNodes(in: "p"), "answered")
+    }
+
+    /*
+     * A new family folder drawn by a listing before its answer, then its family is cleared (a removal, a fork): the row
+     * kept for it goes with the family, so a listing after the family is back can't put back a copy decrypted before the
+     * clear, and nothing of it stays reachable. A session change lets go of every pending folder. Fails if a row from
+     * before the clear is drawn again, or kept.
+     */
+    @Test func aClearedFamilyOrANewSessionLetsGoOfPendingFolders() async throws {
+        let drive = Drive()
+        let docs = Self.folder("docs", "Docs", in: "fp", workspace: "fam")
+        drive.land(drive.begin(), [docs], in: "fp")
+        let early = drive.begin()
+        let late = drive.begin()
+        let task = await drive.create("Trips", in: "fp", node: "trips", workspace: "fam")
+        drive.land(early, [docs, Self.folder("trips", "Trips", in: "fp", workspace: "fam")], in: "fp")
+        #expect(drive.pending.awaiting().map(\.id) == ["trips"])
+
+        drive.clearFamily("fam", folders: ["fp"])
+        #expect(drive.pending.awaiting().isEmpty)
+        #expect(drive.pending.rows.isEmpty)
+        drive.land(late, [docs], in: "fp")
+        #expect(!drive.drawnNodes(in: "fp").contains("trips"))
+        #expect(drive.folders["fp"]?.map(\.id) == ["docs"])
+        try await drive.answer(Self.folder("trips", "Trips", in: "fp", workspace: "fam"), task)
+
+        let next = Drive()
+        let out = next.begin()
+        let made = await next.create("Plans", in: "p", node: "plans")
+        next.land(out, [Self.folder("plans", "Plans", in: "p")], in: "p")
+        next.pending.reset()
+        #expect(next.pending.awaiting().isEmpty)
+        #expect(next.pending.rows.isEmpty)
+        try await next.answer(Self.folder("plans", "Plans", in: "p"), made)
+    }
+
+    /*
+     * A new folder drawn by a listing before its answer, then known to have left: listed in another folder (moved there by
+     * another member), moved or trashed from here, or found elsewhere by the vault. Its kept row comes off the folder it was
+     * put back into and is never put back again; where it is now draws it once. Fails if a moved or trashed folder is drawn
+     * in the folder it left, or in two folders at once.
+     */
+    @Test func aNewFolderKnownToHaveLeftIsNeverPutBack() async throws {
+        let docs = Self.folder("docs", "Docs", in: "a")
+        let trips = Self.folder("trips", "Trips", in: "a", seq: 9)
+        let moved = Self.folder("trips", "Trips", in: "b", seq: 12)
+
+        // Listed in another folder by a newer row.
+        let drive = Drive()
+        drive.land(drive.begin(), [docs], in: "a")
+        let seen = drive.begin()
+        let put = drive.begin()
+        let stale = drive.begin()
+        let task = await drive.create("Trips", in: "a", node: "trips")
+        drive.land(seen, [docs, trips], in: "a")
+        drive.land(put, [docs], in: "a")
+        #expect(drive.folders["a"]?.map(\.id) == ["docs", "trips"])
+        drive.land(drive.begin(), [moved], in: "b")
+        #expect(drive.folders["a"]?.map(\.id) == ["docs"])
+        Self.once("trips", in: drive.drawnNodes(in: "a") + drive.drawnNodes(in: "b"), "listed in the folder it moved to")
+        drive.land(stale, [docs], in: "a")
+        #expect(!drive.drawnNodes(in: "a").contains("trips"))
+        try await drive.answer(trips, task)
+
+        // Moved or trashed from here, and found elsewhere by the vault.
+        for leave in [{ (d: Drive) in d.pending.left(["TRIPS"]) },
+                      { (d: Drive) in d.pending.settle(trips.ref, standing: .live(moved)) },
+                      { (d: Drive) in d.pending.settle(trips.ref, standing: .held) }] {
+            let again = Drive()
+            again.land(again.begin(), [docs], in: "a")
+            let first = again.begin()
+            let second = again.begin()
+            let made = await again.create("Trips", in: "a", node: "trips")
+            again.land(first, [docs, trips], in: "a")
+            leave(again)
+            again.land(second, [docs], in: "a")
+            #expect(!again.drawnNodes(in: "a").contains("trips"))
+            try await again.answer(trips, made)
+        }
+        // Still in its folder by the vault's word: kept.
+        let kept = Drive()
+        kept.land(kept.begin(), [docs], in: "a")
+        let first = kept.begin()
+        let second = kept.begin()
+        let made = await kept.create("Trips", in: "a", node: "trips")
+        kept.land(first, [docs, trips], in: "a")
+        kept.pending.settle(trips.ref, standing: .live(trips))
+        kept.land(second, [docs], in: "a")
+        Self.once("trips", in: kept.drawnNodes(in: "a"), "still in its folder")
+        try await kept.answer(trips, made)
     }
 
     /*
