@@ -19,11 +19,17 @@ public struct PendingRow: Identifiable, Hashable, Sendable {
  * New folders on their way. The row is drawn at once; `create` sends the folder; on an answer the real row is filed
  * (`filed`) before the pending one goes, so nothing blinks; on a failure the pending row goes and the error is the caller's
  * to say. The busy state is the caller's too: nothing here waits for a sync after the answer.
+ *
+ * The folder's id is minted on this device before it is sent (`create` is handed `minted` to tell it): a listing that holds
+ * that node before the answer comes (one read after the server took it) draws the real row, so the pending one goes with it
+ * (`listed`), matched by id and never by name.
  */
 @MainActor
 @Observable
 public final class PendingFolders {
     public private(set) var rows: [PendingRow] = []
+    /* Each pending row's minted node id, told from the vault's actor before the creation is sent. */
+    @ObservationIgnored private let minted = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
 
     public init() {}
 
@@ -31,16 +37,33 @@ public final class PendingFolders {
         rows.filter { $0.folderId.lowercased() == folderId.lowercased() }
     }
 
-    public func create(named name: String, in folderId: String, filed: (Opened) -> Void, _ create: () async throws -> Opened) async throws -> Opened {
+    /* The node id minted for a pending row, once its creation is about to be sent. */
+    public func node(of row: PendingRow) -> String? { minted.withLock { $0[row.id] } }
+
+    /* A listing of `folderId` on screen holds these nodes: a pending folder whose minted id is among them is drawn by it now. */
+    public func listed(_ nodeIds: some Sequence<String>, in folderId: String) {
+        let folder = folderId.lowercased()
+        let mine = rows.filter { $0.folderId.lowercased() == folder }
+        guard !mine.isEmpty else { return }
+        let nodes = minted.withLock { held in mine.compactMap { row in held[row.id].map { (row.id, $0.lowercased()) } } }
+        guard !nodes.isEmpty else { return }
+        let ids = Set(nodeIds.map { $0.lowercased() })
+        let shown = Set(nodes.filter { ids.contains($0.1) }.map(\.0))
+        if !shown.isEmpty { rows.removeAll { shown.contains($0.id) } }
+    }
+
+    public func create(named name: String, in folderId: String, filed: (Opened) -> Void,
+                       _ create: (_ minted: @escaping @Sendable (String) -> Void) async throws -> Opened) async throws -> Opened {
         let row = PendingRow(id: "pending-folder-" + UUID().uuidString, folderId: folderId, name: name, kind: .folder)
         let mark = WriteMarks.begin(.createFolder)
         rows.append(row)
         WriteMarks.event(.rowAdded, mark)
         defer {
             rows.removeAll { $0.id == row.id }
+            minted.withLock { $0[row.id] = nil }
             WriteMarks.end(.createFolder, mark)
         }
-        let made = try await create()
+        let made = try await create { [minted] id in minted.withLock { $0[row.id] = id } }
         filed(made)
         return made
     }

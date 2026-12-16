@@ -1786,9 +1786,12 @@ final class DriveStore {
                 noteFamilyFolders(folder, children: [made])
                 names[made.id] = made.name
                 if let rows { folders[folder] = rows }
-            }) {
-                // Dropped (nil) when the session ended or changed meanwhile: said nowhere.
-                guard let made = try await inSession(session, { try await $0.createFolder(in: folder, name: name) }) else { throw CancellationError() }
+            }) { minted in
+                // Dropped (nil) when the session ended or changed meanwhile: said nowhere. Its id, minted before it is sent,
+                // lets a listing that holds it before the answer comes take the pending row's place (PendingFolders.listed).
+                guard let made = try await inSession(session, { try await $0.createFolder(in: folder, name: name, onMinted: minted) }) else {
+                    throw CancellationError()
+                }
                 return made
             }
             guard shown else { return nil }
@@ -1815,8 +1818,9 @@ final class DriveStore {
         BackgroundTransfers.shared.records.compactMap { $0.kind == .upload ? $0.queued : nil }
     }
 
-    /* A listing of `folder` on screen (the server's, this phone's copy or an offline family's): files it holds have their rows. */
+    /* A listing of `folder` on screen (the server's, this phone's copy or an offline family's): folders and files it holds have their rows. */
     private func reconcileIncoming(_ nodeIds: [String], in folder: String) {
+        pendingFolders.listed(nodeIds, in: folder)
         incomingFiles.listed(nodeIds, in: folder, queue: queuedUploads())
     }
 

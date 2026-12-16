@@ -113,10 +113,10 @@ extension OnFakeDrive {
             var answered: [String] = []
             var filed: [Opened] = []
             await #expect(throws: (any Error).self) {
-                _ = try await pending.create(named: "Trips", in: server.root, filed: { filed.append($0) }) {
+                _ = try await pending.create(named: "Trips", in: server.root, filed: { filed.append($0) }) { minted in
                     before = pending.rows(in: server.root).map(\.name)
                     do {
-                        return try await vault.createFolder(in: server.root, name: "Trips")
+                        return try await vault.createFolder(in: server.root, name: "Trips", onMinted: minted)
                     } catch {
                         // The server has answered (refused): the row stood through the whole request.
                         answered = pending.rows(in: server.root).map(\.name)
@@ -133,10 +133,16 @@ extension OnFakeDrive {
             // Answered: the real row is filed while the pending one still stands (nothing blinks), then it goes.
             server.intercept = nil
             var standing: [String] = []
-            let made = try await pending.create(named: "Plans", in: server.root, filed: { _ in standing = pending.rows.map(\.name) }) {
-                try await vault.createFolder(in: server.root, name: "Plans")
+            var node: String?
+            let made = try await pending.create(named: "Plans", in: server.root, filed: { _ in
+                standing = pending.rows.map(\.name)
+                node = pending.rows.first.flatMap { pending.node(of: $0) }
+            }) { minted in
+                try await vault.createFolder(in: server.root, name: "Plans", onMinted: minted)
             }
             #expect(standing == ["Plans"])
+            // The id the pending row was told before the request left is the folder the server kept: a listing finds it by that.
+            #expect(node == made.id)
             #expect(pending.rows.isEmpty)
             #expect(made.name == "Plans")
         }
@@ -364,22 +370,29 @@ private extension Opened {
                 + (folders[folder] ?? confirmed.rows(in: folder)).map(\.name)
         }
 
+        /* The same by node: a pending folder by the id minted for it (its row id before then), a real row by its own. */
+        func drawnNodes(in folder: String) -> [String] {
+            pending.rows(in: folder).map { pending.node(of: $0) ?? $0.id } + (folders[folder] ?? confirmed.rows(in: folder)).map(\.id)
+        }
+
         /* A listing begun now: what it read is handed to `land` later. */
         func begin() -> UInt64 { order.begin() }
 
         func land(_ ticket: UInt64, _ items: [Opened], in folder: String) {
             guard order.admits(ticket, of: folder) else { return }
             folders[folder] = confirmed.merge(items, in: folder)
+            pending.listed(items.map(\.id), in: folder)
             incoming.listed(items.map(\.id), in: folder, queue: queue)
         }
 
-        /* Create pressed: returns once its pending row is drawn and its request is out, waiting for `answer`. */
-        func create(_ name: String, in folder: String) async -> Task<Opened, any Error> {
+        /* Create pressed: returns once its pending row is drawn and its request, `node` minted, is out, waiting for `answer`. */
+        func create(_ name: String, in folder: String, node: String = UUID().uuidString.lowercased()) async -> Task<Opened, any Error> {
             let task = Task { @MainActor in
                 try await pending.create(named: name, in: folder, filed: { made in
                     if let rows = self.confirmed.file(made, in: folder, listed: self.folders[folder], order: &self.order) { self.folders[folder] = rows }
-                }) {
-                    try await withCheckedThrowingContinuation { self.answer = $0 }
+                }) { minted in
+                    minted(node)
+                    return try await withCheckedThrowingContinuation { self.answer = $0 }
                 }
             }
             while answer == nil { await Task.yield() }
@@ -413,6 +426,36 @@ private extension Opened {
     }
 
     /*
+     * A listing out when Create was pressed reads the folder after the server took it (a shared folder's listing, a page at a
+     * time) and lands before the answer: it draws the real row, so the pending one goes with it, found by the id minted for
+     * it. A listing without it, and another folder of the same name, never take the pending row away. Fails if the folder
+     * is drawn twice (pending and real) until the answer, or once by a namesake and not at all by itself.
+     */
+    @Test func aNewFolderListedBeforeItsAnswerIsDrawnOnceByItsNode() async throws {
+        let drive = Drive()
+        let namesake = Self.folder("old-trips", "Trips", in: "p")
+        drive.land(drive.begin(), [namesake], in: "p")
+        let without = drive.begin()
+        let pages = drive.begin()
+
+        let task = await drive.create("Trips", in: "p", node: "trips")
+        Self.once("trips", in: drive.drawnNodes(in: "p"), "submitted")
+        drive.land(without, [namesake], in: "p")
+        Self.once("trips", in: drive.drawnNodes(in: "p"), "a listing without it, with a folder of the same name")
+        Self.once("old-trips", in: drive.drawnNodes(in: "p"), "a listing without it, with a folder of the same name")
+
+        let trips = Self.folder("trips", "Trips", in: "p", seq: 9)
+        drive.land(pages, [namesake, trips], in: "p")
+        Self.once("trips", in: drive.drawnNodes(in: "p"), "a listing with it lands before the answer")
+        #expect(drive.pending.rows.isEmpty)
+
+        try await drive.answer(trips, task)
+        Self.once("trips", in: drive.drawnNodes(in: "p"), "answered")
+        drive.land(drive.begin(), [namesake, trips], in: "p")
+        #expect(drive.drawnNodes(in: "p").sorted() == ["old-trips", "trips"])
+    }
+
+    /*
      * The parent is listed. A pull to refresh and a feed sync were out when Create was pressed; one lands before the answer,
      * the other after it, both read without the folder. Then the follow-up refresh (this phone's copy, then the server) and
      * the feed's relisting, both with it. Fails if a listing that read the folder before the answer takes the new row away
@@ -426,7 +469,7 @@ private extension Opened {
         let feedSync = drive.begin()
         let pullToRefresh = drive.begin()
 
-        let task = await drive.create("Trips", in: "p")
+        let task = await drive.create("Trips", in: "p", node: "trips")
         Self.once("Trips", in: drive.drawn(in: "p"), "submitted")
         drive.land(feedSync, [docs], in: "p")
         Self.once("Trips", in: drive.drawn(in: "p"), "a feed sync from before the create lands first")
@@ -459,13 +502,15 @@ private extension Opened {
     @Test func aNewFolderIsDrawnAtEveryStepOverAFirstListingStillOut() async throws {
         let drive = Drive()
         let first = drive.begin()
-        let task = await drive.create("Trips", in: "p")
+        let task = await drive.create("Trips", in: "p", node: "trips")
         Self.once("Trips", in: drive.drawn(in: "p"), "submitted over the skeleton")
         let trips = Self.folder("trips", "Trips", in: "p")
         try await drive.answer(trips, task)
         #expect(drive.folders["p"] == nil)
         Self.once("Trips", in: drive.drawn(in: "p"), "confirmed over the skeleton")
         drive.land(first, [], in: "p")
+        // Refused: it read the folder before the answer, so it never stands in for the folder's rows.
+        #expect(drive.folders["p"] == nil)
         Self.once("Trips", in: drive.drawn(in: "p"), "the first listing, from before the answer, lands")
         drive.land(drive.begin(), [trips], in: "p")
         Self.once("Trips", in: drive.drawn(in: "p"), "the follow-up's listing")
@@ -473,7 +518,7 @@ private extension Opened {
 
         let again = Drive()
         let out = again.begin()
-        let made = await again.create("Plans", in: "q")
+        let made = await again.create("Plans", in: "q", node: "plans")
         again.land(out, [], in: "q")
         Self.once("Plans", in: again.drawn(in: "q"), "the first listing lands before the answer")
         try await again.answer(Self.folder("plans", "Plans", in: "q"), made)
@@ -488,14 +533,14 @@ private extension Opened {
     @Test func aNestedImportsFoldersAreDrawnAtEveryStep() async throws {
         let drive = Drive()
         drive.land(drive.begin(), [], in: "p")
-        let top = await drive.create("Album", in: "p")
+        let top = await drive.create("Album", in: "p", node: "album")
         Self.once("Album", in: drive.drawn(in: "p"), "top submitted")
         let album = Self.folder("album", "Album", in: "p")
         try await drive.answer(album, top)
         Self.once("Album", in: drive.drawn(in: "p"), "top answered")
 
         let opening = drive.begin()
-        let inner = await drive.create("2026", in: "album")
+        let inner = await drive.create("2026", in: "album", node: "year")
         Self.once("2026", in: drive.drawn(in: "album"), "inner submitted")
         Self.once("Album", in: drive.drawn(in: "p"), "inner submitted")
         let year = Self.folder("year", "2026", in: "album")
