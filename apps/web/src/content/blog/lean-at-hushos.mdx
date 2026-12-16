@@ -13,7 +13,7 @@ Some sync bugs are quiet. A file you deleted for good comes back on one device. 
 
 Tests catch a lot of these. For the rules our shared sync code follows, we went a step further: we wrote them out again in Lean and proved that, under these rules, these kinds of mistakes can't happen, in any order of events, with any number of copies of the app running at once. Not "we tried many cases": proved.
 
-This is the shared Rust code that builds your file list in the iPhone app from version 1.15, and in the Mac app we are building. The web and Android apps have their own sync code.
+This is the shared Rust code that builds your file list in the iPhone app, and in the Mac app we are building. The web and Android apps have their own sync code.
 
 ## What Lean is
 

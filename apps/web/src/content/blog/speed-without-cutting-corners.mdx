@@ -1,6 +1,6 @@
 ---
 title: 'Fast, and still safe: what had to stay true while HushOS got quicker'
-description: HushOS 1.15.0 draws your drive from the copy already on your device and shows new folders and uploads the moment you make them. What we kept true while making it fast, how each app enforces it, and four "flaky" tests that turned out to be real bugs.
+description: HushOS draws your drive from the copy already on your device and shows new folders and uploads the moment you make them. What we kept true while making it fast, how each app enforces it, and four "flaky" tests that turned out to be real bugs.
 date: 2026-12-16
 order: 1
 author: HushOS
@@ -10,7 +10,7 @@ tone: graphite
 
 import { Ledger, Note } from '../../components/site/mdx';
 
-HushOS 1.15.0 is fast to open, and just as safe. Your drive draws from the copy already on your device before the server answers, and a new folder or upload shows up the moment you make it. This post is about what had to stay true while HushOS got quicker, and how each app keeps it true.
+HushOS is now fast to open, and just as safe. Your drive draws from the copy already on your device before the server answers, and a new folder or upload shows up the moment you make it. This post is about what had to stay true while HushOS got quicker, and how each app keeps it true.
 
 <Ledger
     rows={[
@@ -39,7 +39,7 @@ The rule is the same everywhere. Where the wait sits differs.
 
 On the phones and the Mac, a refused write sent nothing, so a queued upload tries again later instead of failing. The server adds a check of its own: when the web moves an item, it names the key it wrapped, and the server refuses the move if the item has been re-keyed since. The phones are to follow.
 
-A refusal from the server, or a sign-out, withdraws everything drawn from the device: the lists, search and Recent. On Android, 1.15.0 also makes sure a sync still running at sign-out can't write to the device after its copy is wiped: every write checks the account inside the same database transaction the wipe waits on. More hardening of this kind is on its way.
+A refusal from the server, or a sign-out, withdraws everything drawn from the device: the lists, search and Recent. On Android, HushOS also makes sure a sync still running at sign-out can't write to the device after its copy is wiped: every write checks the account inside the same database transaction the wipe waits on. More hardening of this kind is on its way.
 
 ## Showing a change before the server answers
 
