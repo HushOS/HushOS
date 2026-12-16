@@ -1,5 +1,45 @@
 # Changelog
 
+## [1.15.0](https://github.com/HushOS/HushOS/compare/v1.14.0...v1.15.0) (2026-12-15)
+
+
+### Features
+
+* **client:** draw the drive from the device first ([#613](https://github.com/HushOS/HushOS/issues/613)) ([f4e1b8e](https://github.com/HushOS/HushOS/commit/f4e1b8e1f19cf14b5e9c0b5ed38a827312d12ef0))
+* **client:** mark when the drive's first rows are on screen ([#612](https://github.com/HushOS/HushOS/issues/612)) ([5d20c73](https://github.com/HushOS/HushOS/commit/5d20c73f91b9bfa110bc76d9358aefa6539946fc))
+* **client:** open rows in batches and keep background work out of the way ([#617](https://github.com/HushOS/HushOS/issues/617)) ([9452049](https://github.com/HushOS/HushOS/commit/945204932e0e022fd27009e08be4e45aba2834bb))
+* **ios:** build the catalogue from the shared crate's feed ([#611](https://github.com/HushOS/HushOS/issues/611)) ([9a3ce1c](https://github.com/HushOS/HushOS/commit/9a3ce1cdde090544e3c835fad01f4dd725240053))
+* **macos:** put families' folders in Finder ([#598](https://github.com/HushOS/HushOS/issues/598)) ([4b259d9](https://github.com/HushOS/HushOS/commit/4b259d97786a879da0c2dd5d05b3d18d848e6587))
+* **mobile:** load Account's figures once the drive opens ([#609](https://github.com/HushOS/HushOS/issues/609)) ([8889165](https://github.com/HushOS/HushOS/commit/8889165e4ab5323ab375c9d5b1e80ce32f56a575))
+* **web:** draw the drive before any network request ([#615](https://github.com/HushOS/HushOS/issues/615)) ([5082901](https://github.com/HushOS/HushOS/commit/5082901040f90d0f7ee084763c7d6597e7aba836))
+
+
+### Bug fixes
+
+* **android:** write nothing after a wipe, hold links for the session, and keep feed changes a write consumed ([#624](https://github.com/HushOS/HushOS/issues/624)) ([69b4052](https://github.com/HushOS/HushOS/commit/69b405241b1a095d32ed45c6eb1ff0fade9e7364))
+* **client:** judge a cut-off first sync by the server, not the clock ([#606](https://github.com/HushOS/HushOS/issues/606)) ([ae57cab](https://github.com/HushOS/HushOS/commit/ae57cab8128581143a700f56772c8ad7e60dedc8))
+* **db:** refuse changes to a file whose upload has not finished ([#602](https://github.com/HushOS/HushOS/issues/602)) ([3e28d45](https://github.com/HushOS/HushOS/commit/3e28d45ca5211d6dfd13c4a03795cbbd9f0216c9))
+* **drive:** let a key change finish while a new file is uploading ([#604](https://github.com/HushOS/HushOS/issues/604)) ([f5f5182](https://github.com/HushOS/HushOS/commit/f5f518283535a26f78750388a584423f21e3e3dc))
+* **drive:** show a family's sharing choice as it saves ([#600](https://github.com/HushOS/HushOS/issues/600)) ([cc34fc4](https://github.com/HushOS/HushOS/commit/cc34fc4fa9bb270bd09cb8d32766240553dbca1a))
+* **ios:** close the drive when another process ends the session, and stop a replaced vault ([#621](https://github.com/HushOS/HushOS/issues/621)) ([4d3de6d](https://github.com/HushOS/HushOS/commit/4d3de6de6795d28bcd4699201073936157d27e23))
+* **ios:** keep pending folders and uploads in step with the queue and the account ([#627](https://github.com/HushOS/HushOS/issues/627)) ([30ef701](https://github.com/HushOS/HushOS/commit/30ef70153706a7c79017c9ba4487f599b43cc4c9))
+* **ios:** relist interrupted and trashed folders in the move picker, and keep recovery inside a share ([#622](https://github.com/HushOS/HushOS/issues/622)) ([6eccc85](https://github.com/HushOS/HushOS/commit/6eccc85aabca67cd2c926547ca9eb1988def810a))
+* **ios:** stop Recent spinning a core on a large drive ([#608](https://github.com/HushOS/HushOS/issues/608)) ([71b764d](https://github.com/HushOS/HushOS/commit/71b764d3fd9aef8fce08f6290dca055705860467))
+* **macos:** call the personal Finder location "My files" ([#605](https://github.com/HushOS/HushOS/issues/605)) ([f5f0b00](https://github.com/HushOS/HushOS/commit/f5f0b000915e20c3ff4f8e09ca2599034a9d47d1))
+* **web:** check a tar.gz's end with fflate where the runtime's inflater takes trailing bytes ([#616](https://github.com/HushOS/HushOS/issues/616)) ([7cb6e60](https://github.com/HushOS/HushOS/commit/7cb6e60ac118db52b9dfc1e54b8f9a1a96c664a9))
+* **web:** keep unsettled rows out of selection and previews, and reopen rows a broken pull left ([#619](https://github.com/HushOS/HushOS/issues/619)) ([4a3c2b2](https://github.com/HushOS/HushOS/commit/4a3c2b2b940b846335290348f6c4da90e9977841))
+* **web:** let search index the phone apps page ([#614](https://github.com/HushOS/HushOS/issues/614)) ([452c93e](https://github.com/HushOS/HushOS/commit/452c93e5f959b92333e9651bdf4e97387be531b0))
+* **web:** show the Markdown preview beside the source from 768px ([#603](https://github.com/HushOS/HushOS/issues/603)) ([75bd0b8](https://github.com/HushOS/HushOS/commit/75bd0b87adadfe7d50499344e67fb5f4b7b01ec4))
+* **web:** versions, busy trash batches and key-change queue bugs behind flaky specs ([#626](https://github.com/HushOS/HushOS/issues/626)) ([cb56440](https://github.com/HushOS/HushOS/commit/cb564400b269e2bda02e4e5b8c5bad471cd28558))
+
+
+### Performance
+
+* **android:** show new folders and uploads at once, and skip the epoch request on your own drive ([#628](https://github.com/HushOS/HushOS/issues/628)) ([f2295d6](https://github.com/HushOS/HushOS/commit/f2295d604bf683bf89a64f4cdc2cdd83860317c8))
+* **ios:** mark opening the drive and listing a folder for Instruments ([#607](https://github.com/HushOS/HushOS/issues/607)) ([0f4bb30](https://github.com/HushOS/HushOS/commit/0f4bb30fe34a503e0994e6dcb2d83c75fd195ede))
+* **ios:** show new folders and uploads at once, and skip the epoch request on your own drive ([#623](https://github.com/HushOS/HushOS/issues/623)) ([87abec2](https://github.com/HushOS/HushOS/commit/87abec205ddfa0bc186151b250c623e9b8bb691c))
+* **web:** show new folders and uploads at once, and create a folder in one round trip ([#625](https://github.com/HushOS/HushOS/issues/625)) ([f0317a2](https://github.com/HushOS/HushOS/commit/f0317a20667c982afb22217ffbfdc1ebfbd0776c))
+
 ## [1.14.0](https://github.com/HushOS/HushOS/compare/v1.13.0...v1.14.0) (2026-12-04)
 
 
