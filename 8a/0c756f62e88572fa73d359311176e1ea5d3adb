@@ -1,0 +1,43 @@
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/FamilyPendingRowsTest.kt
+  s_4677cab5ae2f49::t_a547594cd9fc8a 1-101
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/PendingUploads.kt
+  s_4677cab5ae2f49::t_262314cb04caa0 1-67
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_84418d36d60b93 188-193
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_3e82ef50f1856f 983,1214-1215
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/WriteMarks.kt
+  s_4677cab5ae2f49::t_373346a044820e 50-54
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_db2baff2f568f1 77-78,320,331-339,381-382,385-391,639-646,648-664,666,668,690-692,744-754,772-773,776,778-780,784,786-788,793,795,797-798,801,803,1696-1697,1722-1724,1728,1901,1912,1922-1923,3223
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_4677cab5ae2f49::t_d0b613ad36d1ae 536-537
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/NodeRow.kt
+  s_4677cab5ae2f49::t_ff5677e0e9ae88 72-73,232,245-247,249-253
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/NodeTile.kt
+  s_4677cab5ae2f49::t_290f5dc3702d35 164
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_b8b0be1eceeaa0 2008-2009,2032,2034-2035,2053,2056,2059,2070,2072,2075,2080,2098,2151-2162
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/UploadWorkerTest.kt
+  s_4677cab5ae2f49::t_6bc0c50aa25169 222,361,582
+apps/android/app/src/test/kotlin/com/hushos/app/files/FilesWriteModesTest.kt
+  s_4677cab5ae2f49::t_e2de89fca1f0ec 132
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/WritesShownTest.kt
+  s_4677cab5ae2f49::t_4d8d383a61abd9 24-25,380-594
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8a0c756f62e88572fa73d359311176e1ea5d3adb",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
