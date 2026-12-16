@@ -190,7 +190,13 @@ Measured as the numbers before were, on a production build against the 10,021-it
 | Recent's first rows                  | 4.6 s (3.8–10.0) | 4.2 s  | **0.70 s (0.62–0.79)** |
 | Catalogue build ended                | 4.6 s            | 4.1 s  | **2.4 s (2.1–2.5)**    |
 
-The iPhone's numbers after are taken on the device before the release, and added here.
+| iPhone 16 Pro, Release, 8 reopens (main #629)            | Before (#612) | Step 2 (#613) | After                |
+| -------------------------------------------------------- | ------------- | ------------- | -------------------- |
+| First rows (Recent), from the start of `Open drive`      | 1.89 s        | 152 ms        | **160 ms (158–195)** |
+| Build catalogue                                          | ~750 ms       | ~420 ms       | ~695 ms (601–703)    |
+| Open drive (the whole span, background opening included) | ~1.9 s        | ~1.6 s        | ~1.85 s              |
+
+On the iPhone the first rows meet the target. The background build is slower than at step 2 (about 695 ms against 420 ms): since step 4 it runs at utility priority on two threads and gives way to the screen, which costs time and saves battery and heat. It is off the path to the first rows; whether it should take a faster class once the screen is idle is a question for the next round.
 
 What is short of the targets: unthrottled, the web's Home moved little (308 → 293 ms); its gain is a tighter range, and Home's first rows still come about 40 ms after Files'. The web's first rows at 150 ms latency are still above 200 ms after the drive screen appears: about 290 ms of unlock (the route's session check and the key restore) is on the path (open question 2).
 
