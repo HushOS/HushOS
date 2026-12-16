@@ -2062,6 +2062,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         // Listings of one folder overlap (a tick, a pull, a sync's relist): the one begun last is what shows, so an older
         // listing landing late never puts back older rows (and verdicts keyed to the newer ones).
         val listing = listings.incrementAndGet()
+        val since = com.hushos.app.ui.drive.DriveState.stamp()
         val result = gate.run(s) { vault.list(id, workspace) } ?: run {
             if (gate.current(s)) model.updateState { it.copy(loading = it.loading - id) }
             return
@@ -2079,7 +2080,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         result.onSuccess { listed ->
             folders.listed(id, listed.rows, ::workspaceOf)
             problems.remove(id)
-            model.updateState { it.with(id, listed).copy(loading = it.loading - id, unreachable = false) }
+            model.updateState { it.with(id, listed, since).copy(loading = it.loading - id, unreachable = false) }
             judge(listed.rows, s)
         }.onFailure { error ->
             error.rethrowIfCancelled()
