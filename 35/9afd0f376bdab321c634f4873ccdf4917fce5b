@@ -1,0 +1,33 @@
+apps/web/src/lib/drive/entrance.test.ts
+  s_1b1135b508fb62::t_28b064ce8483d2 16-17,116-165
+apps/web/src/lib/drive/entrance.ts
+  s_4677cab5ae2f49::t_728f1a6119146c 2,18,39-41,65,72,76-83,106-107,112-113,117,135,137-144
+apps/web/src/lib/drive/pending-rows.test.ts
+  s_1b1135b508fb62::t_7c2a7619f1a000 11,13,192-193,232-264
+apps/web/src/lib/drive/pending-rows.ts
+  s_4677cab5ae2f49::t_626a2bd9bc02bb 70,89-91,101-114,117-127,129-133,135-137,139-144,146-152,223,227-231,245
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "359afd0f376bdab321c634f4873ccdf4917fce5b",
+  "prompts": {},
+  "sessions": {
+    "s_1b1135b508fb62": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27c81-d5d3-7b80-a685-ecad286b40a9",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
