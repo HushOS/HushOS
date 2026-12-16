@@ -1,0 +1,19 @@
+apps/web/src/content/blog/lean-at-hushos.mdx
+  s_bd63053dbdf79e::t_25a8325b0b62b8 1-89
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f46ed4452dd8ad1ed9b2095f501e3750eb0ddb32",
+  "prompts": {},
+  "sessions": {
+    "s_bd63053dbdf79e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ad42275827a5dbe84",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
