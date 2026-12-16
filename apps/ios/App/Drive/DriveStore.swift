@@ -1780,16 +1780,12 @@ final class DriveStore {
                 shown = true
                 // Known at once, with its family, before anything else asks: a folder import uploads into it next
                 // (DriveStore.upload finds a family folder's queue by it), whether or not its parent is listed.
-                createdFolders.confirm(made, parentListed: folders[folder] != nil)
+                // The vault filed it: the list takes it now (or holds it over a first listing still out), as the next
+                // listing will. A listing begun before this answer can't take it away (ConfirmedFolders.file).
+                let rows = createdFolders.file(made, in: folder, listed: folders[folder], order: &listingOrder)
                 noteFamilyFolders(folder, children: [made])
                 names[made.id] = made.name
-                // The vault filed it: the list takes it now, as the next listing will. A listing begun before this
-                // answer can't take it away (listingOrder).
-                _ = listingOrder.admits(listingOrder.begin(), of: folder)
-                if var rows = folders[folder], !rows.contains(where: { $0.ref == made.ref }) {
-                    rows.append(made)
-                    folders[folder] = rows
-                }
+                if let rows { folders[folder] = rows }
             }) {
                 // Dropped (nil) when the session ended or changed meanwhile: said nowhere.
                 guard let made = try await inSession(session, { try await $0.createFolder(in: folder, name: name) }) else { throw CancellationError() }

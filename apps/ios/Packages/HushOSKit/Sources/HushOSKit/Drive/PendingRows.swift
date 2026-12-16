@@ -231,6 +231,20 @@ public struct ConfirmedFolders: Sendable {
         if !parentListed { held.append(made) }
     }
 
+    /*
+     * A create's answer, filed in `folder`, whose rows on screen are `listed` (nil while its first listing is out): they take
+     * it now, or it is held and drawn as a real row until that listing lands. Either way a listing of `folder` begun before
+     * this answer read the folder without it, so it shows nothing when it lands (`order`). Returns the rows to show, or nil
+     * when they stay as they are.
+     */
+    public mutating func file(_ made: Opened, in folder: String, listed: [Opened]?, order: inout ListingOrder) -> [Opened]? {
+        confirm(made, parentListed: listed != nil)
+        _ = order.admits(order.begin(), of: folder)
+        guard var rows = listed, !rows.contains(where: { $0.ref == made.ref }) else { return nil }
+        rows.append(made)
+        return rows
+    }
+
     /* It left (moved or trashed from here): never merged back. */
     public mutating func left(_ ids: Set<String>) {
         guard !held.isEmpty else { return }

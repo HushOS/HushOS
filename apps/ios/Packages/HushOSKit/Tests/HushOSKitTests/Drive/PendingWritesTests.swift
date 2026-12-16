@@ -335,3 +335,226 @@ private extension Opened {
                metadata: metadata, nodeKey: nil)
     }
 }
+
+/*
+ * A new folder and a new file, as a folder screen draws them from submit until settled, through every order the answers can
+ * come in: the create's answer, a listing that was out when Create was pressed and lands after it, a feed sync's relisting,
+ * the follow-up refresh, a first listing still out, a folder import's nested folders, and an upload's queue, landing and
+ * listings. At every step the item is drawn exactly once: as its pending row, or as its real one. Each fails on a blink.
+ */
+@MainActor @Suite struct CreateHandoverTests {
+    /*
+     * A drive's rows as DriveStore holds them, moved by the same pieces in the same order: a listing shows only if none
+     * begun after it showed first (`show` behind `listingOrder.admits`), merging what was made here; a create's answer is
+     * filed in the turn its pending row goes (`createFolder`); a landing is told at once (the relay's listener).
+     */
+    @MainActor final class Drive {
+        var folders: [String: [Opened]] = [:]
+        var order = ListingOrder()
+        var confirmed = ConfirmedFolders()
+        let pending = PendingFolders()
+        let incoming = PendingUploads(account: PendingUploadRowsTests.me)
+        var queue: [QueuedUpload] = []
+        /* Set while a create is at the server: answering it resumes the create. */
+        var answer: CheckedContinuation<Opened, any Error>?
+
+        /* What the folder's screen draws (BrowseView's `pending`, then `children`): pending rows, then its listing, or before it the folders made here. */
+        func drawn(in folder: String) -> [String] {
+            (pending.rows(in: folder) + incoming.rows(in: folder, queue: queue)).map(\.name)
+                + (folders[folder] ?? confirmed.rows(in: folder)).map(\.name)
+        }
+
+        /* A listing begun now: what it read is handed to `land` later. */
+        func begin() -> UInt64 { order.begin() }
+
+        func land(_ ticket: UInt64, _ items: [Opened], in folder: String) {
+            guard order.admits(ticket, of: folder) else { return }
+            folders[folder] = confirmed.merge(items, in: folder)
+            incoming.listed(items.map(\.id), in: folder, queue: queue)
+        }
+
+        /* Create pressed: returns once its pending row is drawn and its request is out, waiting for `answer`. */
+        func create(_ name: String, in folder: String) async -> Task<Opened, any Error> {
+            let task = Task { @MainActor in
+                try await pending.create(named: name, in: folder, filed: { made in
+                    if let rows = self.confirmed.file(made, in: folder, listed: self.folders[folder], order: &self.order) { self.folders[folder] = rows }
+                }) {
+                    try await withCheckedThrowingContinuation { self.answer = $0 }
+                }
+            }
+            while answer == nil { await Task.yield() }
+            return task
+        }
+
+        func answer(_ made: Opened, _ task: Task<Opened, any Error>) async throws {
+            let waiting = try #require(answer)
+            answer = nil
+            waiting.resume(returning: made)
+            _ = try await task.value
+        }
+    }
+
+    static func folder(_ id: String, _ name: String, in parent: String, seq: Int = 1) -> Opened {
+        Opened(node: NodeView(id: id, workspaceId: "w", parentId: parent, kind: "folder", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "",
+                              metadataVersion: 1, metadataEnvelope: "", currentVersion: nil, trashedAt: nil, changeSeq: seq,
+                              createdAt: "2026-12-16T00:00:00.000Z", updatedAt: "2026-12-16T00:00:00.000Z"),
+               metadata: NodeMetadata(name: name, mime: nil, size: nil, modified: nil, attributes: [:]), nodeKey: nil)
+    }
+
+    static func file(_ id: String, _ name: String, in parent: String) -> Opened {
+        Opened(node: NodeView(id: id, workspaceId: "w", parentId: parent, kind: "file", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "",
+                              metadataVersion: 1, metadataEnvelope: "", currentVersion: nil, trashedAt: nil, changeSeq: 2,
+                              createdAt: "2026-12-16T00:00:00.000Z", updatedAt: "2026-12-16T00:00:00.000Z"),
+               metadata: NodeMetadata(name: name, mime: nil, size: nil, modified: nil, attributes: [:]), nodeKey: nil)
+    }
+
+    static func once(_ name: String, in drawn: [String], _ step: String, sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(drawn.filter { $0 == name }.count == 1, "\(name) at \(step): \(drawn)", sourceLocation: sourceLocation)
+    }
+
+    /*
+     * The parent is listed. A pull to refresh and a feed sync were out when Create was pressed; one lands before the answer,
+     * the other after it, both read without the folder. Then the follow-up refresh (this phone's copy, then the server) and
+     * the feed's relisting, both with it. Fails if a listing that read the folder before the answer takes the new row away
+     * (the row gone until the next listing), or if the pending row goes before the real one is filed.
+     */
+    @Test func aNewFolderIsDrawnAtEveryStepWhileItsParentIsListed() async throws {
+        let drive = Drive()
+        let docs = Self.folder("docs", "Docs", in: "p")
+        drive.land(drive.begin(), [docs], in: "p")
+        // Out when Create is pressed, the pull to refresh begun last: the order alone doesn't refuse it.
+        let feedSync = drive.begin()
+        let pullToRefresh = drive.begin()
+
+        let task = await drive.create("Trips", in: "p")
+        Self.once("Trips", in: drive.drawn(in: "p"), "submitted")
+        drive.land(feedSync, [docs], in: "p")
+        Self.once("Trips", in: drive.drawn(in: "p"), "a feed sync from before the create lands first")
+
+        let trips = Self.folder("trips", "Trips", in: "p", seq: 7)
+        try await drive.answer(trips, task)
+        Self.once("Trips", in: drive.drawn(in: "p"), "answered")
+        #expect(drive.pending.rows.isEmpty)
+        drive.land(pullToRefresh, [docs], in: "p")
+        Self.once("Trips", in: drive.drawn(in: "p"), "a listing from before the answer lands after it")
+
+        // The follow-up refresh: this phone's copy (the write noted in its tree) first, then the server; the feed's relisting.
+        let early = drive.begin()
+        let server = drive.begin()
+        drive.land(early, [docs, trips], in: "p")
+        Self.once("Trips", in: drive.drawn(in: "p"), "the refresh's copy from this phone")
+        let relist = drive.begin()
+        drive.land(relist, [docs, trips], in: "p")
+        drive.land(server, [docs, trips], in: "p")
+        Self.once("Trips", in: drive.drawn(in: "p"), "settled")
+        #expect(drive.drawn(in: "p") == ["Docs", "Trips"])
+    }
+
+    /*
+     * The parent's first listing is still out (a skeleton): the pending row stands over it, then the confirmed folder as a
+     * real row; that first listing, begun before the answer, lands after it and is refused, and the follow-up's listing takes
+     * the folder in. Then the same with the first listing landing before the answer. Fails if the folder is drawn by neither
+     * row once the answer came, or vanishes when a listing lands without it.
+     */
+    @Test func aNewFolderIsDrawnAtEveryStepOverAFirstListingStillOut() async throws {
+        let drive = Drive()
+        let first = drive.begin()
+        let task = await drive.create("Trips", in: "p")
+        Self.once("Trips", in: drive.drawn(in: "p"), "submitted over the skeleton")
+        let trips = Self.folder("trips", "Trips", in: "p")
+        try await drive.answer(trips, task)
+        #expect(drive.folders["p"] == nil)
+        Self.once("Trips", in: drive.drawn(in: "p"), "confirmed over the skeleton")
+        drive.land(first, [], in: "p")
+        Self.once("Trips", in: drive.drawn(in: "p"), "the first listing, from before the answer, lands")
+        drive.land(drive.begin(), [trips], in: "p")
+        Self.once("Trips", in: drive.drawn(in: "p"), "the follow-up's listing")
+        #expect(drive.confirmed.isEmpty)
+
+        let again = Drive()
+        let out = again.begin()
+        let made = await again.create("Plans", in: "q")
+        again.land(out, [], in: "q")
+        Self.once("Plans", in: again.drawn(in: "q"), "the first listing lands before the answer")
+        try await again.answer(Self.folder("plans", "Plans", in: "q"), made)
+        Self.once("Plans", in: again.drawn(in: "q"), "answered into the listed folder")
+    }
+
+    /*
+     * A folder import: the top folder in a listed folder, then one inside it, whose own folder no screen has listed. Each is
+     * drawn throughout in its folder, and the inner one is in the top folder's first listing when it is opened. Fails if a
+     * nested folder is missing from its parent between its answer and that listing.
+     */
+    @Test func aNestedImportsFoldersAreDrawnAtEveryStep() async throws {
+        let drive = Drive()
+        drive.land(drive.begin(), [], in: "p")
+        let top = await drive.create("Album", in: "p")
+        Self.once("Album", in: drive.drawn(in: "p"), "top submitted")
+        let album = Self.folder("album", "Album", in: "p")
+        try await drive.answer(album, top)
+        Self.once("Album", in: drive.drawn(in: "p"), "top answered")
+
+        let opening = drive.begin()
+        let inner = await drive.create("2026", in: "album")
+        Self.once("2026", in: drive.drawn(in: "album"), "inner submitted")
+        Self.once("Album", in: drive.drawn(in: "p"), "inner submitted")
+        let year = Self.folder("year", "2026", in: "album")
+        try await drive.answer(year, inner)
+        Self.once("2026", in: drive.drawn(in: "album"), "inner answered")
+        drive.land(opening, [], in: "album")
+        Self.once("2026", in: drive.drawn(in: "album"), "a listing of the top folder from before the inner answer")
+        drive.land(drive.begin(), [year], in: "album")
+        drive.land(drive.begin(), [album], in: "p")
+        Self.once("2026", in: drive.drawn(in: "album"), "settled")
+        Self.once("Album", in: drive.drawn(in: "p"), "settled")
+    }
+
+    /*
+     * An upload, from its queueing to its real row: waiting, sending, a listing without it, landing, the panel letting its
+     * record go, this phone's copy listing the folder before the feed has the file, then the listing with it; and a listing
+     * from before that one, landing late. Then a file whose folder lists it before its landing is acknowledged. Fails if the
+     * file is drawn by neither row at any step, or by both.
+     */
+    @Test func anUploadIsDrawnAtEveryStepUntilItsRowIsListed() async throws {
+        let drive = Drive()
+        let photo = Self.file("n1", "a.jpg", in: "p")
+        drive.land(drive.begin(), [], in: "p")
+        let id = UUID()
+        let at = { (stage: QueuedUpload.Stage) in
+            PendingUploadRowsTests.upload("a.jpg", in: "p", stage, node: stage == .waiting ? nil : "n1", id: id)
+        }
+        drive.queue = [at(.waiting)]
+        Self.once("a.jpg", in: drive.drawn(in: "p"), "queued")
+        drive.queue = [at(.sending)]
+        let stale = drive.begin()
+        drive.land(drive.begin(), [], in: "p")
+        Self.once("a.jpg", in: drive.drawn(in: "p"), "a listing while it is sent")
+        drive.queue = [at(.done)]
+        drive.incoming.landed(at(.done), opened: true)
+        Self.once("a.jpg", in: drive.drawn(in: "p"), "landed")
+        let copy = drive.begin()
+        let server = drive.begin()
+        drive.queue = []
+        Self.once("a.jpg", in: drive.drawn(in: "p"), "its record let go of")
+        drive.land(copy, [], in: "p")
+        Self.once("a.jpg", in: drive.drawn(in: "p"), "this phone's copy before the feed has it")
+        drive.land(server, [photo], in: "p")
+        Self.once("a.jpg", in: drive.drawn(in: "p"), "listed")
+        drive.land(stale, [], in: "p")
+        Self.once("a.jpg", in: drive.drawn(in: "p"), "a listing from before lands late")
+
+        // Listed while still finishing (its completion's answer lost and retried), then landed.
+        let second = UUID()
+        let notes = Self.file("n2", "b.pdf", in: "p")
+        let finishing = PendingUploadRowsTests.upload("b.pdf", in: "p", .finishing, node: "n2", id: second)
+        drive.queue = [finishing]
+        Self.once("b.pdf", in: drive.drawn(in: "p"), "finishing")
+        drive.land(drive.begin(), [photo, notes], in: "p")
+        Self.once("b.pdf", in: drive.drawn(in: "p"), "listed before its landing")
+        let done = PendingUploadRowsTests.upload("b.pdf", in: "p", .done, node: "n2", id: second)
+        drive.queue = [done]
+        drive.incoming.landed(done, opened: true)
+        Self.once("b.pdf", in: drive.drawn(in: "p"), "its landing after")
+        #expect(drive.drawn(in: "p") == ["a.jpg", "b.pdf"])
+    }
+}
