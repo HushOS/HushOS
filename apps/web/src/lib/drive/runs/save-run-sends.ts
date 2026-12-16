@@ -51,6 +51,8 @@ export function cleanUpSends(
         if (!stillOn()) throw new RefusedAtSend('Signed out.');
         const refused = await refuseChange(workspaceId);
         if (refused) throw new RefusedAtSend(refused);
+        // A sign-out that began while the folder's state was looked up sends nothing either.
+        if (!stillOn()) throw new RefusedAtSend('Signed out.');
     };
     return {
         // An upload still finishing is asked about again for about ten seconds (askAbort).

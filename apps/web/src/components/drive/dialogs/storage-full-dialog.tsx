@@ -125,7 +125,8 @@ export function StorageFullDialog() {
         setWorking('trash');
         try {
             // Signed out or locked meanwhile: nothing more is deleted, and nothing is said.
-            if ((await drainTrash(() => driveClient.emptyTrash(), sessionNow())) === null) return;
+            if ((await drainTrash((check) => driveClient.emptyTrash(check), sessionNow())) === null)
+                return;
             cue('close');
             toast.add({
                 type: 'success',
@@ -151,7 +152,10 @@ export function StorageFullDialog() {
         const stands = sessionNow();
         setWorking('versions');
         try {
-            const purged = await drainTrash(() => driveClient.discardSupersededVersions(), stands);
+            const purged = await drainTrash(
+                (check) => driveClient.discardSupersededVersions(check),
+                stands,
+            );
             if (purged === null) return;
             cue('close');
             toast.add({

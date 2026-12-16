@@ -370,9 +370,12 @@ export function refreshSharing(queryClient: QueryClient) {
 }
 
 /* Trash and Undo for a selection, sent through the Drive client of each item's workspace (lib/drive/trash-batch.ts). */
+// Each request's `refuse` (the session too, `heldToSession`) asked again where it leaves.
 const trashParts: Omit<TrashParts, 'purge'> = {
-    trash: (workspaceId, nodeIds) => clientFor(workspaceId).trashMany(workspaceId, nodeIds),
-    restore: (workspaceId, nodeIds) => clientFor(workspaceId).restoreMany(workspaceId, nodeIds),
+    trash: (workspaceId, nodeIds, beforeSend) =>
+        clientFor(workspaceId).trashMany(workspaceId, nodeIds, beforeSend),
+    restore: (workspaceId, nodeIds, beforeSend) =>
+        clientFor(workspaceId).restoreMany(workspaceId, nodeIds, beforeSend),
     ancestorsOf: (node) => clientFor(node.workspaceId).ancestorsOf(node.id),
     // The family folder's write state now, not when the selection was offered its menu.
     refuse: (workspaceId) => spaces.refuseChange(workspaceId) ?? null,

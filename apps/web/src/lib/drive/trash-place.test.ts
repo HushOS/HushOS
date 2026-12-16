@@ -237,7 +237,21 @@ describe('which client a Trash row’s request goes through', () => {
     });
 });
 
-describe('a Trash run and the write gate’s wait for the feed', () => {
+describe('a Trash run and the write gate', () => {
+    test('emptying the Trash asks whether the session stands again where each request leaves', async () => {
+        let signedIn = true;
+        let sent = 0;
+        // The client's request: a sign-out starts while the drive is confirmed, before it leaves.
+        const step = async (beforeSend: () => void) => {
+            signedIn = false;
+            beforeSend();
+            sent += 1;
+            return { purged: 10, remaining: 0 };
+        };
+        expect(await drainTrash(step, () => signedIn)).toBeNull();
+        expect(sent).toBe(0);
+    });
+
     test('a family refused while a delete waits for the feed sends nothing: its checks are asked where it leaves', async () => {
         const { sent, state, run } = setup(GROUP);
         // The family's latest check went unanswered meanwhile.

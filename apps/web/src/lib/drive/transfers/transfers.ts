@@ -27,7 +27,7 @@ import {
     waitsForKeyChange,
 } from '@/lib/drive/drive';
 import { noteSaved } from '@/lib/drive/saved-here';
-import { driveApi } from '@/lib/drive/drive-api';
+import { driveApi, writeGate } from '@/lib/drive/drive-api';
 import { lostAccess, openForWriting, sharedRefusal } from '@/lib/drive/shared-folder';
 import { askCollision } from '@/lib/drive/transfers/collisions';
 import { createLanding } from '@/lib/drive/transfers/landing';
@@ -258,6 +258,8 @@ export const transfers = createTransferManager({
         await client.admitWrite(workspaceId, null);
     },
     api: driveApi,
+    // An attach's run record made where it leaves, once the write gate has admitted it.
+    dispatch: (beforeSend, send) => writeGate.dispatch(beforeSend, send),
     journal: typeof indexedDB === 'undefined' ? undefined : createIndexedDbJournal(),
     // Nothing is queued from a sign-out until the next sign-in, nor by work begun before one.
     session: deviceSession,

@@ -94,7 +94,9 @@ function server({
                 : new Error(`request ${index} failed`);
     };
     const parts: TrashParts = {
-        trash: async (ws, ids) => {
+        trash: async (ws, ids, beforeSend) => {
+            // As the client does: the caller's checks where the request leaves, nothing sent if they throw.
+            beforeSend?.();
             sent.trash.push({ ws, ids });
             await request();
             if (ids.length > busyAbove) throw busy();
@@ -207,6 +209,24 @@ const sorted = (list: string[]) => [...list].sort();
 const blind = (id: string) => ({ ...node(id), parentId: null }) as DriveNode;
 
 describe('a selection to the trash', () => {
+    test('a folder that may no longer change by the time its request leaves sends nothing', async () => {
+        const { parts, sent } = server();
+        // Writable when the batch is checked; read-only (a family sync) once the request is on its
+        // way to the client, before it leaves.
+        let readOnly = false;
+        const result = await trashBatch([node('a'), node('x')], {
+            ...parts,
+            trash: (ws, nodeIds, beforeSend) => {
+                readOnly = true;
+                return parts.trash(ws, nodeIds, beforeSend);
+            },
+            refuse: () => (readOnly ? 'This folder is read-only now.' : null),
+        });
+        expect(sent.trash).toEqual([]);
+        expect(result.gone).toEqual([]);
+        expect(result.error).toMatchObject({ message: 'This folder is read-only now.' });
+    });
+
     test('“N of M” counts only what reached the trash, in the order picked', async () => {
         const { parts, inTrash } = server({ refuseTrash: ['b'] });
         const picked = ['a', 'b', 'x'].map((id) => node(id));

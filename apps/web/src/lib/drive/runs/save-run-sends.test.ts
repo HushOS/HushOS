@@ -161,3 +161,34 @@ describe('a family folder that may not be changed', () => {
         expect(resend.sent).toEqual(['purge 1']);
     });
 });
+
+describe('the clean-up where each request leaves', () => {
+    test('a sign-out that starts while the folder’s write state is looked up sends nothing', async () => {
+        const sent: string[] = [];
+        const state = { on: true };
+        const client = {
+            // As the client does: the caller's checks once admitted, nothing sent if they throw.
+            trashMany: async (_ws: string, ids: string[], beforeSend?: () => Promise<void>) => {
+                await beforeSend?.();
+                sent.push(`trash ${ids.length}`);
+                return { results: [] };
+            },
+            purgeMany: async () => ({ results: [] }),
+        };
+        let lookups = 0;
+        const sends = cleanUpSends(
+            () => state.on,
+            () => client,
+            async () => {},
+            // The second look (where the request leaves) is the one a sign-out overtakes.
+            async () => {
+                if (++lookups === 2) state.on = false;
+                return null;
+            },
+            { pause: async () => {} },
+        );
+        const fates = await sends.trash('ws', ['node-a']);
+        expect(sent).toEqual([]);
+        expect(fates.get('node-a')).toBe('refused');
+    });
+});

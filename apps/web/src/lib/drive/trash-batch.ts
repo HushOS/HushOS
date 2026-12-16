@@ -23,10 +23,26 @@ export type TrashParts = {
      * to the trash or back (api.ts trashBatch, restoreBatch). The server answers
      * for each; it throws only when the request as a whole fails.
      */
-    trash: (workspaceId: string, nodeIds: string[]) => Promise<{ results: TrashBatchItem[] }>;
-    restore: (workspaceId: string, nodeIds: string[]) => Promise<{ results: RestoreBatchItem[] }>;
+    /*
+     * `beforeSend`: `refuse` asked again where the request really leaves, once the write gate has
+     * let it through (DriveClient.trashMany); it throws, and nothing is sent.
+     */
+    trash: (
+        workspaceId: string,
+        nodeIds: string[],
+        beforeSend?: () => void,
+    ) => Promise<{ results: TrashBatchItem[] }>;
+    restore: (
+        workspaceId: string,
+        nodeIds: string[],
+        beforeSend?: () => void,
+    ) => Promise<{ results: RestoreBatchItem[] }>;
     /* Delete forever (api.ts purgeBatch). */
-    purge: (workspaceId: string, nodeIds: string[]) => Promise<{ results: PurgeBatchItem[] }>;
+    purge: (
+        workspaceId: string,
+        nodeIds: string[],
+        beforeSend?: () => void,
+    ) => Promise<{ results: PurgeBatchItem[] }>;
     /* The folders an item sits in, as far as this device knows; any order. */
     ancestorsOf: (node: DriveNode) => { id: string }[];
     /* Waits before a request is sent again after a busy answer; a timer unless tests say otherwise. */
@@ -99,9 +115,21 @@ const REFUSAL_CODES: Record<TrashRefusal | RestoreRefusal | PurgeRefusal, DriveA
  * full one may need longer. This is the one place that decides how a batch
  * reaches the server. Answers keep the order given.
  */
+/* `refuse`'s answer met where a request leaves: nothing was sent (`TrashParts.trash`). */
+class RefusedAtSend extends Error {}
+/* `refuse` as a check at the dispatch boundary: throws its answer. */
+const refusing = (refuse: TrashParts['refuse'], workspaceId: string) => () => {
+    const refused = refuse?.(workspaceId);
+    if (refused) throw new RefusedAtSend(refused);
+};
+
 async function sendEach<T extends Item>(
     nodes: DriveNode[],
-    send: (workspaceId: string, nodeIds: string[]) => Promise<{ results: T[] }>,
+    send: (
+        workspaceId: string,
+        nodeIds: string[],
+        beforeSend?: () => void,
+    ) => Promise<{ results: T[] }>,
     onLanded: (landed: Answer<T>[]) => void,
     refuse: TrashParts['refuse'],
     pause?: (ms: number) => Promise<void>,
@@ -121,6 +149,7 @@ async function sendEach<T extends Item>(
             const { results } = await send(
                 workspaceId,
                 chunk.map(({ node }) => node.id),
+                refusing(refuse, workspaceId),
             );
             const byId = new Map(results.map((item) => [item.id, item]));
             for (const answer of chunk) {
@@ -341,12 +370,13 @@ export async function purgeBatch(
         new Set(answers.filter(({ item }) => isGone(item)).map(({ node }) => node.id));
     const pause = pauseOf(parts);
     const send: TrashParts['purge'] = async (workspaceId, nodeIds) => {
+        const check = refusing(parts.refuse, workspaceId);
         try {
-            return await parts.purge(workspaceId, nodeIds);
+            return await parts.purge(workspaceId, nodeIds, check);
         } catch (error) {
             if (!isBusy(error)) throw error;
             await pause(BUSY_RETRY_MS);
-            return parts.purge(workspaceId, nodeIds);
+            return parts.purge(workspaceId, nodeIds, check);
         }
     };
     const tell = (landed: Answer<PurgeBatchItem>[]) => {
