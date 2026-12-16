@@ -532,7 +532,8 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                 }
                             }
                         }
-                        if (!loaded && words.isEmpty() && folderId !in state.failedFolders) {
+                        // Never over a family's words (removed, refused, couldn't open): what was written there isn't drawn.
+                        if (!loaded && words.isEmpty() && folderId !in state.failedFolders && !removed && familyProblem == null) {
                             items(ahead, key = { "ahead:" + it.id }) { made ->
                                 NodeRow(model, state, made, onClick = { if (made.isFolder) { query = ""; stack.add(made) } }, onLongClick = {})
                             }

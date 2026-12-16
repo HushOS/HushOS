@@ -21,6 +21,8 @@ import org.junit.Assert.assertTrue
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.verticalScroll
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import org.junit.Before
@@ -374,5 +376,222 @@ class WritesShownTest {
             Thread.sleep(20)
         }
         assertFalse(com.hushos.app.data.platform.WriteMarks.isOpen(failing.toString()))
+    }
+
+    /* An upload into Trips landed while the app's pull after it finds no connection: its row is kept, its node known. */
+    private fun landedWhileOffline(name: String = "Notes.txt", into: String = trips): Pair<java.util.UUID, AtomicBoolean> {
+        val job = TransferQueue.upload(app, File(app.cacheDir, "staged-${System.nanoTime()}").apply { writeText("packing list") }, name, "text/plain", into, null)
+        eventually("drawn pending") { pending(into) == listOf(name) }
+        land(job)
+        val down = AtomicBoolean(true)
+        server.beforeAnswer = { _, path -> if (down.get() && path.endsWith("/changes")) throw java.io.IOException("dropped") }
+        repeat(50) { main(); Thread.sleep(20) }
+        assertEquals("kept while its folder can't be listed again", listOf(name), pending(into))
+        assertNotNull(model.state.value.adding.single().node)
+        return job to down
+    }
+
+    /* Another session of the same account opens in this model (a sign-in again), as DriveViewModelTest does it. */
+    private fun signInAgain() {
+        val first = com.hushos.app.data.drive.Shared.session(app)!!
+        val next = first.copy(token = "next-" + java.util.UUID.randomUUID())
+        server.renewed.add(next.token)
+        com.hushos.app.data.drive.Shared.writeSession(app, next)
+        DriveViewModel::class.java.getDeclaredMethod("signedIn", com.hushos.app.data.account.SessionUser::class.java).apply { isAccessible = true }
+            .invoke(model, com.hushos.app.data.account.SessionUser(first.userId, "", "", 0uL))
+        main()
+    }
+
+    /*
+     * A landed upload's row is kept while its folder can't be listed again; the queue is then emptied and another session
+     * opens in this model. Nothing of the last session's rows is drawn, whatever the queue says next. Fails if the rows
+     * outlive the session they were made in.
+     */
+    @Test
+    fun aNewSessionDrawsNoneOfTheLastOnesUploadRows() {
+        model.refresh(trips)
+        eventually("Trips is listed") { model.state.value.folders.containsKey(trips) }
+        val (_, down) = landedWhileOffline()
+        WorkManager.getInstance(app).pruneWork().result.get()
+        down.set(false)
+        server.beforeAnswer = null
+        signInAgain()
+        model.clearFinished()
+        repeat(30) { main(); Thread.sleep(20) }
+        assertEquals(emptyList<PendingRow>(), model.state.value.adding)
+    }
+
+    /*
+     * A fast upload is first seen by the app already landed, while the pull after it is held: its row is drawn all the same,
+     * under the node it landed as (the job's answer: its progress is gone once it ends), and goes once Trips shows the file.
+     * Fails if a job first seen landed draws nothing, or its row has no node to be found by.
+     */
+    @Test
+    fun aFastUploadFirstSeenLandedIsDrawnUnderItsNode() {
+        model.refresh(trips)
+        eventually("Trips is listed") { model.state.value.folders.containsKey(trips) }
+        val job = queue("Notes.txt")
+        land(job)
+        val held = CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) held.await(30, TimeUnit.SECONDS) }
+        try {
+            eventually("drawn though first seen landed") { pending(trips) == listOf("Notes.txt") && model.state.value.adding.single().node != null }
+            assertEquals("the node it landed as", trips, server.node(model.state.value.adding.single().node!!).parentId)
+        } finally {
+            held.countDown()
+            server.beforeAnswer = null
+        }
+        eventually("Trips shows the file, its row gone") { "Notes.txt" in names(trips) && model.state.value.adding.isEmpty() }
+    }
+
+    /*
+     * An upload lands in Elsewhere, whose first listing hasn't come: its row stays until Elsewhere is listed, then goes with
+     * the file shown. Fails if a row goes because its folder isn't listed yet.
+     */
+    @Test
+    fun aLandedUploadsRowStaysInAFolderNotListedYet() {
+        assertFalse(model.state.value.folders.containsKey(elsewhere))
+        val job = TransferQueue.upload(app, File(app.cacheDir, "staged-${System.nanoTime()}").apply { writeText("packing list") }, "Notes.txt", "text/plain", elsewhere, null)
+        eventually("drawn pending") { pending(elsewhere) == listOf("Notes.txt") }
+        land(job)
+        repeat(50) { main(); Thread.sleep(20) }
+        assertEquals(listOf("Notes.txt"), pending(elsewhere))
+        model.refresh(elsewhere)
+        eventually("Elsewhere shows the file, its row gone") { "Notes.txt" in names(elsewhere) && model.state.value.adding.isEmpty() }
+    }
+
+    /*
+     * A row kept after its landing's pull failed goes once a sync's own redraw draws the file, not only hidden by it. Fails
+     * if only a refresh of the folder retires it.
+     */
+    @Test
+    fun aSyncThatDrawsTheFileRetiresItsRow() {
+        model.refresh(trips)
+        eventually("Trips is listed") { model.state.value.folders.containsKey(trips) }
+        val (_, down) = landedWhileOffline()
+        down.set(false)
+        server.beforeAnswer = null
+        model.viewModelScope.launch { model.liveSync() }
+        eventually("drawn by the sync, its row gone") { "Notes.txt" in names(trips) && model.state.value.adding.isEmpty() }
+    }
+
+    /*
+     * Another device moves the new file out of Trips before this phone listed Trips again: once a sync tells it so, the row
+     * goes, though Trips will never show the file. Fails if a row waits for its folder whatever the feed said of its node.
+     */
+    @Test
+    fun aRowGoesWhenTheFeedSaysItsFileMoved() {
+        model.refresh(trips)
+        eventually("Trips is listed") { model.state.value.folders.containsKey(trips) }
+        val (_, down) = landedWhileOffline()
+        val node = model.state.value.adding.single().node!!
+        server.moveAs(node, elsewhere)
+        down.set(false)
+        server.beforeAnswer = null
+        model.viewModelScope.launch { model.liveSync() }
+        eventually("its row gone") { model.state.value.adding.isEmpty() }
+        assertFalse("Notes.txt" in names(trips))
+    }
+
+    /*
+     * A folder made while its folder's first listing was out, then listed unreadable (another client wrote what this phone
+     * can't open): it is the unreadable row alone, never also the copy made here. Fails if the row drawn ahead is kept beside it.
+     */
+    @Test
+    fun aRowDrawnAheadOfTheFirstListingAndListedUnreadableIsNotKept() {
+        val made = model.state.value.folders.getValue(server.root).first { it.id == trips }
+        val begun = DriveState.stamp()
+        val state = DriveState().withRow("folder", made)
+        assertEquals(listOf(made.id), state.aheadOfFirst("folder").map { it.id })
+        val after = state.with("folder", com.hushos.app.data.vault.Listed(emptyList(), listOf(made.node)), begun)
+        assertEquals(emptyList<String>(), after.folders.getValue("folder").map { it.id })
+        assertEquals(listOf(made.id), after.unread.getValue("folder").map { it.id })
+    }
+
+    /*
+     * No pending row in a folder names a node: its rows are never read to find one (a large folder on every recomposition).
+     * Fails if `pendingIn` walks the folder's rows when nothing needs them.
+     */
+    @Test
+    fun pendingInReadsNoRowsWhenNoNodeIsKnown() {
+        val walked = object : java.util.AbstractList<com.hushos.app.data.vault.Opened>() {
+            override val size = 50_000
+            override fun get(index: Int): com.hushos.app.data.vault.Opened = throw AssertionError("the folder's rows were read")
+        }
+        val state = DriveState(folders = mapOf("folder" to walked), adding = listOf(PendingRow("upload:a", "folder", "Notes.txt", folder = false)))
+        assertEquals(listOf("upload:a"), state.pendingIn("folder").map { it.key })
+    }
+
+    /*
+     * A row is said shown once while it stands, also after its write's span ended (an upload's job ends before its folder is
+     * listed again); a new row for the key, after the last went, is said again. Fails if the span's end lets a row say it twice.
+     */
+    @Test
+    fun rowShownIsSaidOnceWhileTheRowStands() {
+        val marks = com.hushos.app.data.platform.WriteMarks
+        val key = java.util.UUID.randomUUID().toString()
+        fun shown() = ShadowLog.getLogsForTag("HushOS.write").count { it.msg.startsWith("upload:row-shown $key") }
+        marks.began(marks.UPLOAD, key)
+        marks.rowShown(marks.UPLOAD, key)
+        marks.ended(marks.UPLOAD, "completed", key)
+        marks.rowShown(marks.UPLOAD, key)
+        assertEquals(1, shown())
+        marks.rowRetired(key)
+        marks.rowShown(marks.UPLOAD, key)
+        assertEquals(2, shown())
+    }
+
+    /*
+     * A pending row composed and measured but not placed (as a lazy list prefetches the row below its viewport) says
+     * nothing; one placed in view says it is shown. Fails if `row-shown` is said when the row is composed rather than seen.
+     */
+    @Test
+    fun rowShownWaitsUntilTheRowIsInView() {
+        fun drawn(row: PendingRow, inView: Boolean) {
+            val activity = org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).setup().get()
+            activity.setContent {
+                com.hushos.app.ui.HushOSTheme {
+                    androidx.compose.ui.layout.Layout(content = { PendingNodeRow(row) }) { measurables, constraints ->
+                        val placeables = measurables.map { it.measure(constraints) }
+                        layout(constraints.maxWidth, 200) { if (inView) placeables.forEach { it.place(0, 0) } }
+                    }
+                }
+            }
+            repeat(20) { main(); Thread.sleep(10) }
+        }
+        fun said(row: PendingRow) = ShadowLog.getLogsForTag("HushOS.write").filter { it.msg.contains(row.key) }.map { it.msg.substringBefore(' ') }
+        val below = PendingRow("folder:below-" + java.util.UUID.randomUUID(), trips, "Plans", folder = true)
+        drawn(below, inView = false)
+        assertEquals(emptyList<String>(), said(below))
+        val seen = PendingRow("folder:seen-" + java.util.UUID.randomUUID(), trips, "Plans", folder = true)
+        drawn(seen, inView = true)
+        assertEquals(listOf("create:row-shown"), said(seen))
+    }
+
+    /*
+     * A job ends as uploaded on an earlier run's landed record, so its row has no node to be found by; the app's pull after
+     * it finds no connection. Trips, listed from what this phone holds, is no news of the file: the row stays until a
+     * listing after a pull that answered. Fails if a listing from the phone's own copy counts as one.
+     */
+    @Test
+    fun aRowWithoutItsNodeWaitsForAListingAfterAnAnsweredPull() {
+        model.refresh(trips)
+        eventually("Trips is listed") { model.state.value.folders.containsKey(trips) }
+        val job = queue("Notes.txt")
+        eventually("drawn pending") { pending(trips) == listOf("Notes.txt") }
+        val upload = java.util.UUID.randomUUID().toString()
+        com.hushos.app.data.transfers.Reservations.reserved(app, upload, server.workspace, job.toString(), System.currentTimeMillis(), null)
+        com.hushos.app.data.transfers.Reservations.idle(upload)
+        com.hushos.app.data.transfers.Reservations.completed(app, upload)
+        land(job)
+        val down = AtomicBoolean(true)
+        server.beforeAnswer = { _, path -> if (down.get() && path.endsWith("/changes")) throw java.io.IOException("dropped") }
+        repeat(50) { main(); Thread.sleep(20) }
+        assertEquals(null, model.state.value.adding.single().node)
+        assertEquals(listOf("Notes.txt"), pending(trips))
+        down.set(false)
+        server.beforeAnswer = null
+        model.refresh(trips)
+        eventually("its row gone after a listing that followed an answered pull") { model.state.value.adding.isEmpty() }
     }
 }

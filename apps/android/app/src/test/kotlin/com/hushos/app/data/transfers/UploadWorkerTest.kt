@@ -219,7 +219,7 @@ class UploadWorkerTest {
     @Test
     fun aCleanLandingLeavesNoLandedRow() {
         val id = UUID.randomUUID()
-        assertEquals(ListenableWorker.Result.success(), run(worker(id, staged(id))))
+        assertTrue(run(worker(id, staged(id))) is ListenableWorker.Result.Success)
         assertEquals(1, begins())
         assertEquals(emptyList<Reservations.Record>(), records())
     }
@@ -358,7 +358,7 @@ class UploadWorkerTest {
     fun aCleanLandingStoppedPartWayStillEndsTheRerunAsUploaded() {
         val id = UUID.randomUUID()
         val file = staged(id)
-        assertEquals(ListenableWorker.Result.success(), run(worker(id, file)))
+        assertTrue(run(worker(id, file)) is ListenableWorker.Result.Success)
         assertEquals("a rerun after a stop didn't end as uploaded", ListenableWorker.Result.success(), run(worker(id, file)))
         assertEquals(1, begins())
     }
@@ -579,7 +579,7 @@ class UploadWorkerTest {
         val job = worker(id, staged(id))
         server.renewed.add("renewed-token")
         Shared.writeSession(app, first.copy(token = "renewed-token"))
-        assertEquals("the same account's job didn't run after it signed in again", ListenableWorker.Result.success(), run(job))
+        assertTrue("the same account's job didn't run after it signed in again", run(job) is ListenableWorker.Result.Success)
         assertEquals(1, begins())
         val other = UUID.randomUUID()
         val theirs = worker(other, staged(other))

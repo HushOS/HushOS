@@ -161,8 +161,7 @@ fun UnreadableTile(node: NodeView, onMore: (() -> Unit)? = null) {
 /* A pending row (PendingRow) as a tile: dimmed, its name and what is happening, and nothing to tap. */
 @Composable
 fun PendingTile(row: PendingRow) {
-    PendingShown(row)
-    Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { disabled() }.alpha(0.5f)) {
+    Column(Modifier.fillMaxWidth().pendingShown(row).semantics(mergeDescendants = true) { disabled() }.alpha(0.5f)) {
         Box(Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(tileShape).background(Alpine.colors.surface), contentAlignment = Alignment.Center) {
             if (row.folder) FolderMark(72.dp) else PageMark(row.name, 72.dp)
         }

@@ -980,7 +980,7 @@ private fun CoroutineWorker.recordFailure(kind: String, message: String, file: S
     TransferNotices.ended(applicationContext, TransferNotices.Outcome(id.toString(), jobName(), kind == TransferQueue.UPLOAD, TransferQueue.reasonWords(message), inputData.getString("folder")))
 }
 
-/* What an upload job says while it runs (UploadWorker's progress): the node it made, once begun. */
+/* What an upload job says of the node it made: its progress once begun, its output once landed. */
 object UploadOutput {
     const val NODE = "node"
 }
@@ -1211,7 +1211,8 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                         // Its landed row (written at the completion) goes last: a death before here ends a rerun as uploaded.
                         Reservations.forgetLanded(applicationContext, ledger)
                     }
-                    Result.success()
+                    // The node it landed as: the app's row is that node's, never an earlier attempt's its progress named.
+                    Result.success(workDataOf(UploadOutput.NODE to end.value.id))
                 }
                 // Nothing said, nothing recorded: WorkManager drops a cancelled job and reschedules one whose constraint went.
                 JobEnd.Stopped -> Result.retry()

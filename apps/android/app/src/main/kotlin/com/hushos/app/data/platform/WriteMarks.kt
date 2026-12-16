@@ -42,10 +42,14 @@ object WriteMarks {
      */
     fun ended(kind: String, step: String, key: String, always: Boolean = false) {
         val at = began.remove(key)
-        shown.remove(key)
         if (at == null && !always) return
         if (at != null) runCatching { Trace.endAsyncSection(spans.getValue(kind), key.hashCode()) }
         Log.i(TAG, "$kind:$step $key" + (at?.let { " +${SystemClock.uptimeMillis() - it} ms" } ?: ""))
+    }
+
+    /* A pending row is gone: its `row-shown` may be said again only for a new row (the row outlives the write's span). */
+    fun rowRetired(key: String) {
+        shown.remove(key)
     }
 
     /* Tests: whether a write's span is still open. */

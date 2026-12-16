@@ -129,7 +129,7 @@ class FilesWriteModesTest {
         val request = TransferQueue.uploadRequest(job, File(app.filesDir, "queue/$job/content"), item.metadata.mime, item.node.parentId!!, item.id,
             session = TransferQueue.accountTag(Shared.session(app)!!))
         val worker = TestListenableWorkerBuilder<UploadWorker>(app).setId(job).setInputData(request.workSpec.input).setTags(request.tags.toList()).build()
-        assertEquals(ListenableWorker.Result.success(), runBlocking { worker.doWork() })
+        assertTrue(runBlocking { worker.doWork() } is ListenableWorker.Result.Success)
         assertEquals("the provider's row moved without a look at the server", stale, vault.item(notes)!!.node.currentVersion!!.id)
         val append = provider.personalEdit(vault, notes, "wa")
         assertEquals("saved draft", append.readText())
