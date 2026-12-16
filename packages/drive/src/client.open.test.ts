@@ -1133,6 +1133,26 @@ describe('sharing through the write gate', () => {
         await vi.waitFor(() => expect(h.client.writeRefusal(WS, null)).toBeNull());
     });
 
+    test('a share’s own change of its item is filed before it resolves: a poll reporting it later is no news', async () => {
+        let h!: Awaited<ReturnType<typeof behindable>>;
+        h = await behindable({
+            api: {
+                // Granting changes the item on the server, as sealedOnNode does.
+                share: async () => {
+                    h.net.head = 3;
+                    return { share: { id: 's2' } };
+                },
+            },
+        });
+        await h.client.share(
+            notes,
+            { userId: 'sam', encryptionPublicKey: 'x', kemPublicKey: 'k' },
+            'viewer',
+        );
+        await h.client.changesSince(WS, 2);
+        expect(h.client.writeRefusal(WS, null)).toBeNull();
+    });
+
     test('search says it is still getting ready while rows wait for their checks', async () => {
         let opens = false;
         const h = await setup('saved', {

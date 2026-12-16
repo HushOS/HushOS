@@ -874,6 +874,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // listing that crossed the feed) never reaches it: it would put back the key a newer row
         // replaced. It is answered as not open yet, as the device's older rows are (`openCurrent`).
         const stale = new Set(nodes.filter((node) => !isCurrent(node)));
+        // A listing or reply of this catalogue's place says where the server stood: changes past
+        // what is filed are news until filed, whoever fetched them.
+        if (nodes[0]!.workspaceId === catalogueWorkspace)
+            owe(Math.max(...nodes.map((node) => node.changeSeq ?? 0)));
         for (const node of nodes) if (!stale.has(node)) sentEpoch(node.id, node.keyEpoch);
         // A suite this client does not know never reaches the worker: the node stays shut.
         // Rows the device mirrored before nodes carried a suite are suite 1.
@@ -1420,6 +1424,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // A fill from nothing holds no older deletion: a resync said partway through it names
             // nothing it lacks (the first page's head bounds what it fetches), and is let be.
             let fromNothing = cursor === 0;
+            // The first page's head, for a fill from nothing: deletions dropped up to there were
+            // never its to file; one dropped past it (while it filled) was, and starts it over.
+            let firstHead: number | null = null;
             // From nothing, a pull names no deletion: a catalogue that stood anywhere refiles.
             if (cursor === 0 && from) refile = true;
             for (;;) {
@@ -1433,7 +1440,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 // Deletions went by unnamed, on whichever page of an incremental pull it is said:
                 // the mirror may still be current when this pull started from behind it, else it
                 // starts over from nothing.
-                if (page.resync && cursor > 0 && !fromNothing) {
+                if (fromNothing) firstHead ??= page.head ?? null;
+                const missed =
+                    !fromNothing || (firstHead !== null && (page.droppedThrough ?? 0) > firstHead);
+                if (page.resync && cursor > 0 && missed) {
                     refile = true;
                     arrived.length = 0;
                     if (cursor < mirrored) cursor = mirrored;
@@ -1441,6 +1451,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         await mirror.clear(workspaceId);
                         cursor = mirrored = 0;
                         fromNothing = true;
+                        firstHead = null;
                     }
                     continue;
                 }
@@ -1799,6 +1810,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // A row purged, or no longer changed, waits for nothing.
         pruneReopening(plan.todo);
         waitForStaleKeys(plan);
+        heardRows(workspaceId, ordered);
         catalogueCursor = snapshot.cursor;
         holdBack([...hidden, ...orphans]);
         orphaned = orphans.length;
@@ -2090,6 +2102,23 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * before (a listing, the Trash, a reply): writes wait until they open as they now are, so
      * nothing is wrapped under the key their new record replaced (`reopening`).
      */
+    /*
+     * Rows of the device's copy as a build or refile files them: each one's key epoch is the
+     * floor any later answer must reach before it goes to the worker (`isCurrent`), so a listing
+     * that crossed this pull never puts an older key back; and a later change of an item made here
+     * than this session's own ends its exemption (`heardChanges`).
+     */
+    function heardRows(workspaceId: string, rows: readonly NodeView[]) {
+        for (const row of rows) sentEpoch(row.id, row.keyEpoch);
+        heardChanges(
+            workspaceId,
+            rows.flatMap((row) =>
+                row.changeSeq === null
+                    ? []
+                    : [{ kind: 'node' as const, changeSeq: row.changeSeq, node: row }],
+            ),
+        );
+    }
     function waitForStaleKeys(current: Plan) {
         for (const id of current.todo) {
             const held = openedNodes.get(id);
@@ -2159,14 +2188,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         workspaceId: string,
         beforeSend: (() => void | Promise<void>) | undefined,
         send: () => Promise<T>,
-        how: { commits?: boolean } = {},
+        how: { commits?: boolean; check?: () => void } = {},
     ): Promise<T> {
         await ready(workspaceId);
-        if (!beforeSend) return send();
         const gate = options.writeGate;
-        if (gate?.gates(server)) return gate.dispatch(beforeSend, send, how);
+        // Through the gate's dispatch boundary, so the final checks come after admission.
+        if ((beforeSend || how.check) && gate?.gates(server))
+            return gate.dispatch(beforeSend, send, how);
         try {
-            await beforeSend();
+            await beforeSend?.();
+            // The final throwing checks with the send, synchronously: nothing changes between them.
+            how.check?.();
         } catch (error) {
             throw markUnsent(error);
         }
@@ -2178,14 +2210,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
     /* A grant with its stop and its notice (`GrantOptions`) where the request really leaves. */
     function atDispatch<T>(ws: string, bound: GrantOptions, send: () => Promise<T>): Promise<T> {
-        return sendAdmitted(
-            ws,
-            () => {
+        return sendAdmitted(ws, undefined, send, {
+            check: () => {
                 bound.signal?.throwIfAborted();
                 bound.onSend?.();
             },
-            send,
-        );
+        });
     }
     function retire() {
         leaveGate?.();
@@ -2295,6 +2325,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 holdBack([...hidden, ...orphans]);
                 plan = planFrom(ordered, () => true);
                 waitForStaleKeys(plan);
+                heardRows(workspaceId, ordered);
                 const planned = await openPlanned(
                     workspaceId,
                     startedIn,
@@ -3321,7 +3352,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         );
         // A family share goes on the folder's list, which every key change carries it by, in place
         // of whatever the list held for this item and person (the share it replaces, a new role).
+        // The grant changed its item (the feed names it): filed before the list is written, which
+        // the write gate would otherwise refuse as behind; after the ledger, which nothing delays.
         if (record) {
+            await fileOwn(ws).catch(() => {});
             const digest = await recordDigest(record.statement);
             return {
                 share,
@@ -3330,6 +3364,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         const made = { share, listed: true };
         await recorded(made, () => options.ledger?.addShare(node.id, contact.userId));
+        await fileOwn(ws).catch(() => {});
         return made;
     }
     async function nodeShares(node: DriveNode) {
@@ -3831,6 +3866,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 : server.createLink(node.workspaceId, node.id, body),
         );
         const made = { link, token: sealed.token, secret: sealed.secret };
+        // As for a share: filed before a family list is written, after the ledger otherwise.
+        if (sealed.record) await fileOwn(node.workspaceId).catch(() => {});
         if (sealed.record)
             return {
                 ...made,
@@ -3842,6 +3879,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             };
         const granted = { ...made, listed: true };
         await recorded(granted, () => options.ledger?.addLink(linkId, node.id));
+        await fileOwn(node.workspaceId).catch(() => {});
         return granted;
     }
     /* The full URL of a link the owner made, from the sealed copy; null for links made before it existed. */
@@ -4775,7 +4813,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!toRoot)
             return withPlace(
                 node,
-                (await sendAdmitted(ws, beforeSend, () => server.restore(ws, node.id))).node,
+                (
+                    await sendAdmitted(ws, undefined, () => server.restore(ws, node.id), {
+                        check: beforeSend,
+                    })
+                ).node,
             );
         // Confirmed before the hold is taken: nothing waits on the server holding a walk up.
         await ready(ws);
@@ -4788,8 +4830,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 keyEpoch: node.keyEpoch,
             }),
         );
-        const result = await sendAdmitted(ws, beforeSend, () =>
-            server.restore(ws, node.id, { parentKeyEpoch: toRoot.keyEpoch, keyEnvelope }),
+        const result = await sendAdmitted(
+            ws,
+            undefined,
+            () => server.restore(ws, node.id, { parentKeyEpoch: toRoot.keyEpoch, keyEnvelope }),
+            { check: beforeSend },
         );
         return (await decorate([result.node]))[0]!;
     }
@@ -4801,29 +4846,26 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * the nodes it holds, as `withPlace` does for one.
      */
     /* `beforeSend`: the caller's checks, asked where the request leaves (`sendAdmitted`). */
-    function trashMany(
-        workspaceId: string,
-        nodeIds: string[],
-        beforeSend?: () => void | Promise<void>,
-    ) {
-        return sendAdmitted(workspaceId, beforeSend, () => server.trashBatch(workspaceId, nodeIds));
+    function trashMany(workspaceId: string, nodeIds: string[], beforeSend?: () => void) {
+        return sendAdmitted(workspaceId, undefined, () => server.trashBatch(workspaceId, nodeIds), {
+            check: beforeSend,
+        });
     }
-    function restoreMany(
-        workspaceId: string,
-        nodeIds: string[],
-        beforeSend?: () => void | Promise<void>,
-    ) {
-        return sendAdmitted(workspaceId, beforeSend, () =>
-            server.restoreBatch(workspaceId, nodeIds),
+    function restoreMany(workspaceId: string, nodeIds: string[], beforeSend?: () => void) {
+        return sendAdmitted(
+            workspaceId,
+            undefined,
+            () => server.restoreBatch(workspaceId, nodeIds),
+            {
+                check: beforeSend,
+            },
         );
     }
     /* Delete forever for a selection in this workspace's trash, in one request (api.ts purgeBatch). */
-    function purgeMany(
-        workspaceId: string,
-        nodeIds: string[],
-        beforeSend?: () => void | Promise<void>,
-    ) {
-        return sendAdmitted(workspaceId, beforeSend, () => server.purgeBatch(workspaceId, nodeIds));
+    function purgeMany(workspaceId: string, nodeIds: string[], beforeSend?: () => void) {
+        return sendAdmitted(workspaceId, undefined, () => server.purgeBatch(workspaceId, nodeIds), {
+            check: beforeSend,
+        });
     }
 
     /* Delete forever. The server refuses anything not itself in the trash. */
@@ -4834,7 +4876,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /* `beforeSend`: the caller's checks, asked where the request leaves (`sendAdmitted`). */
     async function emptyTrash(beforeSend?: () => void) {
         const ws = ownDriveNow();
-        return sendAdmitted(ws, beforeSend, () => server.emptyTrash(ws));
+        return sendAdmitted(ws, undefined, () => server.emptyTrash(ws), { check: beforeSend });
     }
     /* What could be freed without losing anything current. */
     async function storageBreakdown() {
@@ -4843,7 +4885,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /* One batch of earlier versions removed; returns how many remain. */
     async function discardSupersededVersions(beforeSend?: () => void) {
         const ws = ownDriveNow();
-        return sendAdmitted(ws, beforeSend, () => server.discardSupersededVersions(ws));
+        return sendAdmitted(ws, undefined, () => server.discardSupersededVersions(ws), {
+            check: beforeSend,
+        });
     }
 
     async function listTrash(): Promise<TrashItem[]> {

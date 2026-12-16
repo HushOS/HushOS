@@ -288,7 +288,11 @@ export type TransferManagerOptions = {
      * Sends one write of `api` (the write gate's `dispatch`) with `beforeSend` run once the gate has
      * admitted it, right before it leaves. Without it, `beforeSend` runs right before the call.
      */
-    dispatch?: <T>(beforeSend: () => Promise<void>, send: () => Promise<T>) => Promise<T>;
+    dispatch?: <T>(
+        beforeSend: () => Promise<void>,
+        send: () => Promise<T>,
+        how: { check?: () => void },
+    ) => Promise<T>;
     journal?: UploadJournal;
     /* Without one, every enqueue is taken (tests, and pages with no account). */
     session?: UploadSession;
@@ -1814,6 +1818,8 @@ export function createTransferManager(options: TransferManagerOptions) {
                 // checks run again, then sealed afresh from a fresh look.
                 if (refusedBehind(error) && behindTries++ < BEHIND_TRIES) {
                     await options.writable?.(workspaceId);
+                    // A move is kept back by the place it leaves as much as by where it lands.
+                    if (u.item.move) await options.writable?.(u.item.move.of.workspaceId);
                     if (u.generation !== generation || u.item.status === 'cancelled') return;
                     if (openNodes && u.queued) u.lookAgain = true;
                     continue;
@@ -2115,6 +2121,9 @@ export function createTransferManager(options: TransferManagerOptions) {
                 await u.produced?.beforeComplete?.();
                 recorded = true;
             }
+        };
+        // Synchronous with the head check and the send: a cancel or a lock sends nothing.
+        const check = () => {
             if (u.generation !== generation || u.item.status === 'cancelled')
                 throw new Error('Cancelled.');
             checkHeld(u);
@@ -2129,9 +2138,10 @@ export function createTransferManager(options: TransferManagerOptions) {
                     if (u.generation !== generation) throw new Error('Cancelled.');
                 }
                 const send = () => api.completeUpload(workspaceOf(u), u.uploadId!, parts, move);
-                return options.dispatch
-                    ? await options.dispatch(beforeSend, send)
-                    : await (async () => (await beforeSend(), send()))();
+                if (options.dispatch) return await options.dispatch(beforeSend, send, { check });
+                await beforeSend();
+                check();
+                return await send();
             } catch (error) {
                 if (!refusedBehind(error) || tries >= BEHIND_TRIES) {
                     // Never sent after the run recorded it: the run forgets it again.
@@ -2220,18 +2230,27 @@ export function createTransferManager(options: TransferManagerOptions) {
         u: Internal,
         generation: number,
         ids: { workspaceId: string; nodeId: string },
+        target: DriveNode,
         send: () => Promise<T>,
     ): Promise<T> {
         let recorded = false;
         const beforeSend = async () => {
             await u.produced?.onAttach?.(ids);
             recorded = true;
-            if (u.generation !== generation) throw new Error('Cancelled.');
+        };
+        // Synchronous with the head check and the send: a cancel, a lock, or a family folder that
+        // may no longer be written since the run recorded it sends nothing.
+        const check = () => {
+            if (u.generation !== generation || u.item.status === 'cancelled')
+                throw new Error('Cancelled.');
             checkHeld(u);
+            const refused = options.refuseWrite?.(target);
+            if (refused) throw new Error(refused);
         };
         try {
-            if (options.dispatch) return await options.dispatch(beforeSend, send);
+            if (options.dispatch) return await options.dispatch(beforeSend, send, { check });
             await beforeSend();
+            check();
             return await send();
         } catch (error) {
             if (recorded && isUnsent(error)) u.produced?.onAttachUnsent?.(ids);
@@ -2320,18 +2339,23 @@ export function createTransferManager(options: TransferManagerOptions) {
             if (u.generation !== generation) throw new Error('Cancelled.');
             const uploadId = u.uploadId;
             try {
-                return await sendAttach(u, generation, { workspaceId, nodeId: replaces.id }, () =>
-                    api.attachUpload(
-                        workspaceId,
-                        uploadId,
-                        {
-                            mode: 'same-node',
-                            keyEpoch: replaces.keyEpoch,
-                            contentKeyEnvelope,
-                            versionSignature,
-                        },
-                        u.item.move?.of,
-                    ),
+                return await sendAttach(
+                    u,
+                    generation,
+                    { workspaceId, nodeId: replaces.id },
+                    replaces,
+                    () =>
+                        api.attachUpload(
+                            workspaceId,
+                            uploadId,
+                            {
+                                mode: 'same-node',
+                                keyEpoch: replaces.keyEpoch,
+                                contentKeyEnvelope,
+                                versionSignature,
+                            },
+                            u.item.move?.of,
+                        ),
                 );
             } catch (error) {
                 // The version moved between the listing and the attach: keep both.
@@ -2387,7 +2411,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         });
         if (u.generation !== generation) throw new Error('Cancelled.');
         const uploadId = u.uploadId;
-        const result = await sendAttach(u, generation, { workspaceId, nodeId }, () =>
+        const result = await sendAttach(u, generation, { workspaceId, nodeId }, parent, () =>
             api.attachUpload(
                 workspaceId,
                 uploadId,

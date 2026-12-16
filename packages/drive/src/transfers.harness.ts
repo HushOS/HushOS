@@ -159,6 +159,8 @@ export function harness(
         rewrapHold?: () => Promise<void>;
         /* What an upload into a workspace waits for (DriveClient.ready, through the app). */
         writable?: TransferManagerOptions['writable'];
+        /* The write gate's dispatch boundary (write-gate.ts), as the app passes it. */
+        dispatch?: TransferManagerOptions['dispatch'];
         /* The account's session (a sign-out closes it). */
         session?: TransferManagerOptions['session'];
         /* How many part addresses a begin hands back (all by default), and a lookup of more held until it resolves. */
@@ -580,6 +582,7 @@ export function harness(
         claim: options.claim,
         session: options.session,
         writable: options.writable,
+        dispatch: options.dispatch,
         onPublished: (n) => published.push(n.id),
         // Ids as the server derives them, minted without Web Crypto's real-time digest,
         // which fake timers would never let resolve.

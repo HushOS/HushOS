@@ -819,11 +819,19 @@ describe('the device’s copy beside a rotation', () => {
         h: Harness,
         mirror: Awaited<ReturnType<typeof mirrorOf>>,
         wrap: (call: Rpc) => Rpc = (call) => call,
-        changes: (since: number) => Promise<unknown> = async (since) => ({
-            changes: [],
-            nextCursor: since,
-            hasMore: false,
-        }),
+        // The server's feed as it is: every row changed since, at its latest change.
+        changes: (since: number) => Promise<unknown> = async (since) => {
+            const changed = [...h.rows.values()].filter((row) => row.changeSeq! > since);
+            return {
+                changes: changed.map((node) => ({
+                    kind: 'node',
+                    changeSeq: node.changeSeq!,
+                    node,
+                })),
+                nextCursor: Math.max(since, ...changed.map((row) => row.changeSeq!)),
+                hasMore: false,
+            };
+        },
         more: { gate?: boolean; rotationPartBytes?: number } = {},
     ) {
         const call = (await h.open('reload-device')) as unknown as Rpc;

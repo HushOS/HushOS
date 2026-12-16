@@ -2381,6 +2381,57 @@ describe('queued rows and stashed copies', () => {
         expect(completions).toEqual([]);
     });
 
+    test('a cancel queued while a completion is recorded sends nothing: its check runs with the send', async () => {
+        let cancel: () => void = () => {};
+        const completions: string[] = [];
+        const h = harness({
+            // As the gate: the caller's record first, then — after anything queued meanwhile has
+            // run — its final checks, the head check and the send, together.
+            dispatch: async (beforeSend, send, how) => {
+                await beforeSend();
+                cancel();
+                await Promise.resolve();
+                how.check?.();
+                return send();
+            },
+        });
+        const complete = h.api.completeUpload.bind(h.api);
+        h.api.completeUpload = (async (ws, id, parts, moveOf) => {
+            completions.push(id);
+            return complete(ws, id, parts, moveOf);
+        }) as typeof complete;
+        const [id] = h.manager.enqueue([{ file: fakeFile(CHUNK), parent: node('root', null) }]);
+        cancel = () => void h.manager.cancel(id!);
+        await settle(2_000);
+        expect(completions).toEqual([]);
+        expect(h.item(id!).status).toBe('cancelled');
+    });
+
+    test('a move’s begin kept back while the feed was behind waits for the place it leaves too', async () => {
+        const source = { workspaceId: 'mine', nodeId: 'n-1', versionId: 'v-1', changeSeq: 7 };
+        const asked: string[] = [];
+        const h = harness({ writable: async (workspaceId) => void asked.push(workspaceId) });
+        let refusals = 1;
+        const begin = h.api.beginUpload.bind(h.api);
+        h.api.beginUpload = (async (ws, input) => {
+            asked.push('begin');
+            if (refusals-- > 0) throw new WriteRefused();
+            return begin(ws, input);
+        }) as typeof begin;
+        h.manager.enqueue([
+            {
+                file: fakeFile(CHUNK, 'moved.bin'),
+                parent: node('root', null),
+                origin: 'copy',
+                move: { of: source },
+            },
+        ]);
+        await settle(2_000);
+        // Between the refused begin and the next one, the source's place was asked.
+        const between = asked.slice(asked.indexOf('begin') + 1, asked.lastIndexOf('begin'));
+        expect(between).toContain('mine');
+    });
+
     test('a new version names only its version and object: the node is the file it replaces', async () => {
         const h = harness();
         const file = { ...node('doc'), kind: 'file' as const };

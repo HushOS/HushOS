@@ -85,6 +85,25 @@ describe('the dispatch boundary', () => {
         expect(sent).toEqual([]);
     });
 
+    test('the caller’s final check runs after its hook, with the send: a cancel queued meanwhile stops it', async () => {
+        const { gate, api, sent } = place();
+        let cancelled = false;
+        const sending = gate.dispatch(
+            async () => {
+                // Something already queued runs once the hook is done (a run's stop).
+                queueMicrotask(() => (cancelled = true));
+            },
+            () => api.trash('w', 'x'),
+            {
+                check: () => {
+                    if (cancelled) throw new Error('Cancelled.');
+                },
+            },
+        );
+        await expect(sending).rejects.toThrow('Cancelled.');
+        expect(sent).toEqual([]);
+    });
+
     test('a stop whose ledger write landed is sent all the same', async () => {
         const { gate, api, sent, state } = place();
         await gate.dispatch(

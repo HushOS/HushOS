@@ -312,7 +312,11 @@ export function createWriteGate() {
      * What runs at the dispatch boundary of the next gated write called (`dispatch`): once the gate
      * has let it through, and then the request goes with no wait for the feed in between.
      */
-    let atDispatch: { run: () => void | Promise<void>; commits: boolean } | null = null;
+    let atDispatch: {
+        run?: () => void | Promise<void>;
+        check?: () => void;
+        commits: boolean;
+    } | null = null;
     const wrapped = new WeakSet<object>();
     /* `api` with every write asked of the gate first: refused, nothing is sent. */
     function wrap(api: DriveApi): DriveApi {
@@ -348,7 +352,11 @@ export function createWriteGate() {
                     // ends with its own throwing checks (a session, a family's write state, a cancel);
                     // what it throws leaves the request unsent.
                     try {
-                        await beforeSend.run();
+                        await beforeSend.run?.();
+                        // The caller's final throwing checks (a cancel, a generation, a session, a
+                        // family's write state), run synchronously with the head check and the send:
+                        // nothing can change between them and the request leaving.
+                        beforeSend.check?.();
                     } catch (error) {
                         throw markUnsent(error);
                     }
@@ -394,11 +402,11 @@ export function createWriteGate() {
      * leaves the request unsent (`isUnsent`).
      */
     function dispatch<T>(
-        beforeSend: () => void | Promise<void>,
+        beforeSend: (() => void | Promise<void>) | undefined,
         send: () => Promise<T>,
-        how: { commits?: boolean } = {},
+        how: { commits?: boolean; check?: () => void } = {},
     ): Promise<T> {
-        const hook = { run: beforeSend, commits: how.commits === true };
+        const hook = { run: beforeSend, check: how.check, commits: how.commits === true };
         atDispatch = hook;
         let sending: Promise<T>;
         try {

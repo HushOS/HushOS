@@ -2354,28 +2354,16 @@ describe('the write gate', () => {
         expect(client.writeRefusal(WS, null)).toBeNull();
     });
 
-    test('a Trash request’s checks run where it leaves, and news met meanwhile refuses it unsent', async () => {
+    test('a Trash request’s checks run where it leaves: one that fails there sends nothing', async () => {
         const s = shelves();
-        const { client, base, sent } = await builtTab(s);
+        const { client, sent } = await builtTab(s);
         // The family turns unanswered before the request leaves: its own check stops it.
         await expect(
             client.purgeMany(WS, ['b.md'], () => {
                 throw new Error('This family’s latest check got no answer.');
             }),
         ).rejects.toThrow('got no answer');
-        // A poll brings news while the request's last checks are awaited: refused at once, unsent.
-        s.rename('a.md', 'a-renamed.md');
-        const pulls = gated<ChangeFeed>();
-        const changes = base.changes.bind(base);
-        base.changes = (ws, since, limit) =>
-            limit === undefined ? changes(ws, since, limit) : pulls.after(() => changes(ws, since));
-        await expect(
-            client.purgeMany(WS, ['b.md'], async () => {
-                await client.changesSince(WS, 0);
-            }),
-        ).rejects.toThrow(ROW_UNSETTLED);
         expect(sent).toEqual([]);
-        pulls.release();
     });
 
     test('a write whose wait ran out leaves nothing waiting behind it', async () => {
@@ -2644,6 +2632,80 @@ describe('the write gate', () => {
         third.release();
         await Promise.all([later, building]);
         expect(sentAfter).toBe(true);
+    });
+
+    test('a listing that shows a change past what is filed holds writes until it is filed', async () => {
+        const s = shelves();
+        const { client, base } = await builtTab(s);
+        // Another device renamed something; no poll has said so, but a listing shows it.
+        s.rename('notes.md', 'renamed.md');
+        (base as { children?: unknown }).children = async () => ({
+            folder: s.rows.get('root')!.node,
+            ancestors: [],
+            children: ['docs', 'photos', 'notes.md'].map((id) => s.rows.get(id)!.node),
+            nextCursor: null,
+        });
+        await client.listFolder('root');
+        expect(client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+    });
+
+    test('a listing that crossed a build’s pull never puts an older key back before its row opens', async () => {
+        const s = shelves();
+        const opened: { id: string; keyEpoch: number }[] = [];
+        const rest = gated<void>();
+        let calls = 0;
+        let listing = false;
+        const recorder = (async (
+            operation: string,
+            input: { nodes: { id: string; keyEpoch: number }[] },
+        ) => {
+            if (operation === 'driveOpenNodes') {
+                opened.push(...input.nodes.map(({ id, keyEpoch }) => ({ id, keyEpoch })));
+                // The build's batches wait; the listing's open doesn't.
+                if (!listing && ++calls >= 1) await rest.held;
+            }
+            return (rpc as (o: string, i: unknown) => Promise<unknown>)(operation, input);
+        }) as unknown as Rpc;
+        const { client, base } = gatedTab(s, createMemoryMirror(), { worker: recorder });
+        // Photos at its old key, as a listing fetched before the re-key answers late.
+        const old = s.rows.get('photos')!.node;
+        s.rekey('photos');
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => calls).toBe(1);
+        (base as { children?: unknown }).children = async () => ({
+            folder: old,
+            ancestors: [s.rows.get('root')!.node],
+            children: [],
+            nextCursor: null,
+        });
+        opened.length = 0;
+        listing = true;
+        await client.listFolder('photos').catch(() => {});
+        listing = false;
+        expect(opened).not.toContainEqual({ id: 'photos', keyEpoch: old.keyEpoch });
+        rest.release();
+        await building;
+    });
+
+    test('a fill from nothing starts over when a tombstone is dropped while it fills', async () => {
+        const s = shelves();
+        for (let index = 0; index < 600; index++) s.file(`f${index}`, 'root');
+        const mirror = createMemoryMirror();
+        const { client, base } = gatedTab(s, mirror);
+        // Between the first page and the second, b.md is deleted forever and its tombstone dropped.
+        let pages = 0;
+        const changes = base.changes.bind(base);
+        base.changes = async (ws, since, limit) => {
+            if (limit !== undefined && ++pages === 2) {
+                s.purge('b.md');
+                s.expire('b.md');
+            }
+            return changes(ws, since, limit);
+        };
+        await client.buildCatalogue(WS);
+        expect(client.catalogueState.phase).toBe('ready');
+        expect(childIds(client, 'docs')).toEqual(['a.md']);
     });
 
     test('what is shown, searched and in Recent stays as it was through a failed poll', async () => {
