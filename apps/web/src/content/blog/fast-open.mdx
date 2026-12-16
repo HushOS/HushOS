@@ -1,0 +1,76 @@
+---
+title: 'HushOS 1.15: your encrypted drive opens in a fraction of a second'
+description: HushOS 1.15 shows your drive straight away on iPhone, Android and the web, drawn from the locked copy your device already keeps. On an iPhone 16 Pro, Recent appears in 160 ms. New folders and uploads show the moment you make them, and everything stays end-to-end encrypted.
+date: 2026-12-16
+author: HushOS
+cover: FAST
+tone: blue
+---
+
+import { Cta, Ledger } from '../../components/site/mdx';
+import { Phones } from '../../components/site/screenshot';
+
+Open HushOS and your files are already there. In HushOS 1.15, out today on the web and Android and coming to iPhone as soon as Apple has reviewed it, your drive appears almost as soon as the app does. A new folder or upload shows the moment you make it. And every file is still locked on your device before it leaves, as it always was.
+
+## What you'll notice
+
+- **Your drive is there when you open it.** On an iPhone 16 Pro, Recent shows its first rows 160 ms after the drive starts to open. It used to take 1.89 s.
+- **Android is quicker too.** On an Android emulator, Recent now appears 0.7 s after the app starts, down from 4.6 s.
+- **So is the web.** Reloading HushOS with a slow connection (150 ms each way to the server), your Home page fills in about 0.45 s instead of about 0.9 s.
+- **A new folder appears at once.** It used to take almost a second on a slow connection. Now it's on screen in 4 ms, and the server confirms it in a single round trip.
+- **Uploads appear at once.** A file you add shows in its folder as soon as it is queued, not when it has finished.
+
+<Phones
+    screen="home"
+    alt="HushOS Home on iPhone and Android, with Recent already drawn"
+    className="mt-10 flex items-end justify-center gap-4 sm:gap-6"
+/>
+
+Each figure is a median, measured on a drive of 10,021 items:
+
+<Ledger
+    rows={[
+        ['iPhone 16 Pro, reopening the app', 'Recent’s first rows: 1.89 s before, 160 ms now'],
+        ['Android emulator, from app start', 'Recent’s first rows: 4.6 s before, 0.70 s now'],
+        [
+            'Web, Chromium, 150 ms added delay',
+            'Home’s first rows on a reload: 901 ms before, 447 ms now',
+        ],
+        [
+            'Web, Chromium, 300 ms added delay',
+            'A new folder on screen: 940 ms before, 4 ms now, confirmed by the server in 325 ms',
+        ],
+    ]}
+/>
+
+## Fast, and still end-to-end encrypted
+
+The wait was never the encryption. Unlocking every item of that 10,000-item drive takes about 0.3 s on an iPhone. The time went on the order of things: each app asked the server before it looked at what the device already had, and unlocked the whole drive before it showed a single folder.
+
+So 1.15 changes the order.
+
+**Your device goes first.** Each of your devices already keeps a copy of your folder list, the same locked copy the server holds. HushOS now draws from it before it asks the server anything. Then it checks with the server and updates whatever changed while you were away.
+
+**The folder you're looking at opens first.** Every folder's key is locked under the key of the folder above it. To show one folder, HushOS needs only the short chain of folders above it, then the folder's own items. It unlocks those and shows them. The rest of your drive unlocks in the background, level by level, ready for search and the next folder you open.
+
+**Background work stays out of the way.** On phones, the rest of the drive unlocks in batches at low priority, so the folder on screen always comes first and opening the app costs less battery. On the web, checking who last changed each item is shared across helper workers that hold no keys at all. Search there is ready in about two seconds, down from nearly four.
+
+## Shown at once, confirmed by the server
+
+When you make a folder, it now appears straight away, dimmed, and becomes a normal folder as soon as the server confirms it. If the server says no, the folder goes away and HushOS tells you why. Uploads work the same way: the file shows in its folder while it uploads, and when it lands, only that folder is refreshed.
+
+Fewer trips to the server helped as much. On the web, creating a folder used to take four requests, one after another. Now it takes one. Part of that is a step every app now skips on your own drive: each new folder used to start by asking the server for a number to file its key under, and on your own drive the answer was always the same. So the apps stop asking.
+
+## What stays the same
+
+Your files, their names and their details are locked on your device before anything leaves it, and unlocked only on your devices.
+
+The copy your device keeps is the locked copy, the same one the server holds. HushOS unlocks the names into memory each time it opens, and never writes them to disk unlocked. Signing out deletes the copy along with everything else HushOS kept for your account.
+
+That copy is only for showing. Anything that changes your drive, from a new folder to a move or a share, waits until your device has caught up with the server. Another device may have changed a folder's keys while this one was closed, for example when you stopped sharing it, and HushOS never builds on an old copy.
+
+[How HushOS protects your files](/security) has the details, including what the device's copy keeps and what it leaves out.
+
+<Cta title="Open your drive">
+    HushOS 1.15 is on the web and Android now, and on iPhone as soon as Apple has reviewed it.
+</Cta>
