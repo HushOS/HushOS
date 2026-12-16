@@ -2494,6 +2494,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 continue;
             }
             const { ordered, hidden, orphans } = parentsFirst(snapshot.rows, snapshot.purged);
+            heardRows(workspaceId, ordered);
             // What changed is filed over what was held, so answers stay whole meanwhile; so is
             // what would not open before, which may have been for want of its folder's key.
             const left = new Set(ordered.map((row) => row.id));

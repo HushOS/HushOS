@@ -2096,6 +2096,45 @@ describe('the write gate', () => {
         expect(client.writeRefusal(WS, null)).toBeNull();
     });
 
+    test('a created item another tab changed, filed only from the device’s copy, is exempt no more', async () => {
+        const s = shelves();
+        const base = createMemoryMirror();
+        const other = tab(s.api, base);
+        await other.buildCatalogue(WS);
+        let partway = false;
+        const mirror: TreeMirror = {
+            ...base,
+            snapshot: async (ws) => {
+                if (partway) {
+                    partway = false;
+                    // The other tab pulls a change of what this session made: this tab's pull
+                    // never sees its page, only the copy.
+                    s.rename('made', 'renamed');
+                    await other.catchUp();
+                }
+                return base.snapshot(ws);
+            },
+        };
+        const { client, api, base: server } = gatedTab(s, mirror);
+        await client.buildCatalogue(WS);
+        s.folder('made', 'root');
+        await api.createFolders(WS, [{ id: 'made', parentId: 'root' }] as never);
+        // A catch-up that fails: the next one refiles from the copy.
+        const failing = failingPulls(server);
+        s.rename('a.md', 'a-renamed.md');
+        failing.on = true;
+        await expect(client.catchUp()).rejects.toThrow('Failed to fetch');
+        failing.on = false;
+        partway = true;
+        await client.catchUp();
+        // Behind again (the feed out of reach): the changed item is no longer this session's own.
+        server.changes = async () => {
+            throw new Error('Failed to fetch');
+        };
+        await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+        expect(client.writeRefusal(WS, ['made'])).toBe(ROW_UNSETTLED);
+    });
+
     test('a build’s refile that finds another tab ahead pulls on through it before filing', async () => {
         const s = shelves();
         const base = createMemoryMirror();
