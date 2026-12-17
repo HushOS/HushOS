@@ -160,6 +160,7 @@ describe('push endpoints', () => {
             'https://web.push.apple.com/QGx',
             'https://api.push.apple.com/3/device/x',
             'https://wns2-par02p.notify.windows.com/w/?token=x',
+            'https://push.helium.computer/wpush/v2/gAAA',
         ])
             expect(isPushEndpoint(ok), ok).toBe(true);
         for (const bad of [
@@ -169,6 +170,8 @@ describe('push endpoints', () => {
             'https://fcm.googleapis.com.evil.example/x',
             'https://push.apple.com.evil.example/x',
             'https://evil.example/push.apple.com',
+            'https://push.helium.computer.evil.example/wpush/v2/x',
+            'https://evil.push.helium.computer/wpush/v2/x',
             'https://user:pass@fcm.googleapis.com/x',
             'https://localhost/x',
             'https://169.254.169.254/latest',

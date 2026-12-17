@@ -126,13 +126,15 @@ export function vapidAuthorization(
 
 /*
  * The push services a subscription may point at: the major browsers' own, over HTTPS. Anything
- * else would have this server send requests wherever a client said.
+ * else would have this server send requests wherever a client said. Helium runs its own (minipush,
+ * autopush-compatible); a push server a person picks for themself stays out.
  */
 const PUSH_HOSTS = [
     /^fcm\.googleapis\.com$/,
     /^updates\.push\.services\.mozilla\.com$/,
     /^[a-z0-9-]+\.push\.apple\.com$/,
     /^[a-z0-9-]+\.notify\.windows\.com$/,
+    /^push\.helium\.computer$/,
 ];
 
 export function isPushEndpoint(endpoint: string) {
