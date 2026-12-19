@@ -926,8 +926,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // Kept if the phone can: one too full for it still stops the access.
         runCatching { pending.add(item.node.workspaceId, item.id) }
         try {
-            end()
-        } catch (_: AlreadyEnded) {
+            try { end() } catch (_: AlreadyEnded) {}
+            // Again now it has landed: a key change that ran while it was on its way cleared none of what it owes.
+            runCatching { pending.add(item.node.workspaceId, item.id) }
         } catch (error: Exception) {
             if (error is SharedAgain || (error is ApiError && error.status in 400..499)) {
                 runCatching(restore).onFailure(error::addSuppressed)
@@ -1406,9 +1407,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * In the catalogue's turns: a sync waits for the rotation, and the rotation for a batch opening, never one inside the
-     * other (Batch.kt). `syncLock` first, as a sync takes it before its batches take `openTurn`. The record is made in the
-     * turn too, and cleared only while it is the one made here: a stop of someone else's access meanwhile owes the item again,
-     * and what this run had sealed by then is still open to them. A phone too full to keep it changes the keys all the same.
+     * other (Batch.kt). `syncLock` first, as a sync takes it before its batches take `openTurn`.
+     *
+     * The record is read (or made) in the turn too, and cleared only while it is that one: a stop of someone else's access
+     * meanwhile owes the item again, and what this run had sealed by then is still open to them. For the same reason a
+     * rotation already running that wasn't started for this record (cut short before the stop, or another device's) is
+     * finished first, and a new one follows it. A phone too full to keep a record changes the keys all the same.
      * `owedOnly`: null, with nothing done, when another run finished the item before this one's turn.
      */
     private fun rotateInTurn(item: Opened, progress: (Int) -> Unit, owedOnly: Boolean): RotationResult? {
@@ -1418,8 +1422,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return synchronized(syncLock) {
             synchronized(openTurn) {
                 if (owedOnly && (ws to item.id) !in pending.all()) return null
-                val stamp = runCatching { pending.add(ws, item.id) }.getOrNull()
-                rotateSubtree(item, progress).also { if (stamp != null) runCatching { pending.remove(ws, item.id, stamp) } }
+                val entry = runCatching { pending.entry(ws, item.id) ?: pending.add(ws, item.id) }.getOrNull()
+                // Asked once the stop has landed, so one the server starts after this is late enough, whoever starts it.
+                val running = if (ws.equals(workspaceId, ignoreCase = true)) api.runningRotation()?.takeIf { it.first.equals(item.id, ignoreCase = true) }?.second else null
+                val before = if (running != null && (entry?.began == null || running < entry.began)) rotateSubtree(item, progress) else null
+                val own = rotateSubtree(item, progress) { target -> if (entry != null) runCatching { pending.began(ws, item.id, entry, target) } }
+                if (entry != null) runCatching { pending.remove(ws, item.id, entry) }
+                if (before == null) own else RotationResult(before.done + own.done, (before.skipped + own.skipped).distinct())
             }
         }
     }
@@ -1442,8 +1451,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 }
                 if (rotateInTurn(item, {}, owedOnly = true) != null) finished++
             } catch (error: Exception) {
-                // In a folder in the Trash, which the server doesn't list (409 `trashed`): owed until it opens again.
-                if (error is ApiError && error.code == "trashed") continue
+                // In a folder in the Trash, which the server doesn't list (409 `trashed`): owed until it opens again. Or another
+                // item's key change is under way (409 `rotating`), which may be owed here too: it goes first, this one next time.
+                if (error is ApiError && (error.code == "trashed" || error.code == "rotating")) continue
                 // One that can't finish (its item, or one below it, doesn't open here) stays owed and never holds up the rest.
                 if (error !is ItemUnreadable && error !is RotationStuck && error !is NewerFormat) throw error
                 stuck = stuck ?: error

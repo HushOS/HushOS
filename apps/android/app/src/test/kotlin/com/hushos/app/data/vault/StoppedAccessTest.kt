@@ -2,6 +2,7 @@ package com.hushos.app.data.vault
 
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.SharedAgain
@@ -49,6 +50,12 @@ class StoppedAccessTest {
     private fun vault() = Vault(app, DriveApi(Shared.session(app)!!))
     private fun owed() = PendingRotations.of(app).all()
 
+    private fun sharedWithBoth(item: Opened): List<com.hushos.app.data.trust.OwnedShare> {
+        server.another("henry@example.org", "Henry")
+        vault.addContact("henry@example.org", null)
+        return listOf("Grace", "Henry").map { name -> vault.share(item, vault.loadSettings().contacts.values.single { it.name == name }, "viewer").share }
+    }
+
     /*
      * The server ends Grace's share and the answer never comes. Her row is gone from the sheet, so nobody presses Stop again:
      * the next start changes the file's keys, which her old one still opened. Fails if the key change is forgotten with the
@@ -95,10 +102,8 @@ class StoppedAccessTest {
      */
     @Test
     fun aStopDuringAnothersKeyChangeIsStillOwedItsOwn() {
-        server.another("henry@example.org", "Henry")
-        vault.addContact("henry@example.org", null)
         val item = vault.item(file)!!
-        val (grace, henry) = listOf("Grace", "Henry").map { name -> vault.share(item, vault.loadSettings().contacts.values.single { it.name == name }, "viewer").share }
+        val (grace, henry) = sharedWithBoth(item)
         vault.revokeShare(grace, item)
         var stopped = false
         server.beforeAnswer = { _, path -> if (path.endsWith("rotation/nodes") && !stopped) { stopped = true; vault.revokeShare(henry, item) } }
@@ -168,5 +173,73 @@ class StoppedAccessTest {
         assertEquals(1, vault().also { it.buildCatalogue() }.finishRotations())
         assertTrue(server.node(inside).keyEpoch > held)
         assertEquals(emptyList<Pair<String, String>>(), owed())
+    }
+
+    /*
+     * The folder's keys change for Grace's stop: its own new key goes out, sealed to Henry too, and the app loses the server
+     * before the batch with what is in it. Henry is stopped then. Asked for a key change, the server hands back the one still
+     * running, which already gave him the folder's key: it is finished, and a new one follows, whether in the same run of the
+     * app or the next. Fails if the one he had a key from is taken for his own stop's, and the folder stays open to him.
+     */
+    @Test
+    fun aStopAfterAKeyChangeWasCutShortGetsOneOfItsOwn() = stopAfterOneCutShort(restarted = false)
+
+    @Test
+    fun aStopAfterAKeyChangeWasCutShortGetsOneOfItsOwnAfterARestart() = stopAfterOneCutShort(restarted = true)
+
+    private fun stopAfterOneCutShort(restarted: Boolean) {
+        val folder = server.folder(server.root, "Folder")
+        val inside = server.file(folder, "inside.txt", "inside".toByteArray())
+        vault = vault().also { it.buildCatalogue() }
+        val item = vault.item(folder)!!
+        val (grace, henry) = sharedWithBoth(item)
+        vault.revokeShare(grace, item)
+        server.beforeAnswer = { _, path -> if (path.endsWith("rotation/nodes") && server.node(folder).keyEpoch == server.rotationTarget(folder)) throw java.io.IOException("no network") }
+        try { assertThrows(Unreachable::class.java) { vault.rotate(item) } } finally { server.beforeAnswer = null }
+        val first = server.rotationTarget(folder)!!
+        assertEquals("the folder has its new key, what is in it waits", setOf(folder), server.appliedIn(folder))
+
+        vault.revokeShare(henry, item)
+        if (restarted) assertEquals(1, vault().also { it.buildCatalogue() }.finishRotations()) else vault.rotate(item)
+        assertTrue("a key change of his own", server.node(folder).keyEpoch > first)
+        assertEquals(server.node(folder).keyEpoch, server.node(inside).keyEpoch)
+        assertEquals("inside.txt", server.record(inside).name)
+        assertTrue("finished", !server.running(folder))
+        assertEquals(emptyList<Pair<String, String>>(), owed())
+    }
+
+    /*
+     * Another key change of the file starts and ends while Grace's stop is on its way to the server. Fails if that one, begun
+     * before her access ended, is taken for the stop's.
+     */
+    @Test
+    fun aKeyChangeThatEndsBeforeTheStopLandsDoesNotCountForIt() {
+        val item = vault.item(file)!!
+        val shared = vault.share(item, vault.contacts().single(), "viewer").share
+        server.beforeAnswer = { method, _ -> if (method == "DELETE") { server.beforeAnswer = null; vault.rotate(item) } }
+        vault.revokeShare(shared, item)
+        assertEquals(listOf(server.workspace to file), owed())
+    }
+
+    /*
+     * One item's key change was cut short, and an older one owed is refused while that runs. Fails if the refusal keeps the
+     * first from ever being finished, and with it every other: each start would stop at the same place.
+     */
+    @Test
+    fun aKeyChangeRefusedWhileAnotherRunsLetsItFinish() {
+        val other = server.file(server.root, "other.txt", "other".toByteArray())
+        vault.buildCatalogue()
+        PendingRotations.of(app).add(server.workspace, other)
+        server.failRotationSend = true
+        assertThrows(ApiError::class.java) { vault.rotate(vault.item(file)!!) }
+        server.failRotationSend = false
+        server.extraRoutes = { method, segments, _, _ ->
+            if (method == "POST" && segments.takeLast(2) == listOf(other, "rotation") && server.running(file)) 409 to JSONObject().put("code", "rotating").put("message", "Another rotation is still running") else null
+        }
+        assertEquals(1, vault().also { it.buildCatalogue() }.finishRotations())
+        assertEquals(listOf(server.workspace to other), owed())
+        assertEquals(1, vault().also { it.buildCatalogue() }.finishRotations())
+        assertEquals(emptyList<Pair<String, String>>(), owed())
+        server.extraRoutes = null
     }
 }

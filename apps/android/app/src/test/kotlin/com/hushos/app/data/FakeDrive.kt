@@ -840,7 +840,9 @@ class FakeDrive : AutoCloseable {
                     .put("parentTrashed", above(node).any { it.trashedAt != null })
             })).put("nextCursor", JSONObject.NULL))
 
-            get && at("drive", "workspace") -> ok(JSONObject().put("workspaceId", workspace).put("changeSeq", changeSeq).put("grant", grant).put("root", node(root).json()))
+            get && at("drive", "workspace") -> ok(JSONObject().put("workspaceId", workspace).put("changeSeq", changeSeq).put("grant", grant).put("root", node(root).json())
+                .put("rotation", rotations.entries.firstOrNull { it.value.ws == workspace && !it.value.finished }
+                    ?.let { JSONObject().put("id", it.key).put("nodeId", it.key).put("targetEpoch", it.value.target) } ?: JSONObject.NULL))
             // The feed is state, not a log: each node changed since the cursor once, as it is now.
             get && at("drive", "workspaces", "*", "changes") -> {
                 // A client paging the feed in a loop fails here rather than hanging the test.

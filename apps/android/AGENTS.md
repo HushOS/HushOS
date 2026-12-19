@@ -581,7 +581,8 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 
 - Revoking a share rotates the subtree (`data/vault/Rotation.kt`, the same protocol as the web).
 - The key change is owed (`PendingRotations`) from before the stop is sent, so one whose answer is lost still has it at the next Drive open. A refusal owes nothing.
-    - A run clears only the record it made itself, in its turn: a stop for someone else meanwhile leaves its own. An item in a trashed folder stays owed and holds up no other.
+    - Only a rotation started after a stop landed clears what it owes. The server hands back one still running, which may have given that person the new key: `rotateInTurn` ends it, then starts another. The entry names the target of its own (`PendingRotations.began`), so a plain restart resumes it once.
+    - An item in a trashed folder, or refused as `rotating`, stays owed and holds up no other.
     - A stop whose key change doesn't finish is still a stop: the caller goes on to the next person, and what is unfinished is said until read.
     - Test: `StoppedAccessTest`.
 - Never send a node beside its parent in one batch (`deferChildren`).

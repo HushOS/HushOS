@@ -189,11 +189,11 @@ private fun openRecords(entry: RotationWorkNode, held: ByteArray?, wrappedUnder:
 /* A node a rotation on this device re-keyed: its applied epoch, and the key its unreached children are wrapped under. */
 internal class RotatedKey(val root: String, val epoch: ULong, val previousEpoch: ULong, val previousKey: ByteArray)
 
-internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit): RotationResult {
+internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started: (target: ULong) -> Unit = {}): RotationResult {
     val ws = item.node.workspaceId
     val rootId = item.id
     val trust = trustForWrite()
-    val target = api.startRotation(ws, rootId)
+    val target = api.startRotation(ws, rootId).also(started)
     // The root's chain must be open: its parent key is what the new root key wraps under. Only the item and the folders
     // above it: what else is in its folder is none of this, and a row there that doesn't open must not stop it.
     (if (item.isFolder) rootId else item.node.parentId)?.let { openChain(it, ws) }
@@ -445,6 +445,10 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit): Rotatio
 /*
  * Rotations started and not finished: one that stopped (the trust set didn't load, the network dropped) is tried again
  * at the next Drive open, so a revoke never leaves a subtree half re-locked for long. Account data: a sign-out removes it.
+ *
+ * Each entry is a stop's, and only a rotation started after that stop landed may clear it: one already running may have
+ * sealed the item's new key to the person before. The server hands a running rotation back to whoever asks for one, so an
+ * entry names the target of the one started for it (`began`); an entry without it starts its own once that one ends.
  */
 class PendingRotations(private val file: java.io.File) {
     private fun read(): JSONObject = runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject())
@@ -456,25 +460,43 @@ class PendingRotations(private val file: java.io.File) {
         if (!next.renameTo(file)) { file.writeText(json.toString()); next.delete() }
     }
 
-    /* Owed from now, whatever was before: the entry's own stamp, later than every other's. */
-    fun add(workspaceId: String, nodeId: String): Long = synchronized(LOCK) {
-        val json = read()
-        val stamp = maxOf(System.currentTimeMillis(), (json.keys().asSequence().maxOfOrNull { json.optLong(it) } ?: 0L) + 1)
-        write(json.put("$workspaceId/$nodeId", stamp))
-        stamp
+    class Entry(val stamp: Long, val began: ULong?)
+
+    private fun entry(json: JSONObject, key: String): Entry? = when {
+        !json.has(key) -> null
+        // The stamp alone: nothing was started for it yet, or an earlier version kept it.
+        else -> json.optJSONObject(key)?.let { Entry(it.getLong("at"), it.optLong("began", 0L).takeIf { target -> target > 0 }?.toULong()) } ?: Entry(json.optLong(key), null)
     }
 
-    /* Owed no more; with `stamp`, only while the entry is still that one (another stop may owe the item again since). */
-    fun remove(workspaceId: String, nodeId: String, stamp: Long? = null) = synchronized(LOCK) {
+    fun entry(workspaceId: String, nodeId: String): Entry? = synchronized(LOCK) { entry(read(), "$workspaceId/$nodeId") }
+
+    /* Owed from now, whatever was started before: the entry's own stamp, later than every other's. */
+    fun add(workspaceId: String, nodeId: String): Entry = synchronized(LOCK) {
+        val json = read()
+        val stamp = maxOf(System.currentTimeMillis(), (json.keys().asSequence().mapNotNull { entry(json, it)?.stamp }.maxOrNull() ?: 0L) + 1)
+        write(json.put("$workspaceId/$nodeId", stamp))
+        Entry(stamp, null)
+    }
+
+    /* The rotation started for `entry`, while that is still the one owed. */
+    fun began(workspaceId: String, nodeId: String, entry: Entry, target: ULong) = synchronized(LOCK) {
         val json = read()
         val key = "$workspaceId/$nodeId"
-        if (json.has(key) && (stamp == null || json.optLong(key) == stamp)) { json.remove(key); write(json) }
+        if (entry(json, key)?.stamp == entry.stamp) write(json.put(key, JSONObject().put("at", entry.stamp).put("began", target.toLong())))
+    }
+
+    /* Owed no more; with `entry`, only while that is still the one owed (another stop may owe the item again since). */
+    fun remove(workspaceId: String, nodeId: String, entry: Entry? = null) = synchronized(LOCK) {
+        val json = read()
+        val key = "$workspaceId/$nodeId"
+        val now = entry(json, key)
+        if (now != null && (entry == null || now.stamp == entry.stamp)) { json.remove(key); write(json) }
     }
 
     /* (workspace, node) pairs, oldest first. */
     fun all(): List<Pair<String, String>> = synchronized(LOCK) {
         val json = read()
-        json.keys().asSequence().toList().sortedBy { json.optLong(it) }.mapNotNull { key ->
+        json.keys().asSequence().toList().sortedBy { entry(json, it)?.stamp }.mapNotNull { key ->
             key.split("/").takeIf { it.size == 2 }?.let { it[0] to it[1] }
         }
     }
