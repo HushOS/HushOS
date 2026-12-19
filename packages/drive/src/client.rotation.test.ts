@@ -6,6 +6,7 @@ import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
 import type { DriveApi, NodeView, RotateNodeWire, RotationWorkNode, UploadNodeInput } from './api';
 import { DriveApiError } from './api';
 import { createDriveClient, type DriveNode, type Rpc } from './client';
+import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { createWriteGate, NOT_CAUGHT_UP } from './write-gate';
 import { createMemoryMirror } from './mirror';
 import { createTransferManager } from './transfers';
@@ -900,16 +901,54 @@ describe('the device’s copy beside a rotation', () => {
             await answered;
             return rotateNodes(...args);
         }) as typeof rotateNodes;
-        const client = await reload(h, mirror);
+        // With the app's wait for a feed behind: none of it is spent on a key change.
+        const client = await reload(h, mirror, undefined, undefined, { gate: true });
         await client.buildCatalogue(WS);
         expect(client.writeRefusal(WS, null)).toBeNull();
         const rotating = client.rotate(h.row(S) as never);
         await expect.poll(() => sent).toBe(true);
-        expect(client.writeRefusal(WS, null)).toBe(NOT_CAUGHT_UP);
+        // Said as the key change it is, never as a feed out of reach, and refused at once: queued work
+        // waits for the keys instead, for as long as the batch takes.
+        expect(client.writeRefusal(WS, null)).toBe(KEY_CHANGE_PENDING);
+        let refused: string | null = null;
+        void client.admitWrite(WS).catch((error: Error) => (refused = error.message));
+        let settled = false;
+        const waiting = client.keysSettled(WS).then(() => (settled = true));
+        const queued = client.admitQueued(WS);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(refused).toBe(KEY_CHANGE_PENDING);
+        expect(settled).toBe(false);
         answer();
         await rotating;
+        await waiting;
+        await queued;
         expect(client.writeRefusal(WS, null)).toBeNull();
     });
+
+    test.each(['the batch fails', 'Drive locks'])(
+        'a key change that ends without finishing lets what waited for its keys go on (%s)',
+        async (how) => {
+            const h = await setup();
+            let end!: () => void;
+            const ended = new Promise<void>((resolve) => (end = resolve));
+            let sent = false;
+            h.api.rotateNodes = (async () => {
+                sent = true;
+                await ended;
+                throw new Error('Failed to fetch');
+            }) as typeof h.api.rotateNodes;
+            const client = await reload(h, await mirrorOf(copyOf(h)));
+            await client.buildCatalogue(WS);
+            const rotating = client.rotate(h.row(S) as never).catch(() => {});
+            await expect.poll(() => sent).toBe(true);
+            const waiting = client.keysSettled(WS);
+            if (how === 'Drive locks') client.close();
+            else end();
+            await waiting;
+            end();
+            await rotating;
+        },
+    );
 
     test('a rotation sent in several parts through the write gate holds others back, never its own later parts', async () => {
         const h = await setup();

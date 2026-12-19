@@ -526,6 +526,7 @@ function bench() {
                 .map((version, index) => ({ id: version.id, current: index === list.length - 1 }))
                 .reverse();
         },
+        admitQueued: async () => {},
         async discardVersion(node, versionId, whileCurrent) {
             versions.asked.push(versionId);
             if (versions.fromBefore && whileCurrent !== undefined)
@@ -618,6 +619,31 @@ describe('Replace and delete the original', () => {
         if (saved.status !== 'saved' || !saved.versionId) throw new Error('saved');
         const purged = await purgeEarlierVersions(b.versions, file, saved.versionId, here);
         expect(purged).toEqual({ status: 'purged', deleted: 2 });
+        expect(b.files.get(id)!.versions.map((version) => version.bytes)).toEqual([[0]]);
+    });
+
+    test('news that moment doesn’t leave the original behind: each delete waits until the place takes it', async () => {
+        const b = bench();
+        const id = b.add('photo.jpg', [1, 2]);
+        const file = b.asNode(id);
+        const saved = await saveVersion(b.start, {
+            file,
+            folder: b.folder,
+            startedFrom: file.currentVersion!.id,
+            bytes: Uint8Array.from([0]),
+        });
+        if (saved.status !== 'saved' || !saved.versionId) throw new Error('saved');
+        // As the drive client's write gate: refused until its news is in (DriveClient admitQueued).
+        let behind = true;
+        b.versions.admitQueued = async () => void (behind = false);
+        const discard = b.versions.discardVersion.bind(b.versions);
+        b.versions.discardVersion = async (...args) => {
+            if (behind) throw new Error('This folder changed on another device.');
+            await discard(...args);
+        };
+        expect(await purgeEarlierVersions(b.versions, file, saved.versionId, here)).toMatchObject({
+            status: 'purged',
+        });
         expect(b.files.get(id)!.versions.map((version) => version.bytes)).toEqual([[0]]);
     });
 

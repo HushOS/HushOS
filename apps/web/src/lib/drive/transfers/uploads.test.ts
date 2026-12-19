@@ -18,6 +18,8 @@ const world = vi.hoisted(() => ({
     grants: [] as unknown[],
     queued: [] as unknown[],
     made: [] as string[],
+    /* Settles once the place takes writes (DriveClient.admitQueued). */
+    admitted: Promise.resolve() as Promise<void>,
     asked: [] as unknown[],
     answers: [] as unknown[],
 }));
@@ -44,6 +46,7 @@ vi.mock('@/lib/drive/drive', () => ({
         staleTime: 15_000,
     }),
     clientFor: () => ({
+        admitQueued: () => world.admitted,
         createFolderPath: async (parent: DriveNode, [name]: string[]) => {
             world.made.push(`${parent.id}/${name}`);
             return [folderNode(`made-${name}`, name!, parent.id)];
@@ -97,10 +100,28 @@ beforeEach(() => {
         made: [],
         asked: [],
         answers: [],
+        admitted: Promise.resolve(),
     });
 });
 
 describe('a folder dropped into someone else’s', () => {
+    test('makes its folders once the place takes writes, rather than fail on news or a key change that moment', async () => {
+        let admit!: () => void;
+        world.admitted = new Promise<void>((resolve) => (admit = resolve));
+        const dropping = enqueueDropped(
+            new QueryClient(),
+            folderNode('A'),
+            dropped('Trip/report.pdf'),
+            [],
+        );
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(world.made).toEqual([]);
+        admit();
+        await dropping;
+        expect(world.made).toEqual(['A/Trip']);
+        expect(went()).toEqual(['made-Trip/report.pdf']);
+    });
+
     test('never follows a folder of its name that moved to another audience since it was drawn', async () => {
         const receipts = folderNode('receipts', 'Receipts');
         const queryClient = new QueryClient();
