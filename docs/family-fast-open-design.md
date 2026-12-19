@@ -81,7 +81,7 @@ The web upload queue pools up to 200 epochs per workspace, families included, an
 
 The own drive's targets apply to a family folder reopened with its copy on the device:
 
-- The first rows within 200 ms of the folder screen, on the iPhone and the web. The Mac opens family folders only in Finder, through the live `FamilyEnumerator` (`apps/ios/Files/FamilyFileProvider.swift:133–150`), which stays live (question 2), so the Mac is measured but held to no target here.
+- The first rows within 200 ms of the folder screen, on the iPhone and the web. The Mac opens family folders only in Finder, through the live `FamilyEnumerator` (`apps/ios/Files/FamilyFileProvider.swift:133–150`), which stays live (decision 2), so the Mac is measured but held to no target here.
 - No request on that path, apart from the web's session check (fast-open note, question 2).
 - With families present, the own drive's first rows stay within today's ranges.
 - Family rows open in batches.
@@ -315,11 +315,11 @@ Client parity: each PR changes the web, the iPhone with the Mac, and Android, wi
 6. **Draw from the device** (3.2, 3.3), with batches on the phones and the web's provisional gates. This is the change that should be felt.
 7. **The numbers after**, written here. The web's pool for family records (3.5) is decided from them.
 
-## 6. Open questions
+## 6. Decided
 
-For the owner. The last review agreed with the first three recommendations; it was not asked about the fourth.
+By the owner, 2026-12-19:
 
-1. **Should offline family rows have a limit?** Recommendation: no. A family on a flight must still see its folder, and a limit would protect little: a kept file already outlives a removal it hasn't heard of, and 3.5 accepts that. The alternative is to hide a family's device rows 30 days after its last confirmed sync.
-2. **The Files and Finder extensions?** Recommendation: they stay on the live path for now. They are read-only today (`apps/ios/Files/FamilyFileProvider.swift:60–72`), but they run in their own processes with cached listings and decrypted copies. The cost is that the Mac, which opens family folders only in Finder, gets no faster from this step. A device path for `FamilyEnumerator` would be its own design, with a change to rule 9.
-3. **Should folders pool too, with a server rule** (in a family folder, refuse a new node whose epoch isn't above a running target)? Recommendation: not now. It needs one contract across every insertion path (batched folders, uploads begun before a run, conflict copies, copies), a reason carried through the API, and strict `>`, since equality marks a run's progress (`packages/db/src/groups.ts:997–1009`). Revisit if family folder creation shows in the numbers.
-4. **Should the sidebar's family list draw before route 2?** Recommendation: yes, from the inventory, named from the stored roots.
+1. **Offline family rows have no time limit.** A family on a flight must still see its folder, and a limit would protect little: a kept file already outlives a removal it hasn't heard of, and 3.5 accepts that.
+2. **The Files and Finder extensions stay on the live path for now.** They are read-only today (`apps/ios/Files/FamilyFileProvider.swift:60–72`), but they run in their own processes with cached listings and decrypted copies. The cost is that the Mac, which opens family folders only in Finder, gets no faster from this step. A device path for `FamilyEnumerator` would be its own design, with a change to rule 9.
+3. **New folders don't pool epochs.** A server rule could allow it (in a family folder, refuse a new node whose epoch isn't above a running target), but it needs one contract across every insertion path (batched folders, uploads begun before a run, conflict copies, copies), a reason carried through the API, and strict `>`, since equality marks a run's progress (`packages/db/src/groups.ts:997–1009`). Revisit if family folder creation shows in the numbers.
+4. **The sidebar's family list draws before route 2,** from the inventory, named from the stored roots.
