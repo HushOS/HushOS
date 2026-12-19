@@ -1970,7 +1970,7 @@ extension Vault: SaveRunWriter {
     }
 
     /*
-     * A write like any other (apps/ios/AGENTS.md, writes in family folders): in its own `writing` scope, deciding at its
+     * A write like any other (apps/ios/docs/families.md, Writes in family folders): in its own `writing` scope, deciding at its
      * entry whether it writes as a family's (familyTarget), so the final gate lets a family folder's clean-up through, and
      * refuses it (the clean-up left for later) while the folder may not be written.
      */

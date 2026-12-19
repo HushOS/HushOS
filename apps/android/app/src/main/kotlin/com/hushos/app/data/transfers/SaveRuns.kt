@@ -1355,7 +1355,7 @@ class SaveRun private constructor(
                 if (rekeyed || FamilyUploads.waits(error, since != null)) {
                     // A key change reached the file or its folder: what this upload began is over, the file is looked up
                     // again (its keys as the server holds them now; startedFrom kept for the version check), and it is
-                    // sealed afresh, after a pause while the change is still walking (apps/android/AGENTS.md, family uploads).
+                    // sealed afresh, after a pause while the change is still walking (apps/android/docs/families.md, Family uploads).
                     runCatching { settled(started, null, false) }
                     if (rekeyed) {
                         if (++rekeys > 3) throw stop(SaveRunStopped.Reason.FAILED, SaveRuns.reason(error))
@@ -1702,7 +1702,7 @@ class VaultSaveWriter(private val vault: Vault, private val epoch: SaveRunJourna
     }
 
     /*
-     * A write like any other (apps/android/AGENTS.md, family folders): in its own `writing` scope, deciding at its entry
+     * A write like any other (apps/android/docs/families.md, Writes in family folders): in its own `writing` scope, deciding at its entry
      * whether it writes as a family's (familyTarget), so the final gate lets a family folder's clean-up through, and refuses
      * it (the clean-up left for later) while the folder may not be written.
      */

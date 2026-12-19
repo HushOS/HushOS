@@ -1,0 +1,185 @@
+# Families: rules every native client keeps
+
+What the iPhone, the Mac and Android all do in a family, whatever the code is called. Each client's own document names its functions, files and screens, and says where it differs:
+
+- [Android](../apps/android/docs/families.md)
+- [iOS and the Mac](../apps/ios/docs/families.md)
+- [hushos-core](../crates/hushos-core/docs/families.md), which signs, seals, opens and judges everything below
+
+A change to a rule here changes it on every client, in the same pull request. The plan is `docs/groups-mobile-plan.md`; the design is `docs/groups-design.md`, `docs/optional-verification.md` and `docs/family-sharing-design.md`. Routes are numbered as there.
+
+## Answers from the server
+
+- No answer (status 0), 408, 429 and 5xx say nothing about the family. Nothing is wiped, deleted or let go of on them, and what was open stays open.
+- Only a 404 `not-member` wipes a family.
+- A 401 is the lost session, wherever it comes.
+- Every group request carries `HushOS-Group-Write: 3`. The server refuses an admission whose signed invitation gives roles from an older client with 426 `unsupported`, said as "Update HushOS to do this." and never sent again.
+- A phone never buys a family place. The server decides that from `HushOS-Client`, which every resend carries.
+
+## The family guard
+
+`docs/optional-verification.md` 2.8.
+
+- One store per account, beside the contact guard: the same lock, sealed with `contact_guard_seal` kind `families` under the settings key, its envelope beside it.
+- Merged with the core's `merge_pin` and never lowered.
+- A store that doesn't read is unreadable, never absent.
+- The guard an acceptance hands back is stored before the device record.
+- The write barrier goes up before the core commits an acceptance (`accept_served`, `accept_joining`) and comes down only once the guard is stored. While it is up, every family write and send is refused; reading goes on.
+- Letting a family go is two-phase over `forget_group`: what it hands back is stored, then it is asked again. A guard that can't be stored stops the wipe.
+- A not-member wipe keeps the guard and the settings pin. Sign-out deletes the guard with the contact guard.
+
+## Joining
+
+1. `join_first_use`
+2. The version 4 joins record is kept.
+3. `accept_joining`
+4. The guard, the device record, the folders and the settings pin, in that order.
+
+A relaunch finishes from the joins record. Nobody compares words to join.
+
+## Writes and moves
+
+- A family folder's nodes open only through `open_listed_node`, and its writes take keys from the ledger only, at the epoch opened: `new_node_key` (dropped with `forget_node_key` when the server refuses), `writable_node_key`, and `rewrap_node` for a move. Never the personal key path.
+- A record signed again (a rename, a copy, a replacement's name) takes its form from the core's `copy_form` over the committed chain, never from the person's own trust set alone.
+- Delete forever deletes exactly the row given, in its own workspace: a family's or this account's, never a share's.
+- Restore puts an item back in place, or under its family folder's own top folder while its folder is in the Trash too.
+- Copy stays within its place. Only Move crosses between one's own files and a family folder, as the web's `lib/drive/move-across.ts`:
+    - each file is downloaded at the version read and uploaded under the destination's keys, with `moveOf` on begin;
+    - the server deletes the source in the transaction that completes the upload. Nothing goes to the Trash, and a source that changed fails `stale` and stays;
+    - a folder is made at the destination, its files moved one by one, and the source folder goes to the Trash once it holds only folders. It is never purged.
+- A completion refused because a key change reached the file while its parts went up (409 `conflict` with `data.conflicted`, a late `rotating` or `stale`) is waited out: aborted, and sealed afresh. The wait gives up after half an hour, and its row says "Finishing a key change…" meanwhile.
+
+### New family folder
+
+Route 21, the core's `area_create_body`, managers only. The core names, seals and signs the top folder and grants its key to every active member; nothing of the folder's keys crosses the FFI. It goes through the staging gate, and is built again over another manager's change (`stale`), three times at most. Once staged, anything thrown while sending is said as kept, never offered as a fresh Create: a second Create would send the first and make a second folder. A kept one another change overtakes is said until read.
+
+## Walks
+
+A key change carried through a folder, node by node, with the core's `rotate_node`. The web's `walks.ts` is the model.
+
+- A device walks only for its own reason: the top folder listed at the run's target under the latest key.
+- No batch holds a node beside its parent. The server judges each node on its own, so another device could win the parent while this one wins the child, sealed under a key nobody kept.
+- A batch holds the folder's key lock from its first fresh key until each is committed or dropped, and every write that derives a key takes the same lock. Otherwise a write could be sealed under a pending key the server then refuses.
+- Only what the server applied is committed (`rotate_commit`); the rest is dropped (`rotate_drop`).
+- A parent in or under a trashed folder is found through the folder's change feed from its start, with no page cap. The children route refuses those.
+- A background pass is bound to its session and stops only between batches, never with a batch's keys pending.
+
+## Inviting and letting in
+
+- **Invite** (route 11): the client picks the invitation's id, a fresh lowercase UUID. The core signs the statement (`invitation_sign`) with roles `[members]` or none and an expiry of now + 7 days in whole seconds, worked out once per send; the server takes it within five minutes of its own. `SyncFirst` syncs the family once in its turn and signs again.
+- **Let them in** opens a dialog once this device has checked what the invitation gives (the core's `invited_roles`, with the inviter's ML-DSA key from route 6). It says "{first} will manage the family." only when the statement gives `members`. A check that couldn't be made says so, with Try again, and Let them in waits for one that succeeded.
+- The roles the dialog showed are held to. An admission whose member list gives the newcomer other roles is never written or sent, a kept one from an earlier press included, and is said as "What {first}’s invitation gives has changed. Open Let them in again."
+- A statement that doesn't check out gives nothing: a plain member, logged, and nothing said to the person.
+- Admitting, in this order:
+    1. The newcomer is pinned first-seen (`firstSeen: "family"`). A changed account goes to the changed-account steps.
+    2. Any kept admission of theirs is sent before anything new is signed.
+    3. Staged through the gate below: the family synced, route 3's head checked against the chain (the core doesn't check `expectedRevision`, so this is the only guard), and route 16's keys and invitation read again. `admit_body` gets no roles of the client's own; the core applies what the statement gives and, for `members`, seals the family's key in the same call.
+    4. The clock is read in the family's turn, right before `admit_body`. A statement at or past its expiry gives nothing.
+- **Not now** asks once, and turns them down (route 26).
+
+## Kept calls
+
+A roster call is kept on disk before it is sent, sealed by the core, one family call at a time.
+
+### The staging gate
+
+Every roster call goes through one entry point: admissions, roles, the handover, removals, key replacements, the sharing setting, and folders made or deleted.
+
+- Every kept call of the family is sent first. What each came to is kept to be said.
+- Nothing new is staged while any is unresolved: "An earlier change to {family} hasn’t reached the server yet. Try again once it has."
+- An admission held for keys the account has since replaced, whose person no longer waits on route 16, is retired so it blocks nobody. In the member list just synced it counts as landed, and quietly; otherwise "An earlier admission of {first} wasn’t sent; let them in again." Still waiting, or a read that didn't answer, keeps it.
+- A store or list that can't be read throws. It never reads as empty, so nothing is signed again or skipped.
+
+### Sending
+
+The settings are read afresh before every send, and a failed read sends nothing: the ledger would judge against a pin another device may have replaced. The core then judges the call (`outbox_open`), and the same bytes go each time.
+
+| Answer                  | What happens                                               |
+| ----------------------- | ---------------------------------------------------------- |
+| No answer, 5xx, 408/429 | The same bytes again, then kept                            |
+| `grants-due`            | The owed grants are posted, then the same bytes            |
+| `stale`                 | Synced, and signed again over the winner                   |
+| `not-member`            | The not-member wipe, which deletes the family's kept calls |
+
+A call that carried a full 256 grants (the core's cap) has more owed. They are filled on route 22 once it lands, once it is found landed, and at the next open (route 3's `due.grants`).
+
+### Saying what they came to
+
+- What a kept call came to (a refusal, or a change another one overtook) is written to disk before its entry is deleted, once per outbox id, and wiped with the family.
+- It is said until read, and only while its session is the current one.
+
+## Roles and the handover
+
+- Let them manage, Stop them managing and Make them the organizer are each confirmed once, and go. No role waits for a check of their words: the manager rule was dropped 2026-12-01 (`docs/optional-verification.md` 3.6).
+- Four operations share route 18: grant, take, billing to them, step down. The operation is kept with the call, so one is never said as another's. Another operation's end is kept to be said, and this one goes on; landed or overtaken, a request the member list already satisfies is done.
+- While another is unresolved this one waits, except the handover's billing step, which stays pending with its record unstaged so the next open goes on with it.
+- A settings read that doesn't answer is pending only for the caller's own kept call.
+
+### The handover record
+
+Making someone else the organizer is two calls: billing to them, then this account's step down.
+
+- The handover is kept on the device before its first call, and marked `staged` once billing's call is kept. Confirming the same one again leaves it as it is, so a refused or overtaken billing call is never signed afresh.
+- One this attempt made and never staged goes when a read before staging throws, so the next open never hands over a handover the screen said failed. Unless billing's call to them is already kept, which is staged in fact.
+- Whatever the marker says, billing's call ending marks it staged before its entry goes.
+- The next open finishes one stopped between its two calls. A failed sync is never read as done.
+- A step down refused for good retires it. Both are organizers then, and Finish handing over to {first} is the person's to press.
+- Every attempt judges the freshly synced member list. Billing is given only while this account holds it and no other handover is half done; the step down goes only while the person it was handed to holds billing.
+
+## Leaving
+
+Route 20, the web's `family-leave.ts`.
+
+- It is held back with the web's reason: "Make someone else the organizer first." or "Let someone else manage the family first."
+- `ends-lapsed` names the plans, and the next press confirms them by id.
+- A second press while one is under way sends nothing.
+- A leave that lands runs the not-member wipe. The account's plan and storage are then read again.
+
+## Sharing from family folders
+
+`docs/family-sharing-design.md`.
+
+### The setting
+
+The core's `policies_body`, staged through the gate and sent on route 7, managers only, judged on the member list just synced. Narrowing asks first. A list with `unknownPolicies` is never changed.
+
+### A share or link
+
+- It is a family write, with a record the core signs (`family_share_record`) sent as `record`. A 409 `family-sharing` means the setting doesn't allow this person. The 409s `member`, `shared-by-other`, `too-many-shares` and `too-many-links` are said in plain words.
+- It gets no entry in the personal settings ledger. Its entry goes on the folder's sealed `family-shares` document: `[recordDigest, addedAt, nodeId, grantee]`, the grantee a user id or `link:<id>`, one live entry per item and grantee. A role change replaces the pair's entry in the same edit.
+- The list is read, checked, changed, signed, sealed with its key version, and PUT over the version read. A `stale` answer reads again and redoes the change. A key change checks the family and tries once more.
+- A list that couldn't be written after the share was made leaves the share standing, and says so.
+
+### Ending one
+
+- Every entry of the pair comes off, whatever record the server serves. It is done when none is on the version written, or at once when the list holds none.
+- A 404 `ended` is done. No definite answer owes the removal before the error is said. Any other refusal changes nothing and owes nothing. What is owed is tried again later, and sharing the pair again drops it.
+- The item gets new keys: a rotation of that node, walked with the family's carry. 403 `forbidden` means it is the folder's top, 409 another key change; both stay due. A manager's device re-keys what is due after each family check, first finishing an item's change route 25 still names (a member's device only one it started); a top folder gets Replace keys.
+- In My files, the ledger entry leaves before the DELETE, and is put back only when the server definitely refuses (409 `conflict`: shared again since).
+
+### The device's mark of each list
+
+- It is kept whole, its `records` too, and only moves forward. A signed list's mark is kept only once its PUT landed.
+- **Only a family check's read counts what a list holds as seen.** Every other read and write moves the version and digest alone, because it may have read the list while someone who left was still on the member list.
+- Every member's device reads each writable folder's list at each family check, since any of them may walk the folder's key change. Marks are kept only when nobody has left unmarked, asked before the lists and again after, at the same member list version. Shares outlive their maker only where they were seen listed while the maker was in the family.
+- Marks and owed removals are written only while their session stands, so late work puts nothing back after a wipe.
+
+### Shares in a walk
+
+- The list is read again for every batch, after that batch's page of work, so a share listed meanwhile is carried.
+- Every batch is judged by the mark as the walk began: one that moved with each batch would let a list read twice pass what its first reading refused. The list must still follow the newest mark kept. A refusal stops the walk and ends nothing.
+- A list that can't be opened ends the grants it judges. It is written again once, empty, and its mark kept once that PUT lands.
+- A link the core couldn't seal again counts as ended, never as one of those left by someone who left.
+
+### What people see
+
+- A received share says "From Maya in Lindqvist family". It is Unverified only when the core's `share_record_check_as_grantee` fails, and that takes the place of the item's own mark.
+- Who can open, in Info: everyone in the family, then each person once by the nearest grant ("Ana Ruiz, through “Taxes”"), and "Anyone with the link". The path goes up at most 64 steps. A read that failed, or a folder that can't be found, says it isn't everyone, with Try again, never the family alone.
+- A row says only the item's own people or link, as in My files.
+- The share sheet lists "Everyone in {family}" as Family, and this account as "Family member", never Owner.
+
+### Without location and camera details
+
+- The copy's share or link goes on the version's own route, with its own record and list entry. Once the server made it, the copy stays, listed or not.
+- A photo that can't be cleaned any more stops the share. The original is never shared in its place.
+- Replace and delete asks once who could already have the photo is read: the family first, then everyone outside it on the way up, ended links included. When not all of it could be read, that is said first.

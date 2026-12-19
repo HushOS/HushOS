@@ -66,6 +66,7 @@ The rules are the shared client's (`crates/hushos-client/src/disk.rs`), carried 
 
 ## Families
 
+- The rules every client keeps are in `docs/families-clients.md`, and the code in `apps/ios/docs/families.md`: read both before changing family code. Below is only what is the Mac's own.
 - **Each family is a location of its own**, named after it, read only. The code is the iPhone's (`FamilyFileProvider`, `FamilyFilesDomains`); the app runs the check that adds one (`FamilySync.locate`, `MacModel.readFamilies`): every five minutes, and every 30 seconds while the window is open. It asks for no Enable of its own once HushOS has one.
 - **Only a family checked here is put in Finder.** One that was never joined says **Join on the web**: the Mac has no screen that shows whose family it is.
 - **Locked, not refused afterwards.** A family's items are declared without writing, so macOS refuses before anything changes. The phone can't do this: Files fails to put such an item in place.
