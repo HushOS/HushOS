@@ -1,5 +1,34 @@
 # Changelog
 
+## [1.15.1](https://github.com/HushOS/HushOS/compare/v1.15.0...v1.15.1) (2026-12-19)
+
+
+### Bug fixes
+
+* **android:** always finish changing the keys after someone's access is stopped, and keep listings true ([#663](https://github.com/HushOS/HushOS/issues/663)) ([e5fc6a0](https://github.com/HushOS/HushOS/commit/e5fc6a0e2b89efde94bcc621bc8ed1b602240163))
+* **android:** check a picked file's name with the server before it's uploaded ([#653](https://github.com/HushOS/HushOS/issues/653)) ([d0c66d4](https://github.com/HushOS/HushOS/commit/d0c66d43222522d9488dd6c20b90109c96b76e15))
+* **android:** keep a new folder or upload on screen until its real row is drawn ([#647](https://github.com/HushOS/HushOS/issues/647)) ([1e2b57e](https://github.com/HushOS/HushOS/commit/1e2b57eef091e8572f9c7336a42c2678f38cde45))
+* **android:** stop older listings removing a new folder or upload ([#641](https://github.com/HushOS/HushOS/issues/641)) ([34a7170](https://github.com/HushOS/HushOS/commit/34a717054ec24365e8139b4794b8dca5d460d6a3))
+* **apps:** never delete for good what someone else put in a folder a save run made ([#656](https://github.com/HushOS/HushOS/issues/656)) ([f9e4b5a](https://github.com/HushOS/HushOS/commit/f9e4b5a75c86368cd599d8f92044070858ff65a6))
+* **auth:** accept helium's push server for browser notifications ([12822a8](https://github.com/HushOS/HushOS/commit/12822a87bfc16c681bfaedb28fac604d7d532607))
+* **drive:** keep a folder in the trash while its keys change ([#650](https://github.com/HushOS/HushOS/issues/650)) ([70f5738](https://github.com/HushOS/HushOS/commit/70f5738ef89ce1bae42b11ec8ce4a64123685277))
+* **drive:** let ordinary actions wait out this tab's own key change ([#655](https://github.com/HushOS/HushOS/issues/655)) ([1d3fca1](https://github.com/HushOS/HushOS/commit/1d3fca1d8f1463255ae9bf956a8e0f73d6a7e751))
+* **drive:** refuse a move, restore or share made from an out-of-date copy of an item ([#654](https://github.com/HushOS/HushOS/issues/654)) ([ca5b851](https://github.com/HushOS/HushOS/commit/ca5b85151bc39a9c0d71b2223f38b295e8fdb290))
+* **drive:** send each upload from one tab only ([#644](https://github.com/HushOS/HushOS/issues/644)) ([cd05be5](https://github.com/HushOS/HushOS/commit/cd05be57dfda3a418ac530794bcc89d8650d9b6a))
+* **drive:** wait for a key change, and ask about a changed file, before refusing a write ([#652](https://github.com/HushOS/HushOS/issues/652)) ([ad53353](https://github.com/HushOS/HushOS/commit/ad53353f0b4d915b45706bf171155954ea09cdaa))
+* **drive:** write only once the drive has caught up with the server ([#649](https://github.com/HushOS/HushOS/issues/649)) ([c7a89e2](https://github.com/HushOS/HushOS/commit/c7a89e2dcee688388c6a434c21ba361a0aa6a9f1))
+* **ios:** always finish changing the keys after someone's access is stopped ([#657](https://github.com/HushOS/HushOS/issues/657)) ([3677c52](https://github.com/HushOS/HushOS/commit/3677c52d02baf1b07679df167fd6c845af0acf6a))
+* **ios:** draw a new folder exactly once through its handover ([#640](https://github.com/HushOS/HushOS/issues/640)) ([a652597](https://github.com/HushOS/HushOS/commit/a652597f6e3818a982473488fb78795142d41184))
+* **ios:** finish a sign-out even when the Files app is using the account ([#651](https://github.com/HushOS/HushOS/issues/651)) ([8bed5a6](https://github.com/HushOS/HushOS/commit/8bed5a67f42612ba8d6e196f4e5857ba69ecf088))
+* **ios:** offer only real places in Move, and draw a new folder in one place ([#659](https://github.com/HushOS/HushOS/issues/659)) ([4194b00](https://github.com/HushOS/HushOS/commit/4194b00b26754265b411076b4067d5b353e5e39d))
+* **ios:** wipe the phone before telling the server at sign-out, and settle background uploads ([#660](https://github.com/HushOS/HushOS/issues/660)) ([acf6285](https://github.com/HushOS/HushOS/commit/acf62850f1ccd86ff35e739878ed01691eafcfb0))
+* keep nothing fetched after a sign-out or a family's removal ([#645](https://github.com/HushOS/HushOS/issues/645)) ([b7b7e9b](https://github.com/HushOS/HushOS/commit/b7b7e9b5742b17c5af8e45cb1991b9baf862788b))
+* **web:** check keys and trust when they're used, not before a wait ([#662](https://github.com/HushOS/HushOS/issues/662)) ([4d6b586](https://github.com/HushOS/HushOS/commit/4d6b5863d59d7b68d7fb5abb09e3bb9cc036acf8))
+* **web:** clear a family off the device when the server stops listing it ([#646](https://github.com/HushOS/HushOS/issues/646)) ([b80c342](https://github.com/HushOS/HushOS/commit/b80c3429dd5e201974c9bf5362b5a8a4e6a3ef34))
+* **web:** don't give search and tags a last word before the files are loaded ([#658](https://github.com/HushOS/HushOS/issues/658)) ([e005e13](https://github.com/HushOS/HushOS/commit/e005e13114d51be63bb68165122396ea0191d0db))
+* **web:** keep a new folder or upload on screen through its handover ([#638](https://github.com/HushOS/HushOS/issues/638)) ([abfd1a6](https://github.com/HushOS/HushOS/commit/abfd1a69e8f4dbf42d0c2071a13645bb215b5b4f))
+* **web:** keep what one session began out of the next ([#661](https://github.com/HushOS/HushOS/issues/661)) ([8dc214a](https://github.com/HushOS/HushOS/commit/8dc214a83ce77811f00d142ae8426b5963e06f87))
+
 ## [1.15.0](https://github.com/HushOS/HushOS/compare/v1.14.0...v1.15.0) (2026-12-15)
 
 
