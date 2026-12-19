@@ -1,0 +1,65 @@
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_3dbf6f64ad48f1 358,363-366
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_fde310162b538f 2016,2131
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_7ab6dc0263018c 895,897
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Mirror.swift
+  s_74bad5870d9d78::t_34a8f9651e5bbf 14-17,55-56,65-67,342-351
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Offline.swift
+  s_74bad5870d9d78::t_c533f3af0d87e5 101,202,504-521
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/OfflineFamilies.swift
+  s_4677cab5ae2f49::t_d591ea769e752b 177-181,183
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Tags.swift
+  s_4677cab5ae2f49::t_d7480931f244a3 246-248
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Unbacked.swift
+  s_4677cab5ae2f49::t_308cbc52778691 435-438
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyKeeps.swift
+  s_4677cab5ae2f49::t_5cf12c9abc472b 240,273-274,327,336
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Catalogue.swift
+  s_4677cab5ae2f49::t_eb9a077c5ac1da 873-874,880
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Disk.swift
+  s_4677cab5ae2f49::t_bc1e1c49325066 94,97-98
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Families.swift
+  s_4677cab5ae2f49::t_d5c46260f90b82 300-302
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_0560007d4f26ef 1632,1653-1654
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_05d21a3e3a4df0 556-557
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  s_4677cab5ae2f49::t_db671f487cf089 640-641
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/KeptFolderTests.swift
+  s_4677cab5ae2f49::t_58de5b73387b44 221-242
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/ThumbnailOfTests.swift
+  s_4677cab5ae2f49::t_affcef4873849e 3,101-185
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyFilesTests.swift
+  s_4677cab5ae2f49::t_4015dcdeae436b 1131-1152
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyKeepTests.swift
+  s_4677cab5ae2f49::t_871dcc11f2b8c9 228-245
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyTagsTests.swift
+  s_4677cab5ae2f49::t_b8f3cdaa9a5a72 245-271
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b3e6c02b0dbc241cb8671f5b20d5410cbaf4efd8",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_74bad5870d9d78": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e86d1240-a359-4687-a593-245707f8e561",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
