@@ -163,32 +163,33 @@ describe('a family folder that may not be changed', () => {
 });
 
 describe('the clean-up where each request leaves', () => {
-    test('a sign-out that starts while the folder’s write state is looked up sends nothing', async () => {
+    test.each([
+        ['a sign-out', { on: false, refused: null }],
+        ['the family folder turning read-only', { on: true, refused: 'Read-only now.' }],
+    ])('%s while the drive is confirmed for it: nothing is sent', async (_what, then) => {
         const sent: string[] = [];
-        const state = { on: true };
-        const client = {
-            // As the client does: the caller's checks once admitted, nothing sent if they throw.
-            trashMany: async (_ws: string, ids: string[], beforeSend?: () => Promise<void>) => {
-                await beforeSend?.();
-                sent.push(`trash ${ids.length}`);
-                return { results: [] };
-            },
-            purgeMany: async () => ({ results: [] }),
+        const now = { on: true, refused: null as string | null };
+        // As DriveClient sendAdmitted: the drive confirmed, then the check and the send together.
+        const request = async (what: string, check?: () => void) => {
+            await Promise.resolve();
+            Object.assign(now, then);
+            check?.();
+            sent.push(what);
+            return { results: [] };
         };
-        let lookups = 0;
         const sends = cleanUpSends(
-            () => state.on,
-            () => client,
+            () => now.on,
+            () => ({
+                trashMany: (_ws, _ids, check) => request('trash', check),
+                purgeMany: (_ws, _ids, check) => request('purge', check),
+            }),
             async () => {},
-            // The second look (where the request leaves) is the one a sign-out overtakes.
-            async () => {
-                if (++lookups === 2) state.on = false;
-                return null;
-            },
-            { pause: async () => {} },
+            async () => null,
+            { pause: async () => {}, refuseNow: () => now.refused },
         );
-        const fates = await sends.trash('ws', ['node-a']);
+        expect((await sends.trash('ws', ['node-a'])).get('node-a')).toBe('refused');
+        Object.assign(now, { on: true, refused: null });
+        expect((await sends.purge('ws', ['node-a'])).get('node-a')).toBe('refused');
         expect(sent).toEqual([]);
-        expect(fates.get('node-a')).toBe('refused');
     });
 });

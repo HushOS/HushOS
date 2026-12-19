@@ -116,9 +116,9 @@ const REFUSAL_CODES: Record<TrashRefusal | RestoreRefusal | PurgeRefusal, DriveA
  * reaches the server. Answers keep the order given.
  */
 /* `refuse`'s answer met where a request leaves: nothing was sent (`TrashParts.trash`). */
-class RefusedAtSend extends Error {}
+export class RefusedAtSend extends Error {}
 /* `refuse` as a check at the dispatch boundary: throws its answer. */
-const refusing = (refuse: TrashParts['refuse'], workspaceId: string) => () => {
+export const refusing = (refuse: TrashParts['refuse'], workspaceId: string) => () => {
     const refused = refuse?.(workspaceId);
     if (refused) throw new RefusedAtSend(refused);
 };

@@ -250,7 +250,7 @@ export const transfers = createTransferManager({
     claim: claimUpload,
     // Each destination's own client confirms it first (DriveClient.ready): one's own drive, a
     // share's (through one's own client), or a family folder's. Then, while that client's feed is
-    // behind the server's head, it waits for the feed to catch up, and is refused if it can't
+    // behind the server's head, it brings the feed in and waits, and is refused if it can't
     // (rule 9): nothing is sealed meanwhile, and the gate on every request asks again as it goes.
     writable: async (workspaceId) => {
         const client = clientFor(workspaceId);

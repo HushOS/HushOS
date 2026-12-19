@@ -936,7 +936,7 @@ describe('the device’s copy beside a rotation', () => {
         wrap: (call: Rpc, news: () => Promise<void>, file: () => void) => Rpc,
     ) {
         let file = () => {};
-        let filed: Promise<void> | null = null;
+        const pulls = { filed: Promise.resolve() };
         const since = (from: number) => {
             const changed = [...h.rows.values()].filter((row) => row.changeSeq! > from);
             return {
@@ -953,7 +953,7 @@ describe('the device’s copy beside a rotation', () => {
         // Another device changes something outside the folder, and a poll hears of it.
         const news = async () => {
             h.touch(M);
-            filed = new Promise((resolve) => (file = resolve));
+            pulls.filed = new Promise((resolve) => (file = resolve));
             polling = true;
             const heard = client.changesSince(WS, 0);
             polling = false;
@@ -965,7 +965,7 @@ describe('the device’s copy beside a rotation', () => {
             await mirrorOf(copyOf(h)),
             (call) => wrap(call, news, () => file()),
             async (from) => {
-                if (!polling) await filed;
+                if (!polling) await pulls.filed;
                 return since(from);
             },
             { gate: true, rotationPartBytes: 1 },
@@ -1004,13 +1004,12 @@ describe('the device’s copy beside a rotation', () => {
     test('another device’s news between two batches is waited for, and the walk goes on', async () => {
         const h = await setup();
         const { client, news, file } = await walked(h, (call) => call);
-        let heard: Promise<void> | null = null;
+        const heard: Promise<unknown>[] = [];
         await client.rotate(h.row(S) as never, () => {
-            heard ??= news()
-                .then(() => setImmediate(file))
-                .then(() => {});
+            if (!heard.length) heard.push(news().then(() => setImmediate(file)));
         });
-        await heard;
+        expect(heard).toHaveLength(1);
+        await Promise.all(heard);
         for (const id of [S, P, Q, C, D]) expect(h.row(id).keyEpoch).toBe(TARGET);
     });
 

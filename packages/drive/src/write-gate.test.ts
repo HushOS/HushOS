@@ -21,6 +21,8 @@ describe('the dispatch boundary', () => {
                 sent.push(`revoke ${id}`),
                 { revoked: true }
             ),
+            updateLink: async () => ({ link: {} }),
+            resealShare: async () => ({ resealed: true }),
             createFolders: async (_ws: string, folders: { id: string }[]) => (
                 sent.push('createFolders'),
                 {
@@ -81,6 +83,10 @@ describe('the dispatch boundary', () => {
         expect(state.filed).toBe(1);
         await api.revokeShare('w', 's');
         expect(state.filed).toBe(1);
+        // A link's new settings and a share sealed again change their item, which the reply doesn't say.
+        await api.updateLink('w', 'l', {} as never);
+        await api.resealShare('w', 's', {} as never);
+        expect(state.filed).toBe(3);
     });
 });
 

@@ -367,8 +367,8 @@ export type DriveClientOptions = {
      */
     writeGate?: Pick<WriteGate, 'register' | 'gates' | 'dispatch'>;
     /*
-     * How long a write asked while behind waits for this client's feed to catch up before it is
-     * refused (`admitWrite`); 15 s without it. Tests set 0 to see the refusal at once.
+     * How long queued work waits for this client's feed to catch up before it is refused
+     * (`admitWrite`); 15 s without it. Tests set 0 to see the refusal at once.
      */
     writeGraceMs?: number;
     /*
@@ -3493,8 +3493,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             !familyGrant(share) &&
             ((await options.ledger?.read())?.shares[node.id] ?? []).includes(person);
         const pair = { nodeId: node.id, grantee: person };
-        // Taken off the ledger only once the write gate has admitted the stop (it may wait for the
-        // feed first), then the drive asked again right before sending (`ready`).
+        // Taken off the ledger only once the write gate has admitted the stop.
         let removed = false;
         try {
             await endOnServer(node.workspaceId, pair, () =>
@@ -4826,7 +4825,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function restore(node: DriveNode, toRoot?: DriveNode, beforeSend?: () => void) {
         const ws = node.workspaceId;
         beforeSend?.();
-        // Asked again where the request leaves, after any wait for the feed (`sendAdmitted`).
+        // Asked again where the request leaves (`sendAdmitted`).
         if (!toRoot)
             return withPlace(
                 node,

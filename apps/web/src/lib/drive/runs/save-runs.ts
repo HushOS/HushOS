@@ -199,6 +199,7 @@ function deps(queryClient: QueryClient): SaveRunDeps {
             clientFor,
             (workspaceId, uploadId) => driveApi.abortUpload(workspaceId, uploadId),
             refuseChangeNow,
+            { refuseNow: (workspaceId) => refuseChange(workspaceId) ?? null },
         ),
         // Looked into through the workspace's own client, whose catalogue holds the whole tree.
         holdingOnly: (workspaceId, ids, ours) =>

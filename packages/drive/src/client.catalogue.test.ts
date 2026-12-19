@@ -2388,6 +2388,8 @@ describe('the write gate', () => {
             'completeUpload upload-uploaded',
             'abortUpload upload-other',
         ]);
+        // The server chose the upload's id: it names an upload to complete, never an item to remove.
+        await expect(api.trash(WS, 'upload-uploaded')).rejects.toThrow(NOT_CAUGHT_UP);
         // Nothing new is wrapped under what it made: the feed may have re-keyed it meanwhile.
         await expect(
             api.createFolders(WS, [{ id: 'inner', parentId: 'made' }] as never),
