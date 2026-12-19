@@ -560,6 +560,48 @@ class DriveViewModelTest {
     }
 
     /*
+     * The emailed sign-up link starts the app, which still holds a stored session. The server answers that the session has
+     * ended: the link is used, as it would be signed out. Confirmed, it isn't (it stays good for after a sign-out), and the
+     * person is told why. Fails if a link is refused with "You're signed in" for a session about to be signed out, or spent
+     * under one the server confirms.
+     */
+    @Test
+    fun aSignUpLinkWaitsForTheSessionCheck() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        Shared.writeOrigin(app, server.origin)
+        fun startWith(session: org.json.JSONObject, check: (DriveViewModel, spent: Boolean) -> Unit) {
+            val release = java.util.concurrent.CountDownLatch(1)
+            val asked = server.requests.size
+            server.beforeAnswer = { _, path -> if (path == "auth/session") release.await(15, java.util.concurrent.TimeUnit.SECONDS) }
+            server.extraRoutes = { _, segments, _, _ -> if (segments == listOf("auth", "session")) 200 to session else null }
+            val next = DriveViewModel(app)
+            try {
+                next.openLink("hushos://register/complete#verify=${"t".repeat(43)}")
+                until(next, "opened from the stored session") { next.state.value.gate == Gate.SIGNED_IN && next.state.value.sessionPending }
+                repeat(20) { main(); Thread.sleep(20) }
+                assertEquals("nothing said before the answer", null, next.state.value.notice)
+                release.countDown()
+                until(next, "decided") { next.state.value.notice != null || next.signup?.step == DriveViewModel.SignupStep.LINK_FAILED }
+                check(next, server.requests.drop(asked).any { it.contains("auth/register/verify") })
+            } finally {
+                release.countDown()
+                server.beforeAnswer = null
+                server.extraRoutes = null
+                next.viewModelScope.cancel()
+            }
+        }
+        startWith(org.json.JSONObject().put("user", org.json.JSONObject().put("id", server.userId).put("name", "").put("email", ""))) { next, spent ->
+            assertTrue("${next.state.value.notice?.text}", next.state.value.notice!!.text.startsWith("You’re signed in"))
+            assertEquals("not spent", false, spent)
+        }
+        startWith(org.json.JSONObject()) { next, spent ->
+            assertEquals(Gate.SIGNED_OUT, next.state.value.gate)
+            assertTrue("the link is used: ${next.signup}", spent)
+        }
+    }
+
+    /*
      * A link followed as the app starts waits for the session check; the person signs out before it answers. Signing in
      * again (the same account here) opens nothing of the last session's link. Fails if a sign-out the person chose keeps a
      * waiting link for the next sign-in, which would open it unasked.

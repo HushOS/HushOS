@@ -466,6 +466,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - It does so until the three-word check confirms it, or the server says it was confirmed elsewhere (`WordsWaiting`).
     - A recovery's new words use the same marker, so an app stopped on them shows them again too.
 - A sign-up link opened while signed in is not used: a notice says to sign out first, and the link stays good.
+    - It waits for the server to answer for the stored session (`sessionPending`): one that has ended uses the link. Test: `aSignUpLinkWaitsForTheSessionCheck`.
 
 ## Data and sync
 

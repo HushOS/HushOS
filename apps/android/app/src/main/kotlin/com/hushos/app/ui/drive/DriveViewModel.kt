@@ -2381,9 +2381,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun openSignupLink(link: String) = viewModelScope.launch {
         // Not over an account being made (it signs in as it finishes): then the gate below says so.
         creatingAccount.first { !it }
-        // A link that started the app comes before the stored session is restored: decided once it has been, so a
-        // signed-in phone never spends the one-use link.
-        if (state.first { it.gate != Gate.CHECKING }.gate == Gate.SIGNED_IN) {
+        // A link that started the app comes before the stored session is restored, and the server may then say that session
+        // has ended: decided once it has answered for it, so a signed-in phone never spends the one-use link, and one about to
+        // be signed out never refuses it.
+        if (state.first { it.gate != Gate.CHECKING && !it.sessionPending }.gate == Gate.SIGNED_IN) {
             val who = state.value.user?.email?.ifEmpty { null }
             notifyUntilRead("You’re signed in${who?.let { " as $it" }.orEmpty()}. To create another account, sign out, then open the link again.")
             return@launch
