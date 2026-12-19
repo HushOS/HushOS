@@ -101,13 +101,14 @@ object TransferQueue {
     /* A queued upload's or keep's family folder: its family and workspace (FamilyUploads, FamilyKeeps open the family in the job). */
     data class Family(val groupId: String, val workspaceId: String)
 
-    /* Queues `staged` (moved into the queue's own folder) for upload into `folderId`; returns the job's id. */
-    fun upload(context: Context, staged: File, name: String, mime: String?, folderId: String, replacingId: String?, family: Family? = null): UUID {
+    /* Queues `staged` (moved into the queue's own folder) for upload into `folderId`, as `session`'s account's; returns the job's id. */
+    fun upload(context: Context, staged: File, name: String, mime: String?, folderId: String, replacingId: String?, family: Family? = null,
+               session: Shared.Session? = Shared.session(context)): UUID {
         val id = UUID.randomUUID()
         val dir = File(context.filesDir, "queue/$id").also { it.mkdirs() }
         val file = File(dir, "content")
         if (!staged.renameTo(file)) { staged.copyTo(file, overwrite = true); staged.delete() }
-        return enqueueUpload(context, id, file, name, mime, folderId, replacingId, family)
+        return enqueueUpload(context, id, file, name, mime, folderId, replacingId, family, session = session)
     }
 
     /* Tests: runs as a Retry of a save kept aside has checked for anything newer, before it takes its number. */
@@ -614,8 +615,8 @@ object TransferQueue {
     internal fun queuedHere(id: UUID): Boolean = id in queuedHere
 
     private fun enqueueUpload(context: Context, id: UUID, file: File, name: String, mime: String?, folderId: String, replacingId: String?, family: Family? = null,
-                              ledger: String = id.toString()): UUID {
-        val request = uploadRequest(id, file, mime, folderId, replacingId, family, ledger, Shared.session(context)?.let(::accountTag))
+                              ledger: String = id.toString(), session: Shared.Session? = Shared.session(context)): UUID {
+        val request = uploadRequest(id, file, mime, folderId, replacingId, family, ledger, session?.let(::accountTag))
         JobNames.of(context).put(id.toString(), name)
         queuedHere.add(id)
         WorkManager.getInstance(context).enqueueUniqueWork("upload-$id", ExistingWorkPolicy.KEEP, request)

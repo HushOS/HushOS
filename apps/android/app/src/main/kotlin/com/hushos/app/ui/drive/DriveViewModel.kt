@@ -4586,11 +4586,70 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     data class Outgoing(val uri: Uri, val name: String, val replacing: Opened? = null)
 
     /*
-     * Picked files, copied into the cache and uploaded in turn with their thumbnails. Every one
-     * comes with its own name and answer already settled (two picked files can share a name),
-     * so nothing is looked up by name here.
+     * One choice of files in a picker: the vault it was made under, the only one its files are queued under, and what is left
+     * to say of it. It says one notice, once nothing holds it (an upload of its files, its same-name questions).
      */
-    fun upload(items: List<Outgoing>, folder: String) = viewModelScope.launch {
+    class Pick(internal val from: Vault?) {
+        private var held = 0
+        internal val renamed = ArrayList<Pair<String, String>>()
+        internal val unreplaced = ArrayList<String>()
+
+        internal fun hold() { held++ }
+
+        /* Whether nothing holds it any more. */
+        internal fun letGo(): Boolean = --held <= 0
+
+        internal fun notice(): String? = listOfNotNull(
+            when (unreplaced.size) {
+                0 -> null
+                1 -> "“${unreplaced[0]}” wasn’t replaced: it changed since you chose. Add it again to choose what to do."
+                else -> "${unreplaced.size} files weren’t replaced: they changed since you chose. Add them again to choose what to do."
+            },
+            when (renamed.size) {
+                0 -> null
+                1 -> "That name was taken, so “${renamed[0].first}” was added as “${renamed[0].second}”."
+                else -> "${renamed.size} files were added under new names: theirs were taken."
+            },
+        ).joinToString(" ").ifEmpty { null }
+    }
+
+    private fun letGo(pick: Pick) {
+        if (pick.letGo() && current(pick)) pick.notice()?.let { notify(it) }
+    }
+
+    /*
+     * Whether the session `pick` was made under is still this model's and the phone's (a file picker may have ended or
+     * replaced it). A photo or a scan has no pick, and is held to none.
+     */
+    private fun current(pick: Pick?): Boolean {
+        val from = (pick ?: return true).from ?: return false
+        return vault === from && Shared.session(context)?.let { Auth.stillSignedIn(it, from.api.session) } == true
+    }
+
+    /*
+     * Picked files, copied into the cache and uploaded in turn with their thumbnails. Every one
+     * comes with its own name and answer (two picked files can share a name), given on the rows on
+     * screen; its name is settled against the folder as it is once the file is copied (`nameNow`).
+     * `pick`: null for a photo or a scan, which goes under the name it has.
+     */
+    fun upload(items: List<Outgoing>, folder: String, pick: Pick? = Pick(vault)) = uploadEach(listOf(folder to items), pick)
+
+    /* One pick's files for several folders (a picked folder's, answers across them), after one look at what changed since. */
+    private fun uploadEach(groups: List<Pair<String, List<Outgoing>>>, pick: Pick?): kotlinx.coroutines.Job {
+        pick?.hold()
+        return viewModelScope.launch {
+            try {
+                val named = groups.filter { (folder, items) -> ownDrive(folder) && items.any { it.replacing == null } }.map { it.first }
+                if (pick != null && current(pick) && named.isNotEmpty()) catchUp(named)
+                kotlinx.coroutines.coroutineScope { for ((folder, items) in groups) launch { send(items, folder, pick) } }
+            } finally {
+                pick?.let(::letGo)
+            }
+        }
+    }
+
+    private suspend fun send(items: List<Outgoing>, folder: String, pick: Pick?) {
+        if (!current(pick)) return
         // The folder last added to: Save to HushOS and the shortcuts start there next time (a family folder's with its
         // family, which Save to HushOS checks again; the shortcuts keep to your own drive).
         if (ownDrive(folder)) com.hushos.app.data.drive.Places.used(context, folder, if (folder == state.value.rootId) "Files" else vault?.item(folder)?.name ?: "Files")
@@ -4604,30 +4663,67 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val chosen = items.mapNotNull { it.replacing }
         val changed = if (chosen.isEmpty() || !ownDrive(folder)) emptySet()
             else io { v -> v.notReplaceableIn(folder, chosen) } ?: chosen.mapTo(HashSet()) { it.id }
-        if (changed.isNotEmpty()) {
-            val names = items.filter { it.replacing?.id in changed }.map { it.name }
-            notify(if (names.size == 1) "“${names[0]}” wasn’t replaced: it changed since you chose. Add it again to choose what to do."
-                else "${names.size} files weren’t replaced: they changed since you chose. Add them again to choose what to do.")
-        }
+        pick?.unreplaced?.addAll(items.filter { it.replacing?.id in changed }.map { it.name })
         for (item in items) {
             if (item.replacing?.id in changed) continue
+            if (!current(pick)) return
             val staged = withContext(Dispatchers.IO) { stage(item.uri) } ?: continue
+            // The session may have ended while the file was copied. Nothing suspends from here until it is queued and its name
+            // claimed, so two picks at once never settle on one name.
+            if (!current(pick)) return dropStaged(staged.first)
+            val name = if (pick == null || item.replacing != null) item.name else nameNow(item.name, folder, items)
             // A family folder's: queued too, its job opening the family itself (FamilyUploads), so it finishes after the app closes.
             val family = familyFolderOf(folder)
             if (ownDrive(folder) || family != null) {
                 // Queued: it waits for a network and finishes even if the app is closed; the panel shows it.
-                com.hushos.app.data.TransferQueue.upload(context, staged.first, item.name, staged.third, folder, item.replacing?.id, family)
+                val job = com.hushos.app.data.TransferQueue.upload(context, staged.first, name, staged.third, folder, item.replacing?.id, family,
+                    pick?.from?.api?.session ?: Shared.session(context))
+                if (item.replacing == null) pendingUploads.claim(job, folder, name)
+                if (name != item.name) pick?.renamed?.add(item.name to name)
                 // The queue moved the copy into its own folder; the one it was staged in is empty now.
                 dropStaged(staged.first)
                 continue
             }
             // A shared folder lives in someone else's drive: uploaded here and now, as before.
-            if (!uploadNow(staged.first, item.name, staged.third, folder, item.replacing)) break
+            val sending = java.util.UUID.randomUUID()
+            if (item.replacing == null) pendingUploads.claim(sending, folder, name)
+            val sent = try { uploadNow(staged.first, name, staged.third, folder, item.replacing) } finally { pendingUploads.release(sending) }
+            if (!sent) break
+            if (name != item.name) pick?.renamed?.add(item.name to name)
         }
     }
 
-    /* One picked file whose name a file in its destination already has, and that file. */
-    data class Clash(val uri: Uri, val name: String, val folderId: String, val folderName: String, val replaces: Opened?)
+    /*
+     * Reads what changed since the last pull and lists `folders` again, for names chosen on rows that may be out of date (the
+     * device's own from before the feed). It holds a pick up for CATCH_UP_MS at most: offline, failing or still going by then,
+     * its names are judged by the rows as they are drawn.
+     */
+    private suspend fun catchUp(folders: List<String>) {
+        val from = vault
+        val pull = viewModelScope.launch {
+            sync(quiet = true)
+            for (folder in folders) {
+                val since = DriveState.stamp()
+                val listed = quietly { it.list(folder) } ?: continue
+                if (vault === from) _state.update { it.with(folder, listed, since) }
+            }
+        }
+        kotlinx.coroutines.withTimeoutOrNull(CATCH_UP_MS) { pull.join() }
+    }
+
+    /*
+     * The name a new file goes into `folder` under: its own, or the next free one if a file there has it by now, or one on its
+     * way there. A folder's name doesn't count, as in the question asked of a pick (UploadNames.place).
+     */
+    private fun nameNow(name: String, folder: String, others: List<Outgoing>): String {
+        val drawn = state.value.folders[folder].orEmpty()
+        val coming = pendingUploads.namesInto(folder)
+        if (name.lowercase() !in coming && drawn.none { !it.isFolder && it.name.lowercase() == name.lowercase() }) return name
+        return freeName(name, drawn.mapTo(HashSet(coming)) { it.name.lowercase() }.apply { others.mapTo(this) { it.name.lowercase() } })
+    }
+
+    /* One picked file whose name a file in its destination already has, and that file. Whoever asks about a pick's holds the pick. */
+    data class Clash(val uri: Uri, val name: String, val folderId: String, val folderName: String, val replaces: Opened?, val pick: Pick)
 
     /*
      * Picked files for one folder, each on its own: the ones whose name a file there has are
@@ -4635,40 +4731,42 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * their own name, or the next free one when an earlier pick took it. `taken` (lower case)
      * gains the free names.
      */
-    fun sortPicked(picked: List<Pair<Uri, String>>, folderId: String, folderName: String, children: List<Opened>, taken: MutableSet<String>): Pair<List<Outgoing>, List<Clash>> {
+    fun sortPicked(picked: List<Pair<Uri, String>>, folderId: String, folderName: String, children: List<Opened>, taken: MutableSet<String>, pick: Pick): Pair<List<Outgoing>, List<Clash>> {
         val existing = children.filter { !it.isFolder }
         val placements = com.hushos.app.data.transfers.UploadNames.place(picked.map { it.second }, existing.map { it.name }, taken)
         val free = ArrayList<Outgoing>()
         val clashes = ArrayList<Clash>()
-        for ((pick, placement) in picked.zip(placements)) when (placement) {
-            is com.hushos.app.data.transfers.UploadNames.Placement.Free -> free.add(Outgoing(pick.first, placement.name))
+        for ((file, placement) in picked.zip(placements)) when (placement) {
+            is com.hushos.app.data.transfers.UploadNames.Placement.Free -> free.add(Outgoing(file.first, placement.name))
             com.hushos.app.data.transfers.UploadNames.Placement.Clash ->
-                clashes.add(Clash(pick.first, pick.second, folderId, folderName, existing.firstOrNull { it.name.equals(pick.second, ignoreCase = true) }))
+                clashes.add(Clash(file.first, file.second, folderId, folderName, existing.firstOrNull { it.name.equals(file.second, ignoreCase = true) }, pick))
         }
         return free to clashes
     }
 
-    /* Each answered file by its own answer, never by its name: two picks of one name can be answered differently. */
+    /* Each answered file by its own answer, never by its name: two picks of one name can be answered differently. Lets go of the pick. */
     fun uploadAnswered(answers: List<Pair<Clash, Pair<Conflict, String>>>) {
-        for ((folder, group) in answers.groupBy { it.first.folderId }) {
-            val items = group.mapNotNull { (clash, answer) ->
+        val pick = answers.firstOrNull()?.first?.pick ?: return
+        uploadEach(answers.groupBy { it.first.folderId }.map { (folder, group) ->
+            folder to group.mapNotNull { (clash, answer) ->
                 when (answer.first) {
                     Conflict.SKIP -> null
                     Conflict.REPLACE -> Outgoing(clash.uri, clash.name, clash.replaces)
                     Conflict.KEEP_BOTH -> Outgoing(clash.uri, answer.second)
                 }
             }
-            if (items.isNotEmpty()) upload(items, folder)
-        }
+        }.filter { it.second.isNotEmpty() }, pick)
+        letGo(pick)
     }
 
     /*
      * A picked folder, as the web takes a dropped one: every folder it needs, parents first,
      * reusing one of the same name already there at each depth; then the files with free names
      * go at once and `ask` gets the ones whose names are taken, with the names in use in each
-     * destination. The listings read here are the ones the upload checks names against.
+     * destination. The listings read here are the ones the picked names are sorted against.
      */
     fun uploadFolder(tree: Uri, into: String, intoName: String, ask: (List<Clash>, Map<String, Set<String>>) -> Unit) = viewModelScope.launch {
+        val pick = Pick(vault)
         val picked = withContext(Dispatchers.IO) { runCatching { com.hushos.app.data.drive.FolderPick.read(context.contentResolver, tree) }.getOrNull() }
         if (picked == null) { notify("Couldn’t open that folder. Try choosing it again."); return@launch }
         // Hidden files and folders stay behind, as they do inside a pick: say so rather than add nothing silently.
@@ -4714,16 +4812,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
             val clashes = ArrayList<Clash>()
             val taken = HashMap<String, MutableSet<String>>()
+            val sending = ArrayList<Pair<String, List<Outgoing>>>()
             for ((folder, picked) in groups) {
                 val children = listing(folder) ?: continue
                 val name = places.values.first { it.first == folder }.second
                 val names = children.map { it.name.lowercase() }.toMutableSet()
-                val (free, asked) = sortPicked(picked.map { it.uri to it.name }, folder, name, children, names)
+                val (free, asked) = sortPicked(picked.map { it.uri to it.name }, folder, name, children, names, pick)
                 taken[folder] = names
-                if (free.isNotEmpty()) upload(free, folder)
+                if (free.isNotEmpty()) sending.add(folder to free)
                 clashes += asked
             }
             if (clashes.isNotEmpty()) ask(clashes, taken)
+            if (sending.isNotEmpty()) uploadEach(sending, pick)
         } finally {
             drop(ticket)
         }
@@ -4732,7 +4832,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* A photo the camera app wrote into the cache: uploaded like a picked file, then its cache copy goes. */
     fun uploadTaken(file: File, folder: String) = viewModelScope.launch {
         val taken = state.value.folders[folder].orEmpty().map { it.name.lowercase() }.toSet()
-        upload(listOf(Outgoing(FileProvider.getUriForFile(context, "${context.packageName}.shared", file), freeName(file.name, taken))), folder).join()
+        upload(listOf(Outgoing(FileProvider.getUriForFile(context, "${context.packageName}.shared", file), freeName(file.name, taken))), folder, pick = null).join()
         file.delete()
     }
 
@@ -4994,6 +5094,9 @@ internal fun defaultOrigin(): String = BuildConfig.DEFAULT_ORIGIN
 
 /* How often what is kept from family folders is looked at again while their feeds bring nothing. */
 private const val KEPT_FAMILIES_MS = 60_000L
+
+/* The longest a pick waits for its folder to catch up with the server before its files are named and queued (catchUp). */
+internal const val CATCH_UP_MS = 5_000L
 
 /* A decrypted thumbnail's key: the item and the version it shows, so a replaced file asks for its new one. */
 fun thumbnailKey(item: Opened): String = item.id + "@" + (item.node.currentVersion?.id ?: "")

@@ -27,7 +27,21 @@ internal class PendingUploads(private val queuedHere: (UUID) -> Boolean = Transf
 
     val rows: List<PendingRow> get() = entries.values.map { it.row }
 
+    /* Names (folder, name) queued and not yet seen as a row by `follow`, by job. */
+    private val claims = HashMap<UUID, Pair<String, String>>()
+
+    fun claim(job: UUID, parent: String, name: String) { claims[job] = parent to name }
+
+    fun release(job: UUID) { claims.remove(job) }
+
+    /* The names of the files on their way into `parent`, lower case. */
+    fun namesInto(parent: String): Set<String> {
+        claims.keys.removeAll { it in entries || it in retired }
+        return (rows.map { it.parent to it.name } + claims.values).filter { it.first == parent }.mapTo(HashSet()) { it.second.lowercase() }
+    }
+
     fun clear() {
+        claims.clear()
         entries.clear()
         retired.clear()
     }

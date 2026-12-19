@@ -44,4 +44,14 @@ class UploadNamesTest {
         assertEquals("report (3).pdf", UploadNames.freeName("report.pdf", setOf("report.pdf", "report (2).pdf")))
         assertEquals("README (2)", UploadNames.freeName("README", setOf("readme")))
     }
+
+    /*
+     * A name of 255 code points, its stem emoji (two UTF-16 units each): the next free one is cut to 255 at a whole code point,
+     * its suffix and extension kept. Fails if the suffix makes a name the core refuses on every try, or the cut splits an emoji.
+     */
+    @Test
+    fun aNextFreeNameStaysWithinTheLimit() {
+        val name = "😀".repeat(251) + ".txt"
+        assertEquals("😀".repeat(247) + " (2).txt", UploadNames.freeName(name, setOf(name.lowercase())))
+    }
 }
