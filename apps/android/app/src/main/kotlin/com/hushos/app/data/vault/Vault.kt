@@ -3089,9 +3089,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * folders), which the server deletes in the transaction that completes the upload (see moveAcross).
      */
     fun upload(file: File, name: String, mime: String?, parentId: String, replacing: Opened?, thumbnail: ByteArray? = null, copy: Prior? = null,
-               attributes: Map<String, String> = emptyMap(), job: String = "", moveOf: MoveOf? = null, progress: (Float) -> Unit = {}): Opened = writing {
+               attributes: Map<String, String> = emptyMap(), job: String = "", moveOf: MoveOf? = null,
+               onBegun: (String) -> Unit = {}, progress: (Float) -> Unit = {}): Opened = writing {
         try {
-            uploadInside(Plain.OnDisk(file), name, mime, parentId, replacing, thumbnail, copy, attributes, job, moveOf, progress)
+            // `onBegun` hears the node once the server took the begin (a queued job's pending row is that node's).
+            uploadInside(Plain.OnDisk(file), name, mime, parentId, replacing, thumbnail, copy, attributes, job, moveOf, progress, onBegun = { onBegun(it.nodeId) })
         } catch (error: ApiError) {
             // Refused for room in someone's shared folder: that is its owner's storage, never this person's to make room in.
             val ws = replacing?.node?.workspaceId ?: workspaceOf(parentId)

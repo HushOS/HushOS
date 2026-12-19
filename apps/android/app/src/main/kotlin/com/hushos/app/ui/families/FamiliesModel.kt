@@ -1213,6 +1213,9 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         return admits(states[groupId])
     }
 
+    /* Whether this folder is no family's, or one's that is admitted here now (or not looked at yet). */
+    fun admitsFolder(folderId: String): Boolean = groupOfFolder(folderId)?.let { admits(states[it]) } ?: true
+
     fun isFamilyItem(item: Opened): Boolean = folders.groupOfWorkspace(item.node.workspaceId) != null || model.currentVault?.familyAreas?.containsKey(item.node.workspaceId.lowercase()) == true
     fun familyOf(item: Opened): String? = folders.groupOfWorkspace(item.node.workspaceId)
     fun name(groupId: String): String = list?.firstOrNull { it.id == groupId }?.name ?: names[groupId] ?: "Family"
@@ -2100,7 +2103,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 // No answer: the folder's own Try again, as any folder's.
                 FamilySync.unanswered(error) -> model.updateState { it.copy(unreachable = true, failedFolders = if (it.folders.containsKey(id)) it.failedFolders else it.failedFolders + id) }
                 // A family folder's refusal is said in the families' words, never as an empty folder.
-                else -> { model.updateState { it.copy(folders = it.folders - id, ahead = it.ahead - id) }; problems[id] = FamilyProblem.Words(FamilyWords.error(error)) }
+                else -> { model.updateState { it.without(mapOf(id to since)) }; problems[id] = FamilyProblem.Words(FamilyWords.error(error)) }
             }
         }
     }

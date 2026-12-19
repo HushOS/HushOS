@@ -95,17 +95,15 @@ class WriteHandoverTest {
     }
 
     /*
-     * From the first state that drew `name` to the last, every one drew it: exactly once with `once`. An upload's row is
-     * drawn twice for a moment on landing (the file and its pending row, until the relist after the pull), which this
-     * leaves to the pending-row rework.
+     * From the first state that drew `name` to the last, every one drew it, exactly once.
      */
-    private fun assertNeverMissing(name: String, once: Boolean = true) {
+    private fun assertNeverMissing(name: String) {
         val seen = drawn.toList()
         val first = seen.indexOfFirst { it != null && name in it }
         if (first < 0) fail("$name was never drawn: $seen")
         seen.drop(first).forEachIndexed { at, rows ->
             val count = rows?.count { it == name } ?: 0
-            if (count == 0 || (once && count != 1)) fail("$name drawn $count times in state ${first + at} of ${seen.size}: $rows\n${seen.drop(first)}")
+            if (count != 1) fail("$name drawn $count times in state ${first + at} of ${seen.size}: $rows\n${seen.drop(first)}")
         }
     }
 
@@ -230,7 +228,7 @@ class WriteHandoverTest {
         } finally {
             go.countDown()
         }
-        assertNeverMissing("Notes.txt", once = false)
+        assertNeverMissing("Notes.txt")
         assertEquals(listOf("Notes.txt"), names(trips).filter { it == "Notes.txt" })
     }
 

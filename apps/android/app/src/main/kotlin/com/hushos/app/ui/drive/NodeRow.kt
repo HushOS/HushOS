@@ -69,6 +69,8 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -227,7 +229,7 @@ fun UnreadableRow(node: NodeView, onMore: (() -> Unit)? = null) {
 @Composable
 fun PendingNodeRow(row: PendingRow) {
     val alpine = Alpine.colors
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = AlpineSpace.S4).semantics(mergeDescendants = true) { disabled() },
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).pendingShown(row).padding(horizontal = AlpineSpace.S4).semantics(mergeDescendants = true) { disabled() },
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(36.dp).alpha(0.5f), contentAlignment = Alignment.Center) { if (row.folder) FolderMark() else PageMark(row.name) }
         Column(Modifier.weight(1f).padding(start = AlpineSpace.S4, top = 6.dp, bottom = 6.dp).alpha(0.5f)) {
@@ -238,6 +240,18 @@ fun PendingNodeRow(row: PendingRow) {
 }
 
 internal fun pendingWords(row: PendingRow) = if (row.folder) "Creating" else "Uploading"
+
+/*
+ * Says the row is on screen (WriteMarks' `row-shown`) once it is placed with some of it inside the window: not when composed
+ * or measured (a lazy list composes and measures rows ahead of the viewport, and places only those in view), and once
+ * (WriteMarks keeps which were said).
+ */
+internal fun Modifier.pendingShown(row: PendingRow): Modifier = onGloballyPositioned { placed ->
+    val visible = placed.boundsInWindow()
+    if (visible.width <= 0f || visible.height <= 0f) return@onGloballyPositioned
+    if (row.folder) com.hushos.app.data.platform.WriteMarks.rowShown(com.hushos.app.data.platform.WriteMarks.CREATE, row.key)
+    else com.hushos.app.data.platform.WriteMarks.rowShown(com.hushos.app.data.platform.WriteMarks.UPLOAD, row.key.removePrefix("upload:"))
+}
 
 /* A long press and nothing for a tap, which an unreadable row doesn't take. */
 internal fun Modifier.longPress(action: (() -> Unit)?): Modifier =

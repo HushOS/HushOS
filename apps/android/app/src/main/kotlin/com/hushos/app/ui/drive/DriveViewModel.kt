@@ -72,6 +72,9 @@ import com.hushos.app.data.drive.openRecentFromDevice
 import com.hushos.app.data.drive.notReplaceableIn
 import com.hushos.app.data.drive.requireAtHead
 import com.hushos.app.data.platform.WriteMarks
+import com.hushos.app.data.UploadOutput
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.hushos.app.data.drive.recentFromDevice
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.account.SessionUser
@@ -163,7 +166,25 @@ sealed interface FamilyTags {
  * is this phone's only; nothing can be opened, picked or changed through it. It goes when the real row is drawn, or when
  * the write fails (the alert says why, or the transfer panel's failed row).
  */
-data class PendingRow(val key: String, val parent: String, val name: String, val folder: Boolean)
+data class PendingRow(val key: String, val parent: String, val name: String, val folder: Boolean, val node: String? = null)
+
+/*
+ * The drawn folders a batch of landed jobs changed beyond what the feed's pull redraws. A job's own folder (`into`): a new
+ * file lands there, and a new version is sent from there. A new version in a family folder goes wherever its file is now
+ * (FamilyUploads finds it where another member moved it), which the job doesn't say and this drive's feed doesn't carry:
+ * every family folder drawn. Null: a job that names no folder (a keep, another app's save, one queued by an earlier
+ * version), so every drawn folder is refreshed, as before.
+ */
+internal fun landingFolders(jobs: List<androidx.work.WorkInfo>, drawn: Set<String>, isFamilyFolder: (String) -> Boolean): Set<String>? {
+    val out = HashSet<String>()
+    for (job in jobs) {
+        val into = job.tags.firstOrNull { it.startsWith(com.hushos.app.data.TransferQueue.INTO) }?.removePrefix(com.hushos.app.data.TransferQueue.INTO) ?: return null
+        out.add(into)
+        val replacement = com.hushos.app.data.TransferQueue.ADDING !in job.tags
+        if (replacement && job.tags.any { it.startsWith("family:") }) drawn.filterTo(out, isFamilyFolder)
+    }
+    return out.filterTo(HashSet()) { it in drawn }
+}
 
 data class DriveState(
     val gate: Gate = Gate.CHECKING,
@@ -322,8 +343,27 @@ data class DriveState(
         )
     }
 
-    /* Rows drawn ahead of the server in `folderId`, folders first, each kind in the order it was asked for. */
-    fun pendingIn(folderId: String): List<PendingRow> = creating.filter { it.parent == folderId } + adding.filter { it.parent == folderId }
+    /*
+     * Rows drawn from a write's answer in a folder whose first listing is still out: over its loading rows, never taken for
+     * the listing, which `with` joins them to when it lands.
+     */
+    fun aheadOfFirst(folderId: String): List<Opened> = if (folderId in folders) emptyList() else ahead[folderId].orEmpty().map { it.row }
+
+    /*
+     * Rows drawn ahead of the server in `folderId`, folders first, each kind in the order it was asked for. One whose node
+     * is drawn there already (a sync brought it before its write's answer, or before its job said it landed) is that row,
+     * never a second one; only its node says so, never a name.
+     */
+    fun pendingIn(folderId: String): List<PendingRow> {
+        val pending = creating.filter { it.parent == folderId } + adding.filter { it.parent == folderId }
+        // Only the nodes of these rows are looked for, and the folder's rows only read when one is known: a large folder
+        // isn't walked on every recomposition while nothing it holds could hide a row.
+        val nodes = pending.mapNotNullTo(HashSet()) { it.node }
+        if (nodes.isEmpty()) return pending
+        val drawn = HashSet<String>()
+        for (row in folders[folderId].orEmpty()) if (row.id in nodes) drawn.add(row.id)
+        return pending.filter { it.node == null || it.node !in drawn }
+    }
 
     /*
      * With `item` among the rows of `folderId`: a write's own answer, ahead of the feed. Drawn now if the folder is, and kept
@@ -386,10 +426,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     // The saved origin is read with the session below, off the main thread (the store's first open is Keystore work).
     private val _state = MutableStateFlow(DriveState(origin = defaultOrigin()))
     override val state: StateFlow<DriveState> = _state
+    /* New files on the queue as rows (PendingUploads): the account's own, dropped when the vault is replaced or let go. */
+    private val pendingUploads = PendingUploads()
     private var vault: Vault? = null
         set(value) {
-            // Its session ended or was replaced: the drive's load of it stops, and nothing here holds it (its keys, its tree).
-            if (field !== value) endRootLoad()
+            // Its session ended or was replaced: the drive's load of it stops, and nothing here holds it (its keys, its tree,
+            // its rows drawn ahead of the server).
+            if (field !== value) {
+                endRootLoad()
+                pendingUploads.clear()
+                _state.update { it.copy(adding = emptyList(), creating = emptyList(), ahead = emptyMap()) }
+            }
             field = value
             // A family walk WorkManager runs in this process works through this vault while it is the session's.
             com.hushos.app.data.LiveVaults.app = value
@@ -409,6 +456,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // What was kept from it went with the wipe, whoever ran it: On this phone and the notice follow now.
         refreshOffline()
         sayRemovedKept()
+        settleLanded()
         // Tied to the session that found the removal: its vault's API, and nothing once that vault closed or another
         // session signed in (endFamily asks before and after each step); cancelled with the vault (endFamilyCleanups).
         val owner = vault ?: return
@@ -629,6 +677,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
         loadSearches()
         watchQueue()
+        // The queue says nothing new at a sign-in: read again, for this account's uploads still on it (their rows went with the last session).
+        failedChanged.value++
         sayRemovedKept()
         // A start opened from the stored session (`session`) hasn't been confirmed yet: its link waits for the verdict.
         if (session == null) routePendingLink()
@@ -637,10 +687,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     private var queueWatch: kotlinx.coroutines.Job? = null
     private val landed = HashSet<java.util.UUID>()
-    /* Uploads that landed whose folder is still being drawn again: their pending rows stay until it is. */
-    private val settling = java.util.Collections.synchronizedSet(HashSet<java.util.UUID>())
-    /* Pending upload rows already said to be shown (WriteMarks). */
-    private val rowsShown = HashSet<String>()
+    private fun publishUploadRows() = _state.update { it.copy(adding = pendingUploads.rows) }
+
+    /* A row gone: published, and its `row-shown` mark free again (WriteMarks). */
+    private fun retired(rows: Collection<PendingRow>) {
+        rows.forEach { WriteMarks.rowRetired(it.key.removePrefix("upload:")) }
+        publishUploadRows()
+    }
+
+    /* Every landed upload row the drive now accounts for goes (PendingUploads.accounted). */
+    private fun settleLanded() {
+        val gone = pendingUploads.accounted(state.value) { !families.admitsFolder(it) }
+        if (gone.isNotEmpty()) retired(gone)
+    }
     /* Finished jobs the panel no longer shows: succeeded ones after a moment, failed ones once dismissed. */
     private val hiddenWork = MutableStateFlow(emptySet<java.util.UUID>())
     /* The queue as last seen, for the failed jobs' kept copies. */
@@ -662,6 +721,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (queueWatch != null) return
         val work = androidx.work.WorkManager.getInstance(context)
         queueWatch = viewModelScope.launch {
+            // Whatever lists a folder (a refresh, a family's listing, a sync's redraw, an answer that it is gone) settles the rows
+            // it accounts for. By the maps themselves, never by comparing every folder's rows. Ends with the watch.
+            launch { state.distinctUntilChanged { a, b -> a.folders === b.folders && a.listedSince === b.listedSince }.collect { settleLanded() } }
             kotlinx.coroutines.flow.combine(work.getWorkInfosByTagFlow(com.hushos.app.data.TransferQueue.TAG), hiddenWork, failedChanged,
                 com.hushos.app.data.transfers.FailedTransfers.changes) { infos, hidden, _, _ -> infos to hidden }.collectLatest { (infos, hidden) ->
                 lastInfos = infos
@@ -673,7 +735,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 val nameOf = { info: androidx.work.WorkInfo -> names[info.id.toString()] ?: info.tags.firstOrNull { it.startsWith("name:") }?.removePrefix("name:") ?: "File" }
                 // Failures from before the app kept its own record go on it now, while WorkManager still has them.
                 // Only this account's jobs, and only while it is still the one here: each row lands before a wipe or not at all.
-                val generation = vault?.ledgerGeneration
+                val owner = vault
+                val generation = owner?.ledgerGeneration
                 withContext(Dispatchers.IO) {
                     if (generation != null) com.hushos.app.data.TransferQueue.recordUnrecordedFailures(context, infos, hidden, generation, nameOf)
                     com.hushos.app.data.TransferQueue.sweep(context, infos)
@@ -710,18 +773,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                         files = if ("folder" in info.tags && !finished && info.progress.getInt("total", -1) >= 0) info.progress.getInt("done", 0) to info.progress.getInt("total", 0) else null,
                     )
                 }
+                // A new file's row is drawn in its folder from the moment it is queued until the drive accounts for it; a
+                // failure takes it away, and the panel's failed row says why. Only this account's jobs, under its vault.
+                val mine = withContext(Dispatchers.IO) { infos.filter { com.hushos.app.data.TransferQueue.sessionCurrent(context, it.tags) } }
+                // Nothing suspends from here until afterLanding is on its way: the next queue update cancels this one wherever
+                // it waits, and a job marked landed would then never have its folder listed.
                 val newlyLanded = infos.filter { it.state == androidx.work.WorkInfo.State.SUCCEEDED && landed.add(it.id) }
-                // A new file's row is drawn in its folder from the moment it is queued until its folder is drawn again after
-                // it landed (`settling`); a failure takes it away, and the panel's failed row says why.
-                newlyLanded.filter { com.hushos.app.data.TransferQueue.ADDING in it.tags }.forEach { settling.add(it.id) }
-                val adding = shown.filter { info ->
-                    com.hushos.app.data.TransferQueue.ADDING in info.tags && (!info.state.isFinished || info.id in settling)
-                }.mapNotNull { info ->
-                    val into = info.tags.firstOrNull { it.startsWith(com.hushos.app.data.TransferQueue.INTO) }?.removePrefix(com.hushos.app.data.TransferQueue.INTO)
-                    into?.let { PendingRow("upload:" + info.id, it, nameOf(info), folder = false) }
+                _state.update { it.copy(queued = items) }
+                if (owner != null && vault === owner) {
+                    retired(pendingUploads.follow(mine, nameOf))
+                    // A failed or cancelled job's span ends here at the latest (another device's removal from a family cancels it too).
+                    for (info in mine) if (info.state == androidx.work.WorkInfo.State.FAILED || info.state == androidx.work.WorkInfo.State.CANCELLED) {
+                        WriteMarks.ended(WriteMarks.UPLOAD, if (info.state == androidx.work.WorkInfo.State.FAILED) "failed" else "cancelled", info.id.toString())
+                    }
                 }
-                _state.update { it.copy(queued = items, adding = adding) }
-                adding.filter { rowsShown.add(it.key) }.forEach { WriteMarks.mark(WriteMarks.UPLOAD, "row-shown", it.key.removePrefix("upload:")) }
                 // A kept folder whose share stopped: its job removed the copies; the app says so.
                 newlyLanded.filter { it.outputData.getBoolean("unshared", false) || it.outputData.getString("unshared") != null }.map(nameOf).forEach { name ->
                     notifyUntilRead("“$name” is no longer shared with you, so it was removed from this phone.")
@@ -738,23 +803,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /*
-     * What finished jobs changed: the feed pulled once, then only the folders the uploads landed in (their `into` tag),
-     * where they are drawn. A job that names no folder (a keep, another app's save, one queued by an earlier version)
-     * draws every folder again, as before.
+     * What finished jobs changed: the feed pulled once, then the folders they landed in that are drawn (landingFolders), or
+     * every folder drawn for a job that says nothing of where it went, as before. Each listing settles the landed rows it
+     * accounts for (settleLanded); one that fails is made again by the next live sync (`waitingOn`). Nothing of it lands in
+     * a session that replaced this one.
      */
     private suspend fun afterLanding(jobs: List<androidx.work.WorkInfo>) {
+        val from = vault ?: return
         keptFamiliesAt = 0L
         sync()
+        if (vault !== from) return
         refreshOffline()
-        val into = jobs.map { job -> job.tags.firstOrNull { it.startsWith(com.hushos.app.data.TransferQueue.INTO) }?.removePrefix(com.hushos.app.data.TransferQueue.INTO) }
-        try {
-            if (into.any { it == null }) state.value.folders.keys.forEach { refresh(it) }
-            else relistLanded(into.filterNotNull().toSet().filter { it in state.value.folders })
-        } finally {
-            jobs.forEach { settling.remove(it.id) }
-            val keys = jobs.map { "upload:" + it.id }.toSet()
-            _state.update { s -> s.copy(adding = s.adding.filterNot { it.key in keys }) }
-        }
+        val drawn = state.value.folders.keys.toSet()
+        val folders = landingFolders(jobs, drawn, families::isFamilyFolder)
+        if (folders == null) drawn.map { refresh(it) }.joinAll() else relistLanded(folders)
     }
 
     /* These folders listed again (a family's through its family), each drawn as it answers; one that fails keeps its rows. */
@@ -762,8 +824,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val from = vault ?: return
         for (plain in families.relist(folders)) {
             val since = DriveState.stamp()
-            val listed = quietly { it.list(plain) } ?: continue
-            if (vault === from) _state.update { it.with(plain, listed, since) }
+            var gone = false
+            val listed = quietly { v -> try { v.list(plain) } catch (_: com.hushos.app.data.drive.NotFound) { gone = true; null } }
+            if (vault !== from) return
+            if (listed != null) _state.update { it.with(plain, listed, since) }
+            // The server says the folder is gone: its rows go, as in `refresh`, and nothing lists it again for a landed row.
+            else if (gone) _state.update { s -> s.without(mapOf(plain to since)).let { if (plain in it.folders) it else it.copy(failedFolders = it.failedFolders + plain) } }
         }
     }
 
@@ -1650,6 +1716,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (state.value.gate != Gate.SIGNED_IN || vault == null) return
         sync(quiet = true)
         families.tick()
+        // A landed upload's folder whose listing failed, or was never made, is listed again: its row waits on nothing else.
+        relistLanded(pendingUploads.waitingOn(state.value))
     }
 
     /*
@@ -1662,9 +1730,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // redrawn below. A cancel before then (the screen left) leaves it for the next sync.
         val from = vault
         val owed = from?.owedNow().orEmpty()
+        val asked = DriveState.stamp()
         // Null: the server was not asked (no network, or the tree opened from the phone), so the offline line stays.
         val touched = if (quiet) quietly { it.sync() } else io { it.sync() }
         if (touched != null) {
+            if (vault === from) pendingUploads.pulled(asked)
             // The feed answered: whatever the last request said, the server is reachable now.
             if (state.value.unreachable) _state.update { it.copy(unreachable = false) }
             val shown = state.value.folders
@@ -1683,6 +1753,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             })
         }
         if (state.value.gate != Gate.SIGNED_IN) return
+        // A family refused since, whose folders weren't drawn, changes no folder here.
+        settleLanded()
         viewModelScope.launch { sharingLoads.afterSync(touched, restored) }
         // The family folders' feeds with this drive's: what changed there reaches search and Recent too.
         indexFamilies()
@@ -3040,29 +3112,31 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     fun deleteAccount(password: String, twoStep: com.hushos.app.data.account.StepAnswer? = null, done: (Throwable?) -> Unit) = viewModelScope.launch {
-        // Off the main thread, as before: closing the vault waits for the family copies' lock.
         val asked = Shared.session(context)
-        val result = change { Auth.deleteAccount(context, password, twoStep); accountDeleted() }
+        val result = change {
+            Auth.deleteAccount(context, password, twoStep)
+            // Off the main thread: closing the vault waits for the family copies' lock. The copies were wiped already: what a
+            // download wrote since goes too, and none writes again. Then what is drawn, on the main thread (accountDeleted).
+            androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag(com.hushos.app.data.TransferQueue.TAG)
+            endFamilyCleanups()
+            vault?.close(deleteCopies = true)
+            vault?.areaLedger?.clear()
+            filesAppChanged()
+        }
+        if (result.isSuccess) accountDeleted()
         result.exceptionOrNull()?.let { failure -> if (failure is NotAuthenticated) sessionEnded(asked) else done(failure) } ?: done(null)
     }
 
+    /* The deleted account leaves the screens: in one go on the main thread, where the queue's rows and the families are kept too. */
     private fun accountDeleted() {
-        // On the main thread, where it is drawn: this runs off it.
-        viewModelScope.launch { approvals.clear() }
-        androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag(com.hushos.app.data.TransferQueue.TAG)
+        approvals.clear()
         queueWatch?.cancel(); queueWatch = null
         link = null
         pendingLink = null
-        // The deleted account's families go with it, on the main thread where they are drawn. Its copies were wiped
-        // already: what a download wrote since goes too, and none writes again.
-        endFamilyCleanups()
-        vault?.close(deleteCopies = true)
-        vault?.areaLedger?.clear()
         vault = null
-        viewModelScope.launch { families.reset() }
+        families.reset()
         trustJoins.clear()
         notices.clear()
-        filesAppChanged()
         endArchive()
         endExtract()
         endCompress()
@@ -3182,18 +3256,22 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val pending = PendingRow("folder:" + java.util.UUID.randomUUID(), folder, name, folder = true)
         WriteMarks.began(WriteMarks.CREATE, pending.key)
         _state.update { it.copy(creating = it.creating + pending) }
-        WriteMarks.mark(WriteMarks.CREATE, "row-shown", pending.key)
         val from = vault
         var made: Opened? = null
+        fun settled(s: DriveState) = s.copy(creating = s.creating.filter { it.key != pending.key })
         try {
             write(folder, answered = {
                 val row = made
                 // Not into a family cleared from this phone meanwhile (removed, refused): its names are gone with it.
-                if (row != null && vault === from && families.drawsAnswer(folder, row)) _state.update { it.withRow(folder, row).copy(creating = it.creating - pending) }
+                if (row != null && vault === from && families.drawsAnswer(folder, row)) _state.update { settled(it.withRow(folder, row)) }
                 WriteMarks.ended(WriteMarks.CREATE, "confirmed", pending.key)
-            }) { made = it.createFolder(folder, name) }
+            }) { v ->
+                // The row is its node's from before the server hears of it: a sync may draw the folder before this answer comes.
+                made = v.createFolder(folder, name, onMinted = { id -> _state.update { s -> s.copy(creating = s.creating.map { if (it.key == pending.key) it.copy(node = id) else it }) } })
+            }
         } finally {
-            _state.update { it.copy(creating = it.creating - pending) }
+            _state.update(::settled)
+            WriteMarks.rowRetired(pending.key)
             if (made == null) WriteMarks.ended(WriteMarks.CREATE, "failed", pending.key)
         }
     }
@@ -3301,7 +3379,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Rows the server agreed are gone: off every folder on screen and off Recent, without a listing. */
     private fun dropRows(ids: Set<String>) = _state.update { s ->
-        s.copy(folders = s.folders.mapValues { (_, rows) -> rows.filter { it.id !in ids } }, unread = s.unread.mapValues { (_, rows) -> rows.filter { it.id !in ids } }, recents = s.recents.filter { it.id !in ids }, latest = s.latest.filter { it.id !in ids })
+        s.copy(folders = s.folders.mapValues { (_, rows) -> rows.filter { it.id !in ids } }, unread = s.unread.mapValues { (_, rows) -> rows.filter { it.id !in ids } }, recents = s.recents.filter { it.id !in ids }, latest = s.latest.filter { it.id !in ids },
+            // Drawn over a folder's loading rows too (aheadOfFirst); in a folder listed already, `with` sees it was taken off.
+            ahead = s.ahead.mapValues { (folder, rows) -> if (folder in s.folders) rows else rows.filter { it.row.id !in ids } })
     }
 
     /*

@@ -73,7 +73,7 @@ class FamilyUploadsTest {
 
     /* As the transfer job runs it: a job that lands forgets its landed row (the worker's Done). */
     private fun upload(vault: Vault, job: String = UUID.randomUUID().toString(), replacingId: String? = null, progress: (Float) -> Unit = {}): Opened =
-        FamilyUploads.upload(vault, family.groupId, family.workspaceId, local("Notes.txt", "packing list"), "Notes.txt", "text/plain", family.rootId, replacingId, job, progress)
+        FamilyUploads.upload(vault, family.groupId, family.workspaceId, local("Notes.txt", "packing list"), "Notes.txt", "text/plain", family.rootId, replacingId, job, progress = progress)
             .also { Reservations.forgetLanded(app, job) }
 
     private fun records() = Reservations.all(app)
