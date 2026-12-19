@@ -1,7 +1,7 @@
-import { sameAsShown, type DriveNode } from '@hushos/drive/client';
+import { RotationRefusedError, sameAsShown, type DriveNode } from '@hushos/drive/client';
 import type { QueryClient } from '@tanstack/react-query';
 import { toast } from '@/components/ui/toast';
-import { sessionNow } from '@/lib/account/device-session';
+import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
 import { driveClient, driveError, driveKeys, folderQueryOptions } from '@/lib/drive/drive';
 
@@ -45,13 +45,15 @@ const RETRY_DELAYS_MS = [30_000, 2 * 60_000, 10 * 60_000];
  * Once the session it was tried in is over (a lock or a sign-out) it is not tried again from here:
  * opening Drive resumes one the server holds, and both would re-key everything twice. One that
  * never reached the server is known to nobody else: it waits (`unsent`) for this account's next
- * opening, however long that is.
+ * opening, however long it stays locked, as ids alone. A sign-out forgets it, as it does all else
+ * kept of the account; so does a refusal for good, the item being gone or no longer theirs.
  */
 type KeyChange = {
-    /* The item it began at, named when it fails; null for one resumed. */
-    node: DriveNode | null;
-    /* Whose it is. */
+    /* The item it began at; null for one resumed. */
+    nodeId: string | null;
+    /* Whose it is, and the sign-in it belongs to (deviceSession). */
     account: string | null;
+    generation: number;
     work: () => Promise<{ rotated: number } | null>;
     /* Whether the server said it holds it. */
     held: () => boolean;
@@ -59,23 +61,31 @@ type KeyChange = {
     stands: () => boolean;
 };
 const unsent = new Set<KeyChange>();
+deviceSession.onSignedOut(() => unsent.clear());
 const here = () => authClient.store.getState().unlockedUserId;
 async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0): Promise<void> {
-    const name = change.node?.name;
+    const signedOut = () => deviceSession.generation() !== change.generation;
+    if (signedOut()) return;
     const stands = (change.stands = sessionNow());
     unsent.delete(change);
     try {
         await change.work();
         countFinishedRotation();
     } catch (error) {
-        if (!change.held()) unsent.add(change);
+        if (signedOut()) return;
+        if (!change.held()) {
+            // In the session that asked alone: in another, it says nothing of this account.
+            if (stands() && error instanceof RotationRefusedError) return;
+            unsent.add(change);
+        }
         if (!stands()) {
             // Drive may have opened again while this held the queue, and resumed nothing then.
             void rotationSettled().then(() => resumePendingRotation(queryClient));
             return;
         }
         const last = attempt >= RETRY_DELAYS_MS.length;
-        if (attempt === 0 || last)
+        if (attempt === 0 || last) {
+            const name = change.nodeId && driveClient.catalogued(change.nodeId)?.name;
             toast.add({
                 type: 'error',
                 title: name
@@ -87,6 +97,7 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
                         : 'HushOS tries again shortly.'
                 }`,
             });
+        }
         if (!last)
             setTimeout(() => {
                 if (stands()) void enqueue(() => quietly(queryClient, change, attempt + 1));
@@ -103,12 +114,27 @@ export function countFinishedRotation() {
     document.documentElement.dataset.keyRotations = String(finished);
 }
 
+const keyChange = (
+    nodeId: string | null,
+    work: KeyChange['work'],
+    held: KeyChange['held'],
+): KeyChange => ({
+    nodeId,
+    account: here(),
+    generation: deviceSession.generation(),
+    work,
+    held,
+    stands: sessionNow(),
+});
+
 /* Rotate after a revocation; a rotation already running in this tab finishes first. */
 export function rotateAfterRevoke(queryClient: QueryClient, node: DriveNode) {
     // Starting again learns of the rotation the server already holds for the node.
     let started = false;
-    const work = () => driveClient.rotate(node, undefined, () => (started = true));
-    const change = { node, account: here(), work, held: () => started, stands: sessionNow() };
+    const { id, workspaceId, kind, parentId } = node;
+    const work = () =>
+        driveClient.rotate({ id, workspaceId, kind, parentId }, undefined, () => (started = true));
+    const change = keyChange(id, work, () => started);
     return enqueue(() => quietly(queryClient, change));
 }
 
@@ -154,10 +180,13 @@ export function resumePendingRotation(queryClient: QueryClient) {
     for (const change of left) unsent.delete(change);
     const resumed = pending && !running ? pending.nodeId : null;
     if (resumed) {
-        const work = () => driveClient.resumeRotation();
-        const change = { node: null, account, work, held: () => true, stands: sessionNow() };
+        const change = keyChange(
+            null,
+            () => driveClient.resumeRotation(),
+            () => true,
+        );
         void enqueue(() => quietly(queryClient, change));
     }
     for (const change of left)
-        if (change.node?.id !== resumed) void enqueue(() => quietly(queryClient, change));
+        if (change.nodeId !== resumed) void enqueue(() => quietly(queryClient, change));
 }

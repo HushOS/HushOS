@@ -250,6 +250,43 @@ describe('attributes when a record is sealed again', () => {
         expect(judgedBy).toEqual([{}]);
     });
 
+    test('a copied folder’s names are signed by who is trusted as each is made, not by the verdict it was listed with', async () => {
+        const h = harness();
+        let verdict = 'verified';
+        const signed: [string, unknown][] = [];
+        const client = createDriveClient(
+            (async (operation: string, input: Record<string, unknown>) => {
+                if (operation === 'driveVerify')
+                    return {
+                        nodes: (input.nodes as { id: string; versions: { id: string }[] }[]).map(
+                            (n) => ({ id: n.id, metadata: verdict, versions: [] }),
+                        ),
+                    };
+                if (operation === 'driveCreateNodes') {
+                    const [made] = input.nodes as { metadata: { name: string }; signAs: unknown }[];
+                    signed.push([made!.metadata.name, made!.signAs]);
+                }
+                return (h.rpc as (o: string, i: unknown) => Promise<unknown>)(operation, input);
+            }) as unknown as Rpc,
+            h.api,
+            { signers: async () => ({}) },
+        );
+        await client.open('owner');
+        const top = await client.listFolder(ROOT);
+        const at = (id: string) => top.children.find((c) => c.id === id)!;
+        // Who named these is removed after they were listed, as the first copy's number is asked for.
+        const allocate = h.api.allocateEpochs.bind(h.api);
+        h.api.allocateEpochs = async (ws, count) => {
+            verdict = 'unknown-signer';
+            return allocate(ws, count);
+        };
+        await client.copyTree(at(FOLDER), at(DEST), 'Plans copy');
+        expect(signed).toEqual([
+            ['Plans copy', 'resealed'],
+            [INNER, 'resealed'],
+        ]);
+    });
+
     test('a copy of a folder gives every folder and file made its own source’s attributes', async () => {
         const { client, folder, dest, sealed } = await opened();
         await client.copyTree(folder, dest, 'Plans copy');
