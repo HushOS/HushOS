@@ -85,6 +85,15 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
     { paths: [`${DRIVE}/viewers/table-`], specs: [...TABLES, 'editing-files'] },
     {
         paths: [
+            'packages/drive/src/connection',
+            'packages/drive/src/mirror',
+            `${LIB}/account/account-database`,
+            `${LIB}/groups/store`,
+        ],
+        specs: ['device-databases'],
+    },
+    {
+        paths: [
             `${DRIVE}/viewers/rich-text`,
             `${DRIVE}/viewers/highlight`,
             `${LIB}/viewers/markdown/`,
