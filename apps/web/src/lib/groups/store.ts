@@ -46,6 +46,12 @@ export type JoinRow = { userId: string; groupId: string; envelope: string };
 export type HoldsRow = { userId: string; groupId: string; envelope: string };
 
 export interface GroupStore {
+    /*
+     * The families this account has a record or a pending join of here, whatever the server lists.
+     * Never one with only outbox entries: a creation that has not landed is in no list yet, and
+     * the server's not-member says nothing of it.
+     */
+    groups(userId: string): Promise<string[]>;
     chain(userId: string, groupId: string): Promise<ChainRow | null>;
     /*
      * Writes the record unless one at a later roster version is stored: records
@@ -69,6 +75,9 @@ export interface GroupStore {
 }
 
 const keyOf = (userId: string, groupId: string) => `${userId}:${groupId}`;
+const groupsIn = (userId: string, rows: { userId: string; groupId: string }[]) => [
+    ...new Set(rows.filter((row) => row.userId === userId).map((row) => row.groupId)),
+];
 
 interface Schema extends DBSchema {
     chains: { key: string; value: ChainRow & { key: string } };
@@ -103,6 +112,15 @@ export function createIndexedDbGroupStore(name = GROUPS_DATABASE): GroupStore {
             },
         }));
     return {
+        async groups(userId) {
+            const tx = (await open()).transaction(['chains', 'joins']);
+            const rows = await Promise.all([
+                tx.objectStore('chains').getAll(),
+                tx.objectStore('joins').getAll(),
+            ]);
+            await tx.done;
+            return groupsIn(userId, rows.flat());
+        },
         async chain(userId, groupId) {
             const row = await (await open()).get('chains', keyOf(userId, groupId));
             if (!row) return null;
@@ -182,6 +200,7 @@ export function createMemoryGroupStore(): GroupStore {
     const holds = new Map<string, HoldsRow>();
     const copy = <T>(value: T) => structuredClone(value);
     return {
+        groups: async (userId) => groupsIn(userId, [...chains.values(), ...joins.values()]),
         chain: async (userId, groupId) => copy(chains.get(keyOf(userId, groupId)) ?? null),
         putChain: async (row) => {
             const stored = chains.get(keyOf(row.userId, row.groupId));
@@ -223,6 +242,7 @@ export function createUnavailableGroupStore(): GroupStore {
         );
     };
     return {
+        groups: async () => [],
         chain: async () => null,
         putChain: refuse,
         deleteChain: async () => {},

@@ -163,6 +163,14 @@ async function setSharing(maya: Person, label: 'Off' | 'Managers' | 'Everyone', 
     );
 }
 
+/* The family folders' trees kept in this browser (lib/groups/store.ts AREA_MIRROR_PREFIX). */
+const familyMirrors = (page: Page) =>
+    page.evaluate(async () =>
+        (await indexedDB.databases())
+            .map(({ name }) => name)
+            .filter((name) => name?.startsWith('hushos-drive-mirror:')),
+    );
+
 test.describe.serial('sharing from a family folder', () => {
     test.skip(!familiesOn, 'Families are off (GROUPS_ENABLED).');
     let maya: Person;
@@ -455,6 +463,10 @@ test.describe.serial('sharing from a family folder', () => {
 
     test('Maya removes Sam: the key change carries the share, and Ana still opens it under the new key', async () => {
         const before = await shareRow(db, ana.email);
+        // Sam's browser holds the family's folders, and is away while he is removed.
+        await sam.page.goto('/app/drive');
+        await expect.poll(() => familyMirrors(sam.page), { timeout: 60_000 }).not.toEqual([]);
+        await sam.page.goto('about:blank');
         await maya.page.goto('/app/family');
         const rotated = await rotationsDone(maya.page);
         await maya.page.getByRole('button', { name: 'More for Sam Holm' }).click();
@@ -491,6 +503,11 @@ test.describe.serial('sharing from a family folder', () => {
         await ana.page.screenshot({
             path: test.info().outputPath('04-ana-opens-after-removal.png'),
         });
+        // Back in My files, where all Sam's browser hears is a list of families without this one: it
+        // asks about it, and lets go of what it kept.
+        await sam.page.goto('/app/drive');
+        await expect.poll(() => familyMirrors(sam.page), { timeout: 60_000 }).toEqual([]);
+        await expect(sam.page.getByRole('link', { name: family, exact: true })).toHaveCount(0);
     });
 
     test('Maya turns sharing Off: the share ends at once, Ana loses it, and the file gets new keys', async () => {

@@ -105,7 +105,11 @@ function indexFolders(
  */
 export async function syncFamilies(
     userId: string,
-    options: { onChanged?: () => void } = {},
+    options: {
+        onChanged?: () => void;
+        /* A family the server's list leaves out was held here, and is wiped: this account is no longer in it. */
+        onGone?: () => void;
+    } = {},
 ): Promise<FamiliesSync> {
     const ctx = familyContext(userId);
     const { resumed, groups, results } = await checkingFamily(null, async () => {
@@ -134,6 +138,13 @@ export async function syncFamilies(
             indexFolders(userId, groupId, summary.name, result.areas);
         }
     }
+    // Never for one still listed: reading the list again would change nothing, and start this over.
+    if (
+        [...results].some(
+            ([id, { status }]) => status === 'wiped' && !groups.some((at) => at.id === id),
+        )
+    )
+        options.onGone?.();
     return { results, notices };
 }
 /*
@@ -276,12 +287,19 @@ export function afterFamilyChange(queryClient: QueryClient, userId: string) {
  * person's own files into or out of the family's pool, the account's storage figures and the
  * plan Plans shows too. Not on every family change: a key change's walk reports progress often.
  */
-export function afterMembershipChange(queryClient: QueryClient, userId: string) {
+export function afterMembershipChange(
+    queryClient: QueryClient,
+    userId: string,
+    /* Only the list of families read again, for the pass that found the change: all of it would start the pass over. */
+    { listOnly = false }: { listOnly?: boolean } = {},
+) {
     // What was read of the family folders' Trash goes now, not when the cache next tidies up
     // (familyTrashKey in lib/families/trash-place, by key for the reason below).
     queryClient.removeQueries({ queryKey: ['drive', 'trash', 'family'] });
     return Promise.all([
-        afterFamilyChange(queryClient, userId),
+        listOnly
+            ? queryClient.invalidateQueries({ queryKey: familyKeys.list(userId) })
+            : afterFamilyChange(queryClient, userId),
         // storageQueryOptions and billingQueryOptions (lib/billing/queries), by key: importing them here
         // would pull the billing server functions into this module's tests.
         queryClient.invalidateQueries({ queryKey: ['auth', 'storage'] }),

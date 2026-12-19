@@ -621,6 +621,8 @@ provideRotations({
         if (!userId) return;
         for (const state of states) areaClient(userId, groupId, state);
     },
+    held: () => [...areas.values()].map((area) => area.groupId),
+    wiped: (groupId) => pruneAreas(groupId, []),
 });
 
 /*

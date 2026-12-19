@@ -189,13 +189,21 @@ export async function renderThumbnail(file: File, mime: string | null): Promise<
 /* Reading                                                                    */
 /* ------------------------------------------------------------------------- */
 
-type Entry = { url: string } | { failed: true };
+/* `workspaceId`: whose they are, so a family folder's go with it. */
+type Entry = { workspaceId: string } & ({ url: string } | { failed: true });
 const cache = new Map<string, Entry>();
 const pending = new Map<string, DriveNode>();
 const listeners = new Set<() => void>();
 let flush: ReturnType<typeof setTimeout> | null = null;
-/* Moved by every forget: a picture asked for before a lock or a sign-out is kept for nobody after it. */
+/*
+ * Moved by every forget, of everything (a lock, a sign-out) or of one family folder: a picture asked
+ * for before its own forget is kept for nobody after it. Where the last forget of everything, and of
+ * each folder, left it: one folder's drops none of another's still on their way, which nothing on
+ * screen would ask for again.
+ */
 let forgotten = 0;
+let allGone = 0;
+const gone = new Map<string, number>();
 
 function notify() {
     for (const listener of listeners) listener();
@@ -216,7 +224,8 @@ async function fetchWorkspaceBatch(workspaceId: string, nodes: DriveNode[]) {
     const byVersion = new Map(nodes.map((node) => [node.currentVersion!.id, node]));
     const startedIn = forgotten;
     const keep = (versionId: string, entry: () => Entry) => {
-        if (forgotten === startedIn) cache.set(versionId, entry());
+        if (Math.max(allGone, gone.get(workspaceId) ?? 0) <= startedIn)
+            cache.set(versionId, entry());
     };
     try {
         const { urls } = await driveApi.thumbnailUrls(workspace.workspaceId, [...byVersion.keys()]);
@@ -236,16 +245,17 @@ async function fetchWorkspaceBatch(workspaceId: string, nodes: DriveNode[]) {
                         url,
                     });
                     const blob = new Blob([plaintext as BlobPart], { type: 'image/webp' });
-                    keep(version.id, () => ({ url: URL.createObjectURL(blob) }));
+                    keep(version.id, () => ({ workspaceId, url: URL.createObjectURL(blob) }));
                 } catch {
-                    keep(version.id, () => ({ failed: true }));
+                    keep(version.id, () => ({ workspaceId, failed: true }));
                 }
             }),
         );
         // A version the server would not hand out (not ready, or not ours) stays without one.
-        for (const id of byVersion.keys()) if (!seen.has(id)) keep(id, () => ({ failed: true }));
+        for (const id of byVersion.keys())
+            if (!seen.has(id)) keep(id, () => ({ workspaceId, failed: true }));
     } catch {
-        for (const id of byVersion.keys()) keep(id, () => ({ failed: true }));
+        for (const id of byVersion.keys()) keep(id, () => ({ workspaceId, failed: true }));
     }
     notify();
 }
@@ -317,11 +327,20 @@ export function useThumbnail(node: DriveNode | null) {
     return url;
 }
 
-/* After a lock, the keys and every decoded image go. */
-export function forgetThumbnails() {
+/*
+ * After a lock, the keys and every decoded image go; with `only`, one family folder's, once it is
+ * let go of here.
+ */
+export function forgetThumbnails(only?: string) {
     forgotten++;
-    for (const entry of cache.values()) if ('url' in entry) URL.revokeObjectURL(entry.url);
-    cache.clear();
-    pending.clear();
+    if (only === undefined) allGone = forgotten;
+    else gone.set(only, forgotten);
+    const going = (at: { workspaceId: string }) => only === undefined || at.workspaceId === only;
+    for (const [versionId, entry] of cache)
+        if (going(entry)) {
+            if ('url' in entry) URL.revokeObjectURL(entry.url);
+            cache.delete(versionId);
+        }
+    for (const [versionId, node] of pending) if (going(node)) pending.delete(versionId);
     notify();
 }

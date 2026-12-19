@@ -172,6 +172,10 @@ export type RotationSource = {
      * listed): what `finish` walks them with follows the latest of them.
      */
     opened?(groupId: string, areas: AreaState[]): void;
+    /* The families with a folder's client open in this tab, whatever is on the device (another tab may have wiped it). */
+    held?(): string[];
+    /* The family is being wiped: its folders' clients go now, before their mirrors, so none writes one back. */
+    wiped?(groupId: string): void;
 };
 
 export type GroupContext = {

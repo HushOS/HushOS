@@ -81,6 +81,8 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
      * and Recent follow (lib/drive/everywhere.ts), and whatever else shows what it read (`hold`).
      */
     const watchers = new Set<() => void>();
+    /* Told which folder's client went, for what was read through it and kept elsewhere in memory. */
+    const forgetters = new Set<(workspaceId: string) => void>();
     const changed = () => {
         for (const watcher of watchers) watcher();
     };
@@ -91,6 +93,7 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
         entries.delete(workspaceId);
         gone.add(workspaceId);
         turn(entry.groupId);
+        for (const forgetter of forgetters) forgetter(workspaceId);
         changed();
     }
     const refuseChange = (workspaceId: string): string | null | undefined => {
@@ -229,6 +232,12 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
             };
         },
         forget,
+        onForget: (forgetter: (workspaceId: string) => void) => {
+            forgetters.add(forgetter);
+            return () => {
+                forgetters.delete(forgetter);
+            };
+        },
         /* A family's folders not in `keep` (all of them for a family gone from this device). */
         prune: (groupId: string, keep: readonly string[]) => {
             for (const [workspaceId, entry] of entries)

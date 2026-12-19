@@ -133,4 +133,17 @@ describe('the device record', () => {
             expect((await store.chain('u', 'g'))?.envelope).toBe('later');
         },
     );
+
+    /* The families a pass asks about when the server's list leaves them out (sync.ts heldFamilies). */
+    test('the families held are this account’s records and joins, never another’s nor a creation not yet landed', async () => {
+        for (const store of [createIndexedDbGroupStore(), createMemoryGroupStore()]) {
+            const chain = { envelope: 'x', rosterVersion: 1, areas: [] };
+            await store.putChain({ userId: 'me', groupId: 'both', ...chain });
+            await store.putJoin({ userId: 'me', groupId: 'both', envelope: 'x' });
+            await store.putJoin({ userId: 'me', groupId: 'joining', envelope: 'x' });
+            await store.putChain({ userId: 'else', groupId: 'theirs', ...chain });
+            await store.putOutbox({ id: '1', userId: 'me', groupId: 'creating', envelope: 'x' });
+            expect((await store.groups('me')).sort()).toEqual(['both', 'joining']);
+        }
+    });
 });

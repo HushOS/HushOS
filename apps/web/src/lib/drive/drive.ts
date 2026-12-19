@@ -141,6 +141,8 @@ export const stopSpaces = spaces.stopAll;
 /* A family wiped from this device, or a folder it no longer has: its client goes, and stays gone. */
 export const forgetSpace = spaces.forget;
 export const pruneSpaces = spaces.prune;
+/* Told which: what was read through it (listings, tags, thumbnails) goes too (components/drive/drive-shell.tsx). */
+export const onSpaceForgotten = spaces.onForget;
 /* What a family's check came to, for the runs of its Trash (lib/families/spaces.ts). */
 export const familyChecked = spaces.checked;
 /* Every family folder registered here, for search and Recent across them (lib/drive/everywhere.ts). */
