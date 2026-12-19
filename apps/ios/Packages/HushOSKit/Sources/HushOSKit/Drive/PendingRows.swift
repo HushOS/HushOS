@@ -228,7 +228,9 @@ public final class PendingUploads {
     /* Landed, still waiting for their row, in the order they landed: the queue's last word on them. */
     private var landedUploads: [UUID: (order: Int, upload: QueuedUpload)] = [:]
     private var landings = 0
-    private var retired: Set<UUID> = []
+    /* By the node each was retired with: a Retry seals the file anew, for another, and is drawn again. */
+    private var retired: [UUID: NodeRef?] = [:]
+    private func isRetired(_ upload: QueuedUpload) -> Bool { retired[upload.id].map { $0 == upload.node } ?? false }
     /* Node ids looked up in listings: what a listing's retirement costs (linear: one per file waiting). */
     @ObservationIgnored private(set) var probes = 0
 
@@ -239,9 +241,9 @@ public final class PendingUploads {
 
     /* The queue says it landed; `opened` false: its row didn't open in this process, so there is no row to wait for. */
     public func landed(_ upload: QueuedUpload, opened: Bool) {
-        guard upload.drawn(for: account), !retired.contains(upload.id) else { return }
+        guard upload.drawn(for: account), !isRetired(upload) else { return }
         if !opened || upload.node == nil {
-            retire(upload.id)
+            retire(upload.id, node: upload.node)
             return
         }
         landings += 1
@@ -251,9 +253,9 @@ public final class PendingUploads {
     /* What may still be drawn: the queue's own files, then landed ones the queue has let go of. */
     private func waiting(_ queue: [QueuedUpload]) -> [QueuedUpload] {
         let queued = Set(queue.map(\.id))
-        let gone = landedUploads.values.filter { !queued.contains($0.upload.id) && !retired.contains($0.upload.id) && $0.upload.drawn(for: account) }
+        let gone = landedUploads.values.filter { !queued.contains($0.upload.id) && !isRetired($0.upload) && $0.upload.drawn(for: account) }
             .sorted { $0.order < $1.order }
-        return queue.filter { $0.drawn(for: account) && !retired.contains($0.id) } + gone.map(\.upload)
+        return queue.filter { $0.drawn(for: account) && !isRetired($0) } + gone.map(\.upload)
     }
 
     /*
@@ -268,7 +270,7 @@ public final class PendingUploads {
         for upload in candidates {
             guard let node = upload.node else { continue }
             probes += 1
-            if ids.contains(node.nodeId.lowercased()) { retire(upload.id) }
+            if ids.contains(node.nodeId.lowercased()) { retire(upload.id, node: node) }
         }
         prune(queue)
     }
@@ -289,10 +291,10 @@ public final class PendingUploads {
      * Where the vault says its node stands now: trashed, gone, or live in another folder retires it; live in its own folder
      * or not held here says nothing (its folder's listing will).
      */
-    public func settle(_ id: UUID, drawnIn folderId: String, standing: RowStanding) {
+    public func settle(_ id: UUID, node: NodeRef, drawnIn folderId: String, standing: RowStanding) {
         switch standing {
-        case .held, .removed: retire(id)
-        case .live(let row): if row.node.parentId?.lowercased() != folderId.lowercased() { retire(id) }
+        case .held, .removed: retire(id, node: node)
+        case .live(let row): if row.node.parentId?.lowercased() != folderId.lowercased() { retire(id, node: node) }
         case .absent: break
         }
     }
@@ -308,11 +310,11 @@ public final class PendingUploads {
 
     public func reset() {
         landedUploads = [:]
-        retired = []
+        retired = [:]
     }
 
-    private func retire(_ id: UUID) {
-        retired.insert(id)
+    private func retire(_ id: UUID, node: NodeRef?) {
+        retired.updateValue(node, forKey: id)
         landedUploads[id] = nil
     }
 
@@ -320,7 +322,7 @@ public final class PendingUploads {
     private func prune(_ queue: [QueuedUpload]) {
         guard retired.count > 64 else { return }
         let queued = Set(queue.map(\.id))
-        retired = retired.filter { queued.contains($0) }
+        retired = retired.filter { queued.contains($0.key) }
     }
 }
 
@@ -352,6 +354,9 @@ public final class LandingRelay {
         waiting = []
         listener(earlier)
     }
+
+    /* The account went from the phone: none of its files is named to the next one's drive. Whoever listens goes on. */
+    public func clear() { waiting = [] }
 
     /* `drive` is off the screens, though something of its own may hold it a moment longer. */
     public func leave(_ drive: AnyObject) {
@@ -414,6 +419,15 @@ public struct ConfirmedFolders: Sendable {
     }
 
     public func row(_ id: String) -> Opened? { held.first { $0.id == id } }
+
+    /*
+     * What a search looks through: `pool`, what is listed on screen that it doesn't know yet (the catalogue hears of a new
+     * folder at the next sync), and what is held, each once.
+     */
+    public func joined(to pool: [Opened], listed: some Sequence<Opened>, knows: (Opened) -> Bool) -> [Opened] {
+        var seen: Set<NodeRef> = []
+        return pool + (Array(listed) + held).filter { !knows($0) && seen.insert($0.ref).inserted }
+    }
 
     /* `pool` with what is held: a search finds a new folder before any listing has it. */
     public func joined(to pool: [Opened]) -> [Opened] {

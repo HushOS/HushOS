@@ -449,12 +449,11 @@ final class AppModel {
     /* Everything of the account shown goes from this phone, then its session at the server: never one Files stored meanwhile. */
     func signOut() async {
         guard wiping == nil, let leaving else { return }
+        // Held from here until the server was told: leaving the app now would suspend it with the token gone from the phone.
+        let time = BackgroundTime("sign out")
         let outcome = await AccountWipe.signOut(leaving, wipe: { await wipe(OwedWipe(leaving)) }) { session in
-            let telling = Task { await Auth.endSession(origin: session.origin, token: session.token) }
-            // Time to ask in, should the app leave the screen right after; given up when the system wants it back.
-            let time = await UIApplication.shared.beginBackgroundTask(withName: "sign out") { telling.cancel() }
-            await telling.value
-            await UIApplication.shared.endBackgroundTask(time)
+            await Auth.endSession(origin: session.origin, token: session.token)
+            await time.end()
         }
         lastEmail = ""
         if outcome == .replaced { Task { await checkAccount() } }
@@ -832,5 +831,22 @@ final class AppModel {
         recoveryDone()
         // Only a reset that is known to have been made says the password changed.
         NoticeCenter.shared.show(account.certain ? StepWords.signInAfterReset : StepWords.signInAfterUncertainReset, important: true)
+    }
+}
+
+/* Time from the system to finish something after the app left the screen, until `end` or until the system wants it back. */
+@MainActor
+private final class BackgroundTime {
+    private var task = UIBackgroundTaskIdentifier.invalid
+
+    init(_ name: String) {
+        // Given back in the handler itself: iOS ends an app that still holds it when the handler returns.
+        task = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in self?.end() }
+    }
+
+    func end() {
+        guard task != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(task)
+        task = .invalid
     }
 }
