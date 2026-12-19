@@ -1,0 +1,21 @@
+apps/web/src/lib/api/folder-push.db.test.ts
+  s_4677cab5ae2f49::t_0897ba5fb60155 25,28-32
+packages/groups/src/server.test.ts
+  s_4677cab5ae2f49::t_efe445e303bb9e 4216-4226
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6166a0b633e2048fd0a8c529fef3b0aa125748c7",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
