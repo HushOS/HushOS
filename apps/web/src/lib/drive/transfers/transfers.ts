@@ -218,8 +218,36 @@ async function keyChangePause(target: DriveNode, attempt: number) {
 // that still names one is reported lost, as when its stash is gone.
 if (stashAvailable()) void uploadStash.dropPlaintext();
 
+/*
+ * This tab's hold on an upload while its rows are on disk: a Web Lock per upload, let go when the
+ * rows go or the tab closes. Another tab's restore asks for it without waiting and, refused, leaves
+ * the upload to the tab sending it, then asks again with `wait`: queued by the browser until that
+ * tab lets go, or closes. Without Web Locks, every tab takes up every row, as before.
+ */
+function claimUpload(id: string, wait?: AbortSignal) {
+    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+    if (!locks) return { held: Promise.resolve(true), release: () => {} };
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const held = new Promise<boolean>((resolve) => {
+        locks
+            .request(
+                `hushos-upload:${id}`,
+                wait ? { signal: wait } : { ifAvailable: true },
+                (lock) => {
+                    resolve(lock !== null);
+                    return lock ? released : undefined;
+                },
+            )
+            // Refused by the browser itself: as without Web Locks. A wait ends only by its signal.
+            .catch(() => resolve(!wait));
+    });
+    return { held, release };
+}
+
 export const transfers = createTransferManager({
     rpc: authClient.rpc,
+    claim: claimUpload,
     // Each destination's own client confirms it first (DriveClient.ready): one's own drive, a
     // share's (through one's own client), or a family folder's.
     writable: (workspaceId) => clientFor(workspaceId).ready(workspaceId),
@@ -352,6 +380,15 @@ export async function restoreSharedTransfers() {
         sharedRestored = false;
     });
 }
+
+// A lock, or a sign-out: no other tab's upload is taken up here until Drive opens again, which
+// restores as a page load does (restoreTransfers).
+authClient.store.subscribe((state, previous) => {
+    if (state.unlockedUserId === previous.unlockedUserId || !previous.unlockedUserId) return;
+    transfers.stopRestoring();
+    restored.clear();
+    sharedRestored = false;
+});
 
 const EMPTY: TransfersState = { uploads: [], active: 0, bytesPerSecond: 0 };
 

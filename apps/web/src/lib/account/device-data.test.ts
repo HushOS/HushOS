@@ -329,6 +329,8 @@ const NOT_STORAGE = new Set([
     'hushos-group-write:',
     // The contact guard's Web Lock, per account (lib/trust/contact-guard.ts withGuardLock).
     'hushos-contact-guard:',
+    // A tab's Web Lock on an upload it is sending (lib/drive/transfers/transfers.ts claimUpload).
+    'hushos-upload:',
     'hushos-recovery-kit.txt',
     // What a request to approve on another device starts with in its QR code: a format.
     'hushos-approve:',

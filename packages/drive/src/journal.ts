@@ -128,6 +128,8 @@ export interface UploadJournal {
     list(workspaceId: string): Promise<JournalEntry[]>;
     /* Every entry, whichever workspace: a person's own uploads and those into folders shared with them. */
     listAll(): Promise<JournalEntry[]>;
+    /* One upload's rows as they are now, begun and queued; empty once it finished. */
+    get(id: string): Promise<{ entries: JournalEntry[]; waiting: QueuedEntry[] }>;
     put(entry: JournalEntry): Promise<void>;
     /* Read-modify-write of one entry; a missing entry is left missing. */
     update(id: string, patch: (entry: JournalEntry) => JournalEntry): Promise<void>;
@@ -320,6 +322,14 @@ export function createIndexedDbJournal(name = 'hushos-drive'): UploadJournal {
             const db = await open();
             return db.getAll('uploads');
         },
+        async get(id) {
+            const db = await open();
+            const [entries, waiting] = await Promise.all([
+                db.getAll('uploads', id),
+                db.getAll('queued', id),
+            ]);
+            return { entries, waiting };
+        },
         async put(entry) {
             const db = await open();
             const tx = db.transaction('uploads', 'readwrite', { durability: 'strict' });
@@ -387,6 +397,12 @@ export function createMemoryJournal(): UploadJournal & {
         },
         async listAll() {
             return [...entries.values()];
+        },
+        async get(id) {
+            return {
+                entries: [...entries.values()].filter((entry) => entry.id === id),
+                waiting: [...queued.values()].filter((entry) => entry.id === id),
+            };
         },
         async put(entry) {
             entries.set(entry.id, structuredClone(entry));

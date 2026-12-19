@@ -166,6 +166,8 @@ export function harness(
         urlsHold?: () => Promise<void>;
         /* A streamed source's trim, held until it resolves (a worker busy behind a send), or refused when it rejects. */
         trimAnswer?: (before: number) => Promise<void>;
+        /* This tab's hold on an upload (the app's Web Lock), shared with the test's other tabs. */
+        claim?: TransferManagerOptions['claim'];
     } = {},
 ) {
     const journal = options.journal ?? createMemoryJournal();
@@ -575,6 +577,7 @@ export function harness(
         keyChangePause: options.keyChangePause,
         keyChangeGiveUpMs: options.keyChangeGiveUpMs,
         onEvent: options.onEvent,
+        claim: options.claim,
         session: options.session,
         writable: options.writable,
         onPublished: (n) => published.push(n.id),
