@@ -15,6 +15,12 @@ export const NOT_CAUGHT_UP =
     'HushOS hasn’t caught up with this folder yet. Check your connection and try again.';
 
 /*
+ * How long queued work waits out a key change before it fails and says so: one that has not finished
+ * in half an hour has stalled, and the person is told rather than left with work that never moves.
+ */
+export const KEY_CHANGE_GIVE_UP_MS = 30 * 60_000;
+
+/*
  * What queued work waiting for the feed says when its place's client closes first: that place's
  * only, never read as a lock of everything (a family folder let go of leaves other uploads alone).
  */

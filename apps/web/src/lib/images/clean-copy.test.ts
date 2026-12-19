@@ -34,6 +34,7 @@ const minted = vi.hoisted(() => ({
     // The name the copy took, where the one asked for was taken.
     name: null as string | null,
 }));
+vi.mock('@/lib/drive/queued-writes', () => ({ placeTakesWrites: async () => {} }));
 vi.mock('@/lib/drive/runs/save-runs', () => ({ startSaveRun: async () => run }));
 vi.mock('@hushos/drive/save-runs', () => ({ endRun: ended }));
 const session = vi.hoisted(() => ({ signedIn: true }));
@@ -75,7 +76,6 @@ vi.mock('@/lib/drive/drive', () => ({
             server.removed.push(asked);
             return server.removal;
         },
-        admitQueued: async () => {},
         discardVersion: async (_node: unknown, id: string, whileCurrent?: string) => {
             server.discarded.push(id);
             server.whileCurrent.push(whileCurrent);

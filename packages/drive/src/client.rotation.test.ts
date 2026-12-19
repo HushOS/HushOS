@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { createCryptoSession, type CryptoRequests, type CryptoResults } from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { createIdentity } from '@hushos/crypto/identity';
@@ -7,7 +7,7 @@ import type { DriveApi, NodeView, RotateNodeWire, RotationWorkNode, UploadNodeIn
 import { DriveApiError } from './api';
 import { createDriveClient, type DriveNode, type Rpc } from './client';
 import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
-import { createWriteGate, NOT_CAUGHT_UP } from './write-gate';
+import { createWriteGate, DRIVE_CLOSED, KEY_CHANGE_GIVE_UP_MS, NOT_CAUGHT_UP } from './write-gate';
 import { createMemoryMirror } from './mirror';
 import { createTransferManager } from './transfers';
 
@@ -941,7 +941,10 @@ describe('the device’s copy beside a rotation', () => {
             await client.buildCatalogue(WS);
             const rotating = client.rotate(h.row(S) as never).catch(() => {});
             await expect.poll(() => sent).toBe(true);
-            const waiting = client.keysSettled(WS);
+            let settled = false;
+            const waiting = client.keysSettled(WS).then(() => (settled = true));
+            await new Promise((resolve) => setImmediate(resolve));
+            expect(settled).toBe(false);
             if (how === 'Drive locks') client.close();
             else end();
             await waiting;
@@ -949,6 +952,115 @@ describe('the device’s copy beside a rotation', () => {
             await rotating;
         },
     );
+
+    /* A key change whose batch is sent and not answered until `answer`. */
+    async function midBatch(routes: Record<string, unknown> = {}) {
+        const h = await setup();
+        Object.assign(h.api, routes);
+        let answer!: () => void;
+        const answered = new Promise<void>((resolve) => (answer = resolve));
+        let sent = false;
+        const rotateNodes = h.api.rotateNodes.bind(h.api);
+        h.api.rotateNodes = (async (...args: Parameters<typeof rotateNodes>) => {
+            sent = true;
+            await answered;
+            return rotateNodes(...args);
+        }) as typeof rotateNodes;
+        const client = await reload(h, await mirrorOf(copyOf(h)), undefined, undefined, {
+            gate: true,
+        });
+        await client.buildCatalogue(WS);
+        const rotating = client.rotate(h.row(S) as never).catch(() => {});
+        await expect.poll(() => sent).toBe(true);
+        return { h, client, answer, rotating };
+    }
+
+    test('queued work gives a stalled key change as long as an upload does, saying what it waits for, then is refused', async () => {
+        const { client, answer, rotating } = await midBatch();
+        vi.useFakeTimers();
+        try {
+            const said: string[] = [];
+            const ended: string[] = [];
+            const start = Date.now();
+            const waiting = client
+                .admitQueued(WS, (why) => said.push(why))
+                .catch((error: Error) => ended.push(error.message));
+            await vi.advanceTimersByTimeAsync(1_000);
+            // A moment is nothing to say.
+            expect(said).toEqual([]);
+            await vi.advanceTimersByTimeAsync(10 * 60_000);
+            expect(said).toEqual([KEY_CHANGE_PENDING]);
+            expect(ended).toEqual([]);
+            await vi.advanceTimersByTimeAsync(KEY_CHANGE_GIVE_UP_MS - (Date.now() - start));
+            await waiting;
+            expect(ended).toEqual([KEY_CHANGE_PENDING]);
+        } finally {
+            vi.useRealTimers();
+            answer();
+            await rotating;
+        }
+    });
+
+    test('a lock ends queued work’s wait for the keys: refused as this place’s, never let through', async () => {
+        const { client, answer, rotating } = await midBatch();
+        const waiting = client.admitQueued(WS).then(
+            () => 'went on',
+            (error: Error) => error.message,
+        );
+        client.close();
+        expect(await waiting).toBe(DRIVE_CLOSED);
+        answer();
+        await rotating;
+    });
+
+    test.each(['moved', 'deleted', 'stopped'] as const)(
+        'while a batch of this tab’s own key change is on its way, an item %s waits for it and then goes',
+        async (what) => {
+            let sent = 0;
+            const { h, client, answer, rotating } = await midBatch({
+                trashBatch: async () => (sent++, { results: [] }),
+                revokeLink: async () => (sent++, { ok: true }),
+            });
+            const root = await client.listFolder(ROOT);
+            const item = root.children.find((child) => child.id === M)!;
+            let ended = false;
+            const writing = {
+                moved: () => client.move(item, root.folder),
+                deleted: () => client.trashMany(WS, [M]),
+                stopped: () => client.revokeLink(item, { id: 'link-1' } as never),
+            }
+                [what]()
+                .then(() => (ended = true));
+            await new Promise((resolve) => setImmediate(resolve));
+            expect([ended, sent]).toEqual([false, 0]);
+            answer();
+            await rotating;
+            await writing;
+            if (what === 'moved') expect(h.row(M).parentId).toBe(ROOT);
+            else expect(sent).toBe(1);
+        },
+    );
+
+    test('a move into the folder being re-keyed, dropped while its batch is on its way, lands under the new key', async () => {
+        const { h, client, answer, rotating } = await midBatch();
+        // The rows as they were on screen when the person let go, from before the new keys.
+        const { children } = await client.listFolder(ROOT);
+        const [item, into] = [M, S].map((id) => children.find((child) => child.id === id)!);
+        const before = into!.keyEpoch;
+        const moving = client.move(item!, into!);
+        answer();
+        await rotating;
+        await moving;
+        expect(h.row(S).keyEpoch).not.toBe(before);
+        expect(h.row(M)).toMatchObject({ parentId: S, parentKeyEpoch: h.row(S).keyEpoch });
+        // A device that never saw the old keys opens it where it landed.
+        const fresh = await h.open('fresh-device');
+        const { nodes } = await fresh('driveOpenNodes', {
+            workspaceId: WS,
+            nodes: [ROOT, S, M].map((id) => envelopesOf(h.row(id))),
+        });
+        expect(nodes.map((node) => node.error)).toEqual([undefined, undefined, undefined]);
+    });
 
     test('a rotation sent in several parts through the write gate holds others back, never its own later parts', async () => {
         const h = await setup();

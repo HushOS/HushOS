@@ -3319,6 +3319,48 @@ describe('produced results', () => {
         openNodes: async () => ({ parent: node('root', null), replaces: fileAt(version()) }),
     });
 
+    test.each(['sealed', 'opened again after a reload'] as const)(
+        'a key change this tab starts just as an upload is being %s is waited out until it settles, no longer',
+        async (stage) => {
+            const stash = fakeStash();
+            stash.files.set('copy-1', fakeFile(4 * CHUNK, 'copy.bin'));
+            const file = {
+                file: fakeFile(4 * CHUNK, 'copy.bin'),
+                parent: node('root', null),
+                origin: 'copy' as const,
+                stash: 'copy-1',
+            };
+            const first = harness({ stash });
+            if (stage !== 'sealed') {
+                first.manager.enqueue([file]);
+                await settle(150);
+                expect(first.journal.entries.size).toBe(1);
+            }
+            // Asked for the worker's step alone: the batch is sent between the upload's own look and
+            // that step, and settles at once.
+            let asked = 0;
+            const at = stage === 'sealed' ? 2 : 1;
+            const h = harness({
+                stash,
+                ...(stage !== 'sealed' && { journal: first.journal }),
+                writable: async () => {
+                    if (++asked === at) throw new WriteRefused(KEY_CHANGE_PENDING);
+                },
+                keysSettled: async () => {},
+                // What another device's walk is waited for by: minutes between two looks.
+                keyChangePause: () => new Promise((resolve) => setTimeout(resolve, 10 * 60_000)),
+            });
+            if (stage === 'sealed') h.manager.enqueue([file]);
+            else {
+                h.server.uploads = first.server.uploads;
+                await h.manager.restore('ws');
+            }
+            await settle(10_000);
+            expect(asked).toBeGreaterThan(at);
+            expect(h.manager.getState().uploads.map((item) => item.status)).toEqual(['done']);
+        },
+    );
+
     test('a save kept waiting asks about a version someone else saved meanwhile, before the feed is heard from at all', async () => {
         let theirs = false;
         const h = harness({

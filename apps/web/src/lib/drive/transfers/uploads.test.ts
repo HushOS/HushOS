@@ -46,13 +46,13 @@ vi.mock('@/lib/drive/drive', () => ({
         staleTime: 15_000,
     }),
     clientFor: () => ({
-        admitQueued: () => world.admitted,
         createFolderPath: async (parent: DriveNode, [name]: string[]) => {
             world.made.push(`${parent.id}/${name}`);
             return [folderNode(`made-${name}`, name!, parent.id)];
         },
     }),
 }));
+vi.mock('@/lib/drive/queued-writes', () => ({ placeTakesWrites: () => world.admitted }));
 vi.mock('@/lib/account/device-session', () => ({ deviceSession: { generation: () => 1 } }));
 vi.mock('@/lib/drive/transfers/collisions', () => ({
     askCollision: async (prompt: Asked) => {
