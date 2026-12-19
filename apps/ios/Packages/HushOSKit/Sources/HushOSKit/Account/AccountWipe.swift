@@ -71,6 +71,20 @@ public enum AccountWipe {
     }
 
     /*
+     * A sign-out: the phone first, then the server told that the session is over, behind it and once, so a server that hangs
+     * keeps nothing of the account on the phone. `tell` has the session from memory alone; nothing keeps it to ask again. A
+     * server it never reaches lists the device as signed in until the session runs out (30 days after its last request), and
+     * in the account's devices until it is removed there; nothing that could use that session is left on this phone.
+     */
+    @MainActor public static func signOut(
+        _ leaving: SharedKeychain.Session, wipe: () async -> Outcome, tell: @escaping @Sendable (SharedKeychain.Session) async -> Void
+    ) async -> Outcome {
+        let outcome = await wipe()
+        Task { await tell(leaving) }
+        return outcome
+    }
+
+    /*
      * The Files extension's part of a wipe still owed, when it is asked for anything while nobody is signed in: the session
      * and the data, at once and only if the lock is free. The locations, the app's queue and its notices are the app's to
      * end, so the wipe stays owed.

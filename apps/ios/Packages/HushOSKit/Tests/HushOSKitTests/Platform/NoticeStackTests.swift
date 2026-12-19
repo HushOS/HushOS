@@ -31,6 +31,26 @@ import Testing
         #expect(stack.current == nil)
     }
 
+    /*
+     * Two things said of Maya, one covered by the other and by a later notice, stop being true. Both go, wherever they are, the
+     * later notice stays, and the one about Sam is back after it. Fails if a covered one comes back untrue.
+     */
+    @Test func whatIsNoLongerTrueGoesWhereverItIs() {
+        var stack = NoticeStack<Notice>()
+        stack.show(Notice(id: "sam"), stays: true)
+        stack.show(Notice(id: "maya 1"), stays: true)
+        stack.show(Notice(id: "maya 2"), stays: true)
+        stack.show(Notice(id: "copied"), stays: false)
+        let covered = stack.withdraw { $0.id.hasPrefix("maya") }
+        #expect(covered?.id == "maya 2" && stack.current?.id == "copied")
+        stack.end("copied")
+        #expect(stack.current?.id == "sam")
+        // On screen itself.
+        let shown = stack.withdraw { $0.id == "sam" }
+        let none = stack.withdraw { $0.id == "sam" }
+        #expect(shown?.id == "sam" && stack.current == nil && none == nil)
+    }
+
     /* Signed out with one covered: neither shows again. Fails if a name of the last account comes back over sign-in. */
     @Test func nothingSaidOfAnAccountOutlivesIt() {
         var stack = NoticeStack<Notice>()

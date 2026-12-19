@@ -44,9 +44,7 @@ struct SearchView: View {
      * The whole drive and every family folder once the catalogue is built (the family folders' indexes follow it in);
      * until then, only what this phone has listed. A family file is found by its own folder's tags.
      */
-    private var pool: [Opened] {
-        store.catalogueReady ? Array(store.catalogue.values) + Array(store.familyIndexed.values) : store.everything
-    }
+    private var pool: [Opened] { store.searchPool }
 
     private var familyHits: [Opened] { hits.filter { store.isFamily($0) } }
 

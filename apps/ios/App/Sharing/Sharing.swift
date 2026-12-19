@@ -838,7 +838,7 @@ private struct LinkCard: View {
                 store.notify("Link turned off. Anyone who has it can’t open “\(item.name)” any more.")
             } catch let partly as any WholeSentence {
                 // Stopped, or it may be: it says what is left and whose that is.
-                store.notify(partly.localizedDescription, untilRead: true)
+                store.say(partly)
             } catch {
                 if let words = ErrorWords.say(error, otherwise: "Try again.") { store.notify("Couldn’t turn the link off. " + words) }
             }
@@ -1083,7 +1083,7 @@ private struct PersonAccessSheet: View {
                 store.notify("\(share.grantee.name.isEmpty ? share.grantee.email : share.grantee.name) can’t open “\(item.name)” any more")
             } catch let partly as any WholeSentence {
                 // Stopped, or it may be: it says what is left and whose that is.
-                store.notify(partly.localizedDescription, untilRead: true)
+                store.say(partly)
             } catch {
                 if let words = ErrorWords.say(error, otherwise: "Try again.") { store.notify("Couldn’t stop sharing. " + words) }
             }

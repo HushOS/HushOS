@@ -337,6 +337,8 @@ final class BackgroundTransfers {
         connectShare()
         for task in await shareSession?.allTasks ?? [] { task.cancel() }
         vault = nil
+        // What landed with no drive on screen names this account's files.
+        landings.clear()
     }
 
     func fraction(of record: Record) -> Double {

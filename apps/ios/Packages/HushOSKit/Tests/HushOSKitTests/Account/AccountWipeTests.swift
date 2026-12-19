@@ -101,6 +101,35 @@ import Testing
         return descriptor
     }
 
+    /*
+     * Signing out while the server hangs: the phone is empty, and the sign-out over, before the server answers anything; then
+     * it is told of the session that left, from memory. Fails if what is on the phone waits for the server.
+     */
+    @Test @MainActor func aSignOutNeverWaitsForTheServer() async throws {
+        let phone = phone
+        let (told, answer) = (AsyncStream.makeStream(of: (SharedKeychain.Session, String?).self), AsyncStream.makeStream(of: Void.self))
+        let over = Flag()
+        let leaving = Task { @MainActor in
+            let outcome = await locked {
+                await AccountWipe.signOut(ended, wipe: { await wipe() }) { session in
+                    told.continuation.yield((session, phone.data))
+                    // Hangs until the test lets it answer.
+                    for await _ in answer.stream { return }
+                }
+            }
+            over.raise()
+            return outcome
+        }
+        var telling = told.stream.makeAsyncIterator()
+        let first = await telling.next()
+        let asked = try #require(first)
+        try #require(asked.0 == ended && asked.1 == nil, "the server was asked with the account still on the phone")
+        try await Self.until { over.isSet }
+        #expect(await leaving.value == .wiped)
+        #expect(phone.session == nil && phone.store.owed() == nil)
+        answer.continuation.yield()
+    }
+
     /* Fails without the lock: the wipe looked before the sign-in stored its session, and erased what it had claimed. */
     @Test(arguments: [false, true]) @MainActor func aSignInUnderWayStopsTheWipe(another: Bool) async throws {
         try await locked {

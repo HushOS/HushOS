@@ -23,6 +23,8 @@ final class NoticeCenter {
         var important = false
         /* Too long to read in a few seconds (what an extraction left out): every line shown, until its OK. */
         var untilRead = false
+        /* What makes it untrue, when something to come does. */
+        var trueUntil: TrueUntil? = nil
     }
 
     private var stack = NoticeStack<Notice>()
@@ -35,8 +37,9 @@ final class NoticeCenter {
     /* Where the notice is on screen, in the window's coordinates, while one shows: the only place the window takes touches. */
     var frame: CGRect?
 
-    func show(_ text: String, undo: (() -> Void)? = nil, actionLabel: String = "Undo", important: Bool = false, untilRead: Bool = false) {
-        let notice = Notice(text: text, undo: undo, actionLabel: actionLabel, important: important, untilRead: untilRead)
+    func show(_ text: String, undo: (() -> Void)? = nil, actionLabel: String = "Undo", important: Bool = false, untilRead: Bool = false,
+              trueUntil: TrueUntil? = nil) {
+        let notice = Notice(text: text, undo: undo, actionLabel: actionLabel, important: important, untilRead: untilRead, trueUntil: trueUntil)
         withAnimation(.snappy) { stack.show(notice, stays: untilRead) }
         if untilRead { return }
         Task { @MainActor in
@@ -49,6 +52,12 @@ final class NoticeCenter {
         frame = nil
         guard let current else { return }
         withAnimation(.snappy) { stack.end(current.id) }
+    }
+
+    /* `item` owes no change of keys any more: what said so goes, and what is true now shows for a moment in its place. */
+    func settled(_ item: String) {
+        guard let gone = withAnimation(.snappy, { stack.withdraw { $0.trueUntil?.item == item } }) else { return }
+        if let over = gone.trueUntil?.over { show(over) }
     }
 
     /* The account went from the screens: nothing said of it, or of what is in it, stays on them. */

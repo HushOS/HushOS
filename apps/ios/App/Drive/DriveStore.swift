@@ -694,6 +694,8 @@ final class DriveStore {
         // old session asked lands in this one.
         resetFamilies()
         BackgroundTransfers.shared.vault = next
+        // Told to leave when the last session closed, if it did.
+        listenToLandings()
         attachFamilies()
         // Everything below runs in the new session, as one operation: what the old one still has out is dropped.
         guard let session = beginSession() else { return }
@@ -718,24 +720,12 @@ final class DriveStore {
     init(vault: Vault) {
         self.vault = vault
         sessionGate.session = { [weak self] in self?.vault }
+        keyChanges.settled = { NoticeCenter.shared.settled($0) }
         // The background queue shares this vault, and a landed transfer redraws the lists.
         BackgroundTransfers.shared.vault = vault
         attachFamilies()
         incomingFiles.account = AccountOwner(vault.api.session)
-        // Landings from before this drive was on screen are handed over first (LandingRelay).
-        BackgroundTransfers.shared.landings.listen { [weak self] landing in
-            // Kept only if it is this drive's account's (PendingUploads checks the owner it carries).
-            if case .upload(let upload, let opened) = landing { self?.incomingFiles.landed(upload, opened: opened) }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                // An upload lists its own folder again (which syncs first), on screen or with its first listing under way;
-                // a keep, every list for its kept mark.
-                let again = landing.folders(listed: Array(self.folders.keys), loading: Array(self.loading))
-                if again.isEmpty { await self.sync() }
-                for id in again { await self.refresh(folder: id) }
-                self.offlineVersion += 1
-            }
-        }
+        listenToLandings()
         // The offline line follows the network, not the next failed request: back online, the lists catch up at once.
         // The same process-wide watch the transfers wait on, so the line and the waits never disagree.
         if !NetworkWatch.shared.online { offline = true }
@@ -750,6 +740,23 @@ final class DriveStore {
                 } else if !reachable {
                     self.offline = true
                 }
+            }
+        }
+    }
+
+    private func listenToLandings() {
+        // Landings from before this drive was on screen are handed over first (LandingRelay).
+        BackgroundTransfers.shared.landings.listen(for: self) { [weak self] landings in
+            // Kept only if it is this drive's account's (PendingUploads checks the owner it carries).
+            for case .upload(let upload, let opened) in landings { self?.incomingFiles.landed(upload, opened: opened) }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                // An upload lists its own folder again (which syncs first), on screen or with its first listing under way;
+                // a keep, every list for its kept mark.
+                let again = Landing.folders(of: landings, listed: Array(self.folders.keys), loading: Array(self.loading))
+                if again.isEmpty { await self.sync() }
+                for id in again { await self.refresh(folder: id) }
+                self.offlineVersion += 1
             }
         }
     }
@@ -1071,7 +1078,7 @@ final class DriveStore {
 
     /* Everything inside a folder at any depth, as far as this phone knows it: "Search in Lisbon 2026". */
     func items(under folderId: String) -> [Opened] {
-        let pool = catalogue[folderId] != nil ? Array(catalogue.values) : everything
+        let pool = catalogue[folderId] != nil ? searchPool : createdFolders.joined(to: everything)
         return pool.filter { item in
             var cursor = item.node.parentId
             var steps = 0
@@ -1199,8 +1206,15 @@ final class DriveStore {
         let asked = vault
         await asked.finishReseals()
         await keyChanges.finish(asked, walk: { root in asked === vault ? await changeKeys(of: root, asked: false) : .nothing }) {
-            notify($0.localizedDescription, untilRead: true)
+            say($0)
         }
+    }
+
+    /* What is said of access or keys: until its OK, or until the change of keys it waits for is made. */
+    func say(_ sentence: any WholeSentence) {
+        NoticeCenter.shared.show(sentence.localizedDescription, untilRead: true, trueUntil: sentence.trueUntil)
+        guard let item = sentence.trueUntil?.item else { return }
+        Task { [vault] in await keyChanges.check(item, vault) }
     }
 
     /* The Unverified mark an item carries, or nil: verified, or not known yet (still loading). */
@@ -1712,6 +1726,18 @@ final class DriveStore {
         return (folders.values.flatMap { $0 } + latest).filter { seen.insert($0.id).inserted }
     }
 
+    /*
+     * The whole drive and every family folder once the catalogue is built, with the rows on screen it doesn't know yet (never a
+     * share's: its files aren't searched); until then, what this phone has listed.
+     */
+    var searchPool: [Opened] {
+        guard catalogueReady else { return createdFolders.joined(to: everything) }
+        let own = myWorkspace?.lowercased()
+        return createdFolders.joined(to: Array(catalogue.values) + Array(familyIndexed.values),
+                                     listed: folders.values.joined().filter { $0.node.workspaceId.lowercased() == own || isFamily($0) },
+                                     knows: { catalogue[$0.id]?.ref == $0.ref || familyIndexed[$0.id]?.ref == $0.ref })
+    }
+
     func thumbnail(for item: Opened) {
         let version = item.node.currentVersion?.id
         // By session too: one the last session left in flight never holds back its replacement.
@@ -1851,7 +1877,7 @@ final class DriveStore {
             guard !awaiting.isEmpty else { return }
             let standings = await vault.standings(of: awaiting.map(\.node))
             for (id, folder, node) in awaiting {
-                if let standing = standings[node] { incomingFiles.settle(id, drawnIn: folder, standing: standing) }
+                if let standing = standings[node] { incomingFiles.settle(id, node: node, drawnIn: folder, standing: standing) }
             }
         } while settleAgain
     }

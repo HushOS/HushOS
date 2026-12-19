@@ -24,6 +24,17 @@ public struct NoticeStack<Notice: Identifiable> {
         stays = current != nil
     }
 
+    /* Those that aren't true any more, wherever they are, as one that went: the latest of them is returned. */
+    public mutating func withdraw(_ untrue: (Notice) -> Bool) -> Notice? {
+        var latest = covered.last(where: untrue)
+        covered.removeAll(where: untrue)
+        if let current, untrue(current) {
+            latest = current
+            end(current.id)
+        }
+        return latest
+    }
+
     /* The account went from the screens, and what was said of it with it. */
     public mutating func clear() { self = NoticeStack() }
 }
