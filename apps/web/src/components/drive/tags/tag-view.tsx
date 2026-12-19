@@ -59,6 +59,7 @@ import { useOpenNode } from '@/lib/drive/open-node';
 import { MY_FILES_PLACE, useTagPlaces, type TagPlace } from '@/lib/families/tag-places';
 import { errorCopy } from '@/lib/groups/copy';
 import { cue } from '@/lib/platform/sounds';
+import { removalCount } from '@/lib/drive/tag-counts';
 import { invalidateTags, placeTagsQueryOptions, saveTags } from '@/lib/drive/tags';
 
 /*
@@ -106,6 +107,7 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
     const workspaceId = place.workspaceId;
     const family = workspaceId !== null;
     const client = family ? clientFor(workspaceId) : driveClient;
+    const drive = useDrive();
     const queryClient = useQueryClient();
     const navigate = useNavigate();
     const catalogue = useCatalogueState(client);
@@ -133,7 +135,11 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
                             : 1,
                   )
             : [];
-    const building = catalogue.phase === 'pulling' || catalogue.phase === 'opening';
+    // Not built, or holding rows not settled yet (checks still out): what is listed and counted may
+    // grow, so an empty list is "not yet" and a count is no final word (DriveClient.settling).
+    const building = client.settling();
+    // Not on its way either: said with a retry.
+    const failed = catalogue.phase === 'failed';
 
     async function recolour(colour: TagColour) {
         if (!registry.data || !tag) return;
@@ -205,7 +211,14 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
                 }
                 description={
                     tag
-                        ? `${family ? `In ${place.label}. ` : ''}${items.length} ${items.length === 1 ? 'item has' : 'items have'} this tag.${building ? ' Search is still getting ready, so this may grow.' : ''}`
+                        ? [
+                              family && `In ${place.label}.`,
+                              !failed &&
+                                  `${items.length} ${items.length === 1 ? 'item has' : 'items have'} this tag.`,
+                              building && !failed && 'Still loading your files, so this may grow.',
+                          ]
+                              .filter(Boolean)
+                              .join(' ')
                         : family
                           ? 'This tag isn’t in the family’s list any more.'
                           : 'This tag isn’t in your list any more.'
@@ -243,15 +256,33 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
                     </>
                 )}
             </PageHeader>
-            {tag && items.length === 0 && (
-                <EmptyState
-                    title={building ? 'Nothing yet' : 'Nothing has this tag'}
-                    body={
-                        building
-                            ? 'Search is still getting ready, so tagged items may still appear.'
-                            : 'Select items in a folder and press T to tag them.'
-                    }
-                />
+            {tag && failed && (
+                <EmptyState title="Your files couldn’t be loaded" body={catalogue.error}>
+                    <Button
+                        variant="outline"
+                        onClick={() => {
+                            const at = workspaceId ?? drive.workspaceId;
+                            // How it went is the catalogue's state to say.
+                            void client.buildCatalogue(at).catch(() => {});
+                        }}
+                    >
+                        <RotateCcwIcon />
+                        Try again
+                    </Button>
+                </EmptyState>
+            )}
+            {tag && !failed && items.length === 0 && (
+                // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- an output can’t hold a heading
+                <div role="status">
+                    <EmptyState
+                        title={building ? 'Nothing yet' : 'Nothing has this tag'}
+                        body={
+                            building
+                                ? 'Still loading your files, so tagged items may still appear.'
+                                : 'Select items in a folder and press T to tag them.'
+                        }
+                    />
+                </div>
             )}
             {registry.isPending && <SkeletonRows rows={4} />}
             {tag && items.length > 0 && (
@@ -386,8 +417,8 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
                     <AlertDialogHeader>
                         <AlertDialogTitle>Remove “{tag?.name}”?</AlertDialogTitle>
                         <AlertDialogDescription>
-                            The tag comes off {items.length} {items.length === 1 ? 'item' : 'items'}{' '}
-                            and leaves {family ? 'the family’s list' : 'your list'}.
+                            The tag comes off {removalCount(items.length, building)} and leaves{' '}
+                            {family ? 'the family’s list' : 'your list'}.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>

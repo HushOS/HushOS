@@ -469,7 +469,7 @@ const notFound = () => new DriveError('not-found', 'This item no longer exists.'
 const rotating = () =>
     new DriveError(
         'rotating',
-        'Keys are being rotated for this folder. Try again in a moment.',
+        'HushOS is finishing a key change for this folder. Try again in a moment.',
         409,
     );
 /* Sharing is not offered in family folders (docs/groups-design.md 3.4); the repository refuses it. */

@@ -12,10 +12,17 @@ const world = vi.hoisted(() => ({
     caughtUp: [] as string[],
     tags: [] as object[],
     fails: false,
+    /* Whether the folder's catalogue still holds rows not settled yet (DriveClient.settling). */
+    settling: false,
+    /* How its build went, and what asked for another. */
+    state: { phase: 'ready', error: null } as { phase: string; error: string | null },
+    built: [] as string[],
 }));
 const client = (workspaceId: string) => ({
-    catalogueState: { phase: 'ready' },
+    catalogueState: world.state,
+    buildCatalogue: async (at: string) => void world.built.push(at),
     byTags: () => [],
+    settling: () => world.settling,
     catchUp: async () => void world.caughtUp.push(workspaceId),
 });
 vi.mock('@/lib/drive/drive', () => ({
@@ -23,7 +30,7 @@ vi.mock('@/lib/drive/drive', () => ({
     driveClient: {},
     driveError: (error: Error) => error.message,
     driveKeys: { all: ['drive'] },
-    useCatalogueState: () => ({ phase: 'ready' }),
+    useCatalogueState: () => world.state,
 }));
 vi.mock('@/lib/drive/tags', () => {
     const tagKeys = { registry: (workspaceId: string) => ['drive', 'tags', workspaceId] };
@@ -103,6 +110,9 @@ beforeEach(() =>
         caughtUp: [],
         tags: [{ id: 'trip', name: 'Trip', colour: '#123456' }],
         fails: false,
+        settling: false,
+        state: { phase: 'ready', error: null },
+        built: [],
     }),
 );
 
@@ -127,4 +137,29 @@ test('a tag list that can’t be read is said, with a retry, never as a deleted 
     document.body.replaceChildren();
     show();
     await screen.findByText('No such tag');
+});
+
+test('a tag whose items’ checks are still out says not yet, never that nothing has it', async () => {
+    // Built, but rows wait for their checks (or for the drive to be confirmed to run them again).
+    world.settling = true;
+    show();
+    await screen.findByRole('heading', { name: 'Trip' });
+    // Read out when it changes, as the answer comes in.
+    expect(await screen.findByRole('status')).toHaveTextContent('Nothing yet');
+    expect(screen.queryByText('Nothing has this tag')).toBeNull();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Remove tag' }));
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(
+        'comes off every item that has it (0 found so far)',
+    );
+});
+
+test('a tag whose folder couldn’t be loaded says so, with a retry, never that nothing has it', async () => {
+    world.settling = true;
+    world.state = { phase: 'failed', error: 'Couldn’t reach HushOS.' };
+    show();
+    await screen.findByRole('heading', { name: 'Your files couldn’t be loaded' });
+    expect(screen.getByText('Couldn’t reach HushOS.')).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing|0 items/)).toBeNull();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }));
+    expect(world.built).toEqual(['photos']);
 });

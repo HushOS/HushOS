@@ -19,7 +19,7 @@ import { ROOT_LABEL } from '@hushos/drive/protocol';
 
 export type Searchable = Pick<
     DriveClient,
-    'search' | 'recentNodes' | 'parentOf' | 'ancestorsOf' | 'catalogueState'
+    'search' | 'recentNodes' | 'parentOf' | 'ancestorsOf' | 'catalogueState' | 'settling'
 >;
 
 /* A family folder as search and Recent reach it. */
@@ -81,9 +81,24 @@ export function searchAcross(
  * answer then reads as "not yet", never as "no matches".
  */
 export function buildingAcross(own: Searchable, spaces: readonly FamilySpace[], pending: boolean) {
-    const building = ({ catalogueState }: Searchable) =>
-        catalogueState.phase === 'pulling' || catalogueState.phase === 'opening';
+    // Not built yet, or holding rows not settled yet (DriveClient.settling). One that failed isn't
+    // on its way: it is said apart (`failedAcross`).
+    const building = (client: Searchable) =>
+        client.settling() && client.catalogueState.phase !== 'failed';
     return pending || building(own) || reachable(spaces).some((space) => building(space.client));
+}
+
+/*
+ * The catalogues that couldn't be built, which answer nothing: an empty answer is then no "no
+ * matches" either. One's own has no `workspaceId` here; a family folder's is named by its own.
+ */
+export function failedAcross(own: Searchable, spaces: readonly FamilySpace[]) {
+    return [{ workspaceId: null, client: own }, ...reachable(spaces)].flatMap(
+        ({ workspaceId, client }) =>
+            client.catalogueState.phase === 'failed'
+                ? [{ workspaceId, error: client.catalogueState.error }]
+                : [],
+    );
 }
 
 /*

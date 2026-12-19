@@ -2762,8 +2762,29 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const rows = [listing.folder, ...listing.ancestors, ...listing.children];
         return rows.every((node) => rowSettled(node.id)) ? listing : null;
     }
+    /*
+     * Tags answer as search does: from the rows settled for showing (`rowSettled`), while the
+     * build opens rows and once it is ready. A poll that fails changes nothing here; a row the
+     * feed removed leaves as it leaves the catalogue.
+     */
+    function answersTags() {
+        return catalogueState.phase === 'ready' || catalogueState.phase === 'opening';
+    }
+    const tagged = (node: DriveNode) => shown(node) && rowSettled(node.id);
     function byTags(tagIds: string[]) {
-        return catalogueState.phase === 'ready' ? catalogue.byTags(tagIds).filter(shown) : [];
+        return answersTags() ? catalogue.byTags(tagIds).filter(tagged) : [];
+    }
+    /*
+     * Whether search and tags can't give their last word: the catalogue isn't built (not begun,
+     * pulling or opening rows, or failed: `catalogueState` says which), or holds rows not settled for
+     * showing yet (no pull has settled them, or their checks are still out). An empty answer is then
+     * "not yet", never "no matches".
+     */
+    function settling() {
+        if (catalogueState.phase !== 'ready') return true;
+        // Rows whose checks are still out (or wait for the drive to be confirmed to run again,
+        // `settleStranded`) are left out of both until their verdicts are in.
+        return !shownAtHead || plan !== null || catalogue.pendingChecks > 0;
     }
     /*
      * Search answers while the build is still opening rows, since a partial answer beats none.
@@ -2819,7 +2840,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return catalogue.ancestors(nodeId);
     }
     function tagCounts() {
-        return catalogueState.phase === 'ready' ? catalogue.tagCounts() : new Map<string, number>();
+        return answersTags() ? catalogue.tagCounts(tagged) : new Map<string, number>();
     }
     /*
      * Checks again who wrote every item the catalogue holds, after the people
@@ -4846,6 +4867,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             owe(newest);
             if (page.resync) resyncSeq++;
         }
+        // Checks refused while the drive wasn't confirmed: asked again now the server answers, or
+        // search and tags would leave those rows out until something else is pressed.
+        if (mine && stranded) void ready(workspaceId).catch(() => {});
         // The feed answers again after a build that failed before it held anything: built now.
         if (mine && catalogueState.phase === 'failed' && !standing && !building)
             void buildCatalogue(workspaceId).catch(() => {});
@@ -5420,6 +5444,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         buildCatalogue,
         want,
         rowSettled,
+        settling,
         /* Rule 9's write gate for this client's workspace (write-gate.ts); `admitWrite` waits for it to open. */
         writeRefusal,
         admitWrite,

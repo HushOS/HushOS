@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { Catalogue, collapseRecent, recentWanted } from './catalogue';
 import type { DriveNode } from './client';
+import { PENDING } from './trust';
 
 /*
  * Recent, search and tags answer from the catalogue alone, so what they leave
@@ -215,5 +216,24 @@ describe('what Recent needs opened, picked from the device’s rows', () => {
 
         expect(shown).toEqual(['a.txt']);
         expect([...recentWanted(rows, 1)].sort()).toEqual(['a.txt', 'root', 'zed']);
+    });
+});
+
+describe('rows waiting for their check', () => {
+    test('are counted as they come, go and settle, so readiness needs no walk of the tree', () => {
+        const catalogue = new Catalogue();
+        const waiting = { ...node('a', 'root'), integrity: PENDING } as DriveNode;
+        catalogue.upsert(node('root', null));
+        catalogue.upsert(waiting);
+        catalogue.upsert({ ...node('b', 'root'), integrity: PENDING } as DriveNode);
+        expect(catalogue.pendingChecks).toBe(2);
+        // Its verdict lands: filed over the pending row.
+        catalogue.upsert({ ...waiting, integrity: null });
+        expect(catalogue.pendingChecks).toBe(1);
+        catalogue.remove('b');
+        expect(catalogue.pendingChecks).toBe(0);
+        catalogue.upsert(waiting);
+        catalogue.clearNodes();
+        expect(catalogue.pendingChecks).toBe(0);
     });
 });
