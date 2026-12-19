@@ -15,8 +15,10 @@ import com.hushos.app.data.account.SessionUser
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.sync
+import com.hushos.app.data.trust.addContact
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.ui.freshCompose
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -52,6 +54,7 @@ class DriveViewModelTest {
     fun signIn() {
         FamilyFixture.signIn(server, "drive-view-model-test")
         freshMirror()
+        freshCompose()
         val app = RuntimeEnvironment.getApplication()
         WorkManagerTestInitHelper.initializeTestWorkManager(app)
         model = DriveViewModel(app)
@@ -279,19 +282,46 @@ class DriveViewModelTest {
     }
 
     /*
-     * A write's preflight pulled the feed and learned Trips was deleted; the change is owed to the screens. The redraw that
-     * follows must ask the server for Trips (the catalogue no longer has it), and the network is gone: Trips stays drawn,
-     * and the change stays owed, so the next sync that reaches the server redraws it and Trips goes. Fails if a change is
-     * taken off what is owed although its redraw failed, which leaves the deleted folder on screen for good.
+     * The same, with the connection gone as soon as the feed has said so: nobody answers for the folder any more, and its
+     * rows go all the same, the folder inside it that is open too, whether a sync or a refresh finds out. Fails if a deleted
+     * folder stays on screen, its files offered, until the phone is online again, or if the screen then asks for it without end.
+     */
+    @Test
+    fun aFolderTheFeedDeletedLosesItsRowsOffline() {
+        val inner = server.folder(trips, "Inner")
+        server.file(inner, "deep.txt", "deep".toByteArray())
+        val listed = listOf(model.refresh(trips), model.refresh(inner))
+        eventually("both are listed, and their own syncs done") { listed.all { it.isCompleted } }
+        assertEquals(2 to 1, model.state.value.folders[trips]?.size to model.state.value.folders[inner]?.size)
+        server.bury(trips)
+        server.dropReply = { _, path -> path.contains("children") }
+        try {
+            val synced = model.viewModelScope.launch { model.liveSync() }
+            eventually("the feed is read") { synced.isCompleted }
+            assertEquals("its rows went", null, model.state.value.folders[trips])
+            model.refresh(inner)
+            eventually("and the rows of the one in it") { inner !in model.state.value.loading && model.state.value.folders[inner] == null }
+            assertTrue("said once, not asked for again and again", inner in model.state.value.failedFolders)
+        } finally {
+            server.dropReply = null
+        }
+    }
+
+    /*
+     * A write's preflight pulled the feed and learned a file in Trips was renamed; the change is owed to the screens. The
+     * redraw that follows must ask the server for Trips (its row was dropped to be read again, as a key change does), and the
+     * network is gone: Trips stays as drawn, and the change stays owed, so the next sync that reaches the server redraws it.
+     * Fails if a change is taken off what is owed although its redraw failed, which leaves the old name on screen for good.
      */
     @Test
     fun aChangeWhoseRedrawFailedStaysOwed() {
         val listed = model.refresh(trips)
         eventually("Trips is listed, and its refresh's own sync done") { listed.isCompleted && model.state.value.folders[trips]?.size == 1 }
         val vault = model.currentVault!!
-        server.bury(trips)
-        assertTrue("the preflight's pull names Trips", trips in vault.sync().orEmpty())
-        vault.owedTouched[trips] = vault.owedStamps.incrementAndGet()
+        server.renameAs(photo, "Renamed.txt")
+        assertTrue("the preflight's pull names the file", photo in vault.sync().orEmpty())
+        vault.owedTouched[photo] = vault.owedStamps.incrementAndGet()
+        vault.forget(server.workspace, trips)
         server.dropReply = { _, path -> path.contains("children") }
         try {
             val first = model.viewModelScope.launch { model.liveSync() }
@@ -299,10 +329,10 @@ class DriveViewModelTest {
         } finally {
             server.dropReply = null
         }
-        assertTrue("Trips is still drawn", model.state.value.folders[trips] != null)
+        assertEquals("Trips is drawn as it was", listOf("Trip.txt"), model.state.value.folders[trips]?.map { it.name })
         val second = model.viewModelScope.launch { model.liveSync() }
         eventually("the next sync") { second.isCompleted }
-        assertEquals("redrawn once the server answered", null, model.state.value.folders[trips])
+        assertEquals("redrawn once the server answered", listOf("Renamed.txt"), model.state.value.folders[trips]?.map { it.name })
     }
 
     /*
@@ -560,6 +590,48 @@ class DriveViewModelTest {
     }
 
     /*
+     * The emailed sign-up link starts the app, which still holds a stored session. The server answers that the session has
+     * ended: the link is used, as it would be signed out. Confirmed, it isn't (it stays good for after a sign-out), and the
+     * person is told why. Fails if a link is refused with "You're signed in" for a session about to be signed out, or spent
+     * under one the server confirms.
+     */
+    @Test
+    fun aSignUpLinkWaitsForTheSessionCheck() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        Shared.writeOrigin(app, server.origin)
+        fun startWith(session: org.json.JSONObject, check: (DriveViewModel, spent: Boolean) -> Unit) {
+            val release = java.util.concurrent.CountDownLatch(1)
+            val asked = server.requests.size
+            server.beforeAnswer = { _, path -> if (path == "auth/session") release.await(15, java.util.concurrent.TimeUnit.SECONDS) }
+            server.extraRoutes = { _, segments, _, _ -> if (segments == listOf("auth", "session")) 200 to session else null }
+            val next = DriveViewModel(app)
+            try {
+                next.openLink("hushos://register/complete#verify=${"t".repeat(43)}")
+                until(next, "opened from the stored session") { next.state.value.gate == Gate.SIGNED_IN && next.state.value.sessionPending }
+                repeat(20) { main(); Thread.sleep(20) }
+                assertEquals("nothing said before the answer", null, next.state.value.notice)
+                release.countDown()
+                until(next, "decided") { next.state.value.notice != null || next.signup?.step == DriveViewModel.SignupStep.LINK_FAILED }
+                check(next, server.requests.drop(asked).any { it.contains("auth/register/verify") })
+            } finally {
+                release.countDown()
+                server.beforeAnswer = null
+                server.extraRoutes = null
+                next.viewModelScope.cancel()
+            }
+        }
+        startWith(org.json.JSONObject().put("user", org.json.JSONObject().put("id", server.userId).put("name", "").put("email", ""))) { next, spent ->
+            assertTrue("${next.state.value.notice?.text}", next.state.value.notice!!.text.startsWith("You’re signed in"))
+            assertEquals("not spent", false, spent)
+        }
+        startWith(org.json.JSONObject()) { next, spent ->
+            assertEquals(Gate.SIGNED_OUT, next.state.value.gate)
+            assertTrue("the link is used: ${next.signup}", spent)
+        }
+    }
+
+    /*
      * A link followed as the app starts waits for the session check; the person signs out before it answers. Signing in
      * again (the same account here) opens nothing of the last session's link. Fails if a sign-out the person chose keeps a
      * waiting link for the next sign-in, which would open it unasked.
@@ -590,6 +662,65 @@ class DriveViewModelTest {
             release.countDown()
             server.beforeAnswer = null
             next.viewModelScope.cancel()
+        }
+    }
+
+    private fun stopped(shares: List<com.hushos.app.data.trust.OwnedShare>, item: Opened): StopWords.Stop {
+        var stop: StopWords.Stop? = null
+        model.viewModelScope.launch { stop = model.revokeShares(shares, item) }
+        eventually("stopped") { stop != null }
+        return stop!!
+    }
+
+    /* Grace and Henry given Trip.txt. */
+    private fun sharedWithBoth(): Pair<Opened, List<com.hushos.app.data.trust.OwnedShare>> {
+        server.pinGrace()
+        server.another("henry@example.org", "Henry")
+        val vault = model.currentVault!!
+        vault.addContact("henry@example.org", null)
+        val item = vault.item(photo) ?: vault.listChildren(trips).single()
+        return item to listOf("Grace", "Henry").map { name -> vault.share(item, vault.loadSettings().contacts.values.single { it.name == name }, "viewer").share.copy(granteeName = name) }
+    }
+
+    /* What is left to read, in order. */
+    private fun read(): List<String> = generateSequence { model.state.value.notice?.text?.also { model.dismissNotice() } }.take(5).toList()
+
+    /*
+     * Both are stopped, but the file's new keys can't be sent. Both stops are done, what is unfinished is said once, for both,
+     * with nothing for the person to try, and the key change is owed. Fails if the second person keeps their access, or if the
+     * sheet is told to say it is all done.
+     */
+    @Test
+    fun aStopWhoseKeyChangeDoesNotFinishIsAStopAllTheSame() {
+        val (item, shares) = sharedWithBoth()
+        server.failRotationSend = true
+        assertEquals("the sheet says no more of it", StopWords.Stop.SAID, stopped(shares, item))
+        assertTrue("nobody has it any more", server.liveShares.isEmpty())
+        assertEquals(listOf("Grace and Henry can’t open “Trip.txt” any more, but its keys haven’t changed yet. HushOS finishes it the next time you open it."), read())
+        assertEquals(listOf(server.workspace to photo), com.hushos.app.data.vault.PendingRotations.of(RuntimeEnvironment.getApplication()).all())
+    }
+
+    /*
+     * No answer comes to Grace's stop. Alone, that is what is said. With Henry's landing after it and the keys then changed,
+     * hers is over too and the sheet says it is done; with the keys waiting, each is said for who it is true of. Fails if
+     * she is said to be stopped, or that nothing happened, while neither is known.
+     */
+    @Test
+    fun aStopWithNoAnswerIsNeverSaidToBeDone() {
+        val (item, shares) = sharedWithBoth()
+        server.dropReply = { method, path -> method == "DELETE" && path.endsWith(shares[0].id) }
+        server.failRotationSend = true
+        try {
+            assertEquals(StopWords.Stop.SAID, stopped(shares.take(1), item))
+            val unsure = "No answer came back. Grace may still be able to open “Trip.txt” until the next time you open HushOS."
+            assertEquals(listOf(unsure), read())
+            assertEquals(StopWords.Stop.SAID, stopped(shares, item))
+            assertEquals(listOf("Henry can’t open “Trip.txt” any more, but its keys haven’t changed yet. HushOS finishes it the next time you open it.", unsure), read())
+            server.failRotationSend = false
+            assertEquals(StopWords.Stop.DONE, stopped(shares, item))
+            assertEquals(emptyList<String>(), read())
+        } finally {
+            server.dropReply = null
         }
     }
 

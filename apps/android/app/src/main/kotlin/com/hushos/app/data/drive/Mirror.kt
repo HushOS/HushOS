@@ -103,6 +103,11 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         }
     }
 
+    /* The generation alone, without `state`'s write: 0 when nothing is known of the workspace. */
+    fun generation(workspaceId: String): Long = readableDatabase.rawQuery("SELECT generation FROM resets WHERE workspace_id = ?", arrayOf(workspaceId)).use {
+        if (it.moveToFirst()) it.getLong(0) else 0L
+    }
+
     /* A first fill begins (nothing here yet): like a refill, unfinished until it reaches the head of the feed. */
     fun filling(workspaceId: String) = write { db ->
         db.execSQL("INSERT OR IGNORE INTO resets (workspace_id, generation, refilling) VALUES (?, 1, 0)", arrayOf(workspaceId))

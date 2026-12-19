@@ -135,15 +135,19 @@ private fun Vault.file(rows: List<NodeView>, workspaceId: String, into: MutableM
 
 /*
  * The device's copy of the tree as the mirror holds it before the feed is pulled: its shape alone (Mirror.Shape), nothing
- * opened and no envelope read; `load` fetches the whole rows of the few that are opened.
+ * opened and no envelope read; `load` fetches the whole rows of the few that are opened, or says with null that the mirror
+ * is no longer the one this shape was read from (cleared meanwhile: a pull that had to start over).
  */
-internal class DeviceTree(shapes: List<Mirror.Shape>, private val load: (Collection<String>) -> List<NodeView>) {
+internal class DeviceTree(shapes: List<Mirror.Shape>, private val load: (Collection<String>) -> List<NodeView>?) {
     val byId: Map<String, Mirror.Shape> = shapes.associateBy { it.id }
     val children: Map<String, List<Mirror.Shape>> = shapes.filter { it.parentId != null }.groupBy { it.parentId!! }
 
-    /* The whole rows of these, in this order; one the mirror no longer holds, or that doesn't read, is left out. */
-    fun rows(ids: Collection<String>): List<NodeView> {
-        val found = load(ids).associateBy { it.id }
+    /*
+     * The whole rows of these, in this order; one the mirror no longer holds, or that doesn't read, is left out. Null once the
+     * mirror was cleared: what it still answers is a part, and a folder listed from it would miss the rest.
+     */
+    fun rows(ids: Collection<String>): List<NodeView>? {
+        val found = load(ids)?.associateBy { it.id } ?: return null
         return ids.mapNotNull { found[it] }
     }
 
@@ -196,7 +200,7 @@ fun Vault.openFromDevice(folderId: String): Boolean = earlyLock.withLock {
     val ws = workspaceId
     val at = mirror.state(ws)
     if (at.cursor == 0 || at.refilling) return false
-    val tree = mirror.shapes(ws)?.let { shapes -> DeviceTree(shapes) { ids -> mirror.rowsWith(ws, ids) } }
+    val tree = mirror.shapes(ws)?.let { shapes -> DeviceTree(shapes) { ids -> mirror.rowsWith(ws, ids).takeIf { mirror.generation(ws) == at.generation } } }
         // An SQLite without JSON functions: every row read and parsed here instead.
         ?: mirror.rows(ws).associateBy { it.id }.let { rows -> DeviceTree(rows.values.map(Mirror.Shape::of)) { ids -> ids.mapNotNull(rows::get) } }
     catalogueDevice = tree
@@ -268,7 +272,7 @@ fun Vault.openRecentFromDevice(limit: Int = 60, most: Int = RECENT_EARLY_MOST): 
         for ((row, _) in picked) for (step in tree.chain(row.id).orEmpty()) rows.add(step.id)
         // In parts, each in its own turn of the lock: a folder the person opens meanwhile (wantFolder) opens between two
         // parts, never after all of Recent's rows. The build may put the whole tree in place between them: then that answers.
-        for (part in tree.rows(rows).chunked(RECENT_PART)) earlyLock.withLock {
+        for (part in (tree.rows(rows) ?: return false).chunked(RECENT_PART)) earlyLock.withLock {
             if (catalogueDevice !== tree) return false
             openEarly(part, workspaceId)
         }
@@ -285,13 +289,14 @@ fun Vault.openRecentFromDevice(limit: Int = 60, most: Int = RECENT_EARLY_MOST): 
 /*
  * `folderId`'s chain and children opened from the device's copy ahead of the rest, so it lists before the whole tree has
  * opened (opening another folder puts it first). False when there is no such copy (the catalogue is whole, or was never
- * read from the device) or it doesn't hold the folder: then it lists as before, from the catalogue or the server.
+ * read from the device), it doesn't hold the folder, or the mirror was cleared since: then it lists as before, from the
+ * catalogue or the server.
  */
 fun Vault.wantFolder(folderId: String): Boolean = earlyLock.withLock {
     val tree = catalogueDevice ?: return false
     if (folderId in catalogueAnswers) return true
     val chain = tree.chain(folderId)?.takeIf { it.last().isFolder } ?: return false
-    openEarly(tree.rows((chain + tree.children[folderId].orEmpty()).map { it.id }), workspaceId)
+    openEarly(tree.rows((chain + tree.children[folderId].orEmpty()).map { it.id }) ?: return false, workspaceId)
     catalogueAnswers.add(folderId)
     true
 }
@@ -483,18 +488,21 @@ private fun Vault.syncOnce(): Set<String>? {
     val touched = HashSet<String>()
     // The folders inside one deleted for good: what they list changes with it, and the feed names them only later.
     val inside = HashSet<String>()
-    val rows = ArrayList<NodeView>()
+    // Each node once, as it is last: one that changed again between two pages of the pull comes twice, and an earlier copy
+    // filed beside the later one would keep it in the folder it left, or bring back one deleted since.
+    val latest = LinkedHashMap<String, NodeView>()
     for (change in changes) {
         when (change.kind) {
             "node" -> {
                 val node = change.node?.takeIf { it.workspaceId == workspaceId } ?: continue
                 heldNode(workspaceId, node.id)?.parentId?.let { old -> if (old != node.parentId) { catalogueChildren[old]?.remove(node.id); touched.add(old) } }
-                rows.add(node)
+                latest[node.id] = node
                 touched.add(node.id)
                 node.parentId?.let { touched.add(it) }
             }
             "tombstone" -> {
                 val id = change.nodeId ?: continue
+                latest.remove(id)
                 (heldNode(workspaceId, id)?.parentId ?: parents[id])?.let { catalogueChildren[it]?.remove(id); touched.add(it) }
                 remove(workspaceId, id)
                 cataloguePurged.add(id)
@@ -506,6 +514,7 @@ private fun Vault.syncOnce(): Set<String>? {
             }
         }
     }
+    val rows = latest.values.toList()
     // Changed rows may include a folder whose key rotated: its children are re-opened after it.
     val changedIds = rows.map { it.id }.toSet()
     val below = ArrayList<NodeView>()
@@ -549,7 +558,8 @@ internal fun Vault.heldNode(workspaceId: String, id: String): NodeView? = nodes.
 /*
  * Rows the mirror keeps and the catalogue can't place: an older row of one, opened where it was before, is not answered
  * either. One in a folder deleted for good, with the feed read to its head (`atHead`), is marked as its tombstone will
- * (Info closes); filed again, the mark goes.
+ * (Info closes); filed again, the mark goes. One moved out of there into a folder not held here yet is not gone: where it is
+ * now is kept, so it is never judged by the deleted folder it left (`isGone`).
  */
 private fun Vault.holdBack(rows: List<NodeView>, ordered: List<NodeView>, atHead: Boolean, workspaceId: String) {
     val placed = ordered.mapTo(HashSet()) { it.id }
@@ -560,7 +570,9 @@ private fun Vault.holdBack(rows: List<NodeView>, ordered: List<NodeView>, atHead
         var missing = row.parentId
         var steps = 0
         while (missing != null && steps++ < 256) missing = (left[missing] ?: break).parentId
-        if (atHead && missing != null && missing in cataloguePurged) remove(workspaceId, row.id) else forget(workspaceId, row.id)
+        if (atHead && missing != null && missing in cataloguePurged) { remove(workspaceId, row.id); continue }
+        forget(workspaceId, row.id)
+        if (atHead) { nodes.notGone(workspaceId, row.id); row.parentId?.let { catalogueParents[row.id] = it } }
     }
 }
 
@@ -689,6 +701,12 @@ private fun Vault.earlyRecents(limit: Int, keep: (Opened) -> Boolean, families: 
     val recents = Recents(found, limit, keep) { nodes.row(ws, it)?.node?.parentId ?: (if (families) areaParent(it) else null) }
     return recents.takeIf { cut.from == null || it.rows.size >= limit }
 }
+
+/*
+ * Whether this account's folder, or one above it, is confirmed gone (`removed`): a listing that got no answer goes by it.
+ * Any answer of the server's comes first, which may know of a restore this phone hasn't heard of.
+ */
+fun Vault.confirmedGone(folderId: String): Boolean = ownWorkspaceId?.let { isGone(folderId, it) } == true
 
 /* Whether this folder, or one above it, is confirmed gone (`removed`). */
 private fun Vault.isGone(folder: String, workspaceId: String): Boolean {

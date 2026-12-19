@@ -106,27 +106,28 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
         clashes = found; answers = emptyMap(); namesThere = names; claimed = names; renames = emptyMap()
     }
     fun startUpload(uris: List<Uri>) {
-        if (uris.isEmpty() || folderId == null) return
-        val children = state.folders[folderId].orEmpty()
-        val names = children.map { it.name.lowercase() }.toMutableSet()
-        val pick = DriveViewModel.Pick(model.currentVault)
-        val (free, found) = model.sortPicked(uris.map { it to (model.displayName(it) ?: "file") }, folderId, folderName, children, names, pick)
-        ask(found, mapOf(folderId to names))
-        if (free.isNotEmpty()) model.upload(free, folderId, pick)
+        if (uris.isEmpty()) return
+        model.intoFolder(folderId) { into ->
+            val children = model.state.value.folders[into].orEmpty()
+            val names = children.map { it.name.lowercase() }.toMutableSet()
+            val pick = DriveViewModel.Pick(model.currentVault)
+            val (free, found) = model.sortPicked(uris.map { it to (model.displayName(it) ?: "file") }, into, folderName, children, names, pick)
+            ask(found, mapOf(into to names))
+            if (free.isNotEmpty()) model.upload(free, into, pick)
+        }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { startUpload(it) }
     // A picked folder comes in whole, as on the web: its folders merge with any of the same name
     // already there, at every depth, and each file whose name is taken in its folder gets the same question.
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
-        if (tree == null || folderId == null) return@rememberLauncherForActivityResult
-        model.uploadFolder(tree, folderId, folderName) { found, names -> ask(found, names) }
+        if (tree != null) model.intoFolder(folderId) { into -> model.uploadFolder(tree, into, folderName) { found, names -> ask(found, names) } }
     }
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { startUpload(it) }
     var photoFile by rememberSaveable { mutableStateOf<String?>(null) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
         val file = photoFile?.let { File(it) }
         photoFile = null
-        if (saved && file != null && file.length() > 0 && folderId != null) model.uploadTaken(file, folderId) else file?.delete()
+        if (saved && file != null && file.length() > 0) model.intoFolder(folderId, dropped = { file.delete() }) { model.uploadTaken(file, it) } else file?.delete()
     }
     // HushOS holds the camera permission (for scanning a recovery kit), and Android refuses the
     // camera app to an app that holds it but hasn't been granted it: so Take photo asks first.
@@ -237,7 +238,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
                         supportingText = if (clash) ({ Text("“${draft.trim()}” is already in this folder. Try another name.") }) else null)
                 }
             },
-            confirmButton = { TextButton(enabled = draft.isNotBlank() && draft.trim().lowercase() !in taken, onClick = { folderId?.let { model.createFolder(draft.trim(), it) }; newFolder = null }) { Text("Create") } },
+            confirmButton = { TextButton(enabled = draft.isNotBlank() && draft.trim().lowercase() !in taken, onClick = { model.intoFolder(folderId) { model.createFolder(draft.trim(), it) }; newFolder = null }) { Text("Create") } },
             dismissButton = { TextButton(onClick = { newFolder = null }) { Text("Cancel") } },
         )
     }

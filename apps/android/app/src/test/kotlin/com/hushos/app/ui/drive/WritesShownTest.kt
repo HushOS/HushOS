@@ -11,6 +11,7 @@ import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.freshMirror
+import com.hushos.app.ui.freshCompose
 import kotlinx.coroutines.cancel
 import org.json.JSONObject
 import org.junit.After
@@ -56,6 +57,7 @@ class WritesShownTest {
     fun signIn() {
         FamilyFixture.signIn(server, "writes-shown-test")
         freshMirror()
+        freshCompose()
         // Jobs run on a thread of their own, never inside WorkManager's task chain: a job asks the queue for its notice
         // (TransferQueue.active), which would wait behind the task that started it.
         WorkManagerTestInitHelper.initializeTestWorkManager(app, Configuration.Builder().setExecutor(java.util.concurrent.Executors.newSingleThreadExecutor())

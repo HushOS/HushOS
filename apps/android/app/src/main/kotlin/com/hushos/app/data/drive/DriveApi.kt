@@ -362,6 +362,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
     /* The workspace as the server serves it, so the caller can keep the bytes for a start without network. */
     fun workspaceJson(): JSONObject = get("/workspace")
 
+    /* The key change running in this account's own drive, if any: the node it is of, and its target epoch. */
+    fun runningRotation(): Pair<String, ULong>? = workspaceJson().optJSONObject("rotation")?.let { it.getString("nodeId") to it.getLong("targetEpoch").toULong() }
+
     fun workspace(json: JSONObject = workspaceJson()): WorkspaceView =
         WorkspaceView(json.getString("workspaceId"), json.optInt("changeSeq"), json.optJSONObject("grant")?.let { g -> GrantView(g) },
             json.optJSONObject("root")?.let { r -> NodeView.from(r) })

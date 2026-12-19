@@ -29,6 +29,7 @@ import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.transfers.JobNames
+import com.hushos.app.ui.freshCompose
 import com.hushos.app.ui.HushOSTheme
 import com.hushos.app.ui.drive.DriveViewModel.Conflict
 import com.hushos.app.ui.drive.DriveViewModel.Outgoing
@@ -68,6 +69,7 @@ class PickedNamesTest {
     fun openTrips() {
         FamilyFixture.signIn(server, "picked-names-test")
         freshMirror()
+        freshCompose()
         WorkManagerTestInitHelper.initializeTestWorkManager(app)
         server.file(trips, "Menu.txt", "theirs".toByteArray())
         server.file(elsewhere, "Plan.txt", "theirs".toByteArray())
@@ -251,7 +253,7 @@ class PickedNamesTest {
     }
 
     /* The add menu as a screen holds it, its pickers answered by `answer`. */
-    private inner class Menu(folder: String) {
+    private inner class Menu(folder: String?) {
         private var request = 0
         private val registry = object : ActivityResultRegistry() {
             override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) { request = requestCode }
@@ -276,6 +278,82 @@ class PickedNamesTest {
             shown = false
             repeat(5) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20)) }
         }
+    }
+
+    /*
+     * Android stopped the app while its picker was open on Files' top folder; the picked file comes back as the drive is only
+     * opening, its top folder not known yet. It goes up there once it is. One whose session ends first goes nowhere, the next
+     * sign-in's drive included. Fails if a picked file is dropped without a word, or added to a drive it wasn't picked for.
+     */
+    @Test
+    fun aPickThatComesBackBeforeTheDriveIsOpenWaitsForIt() {
+        val session = Shared.session(app)!!
+        fun restart() {
+            model.viewModelScope.cancel()
+            model = DriveViewModel(app)
+            eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+            assertEquals("its drive isn't open yet", null, model.state.value.rootId)
+            Menu(null).let { it.answer(it.adder.pickFiles, listOf(picked("Notes.txt"))) }
+        }
+        restart()
+        model.signOut()
+        eventually("signed out") { model.state.value.gate == Gate.SIGNED_OUT && Shared.session(app) == null }
+        val again = session.copy(token = "again-" + java.util.UUID.randomUUID())
+        server.renewed.add(again.token)
+        FamilyFixture.signIn(server, "picked-names-again")
+        Shared.writeSession(app, again)
+        DriveViewModel::class.java.getDeclaredMethod("signedIn", com.hushos.app.data.account.SessionUser::class.java).apply { isAccessible = true }
+            .invoke(model, com.hushos.app.data.account.SessionUser(session.userId, "", "", 0uL))
+        model.loadRoot()
+        eventually("the next drive is open") { model.searchesEverything() }
+        assertEquals(emptyList<String>(), queued())
+
+        restart()
+        model.loadRoot()
+        eventually("queued and drawn at the top") { pending(server.root) == listOf("Notes.txt") }
+        assertEquals(listOf("Notes.txt"), queued())
+    }
+
+    /*
+     * The drive never opens after the app came back with a picked file and a photo: after a minute that is said, the photo's
+     * copy goes, and neither turns up later. Fails if they wait on unsaid, or the photo stays in the cache.
+     */
+    @Test
+    fun whatWasPickedIsGivenUpAloudWhenTheDriveNeverOpens() {
+        model.viewModelScope.cancel()
+        model = DriveViewModel(app)
+        eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+        Menu(null).let { it.answer(it.adder.pickFiles, listOf(picked("Notes.txt"))) }
+        val photo = java.io.File(app.cacheDir, "Photo.jpg").apply { writeText("photo") }
+        model.intoFolder(null, dropped = { photo.delete() }) { model.uploadTaken(photo, it) }
+        repeat(3) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20)) }
+        assertTrue("kept while it waits", photo.exists())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(TOP_FOLDER_MS))
+        assertEquals("Your files didn’t open, so nothing was added. Try again once they have.", model.state.value.notice?.text)
+        assertTrue("its copy is gone", !photo.exists())
+        model.loadRoot()
+        eventually("the drive opens after all") { model.searchesEverything() }
+        assertEquals(emptyList<String>(), queued())
+    }
+
+    /*
+     * The drive is drawn from the phone and can't catch up with the server (no network): a picked folder isn't merged into
+     * rows that may be out of date, and that is said. Fails if the pick is gone without a word.
+     */
+    @Test
+    fun aFolderPickedBeforeTheDriveCaughtUpSaysItWasNotAdded() {
+        model.viewModelScope.cancel()
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) throw IOException("no network") }
+        model = DriveViewModel(app)
+        eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+        model.loadRoot()
+        model.refresh(trips)
+        eventually("drawn from the phone") { model.state.value.folders[trips]?.size == 1 && model.state.value.loading.isEmpty() }
+        Robolectric.buildContentProvider(PickedTrips::class.java).create("picked.trips")
+        val upload = model.uploadFolder(DocumentsContract.buildTreeDocumentUri("picked.trips", "Trips"), trips, "Trips") { _, _ -> }
+        eventually("decided") { upload.isCompleted }
+        eventually("said") { notices == listOf("You’re offline, so that didn’t happen. Try again once you’re connected.") }
+        assertEquals(emptyList<String>(), queued())
     }
 
     /* The screen is left as its question opens (before a frame draws it). Fails if its pick never says that its free file went up under a new name. */

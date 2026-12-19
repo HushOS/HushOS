@@ -66,6 +66,7 @@ import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.drive.buildCatalogue
+import com.hushos.app.data.drive.confirmedGone
 import com.hushos.app.data.drive.listFromDevice
 import com.hushos.app.data.drive.openFromDevice
 import com.hushos.app.data.drive.openRecentFromDevice
@@ -418,6 +419,9 @@ data class RestoreProblem(
  * What the screens read: the gate, folder listings, recents and the trash,
  * refreshed after every write, plus thumbnails decrypted once and kept.
  */
+/* A write that didn't happen for want of a connection. */
+private const val OFFLINE_WRITE = "You’re offline, so that didn’t happen. Try again once you’re connected."
+
 /* How many folders a family tag's view lists, at most, to find items this session hasn't opened yet. */
 private const val FAMILY_TAG_WALK = 200
 
@@ -825,10 +829,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         for (plain in families.relist(folders)) {
             val since = DriveState.stamp()
             var gone = false
-            val listed = quietly { v -> try { v.list(plain) } catch (_: com.hushos.app.data.drive.NotFound) { gone = true; null } }
+            val listed = quietly { v -> try { v.list(plain) } catch (error: Exception) { if (!saysGone(error, v, plain)) throw error; gone = true; null } }
             if (vault !== from) return
             if (listed != null) _state.update { it.with(plain, listed, since) }
-            // The server says the folder is gone: its rows go, as in `refresh`, and nothing lists it again for a landed row.
+            // The server or the feed says the folder is gone: its rows go, as in `refresh`, and nothing lists it again for a landed row.
             else if (gone) _state.update { s -> s.without(mapOf(plain to since)).let { if (plain in it.folders) it else it.copy(failedFolders = it.failedFolders + plain) } }
         }
     }
@@ -1907,11 +1911,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Tests: runs off the main thread once a redraw has asked for a folder's listing, before the next and before any is drawn. */
     @Volatile internal var redrawListed: ((String) -> Unit)? = null
 
+    /*
+     * Whether a listing that failed means the folder is gone: the server said so, or it gave no answer (no network) and the
+     * feed had already said so (Vault.confirmedGone), which no connection is needed to know.
+     */
+    private fun saysGone(error: Throwable?, vault: Vault?, folderId: String): Boolean =
+        error is com.hushos.app.data.drive.NotFound || (error is Unreachable && vault?.confirmedGone(folderId) == true)
+
     private suspend fun redraw(folderIds: Collection<String>): Unredrawn {
         val vault = vault ?: return Unredrawn(folderIds.toSet(), recent = true)
         // Family folders are listed through their family (its guards), never merged here.
         val plain = families.relist(folderIds)
-        // A folder the server says is gone loses what was drawn of it; any other failure keeps it, and says so.
+        // A folder the server or the feed says is gone loses what was drawn of it; any other failure keeps it, and says so.
         // Each folder's listing with when it was begun (DriveState.stamp): they are asked for one after another, and one
         // drawn meanwhile by itself may be newer than those before it but older than those after.
         val gone = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -1919,7 +1930,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val fresh = withContext(Dispatchers.IO) {
             plain.mapNotNull { id ->
                 val since = DriveState.stamp()
-                runCatching { Triple(id, since, vault.list(id)) }.onFailure { if (it is com.hushos.app.data.drive.NotFound) gone[id] = since else failed.add(id) }
+                runCatching { Triple(id, since, vault.list(id)) }.onFailure { if (saysGone(it, vault, id)) gone[id] = since else failed.add(id) }
                     .getOrNull().also { redrawListed?.invoke(id) }
             }
         }
@@ -1961,17 +1972,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Signed out meanwhile: nothing of that account's folder is drawn any more.
         if (vault !== from) return@launch
         if (listed != null) _state.update { it.with(folderId, listed, since) }
-        // The server says the folder is gone (the feed deleted it): what was drawn of it, from the device too, goes. Any
-        // other failure keeps it.
-        if (failed != null && error is com.hushos.app.data.drive.NotFound) _state.update { it.without(mapOf(folderId to since)) }
+        // The server or the feed says the folder is gone: what was drawn of it, from the device too, goes. Any other failure
+        // keeps it.
+        val gone = failed != null && saysGone(error, from, folderId)
+        if (gone) _state.update { it.without(mapOf(folderId to since)) }
         _state.update {
             val shown = it.folders.containsKey(folderId)
             it.copy(
                 loading = it.loading - folderId,
-                failedFolders = if (failed != null && !it.unreachable && !shown) it.failedFolders + folderId else it.failedFolders,
+                // Gone with no network too: otherwise the screen would ask for it again and again.
+                failedFolders = if (failed != null && (gone || !it.unreachable) && !shown) it.failedFolders + folderId else it.failedFolders,
                 // A folder already on screen keeps its rows, so the failure is said the way it was before: in the alert. Not
                 // a "gone" still on screen: a newer listing drew the folder since, and that answer is out of date.
-                error = if (failed != null && !it.unreachable && shown && error !is com.hushos.app.data.drive.NotFound) error?.let(com.hushos.app.data.platform.Problems::of) else it.error,
+                error = if (failed != null && !it.unreachable && shown && !gone) error?.let(com.hushos.app.data.platform.Problems::of) else it.error,
             )
         }
     }
@@ -2381,9 +2394,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun openSignupLink(link: String) = viewModelScope.launch {
         // Not over an account being made (it signs in as it finishes): then the gate below says so.
         creatingAccount.first { !it }
-        // A link that started the app comes before the stored session is restored: decided once it has been, so a
-        // signed-in phone never spends the one-use link.
-        if (state.first { it.gate != Gate.CHECKING }.gate == Gate.SIGNED_IN) {
+        // A link that started the app comes before the stored session is restored, and the server may then say that session
+        // has ended: decided once it has answered for it, so a signed-in phone never spends the one-use link, and one about to
+        // be signed out never refuses it.
+        if (state.first { it.gate != Gate.CHECKING && !it.sessionPending }.gate == Gate.SIGNED_IN) {
             val who = state.value.user?.email?.ifEmpty { null }
             notifyUntilRead("You’re signed in${who?.let { " as $it" }.orEmpty()}. To create another account, sign out, then open the link again.")
             return@launch
@@ -2771,24 +2785,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * Stopping access then re-securing runs in the view model's scope, awaited by the sheet: a sheet closed half-way
      * (its scope cancelled) must not leave a revoked share un-rotated or its lists un-redrawn.
      */
-    suspend fun revokeLink(link: LinkView, item: Opened): Boolean = viewModelScope.async { revokeLinkNow(link, item) }.await()
+    suspend fun revokeLink(link: LinkView, item: Opened): StopWords.Stop = viewModelScope.async { stopNow(listOf(null to { it.revokeLink(link, item) }), item) }.await()
 
-    private suspend fun revokeLinkNow(link: LinkView, item: Opened): Boolean {
-        val listed = io { it.revokeLink(link, item) } ?: return false
-        if (!listed) notifyUntilRead(com.hushos.app.data.families.END_UNLISTED)
-        // In a family folder: the item's new keys, carrying its other listed shares (docs/family-sharing-design.md 4, as built).
-        if (families.isFamilyItem(item)) { rekeyFamily(item); return true }
-        // Awaited, as after stopping a share: anything sealed next must use the item's new keys.
-        // Re-securing what was shared happens quietly (it isn't a transfer); only a failure, or someone left out, is said.
-        var reason: String? = null
-        val result = io({ reason = it }) { vault -> vault.rotate(item) }
-        if (result == null) notify("Access stopped, but re-securing “${item.name}” didn’t finish. ${reason ?: "Check your connection."}")
-        else sayLeftOut(item, result)
-        // The lists keep showing what they had while keys change underneath; then every folder on show is
-        // read again from the feed. (Clearing them left a folder with nobody to reload it: an endless skeleton.)
-        afterRotation()
-        return true
-    }
     suspend fun report(item: Opened, category: String, reason: String, email: String?): Boolean? = io { it.report(item, category, reason, email) }
     suspend fun recoveryPhrase(): String? = io { it.recoveryPhrase() }
     suspend fun contacts(): List<ContactPin>? = io { it.contacts() }
@@ -2908,36 +2906,67 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
         }) { onSend -> send(opening ?: throw NotAuthenticated(), onSend) }
     }
-    /* Revokes a share and, as the web does, rotates the subtree so the old key opens nothing new. */
-    suspend fun revokeShare(share: OwnedShare, item: Opened): Boolean = viewModelScope.async { revokeShareNow(share, item) }.await()
+    /* Ends these shares of `item`, every one of them, then changes its keys once, as the web does, so the old key opens nothing new. */
+    suspend fun revokeShares(shares: List<OwnedShare>, item: Opened): StopWords.Stop = viewModelScope.async {
+        stopNow(shares.map { share -> share.granteeName.ifEmpty { share.granteeEmail } to { vault: Vault -> vault.revokeShare(share, item) } }, item)
+    }.await()
 
-    private suspend fun revokeShareNow(share: OwnedShare, item: Opened): Boolean {
-        val listed = io { it.revokeShare(share, item) } ?: return false
-        if (!listed) notifyUntilRead(com.hushos.app.data.families.END_UNLISTED)
-        val revoked = true
+    /*
+     * `ends`: each share or link ended in turn, until one is refused or can't be sent, beside the person's name (null: a link).
+     * The key change that follows ends whatever of them got no answer too (it is off the ledger). Where it can't finish, or no
+     * end got an answer, that is all said here, until read; a refusal's own words are in the alert.
+     */
+    private suspend fun stopNow(ends: List<Pair<String?, (Vault) -> Boolean>>, item: Opened): StopWords.Stop {
+        val from = vault
+        val landed = ArrayList<String?>()
+        val unanswered = ArrayList<String?>()
+        var failed = false
+        for ((who, end) in ends) {
+            var lost: com.hushos.app.data.vault.StopUnanswered? = null
+            val listed = io { v -> try { end(v) } catch (error: com.hushos.app.data.vault.StopUnanswered) { lost = error; true } }
+            if (listed == null) { failed = true; break }
+            if (lost != null) {
+                unanswered.add(who)
+                if (com.hushos.app.data.platform.Problems.offline(lost!!.cause!!)) _state.update { it.copy(unreachable = true) }
+            } else landed.add(who)
+            if (!listed) notifyUntilRead(com.hushos.app.data.families.END_UNLISTED)
+        }
+        // Signed out meanwhile: nothing of it is said to whoever is next.
+        if (vault !== from) return StopWords.Stop.SAID
+        val said = ArrayList<String>()
+        fun people(whom: List<String?>) = whom.filterNotNull().ifEmpty { null }?.let { com.hushos.app.ui.sharing.names(it) }
         // In a family folder: the item's new keys, carrying its other listed shares (docs/family-sharing-design.md 4, as built).
-        if (families.isFamilyItem(item)) { rekeyFamily(item); return revoked }
-        // Re-securing what was shared happens quietly (it isn't a transfer); only a failure, or someone left out, is said.
-        var reason: String? = null
-        val result = io({ reason = it }) { vault -> vault.rotate(item) }
-        val ok = result != null
-        if (result == null) notify("Access stopped, but re-securing “${item.name}” didn’t finish. ${reason ?: "Check your connection."}")
-        else sayLeftOut(item, result)
-        // The lists keep showing what they had while keys change underneath; then every folder on show is
-        // read again from the feed. (Clearing them left a folder with nobody to reload it: an endless skeleton.)
-        afterRotation()
-        return revoked && ok
+        if (landed.isNotEmpty() && families.isFamilyItem(item)) {
+            if (!rekeyFamily(item)) said.add(StopWords.family(people(landed), item.name))
+        } else {
+            var ended = false
+            if (landed.isNotEmpty()) {
+                // Re-securing what was shared happens quietly (it isn't a transfer); only a failure, or someone left out, is said.
+                var why: Throwable? = null
+                val result = io({}) { v -> try { v.rotate(item) } catch (error: Exception) { why = error; throw error } }
+                ended = result != null
+                if (result == null) said.add(StopWords.keysWait(people(landed), item.name, why, kept = keysOwed(item)))
+                else if (vault === from) sayLeftOut(item, result)
+                // The lists keep showing what they had while keys change underneath; then every folder on show is
+                // read again from the feed. (Clearing them left a folder with nobody to reload it: an endless skeleton.)
+                afterRotation()
+            }
+            if (unanswered.isNotEmpty() && !ended) said.add(StopWords.unanswered(people(unanswered), item.name, kept = keysOwed(item)))
+        }
+        if (vault !== from) return StopWords.Stop.SAID
+        said.forEach { notifyUntilRead(it) }
+        return if (failed) StopWords.Stop.FAILED else if (said.isNotEmpty()) StopWords.Stop.SAID else StopWords.Stop.DONE
     }
+    private suspend fun keysOwed(item: Opened): Boolean = quietly { it.keysOwed(item) } == true
 
     /*
      * A family folder item's new keys after one of its shares or links ended: a top folder, or a folder with another key
-     * change running, stays due for a manager's device and says nothing; a re-key that didn't finish is said.
+     * change running, stays due for a manager's device and says nothing. False when a re-key didn't finish.
      */
-    private suspend fun rekeyFamily(item: Opened) {
-        var reason: String? = null
-        val result = io({ reason = it }) { vault -> vault.rekeyFamilyItem(item.node.workspaceId, item.id) }
-        if (result == null) notify("Access stopped, but re-securing “${item.name}” didn’t finish. ${reason ?: "Check your connection."}")
-        else if (result == com.hushos.app.data.families.Rekey.REKEYED) afterRotation()
+    private suspend fun rekeyFamily(item: Opened): Boolean {
+        val result = io({}) { vault -> vault.rekeyFamilyItem(item.node.workspaceId, item.id) }
+        if (result == com.hushos.app.data.families.Rekey.REKEYED) afterRotation()
+        return result != null
     }
 
     /* People a rotation could not seal to again (an unchecked pin, a missing or changed post-quantum key): said, never dropped quietly. */
@@ -3234,7 +3263,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val landed = ok || inPart
         if (ok) answered?.invoke()
         // Offline the write did not happen: say so plainly rather than failing without a word (a transfer's row says it).
-        if (!ok && failure == null && state.value.unreachable) notify("You’re offline, so that didn’t happen. Try again once you’re connected.")
+        if (!ok && failure == null && state.value.unreachable) notify(OFFLINE_WRITE)
         // The catalogue answers listings, so pull the feed first: the write is in it already.
         if (landed) sync(restored = restored)
         if (landed && folder != null) families.relist(listOf(folder)).forEach { plain ->
@@ -3413,7 +3442,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         errors.filter { !com.hushos.app.data.platform.Problems.offline(it) }.forEach { android.util.Log.w("HushOS", "request failed", it) }
         if (!single) return
         val error = errors[0]
-        if (com.hushos.app.data.platform.Problems.offline(error)) notify("You’re offline, so that didn’t happen. Try again once you’re connected.")
+        if (com.hushos.app.data.platform.Problems.offline(error)) notify(OFFLINE_WRITE)
         else { lastFailure = error; _state.update { it.copy(error = com.hushos.app.data.platform.Problems.of(error)) } }
     }
 
@@ -4582,6 +4611,29 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return if (items.any { it.node.parentId != folder }) null else if (items.size == 1) "It’s already in this folder" else "They’re already in this folder"
     }
 
+    /*
+     * Runs `add` with the folder it goes into: `folderId`, or, where that is Files' top folder and it isn't known yet, once it
+     * is. Android may stop the app while a picker is open; its result then comes back as the drive is only opening. Nothing
+     * is added to another session's drive. `dropped` runs if this one ends first, or the drive hasn't opened after
+     * TOP_FOLDER_MS, which is said.
+     */
+    fun intoFolder(folderId: String?, dropped: () -> Unit = {}, add: (String) -> Unit) {
+        if (folderId != null) return add(folderId)
+        val from = vault ?: return dropped()
+        viewModelScope.launch {
+            var added = false
+            try {
+                val top = kotlinx.coroutines.withTimeoutOrNull(TOP_FOLDER_MS) { state.first { vault !== from || it.rootId != null } }?.rootId
+                if (vault !== from) return@launch
+                if (top == null) { notify("Your files didn’t open, so nothing was added. Try again once they have."); return@launch }
+                added = true
+                add(top)
+            } finally {
+                if (!added) dropped()
+            }
+        }
+    }
+
     /* One picked file on its way: the name it goes under, and the file it replaces (a new version of it), if any. */
     data class Outgoing(val uri: Uri, val name: String, val replacing: Opened? = null)
 
@@ -4789,7 +4841,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             sync()
             // Where each picked folder merges is chosen from the listings below: only once they are the feed's, never the
             // device's own rows from before it (a folder moved since would take the files with it).
-            if (io { it.requireAtHead() } == null) return@launch
+            if (io { it.requireAtHead() } == null) {
+                // Offline it is only the line at the top otherwise, and the folder picked would be gone without a word.
+                if (vault === pick.from && state.value.unreachable) notify(OFFLINE_WRITE)
+                return@launch
+            }
             val listings = HashMap<String, List<Opened>>()
             val made = HashSet<String>()
             suspend fun listing(id: String): List<Opened>? {
@@ -5107,6 +5163,9 @@ private const val KEPT_FAMILIES_MS = 60_000L
 
 /* The longest a pick waits for its folder to catch up with the server before its files are named and queued (catchUp). */
 internal const val CATCH_UP_MS = 5_000L
+
+/* How long something to add waits for the drive to open (DriveViewModel.intoFolder). */
+internal const val TOP_FOLDER_MS = 60_000L
 
 /* A decrypted thumbnail's key: the item and the version it shows, so a replaced file asks for its new one. */
 fun thumbnailKey(item: Opened): String = item.id + "@" + (item.node.currentVersion?.id ?: "")

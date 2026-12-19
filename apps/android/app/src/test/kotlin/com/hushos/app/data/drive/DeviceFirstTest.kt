@@ -9,6 +9,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -343,6 +344,105 @@ class DeviceFirstTest {
         assertEquals(CatalogueState.READY, vault.catalogueState)
         assertNull("the deleted file isn't held", vault.item(gone))
         assertTrue(vault.catalogueAll().none { it.id == gone })
+    }
+
+    /*
+     * The pull behind the first rows finds the phone too far behind and starts the mirror over, and the person opens a folder
+     * (Recent loads too) before the tree is whole again. Neither answers from the emptied mirror: both wait for the tree or the
+     * server, and the folder then lists whole. Fails if a full folder is drawn empty, or Recent as having nothing.
+     */
+    @Test
+    fun aFolderOpenedAfterTheMirrorStartedOverIsNotDrawnEmpty() {
+        val folder = server.folder(server.root, "Folder")
+        server.file(folder, "a.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        assertTrue(vault.openFromDevice(server.root))
+        server.tombstonesDroppedThrough = Int.MAX_VALUE
+        // The feed's first answer says to start over; the next, the refill's, never comes.
+        var pages = 0
+        server.dropReply = { _, path -> path.contains("changes") && ++pages > 1 }
+        assertThrows(Exception::class.java) { vault.buildCatalogue() }
+        assertNull("not answered from what is left", names(vault, folder))
+        assertEquals("nor is Recent", false, vault.openRecentFromDevice())
+        server.dropReply = null
+        vault.buildCatalogue()
+        assertEquals(listOf("a.txt"), names(vault, folder))
+    }
+
+    /*
+     * Another device moved a folder out of one it then deleted for good, into a new folder this phone hasn't been sent yet.
+     * The moved folder can't be placed here, but it isn't gone: what is drawn of it stays, offline too. Fails if it is judged
+     * by the deleted folder it left.
+     */
+    @Test
+    fun aFolderMovedOutOfADeletedOneIsNotGoneWhileItsNewPlaceIsUnknown() {
+        val outer = server.folder(server.root, "Outer")
+        val moved = server.folder(outer, "Moved")
+        val vault = vault()
+        vault.buildCatalogue()
+        val home = server.folder(server.root, "New home")
+        server.missedByFeed.add(home)
+        server.moveAs(moved, home)
+        server.bury(outer)
+        vault.sync()
+        assertEquals("the deleted one is, the moved one isn't", true to false, vault.confirmedGone(outer) to vault.confirmedGone(moved))
+    }
+
+    /*
+     * The same, with the move heard of last: the phone first takes the folder for deleted with the one it was in. Fails if it
+     * is still taken for that once the feed says where it went.
+     */
+    @Test
+    fun aFolderTakenForDeletedIsNotOnceTheFeedSaysWhereItWent() {
+        val outer = server.folder(server.root, "Outer")
+        val moved = server.folder(outer, "Moved")
+        lastStart()
+        val home = server.folder(server.root, "New home")
+        server.missedByFeed.addAll(listOf(home, moved))
+        server.moveAs(moved, home)
+        server.bury(outer)
+        val vault = vault()
+        vault.buildCatalogue()
+        assertTrue("as far as the feed has said, it went with its folder", vault.confirmedGone(moved))
+        server.missedByFeed.remove(moved)
+        server.touch(moved)
+        vault.sync()
+        assertEquals(false, vault.confirmedGone(moved))
+    }
+
+    /*
+     * While the phone pulls the feed a page at a time, another device changes files whose first change an earlier page already
+     * carried: one is moved on to a third folder, where it no longer opens here, and one is deleted for good. The later page
+     * has the last word: the moved one is listed, as an item that doesn't open, only where it is now, and the deleted one
+     * nowhere. Fails if the earlier copy is filed beside the later one: a file shown in the folder it left, or back from the dead.
+     */
+    @Test
+    fun aRowChangedAgainBetweenTwoPagesIsFiledOnceAsItIsLast() {
+        val (from, between, to) = listOf("From", "Between", "To").map { server.folder(server.root, it) }
+        val moved = server.file(from, "moved.txt", "1".toByteArray())
+        val deleted = server.file(from, "deleted.txt", "2".toByteArray())
+        val vault = vault()
+        vault.buildCatalogue()
+        server.moveAs(moved, between)
+        server.touch(deleted)
+        server.touch(to)
+        server.changesPage = 2
+        var pages = 0
+        // The first page is written when the other device acts.
+        server.dropReply = { _, path ->
+            if (path.contains("changes") && ++pages == 1) { server.moveAs(moved, to); server.damage(moved); server.bury(deleted) }
+            false
+        }
+        val touched = try { vault.sync()!! } finally { server.dropReply = null; server.changesPage = null }
+        assertTrue("both pages read", pages >= 2)
+        fun listed(folder: String) = vault.list(folder).let { (rows, unread) -> rows.map { it.id } to unread.map { it.id } }
+        assertEquals(emptyList<String>() to emptyList<String>(), listed(from))
+        assertEquals("not in the folder it passed through", emptyList<String>() to emptyList<String>(), listed(between))
+        assertEquals("listed where it is", emptyList<String>() to listOf(moved), listed(to))
+        assertNull("the deleted file isn't held", vault.item(deleted))
+        assertTrue("every folder it was in or is in is redrawn", touched.containsAll(listOf(from, between, to)))
     }
 
     /*

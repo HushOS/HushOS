@@ -145,6 +145,9 @@ class NodeCache(private val ownWorkspace: () -> String?) {
         forget(workspaceId, nodeId)
     }
 
+    /* The server has it again, or still: no row of it is held, and it isn't gone. */
+    fun notGone(workspaceId: String, nodeId: String) { gone[nodeId]?.remove(canonical(workspaceId)) }
+
     fun gone(workspaceId: String, nodeId: String): Boolean = gone[nodeId]?.contains(canonical(workspaceId)) == true
 
     fun forgetRows() = rows.clear()
