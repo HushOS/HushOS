@@ -11,7 +11,6 @@ The client side of the HushOS protocol in Rust. Every app that is not the web us
 - `#![forbid(unsafe_code)]`.
 - Swift and Kotlin come from UniFFI (`#[uniffi::export]`, `derive(uniffi::Record)`) behind the `uniffi` feature.
     - The feature is on by default and off for a WebAssembly build.
-    - The C ABI that once lived here is gone.
     - The apps load this crate inside `crates/hushos-native`, with `hushos-client`. Each crate keeps its own `uniffi.toml`.
 - No I/O. The crate seals and opens; the apps fetch and store.
     - Keep it that way, so the same crate serves the iOS app, the File Provider extension, the Android app and the DocumentsProvider without a runtime.
@@ -124,12 +123,6 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 - `SecretBytes` (`bytes.rs`) wipes itself on drop and crosses UniFFI as bytes.
 - These hold their secrets in it: `IdentityKeys`, `ContentKey`, `Content`, `CreatedSettingsKey`, `LinkSecret`, `DeviceMemory`, `LoginStart`/`LoginFinish`/`RegistrationStart`/`RegistrationFinish`.
 - Records cannot implement `Drop`, because UniFFI moves fields out. So the field type does the wiping.
-
-### Secretbox
-
-- `crypto_secretbox` is used only through `encrypt_in_place_detached`.
-- The tag is placed first by hand, as libsodium does.
-- Do not switch to `encrypt`: its tag position is the crate's choice.
 
 ### Re-keying primitives (`envelope.rs`)
 
@@ -344,7 +337,7 @@ Design: docs/identity-pq-design.md.
 
 ### Reports (`reports.rs`)
 
-- Suite 1: a libsodium sealed box, done by hand over XSalsa20-Poly1305.
+- Suite 1 is a libsodium sealed box over XSalsa20-Poly1305. The core never makes one; the web's operator page still opens old ones, and only the tests in `reports.rs` open one here.
 - Suite 2: hybrid.
 - `pair_key` lives here, its only user.
 - `OperatorKeys` carries `ml_dsa_public_key`, `kem_public_key`, `keys_signature`.
@@ -352,7 +345,6 @@ Design: docs/identity-pq-design.md.
     - Checks a version 2 operator's keys statement.
     - Seals a version 1 operator to the served KEM key unchecked. Nobody pins operator keys.
     - Refuses only an operator with no KEM key.
-- The old KEM binding (`kem_binding_verify`, `OperatorKem`) is gone.
 
 ### Recovery (`recovery.rs`)
 
@@ -1185,14 +1177,11 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
     - A pin trusted via a group, one short of a key part, or one filed for them over other keys still refuses (`NOT_THE_PINNED_KEYS`).
     - An admission is never signed with a role (`ADMIT_AS_MEMBER`).
 
-#### The manager rule
+#### Roles
 
-- `roles_body` keeps the manager rule (docs/optional-verification.md 3.6). It is the twin of the worker's `CHECK_MANAGER_FIRST`.
-- Granting `members` needs this account's own verified pin of the person (`words_checked`, `pin_verified`).
-    - Its key commitment must be their current entry's (`entry_commitment`, the digests as hex).
-- A first-seen pin, a family's word, or a verified pin over other keys refuses with `CHECK_MANAGER_FIRST`.
-- Taking `members` away, and the handover, ask for no check.
-- Test: `members_is_given_only_over_this_accounts_own_verified_pin_of_the_keys_their_entry_names`.
+- `roles_body` asks for no check first (docs/optional-verification.md 3.6): `members` is given over a first-seen pin, or none, as over a verified one, and the family's key is sealed to their entry in the same call.
+- Nobody takes `members` from themselves, and someone active always keeps `billing`.
+- Test: `members_is_given_with_no_check_first_and_seals_the_familys_key_to_their_entry`.
 
 #### Grants, outbox and join codes
 
