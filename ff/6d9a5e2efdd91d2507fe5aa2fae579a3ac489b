@@ -1,0 +1,14 @@
+packages/drive/src/client.rotation.test.ts
+  h_f7ba60a6997566 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ff6d9a5e2efdd91d2507fe5aa2fae579a3ac489b",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
