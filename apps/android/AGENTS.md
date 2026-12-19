@@ -178,6 +178,7 @@ The same four tabs as iOS: Home, Files, Shared and Account.
 - A paste bar shows while the clipboard holds items. It refuses a cross-drive paste.
 - Same-name uploads ask: replace, keep both, or skip.
     - A pick (`DriveViewModel.Pick`) is sorted on the rows on screen, which may be the device's own. In this account's own drive the feed is then pulled and the folder listed again (`catchUp`, for `CATCH_UP_MS` at most, the pick waiting on the panel; offline or failing, the rows as drawn stand). Each copied file's name is settled just before it is queued (`nameNow`): one a file there has, or one on its way there (`PendingUploads.namesInto`), takes the next free name.
+    - A picker's result can come back before Files' top folder is known (Android stopped the app behind the picker): it waits for that, in the same session only (`DriveViewModel.intoFolder`).
     - A pick's files are queued only under the vault and session it was made under, and it says one notice, once its uploads are queued and its questions answered, cancelled, or left with their screen.
     - A photo or a scan has no pick: it goes up as before, unchecked.
 - Keep downloaded lives in `data/drive/Offline.kt` (private storage, one folder per version), with an Offline section on Home.

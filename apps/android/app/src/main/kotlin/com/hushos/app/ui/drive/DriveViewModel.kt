@@ -4593,6 +4593,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return if (items.any { it.node.parentId != folder }) null else if (items.size == 1) "It’s already in this folder" else "They’re already in this folder"
     }
 
+    /*
+     * Runs `add` with the folder it goes into: `folderId`, or, where that is Files' top folder and it isn't known yet, once it
+     * is. Android may stop the app while a picker is open; its result then comes back as the drive is only opening. Nothing
+     * is added to another session's drive: `dropped` runs if this one ends first.
+     */
+    fun intoFolder(folderId: String?, dropped: () -> Unit = {}, add: (String) -> Unit) {
+        if (folderId != null) return add(folderId)
+        val from = vault ?: return dropped()
+        viewModelScope.launch {
+            val top = state.first { vault !== from || it.rootId != null }.rootId
+            if (vault === from && top != null) add(top) else dropped()
+        }
+    }
+
     /* One picked file on its way: the name it goes under, and the file it replaces (a new version of it), if any. */
     data class Outgoing(val uri: Uri, val name: String, val replacing: Opened? = null)
 

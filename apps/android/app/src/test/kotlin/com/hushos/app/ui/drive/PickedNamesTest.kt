@@ -251,7 +251,7 @@ class PickedNamesTest {
     }
 
     /* The add menu as a screen holds it, its pickers answered by `answer`. */
-    private inner class Menu(folder: String) {
+    private inner class Menu(folder: String?) {
         private var request = 0
         private val registry = object : ActivityResultRegistry() {
             override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) { request = requestCode }
@@ -278,6 +278,41 @@ class PickedNamesTest {
         }
     }
 
+    /*
+     * Android stopped the app while its picker was open on Files' top folder; the picked file comes back as the drive is only
+     * opening, its top folder not known yet. It goes up there once it is. One whose session ends first goes nowhere, the next
+     * sign-in's drive included. Fails if a picked file is dropped without a word, or added to a drive it wasn't picked for.
+     */
+    @Test
+    fun aPickThatComesBackBeforeTheDriveIsOpenWaitsForIt() {
+        val session = Shared.session(app)!!
+        fun restart() {
+            model.viewModelScope.cancel()
+            model = DriveViewModel(app)
+            eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+            assertEquals("its drive isn't open yet", null, model.state.value.rootId)
+            Menu(null).let { it.answer(it.adder.pickFiles, listOf(picked("Notes.txt"))) }
+        }
+        restart()
+        model.signOut()
+        eventually("signed out") { model.state.value.gate == Gate.SIGNED_OUT && Shared.session(app) == null }
+        val again = session.copy(token = "again-" + java.util.UUID.randomUUID())
+        server.renewed.add(again.token)
+        FamilyFixture.signIn(server, "picked-names-again")
+        Shared.writeSession(app, again)
+        DriveViewModel::class.java.getDeclaredMethod("signedIn", com.hushos.app.data.account.SessionUser::class.java).apply { isAccessible = true }
+            .invoke(model, com.hushos.app.data.account.SessionUser(session.userId, "", "", 0uL))
+        model.loadRoot()
+        eventually("the next drive is open") { model.searchesEverything() }
+        assertEquals(emptyList<String>(), queued())
+
+        restart()
+        model.loadRoot()
+        eventually("queued and drawn at the top") { pending(server.root) == listOf("Notes.txt") }
+        assertEquals(listOf("Notes.txt"), queued())
+    }
+
+    /*
     /* The screen is left as its question opens (before a frame draws it). Fails if its pick never says that its free file went up under a new name. */
     @Test
     fun leavingWithAQuestionOpenStillSaysTheNotice() {
