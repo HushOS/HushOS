@@ -1269,6 +1269,8 @@ export async function shareNode(
         role: 'viewer' | 'editor';
         keyEpoch: number;
         shareEnvelope: string;
+        /* The item's change number as its maker saw it: refused (stale) once it has another. */
+        changeSeq?: number;
         /* The version the share is for: refused (stale, naming the current one) once it isn't current. */
         expectedVersionId?: string;
         /* In a family folder, the record its maker signed (docs/family-sharing-design.md 2). */
@@ -1285,6 +1287,7 @@ export async function shareNode(
         role: input.role,
         keyEpoch: input.keyEpoch,
         shareEnvelope: shareEnvelope(input.shareEnvelope),
+        changeSeq: input.changeSeq,
         record: recordInput(input.record),
     });
     switch (result.status) {
@@ -2226,6 +2229,8 @@ export async function createLink(
         secretEnvelope: string;
         hasPassword: boolean;
         expiresAt: string | null;
+        /* The item's change number as its maker saw it: refused (stale) once it has another. */
+        changeSeq?: number;
         /* The version the link is for: refused (stale, naming the current one) once it isn't current. */
         expectedVersionId?: string;
         /* In a family folder, the record its maker signed (docs/family-sharing-design.md 2). */
@@ -2247,6 +2252,7 @@ export async function createLink(
         secretEnvelope: linkSecretEnvelope(input.secretEnvelope),
         hasPassword: input.hasPassword,
         expiresAt: linkExpiry(input.expiresAt) ?? null,
+        changeSeq: input.changeSeq,
         expectedVersionId: input.expectedVersionId ?? null,
         record: recordInput(input.record),
     });

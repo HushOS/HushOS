@@ -4527,6 +4527,8 @@ export type CreateShare = {
     role: 'viewer' | 'editor';
     keyEpoch: number;
     shareEnvelope: Buffer;
+    /* The item as the person making the grant saw it (asSeen). */
+    changeSeq?: number;
     /* Only while this is the node's current version (a cleaned photo's share); null for any. */
     expectedVersionId?: string | null;
     /* In a family folder, the record its maker signed (docs/family-sharing-design.md 2). */
@@ -4559,6 +4561,18 @@ const familySharingRefused = { status: 'family-sharing' as const };
  */
 async function sealedOnNode(tx: Tx, nodeId: string, changeSeq: number) {
     await tx.update(driveNodes).set({ changeSeq }).where(eq(driveNodes.id, nodeId));
+}
+
+/*
+ * Whether a share or link is of the item its maker saw. A new name, or new contents, under the same
+ * key passes the check of the key epoch: the change number the request names says it is the row they
+ * looked at. Asked under the workspace's lock, which every change takes. Every grant moves the
+ * number itself (sealedOnNode), so a client whose copy is behind reads the item again, and sends
+ * once more only when what it showed still stands. The phone apps up to 1.15.0 name none; required
+ * once the released apps all do.
+ */
+function asSeen(chain: Walk, changeSeq: number | undefined) {
+    return changeSeq === undefined || Number(chain.node.change_seq) === changeSeq;
 }
 
 /*
@@ -4610,7 +4624,8 @@ export async function createShare(input: CreateShare) {
         const chain = await walk(tx, input.nodeId);
         if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
         if (chain.trashed) return { status: 'trashed' as const };
-        if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
+        if (chain.node.key_epoch !== input.keyEpoch || !asSeen(chain, input.changeSeq))
+            return { status: 'stale' as const };
         if (input.granteeUserId === input.granterUserId) return { status: 'self' as const };
         // Someone in the family opens its folder by being in it: a share would only outlive their
         // membership, and a key change walked by them could not seal it to themselves.
@@ -5064,6 +5079,8 @@ export type CreateLink = {
     secretEnvelope: Buffer | null;
     hasPassword: boolean;
     expiresAt: Date | null;
+    /* The item as the person making the grant saw it (asSeen). */
+    changeSeq?: number;
     /* Only while this is the node's current version (a cleaned photo's link); null for any. */
     expectedVersionId?: string | null;
     /* In a family folder, the record its maker signed (docs/family-sharing-design.md 2). */
@@ -5072,7 +5089,7 @@ export type CreateLink = {
 
 /* A new link on a live node, sealed under the node's current key epoch. Several links per node are fine. */
 export async function createLink(input: CreateLink) {
-    const { record, expectedVersionId: _expected, ...link } = input;
+    const { record, expectedVersionId: _expected, changeSeq: _seen, ...link } = input;
     return transactionKeeping(['ok'], async (tx) => {
         const family = await familySharing(tx, input.workspaceId, input.granterUserId);
         if (family.kind === 'refused') return familySharingRefused;
@@ -5097,7 +5114,8 @@ export async function createLink(input: CreateLink) {
         const chain = await walk(tx, input.nodeId);
         if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
         if (chain.trashed) return { status: 'trashed' as const };
-        if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
+        if (chain.node.key_epoch !== input.keyEpoch || !asSeen(chain, input.changeSeq))
+            return { status: 'stale' as const };
         const moved = await versionMoved(tx, input.nodeId, input.expectedVersionId);
         if (moved) return moved;
         // Counted under the workspace's lock (nextChangeSeq above): every link not stopped, one past

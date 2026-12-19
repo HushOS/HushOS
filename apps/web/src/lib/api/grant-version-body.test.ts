@@ -136,3 +136,31 @@ test('a copy that wasn’t shared has a route of its own, the version it must st
     const bare = { workspaceId: UUID(1) };
     expect((await send(`/n/${UUID(5)}/while-only/${UUID(4)}`, bare)).status).not.toBe(200);
 }, 60_000);
+
+/*
+ * A share and a link name the item's change number as the person saw it, on both of their routes. A
+ * schema that drops it makes the server skip the check without a word, so each must carry it through,
+ * and still take a body from a phone app that sends none (1.15.0 and before).
+ */
+test.each([
+    ['/api/drive/nodes/:id/shares', shareBody],
+    ['/api/drive/nodes/:id/versions/:versionId/shares', shareBody],
+    ['/api/drive/nodes/:id/links', linkBody],
+    ['/api/drive/nodes/:id/versions/:versionId/links', linkBody],
+])(
+    '%s takes the item’s change number, and a body without one',
+    async (path, body) => {
+        const route = (await routes()).find((r) => r.method === 'POST' && r.path === path);
+        const send = checker(route!, path.replace('/api/drive', ''));
+        const url = path
+            .replace('/api/drive', '')
+            .replace(':id', UUID(5))
+            .replace(':versionId', UUID(4));
+        for (const sent of [{ ...body, changeSeq: 12 }, body])
+            expect(await send(url, sent)).toEqual({
+                status: 200,
+                received: { params: expect.anything(), body: sent },
+            });
+    },
+    60_000,
+);

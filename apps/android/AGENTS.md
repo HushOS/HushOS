@@ -567,6 +567,12 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - A share naming this account's own workspace is refused in any letters, before either key is kept: `NodeCache` keys everything by the lowercase workspace id, and `checkShare` compares the same way.
     - Pasting a copy across drives re-uploads (`copyAcross`). A cut never moves into or out of a share across drives (`Vault.mayMove`, `SHARE_MOVE_REFUSED`): the server refuses `moveOf` there, so Copy is the route.
 
+### What a share or link is of
+
+- A share or link names the item's change number (`changeSeq`) as the sheet showed it, in one's own files and in a family folder, and the server refuses another (409 `stale`).
+- `Vault.asShown` then lists the item again and sends once more only while its name and contents are still the ones shown; otherwise it is said.
+- Test: `GrantSeenTest`.
+
 ### Rotation on revoke
 
 - Revoking a share rotates the subtree (`data/vault/Rotation.kt`, the same protocol as the web).

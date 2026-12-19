@@ -629,6 +629,10 @@ function keyMoved(error: unknown) {
         (error.message === ITEM_CHANGED || error.message === KEY_CHANGE_PENDING)
     );
 }
+/* Whether `now` is still what a person was shown as `seen`: the same name, over the same contents. */
+export function sameAsShown(seen: DriveNode, now: DriveNode) {
+    return now.name === seen.name && now.currentVersion?.id === seen.currentVersion?.id;
+}
 /*
  * Whether a share or link whose request went out was definitely not made: the server answered that it
  * refused it. Anything else (no answer, a server error, a timeout, an answer that can't be read) may
@@ -3392,11 +3396,35 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * grantees mount what was shared with them as roots of their own, opening
      * each envelope with the granter's key the app has decided to trust.
      */
-    async function share(
+    function share(
         node: DriveNode,
         contact: { userId: string; encryptionPublicKey: string; kemPublicKey: string | null },
         role: ShareRole,
         bound: GrantOptions = {},
+    ) {
+        return grantSeen(node, (now) => shareOnce(now, contact, role, bound));
+    }
+    /*
+     * A share or a link of `node` as it was shown. The server refuses one that names a row it has
+     * moved past. The item is then looked up, and sealed and sent once more only while its name and
+     * contents are still the ones shown: every share and every link moves the item's change number
+     * too, so a second one from the same sheet often names the last.
+     */
+    async function grantSeen<T>(node: DriveNode, send: (node: DriveNode) => Promise<T>) {
+        try {
+            return await send(node);
+        } catch (error) {
+            if (!keyMoved(error)) throw error;
+            const now = await lookAgain(node).catch(() => undefined);
+            if (!now || !sameAsShown(node, now)) throw error;
+            return send(now);
+        }
+    }
+    async function shareOnce(
+        node: DriveNode,
+        contact: Parameters<typeof share>[1],
+        role: ShareRole,
+        bound: GrantOptions,
     ) {
         if (!currentUserId) throw new Error('Open Drive first.');
         // Share suite 4 seals to the KEM key too; there is no sealing to X25519 alone any more.
@@ -3419,6 +3447,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             granteeUserId: contact.userId,
             role,
             keyEpoch: node.keyEpoch,
+            ...(node.changeSeq ? { changeSeq: node.changeSeq } : {}),
             shareEnvelope,
             ...(record ? { record } : {}),
         };
@@ -3909,13 +3938,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * secret and, when set, the password, with no account at all. The linked
      * node becomes this client's root of that workspace.
      */
-    async function createLink(
+    function createLink(
         node: DriveNode,
         input: {
             password: string | null;
             expiresAt: string | null;
         },
         bound: GrantOptions = {},
+    ) {
+        return grantSeen(node, (now) => createLinkOnce(now, input, bound));
+    }
+    async function createLinkOnce(
+        node: DriveNode,
+        input: Parameters<typeof createLink>[1],
+        bound: GrantOptions,
     ) {
         const { id: linkId, seed: linkIdSeed } = await newId('link', node.workspaceId);
         const sealed = await rpc('driveSealLink', {
@@ -3932,6 +3968,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             linkIdSeed,
             token: sealed.token,
             keyEpoch: node.keyEpoch,
+            ...(node.changeSeq ? { changeSeq: node.changeSeq } : {}),
             linkEnvelope: sealed.linkEnvelope,
             linkSalt: sealed.salt,
             secretEnvelope: sealed.secretEnvelope,

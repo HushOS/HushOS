@@ -370,9 +370,25 @@ extension Vault {
      */
     @discardableResult
     public func share(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String? = nil) async throws -> SharedWith {
-        if isFamilyWorkspace(item.node.workspaceId) { return try await shareInFamily(item, to: grantee, role: role, expectedVersionId: expectedVersionId) }
-        // The own drive's key, taken in the write's turn: never from rows half opened, or from this device's copy alone.
-        return try await inWriteTurn { try await shareOwn(item, to: grantee, role: role, expectedVersionId: expectedVersionId) }
+        try await asShown(item) { item in
+            if isFamilyWorkspace(item.node.workspaceId) { return try await shareInFamily(item, to: grantee, role: role, expectedVersionId: expectedVersionId) }
+            // The own drive's key, taken in the write's turn: never from rows half opened, or from this device's copy alone.
+            return try await inWriteTurn { try await shareOwn(item, to: grantee, role: role, expectedVersionId: expectedVersionId) }
+        }
+    }
+
+    /*
+     * A share or a link of `item` as it was shown. The server refuses one that names a row it has moved past (`changeSeq`).
+     * The item is then listed again, and sent once more only while its name and contents are still the ones shown: every
+     * share and every link moves the item's change number too, so a second one from the same sheet often names the last.
+     */
+    func asShown<T>(_ item: Opened, _ send: (Opened) async throws -> T) async throws -> T {
+        do { return try await send(item) } catch let refused as DriveAPIError {
+            guard case .stale = refused else { throw refused }
+            try await lookAgain(item.node.parentId ?? item.id, in: item.node.workspaceId)
+            guard let now = trustedRow(item.ref), now.name == item.name, now.node.currentVersion?.id == item.node.currentVersion?.id else { throw refused }
+            return try await send(now)
+        }
     }
 
     private func shareOwn(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String? = nil) async throws -> SharedWith {
@@ -382,10 +398,11 @@ extension Vault {
         let keys = try await identityKeys()
         let ctx = ShareContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, granteeUserId: contact.userId, granterUserId: session.userId)
         let envelope = try shareSeal(ctx: ctx, nodeKey: nodeKey, granter: keys, granteePublicKey: grantee.publicKey, granteeKemPublicKey: grantee.kem)
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "workspaceId": item.node.workspaceId, "granteeUserId": contact.userId, "role": role, "keyEpoch": item.node.keyEpoch,
             "shareEnvelope": base64urlEncode(bytes: envelope),
         ]
+        body["changeSeq"] = item.node.changeSeq
         // The last moment a stop can still mean nothing was granted; once sent, what the server did is what comes back.
         try Task.checkCancellation()
         let kept = DriveAPI.Dispatch()
@@ -429,10 +446,11 @@ extension Vault {
             try sendingIntoFamily(workspaceId)
             // The last moment a stop can still mean nothing was granted, as in My files.
             try Task.checkCancellation()
-            let body: [String: Any] = [
+            var body: [String: Any] = [
                 "workspaceId": workspaceId, "granteeUserId": contact.userId, "role": role, "keyEpoch": item.node.keyEpoch,
                 "shareEnvelope": base64urlEncode(bytes: envelope), "record": Self.wire(record),
             ]
+            body["changeSeq"] = item.node.changeSeq
             let kept = DriveAPI.Dispatch()
             let share: ShareView
             do {

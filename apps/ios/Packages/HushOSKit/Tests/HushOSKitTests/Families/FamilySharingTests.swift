@@ -545,6 +545,7 @@ extension OnFakeDrive {
             #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .everyone) } == .landed)
             _ = try await Self.view(m)
             let made = try await m.phone.vault.createLink(for: file, password: nil, expiresAt: nil)
+            #expect(m.server.lock.withLock { m.server.manage.grantsNamed } == [file.node.changeSeq])
             let sent = try #require(m.server.lock.withLock { m.server.manage.linkPosts }.first)
             let wire = try #require(sent["record"] as? [String: Any])
             let record = SignedShareRecord(statement: try #require(wire["statement"] as? String), signature: try #require(wire["signature"] as? String),
@@ -816,6 +817,9 @@ extension OnFakeDrive {
             }
             _ = try await m.phone.vault.share(file, with: grace, role: "viewer")
             _ = try await m.phone.vault.share(file, with: grace, role: "editor")
+            // Each named the file as it was shown; the first moved its number, so the second was looked up and sent again.
+            let seq = try #require(file.node.changeSeq)
+            #expect(m.server.lock.withLock { m.server.manage.grantsNamed } == [seq, seq, seq + 1])
             let history = m.server.lock.withLock { m.server.manage.recordHistory[key] ?? [] }
             #expect(history.count == 2)
             #expect(try await Self.listed(m) == [try shareRecordDigest(record: record(history[1]).signed)], "the old record stayed listed")

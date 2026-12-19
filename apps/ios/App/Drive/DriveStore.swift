@@ -2324,17 +2324,6 @@ final class DriveStore {
         return !mounts.contains { $0.share.workspaceId.lowercased() == workspace }
     }
 
-    /* The item as the server has it now: the folder listed again, the row picked out. */
-    func reload(_ item: Opened) async throws -> Opened? {
-        await vault.forget(item.id)
-        guard let parent = item.node.parentId else { return nil }
-        // Opened again from the server's listing: forgetting alone dropped it from the catalogue, so the
-        // folder drew without it and a free-name check missed it until the next build.
-        let fresh = try await vault.resolve(item.id)
-        await refresh(folder: parent)
-        return folders[parent]?.first { $0.id == item.id } ?? fresh
-    }
-
     /* Revokes a share and, as the web does, rotates the subtree so the old key opens nothing new. */
     func revokeAndRotate(_ share: ShareView, for item: Opened) async throws {
         try await vault.revokeShare(share, for: item)

@@ -699,7 +699,6 @@ struct ShareItemSheet: View {
         work = Task {
             do {
                 var made: (link: LinkView, url: URL)?
-                var fresh: Opened?
                 var unrecorded: String?
                 // Before anything is cleaned or replaced, as a person is checked for a share.
                 let (target, _, unlisted) = try await onTarget(source, choice, before: { try await store.vault.requireMayShare(source) }) { _, target, version in
@@ -709,27 +708,9 @@ struct ShareItemSheet: View {
                         // Made: kept, with its address, and the failure said after.
                         made = (link.granted.link, link.granted.url)
                         unrecorded = link.errorDescription
-                    } catch let failure as DriveAPIError {
-                        // Rotated elsewhere since this device listed it: read it again and seal at the current epoch. A link
-                        // held to a cleaned version is refused again if that version moved on, never made for another.
-                        let conflict: Bool
-                        switch failure {
-                        case .server(409, _), .stale: conflict = true
-                        default: conflict = false
-                        }
-                        guard conflict, let reloaded = try await store.reload(target) else { throw failure }
-                        try Task.checkCancellation()
-                        fresh = reloaded
-                        do {
-                            made = try await store.vault.createLink(for: reloaded, password: nil, expiresAt: nil, expectedVersionId: version)
-                        } catch let link as GrantUnrecorded<MadeLink> {
-                            made = (link.granted.link, link.granted.url)
-                            unrecorded = link.errorDescription
-                        }
                     }
                 }
-                becomeCopy(fresh ?? target)
-                if let fresh, fresh.id == item.id { item = fresh }
+                becomeCopy(target)
                 if let made { urls[made.link.id] = made.url }
                 // A notice: the sheet's own line goes with the reload below, and the sheet may be closed.
                 if let unrecorded { store.notify(unrecorded, important: true) }

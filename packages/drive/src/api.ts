@@ -732,6 +732,8 @@ export interface DriveApi {
             granteeUserId: string;
             role: ShareRole;
             keyEpoch: number;
+            /* The item as its maker saw it: refused (409 stale) once it has another change number. */
+            changeSeq?: number;
             shareEnvelope: string;
             /* In a family folder, the record its maker signed. */
             record?: ShareRecordView;
@@ -750,6 +752,8 @@ export interface DriveApi {
             granteeUserId: string;
             role: ShareRole;
             keyEpoch: number;
+            /* The item as its maker saw it: refused (409 stale) once it has another change number. */
+            changeSeq?: number;
             shareEnvelope: string;
             /* In a family folder, the record its maker signed. */
             record?: ShareRecordView;
@@ -772,6 +776,8 @@ export interface DriveApi {
             linkIdSeed: string;
             token: string;
             keyEpoch: number;
+            /* As a share's. */
+            changeSeq?: number;
             linkEnvelope: string;
             linkSalt: string;
             secretEnvelope: string;
@@ -790,6 +796,8 @@ export interface DriveApi {
             linkIdSeed: string;
             token: string;
             keyEpoch: number;
+            /* As a share's. */
+            changeSeq?: number;
             linkEnvelope: string;
             linkSalt: string;
             secretEnvelope: string;

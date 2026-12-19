@@ -179,11 +179,13 @@ extension Vault {
      * FamilySharesUnlisted (docs/family-sharing-design.md 2).
      */
     public func createLink(for item: Opened, password: String?, expiresAt: Date?, expectedVersionId: String? = nil) async throws -> (link: LinkView, url: URL) {
-        if isFamilyWorkspace(item.node.workspaceId) {
-            return try await createFamilyLink(for: item, password: password, expiresAt: expiresAt, expectedVersionId: expectedVersionId)
+        try await asShown(item) { item in
+            if isFamilyWorkspace(item.node.workspaceId) {
+                return try await createFamilyLink(for: item, password: password, expiresAt: expiresAt, expectedVersionId: expectedVersionId)
+            }
+            // The own drive's key, taken in the write's turn: never from rows half opened, or from this device's copy alone.
+            return try await inWriteTurn { try await createOwnLink(for: item, password: password, expiresAt: expiresAt, expectedVersionId: expectedVersionId) }
         }
-        // The own drive's key, taken in the write's turn: never from rows half opened, or from this device's copy alone.
-        return try await inWriteTurn { try await createOwnLink(for: item, password: password, expiresAt: expiresAt, expectedVersionId: expectedVersionId) }
     }
 
     private func createOwnLink(for item: Opened, password: String?, expiresAt: Date?, expectedVersionId: String? = nil) async throws -> (link: LinkView, url: URL) {
@@ -192,7 +194,8 @@ extension Vault {
         let made = try mint(.link, in: item.node.workspaceId)
         let ctx = LinkContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, linkId: made.id)
         let created = try linkCreate(ctx: ctx, nodeKey: nodeKey, password: password)
-        let body = Self.linkBody(ctx, seed: made.seed, created: created, expiresAt: expiresAt)
+        var body = Self.linkBody(ctx, seed: made.seed, created: created, expiresAt: expiresAt)
+        body["changeSeq"] = item.node.changeSeq
         guard let url = URL(string: try linkUrl(origin: session.origin, token: created.token, secret: created.secret)) else {
             throw DriveAPIError.server(500, "Bad link URL")
         }
@@ -242,6 +245,7 @@ extension Vault {
             let created = try linkCreate(ctx: ctx, nodeKey: nodeKey, password: password)
             var body = Self.linkBody(ctx, seed: made.seed, created: created, expiresAt: expiresAt)
             body["record"] = Self.wire(record)
+            body["changeSeq"] = item.node.changeSeq
             let grantee = try linkGrantee(linkId: made.id)
             guard let url = URL(string: try linkUrl(origin: session.origin, token: created.token, secret: created.secret)) else {
                 throw DriveAPIError.server(500, "Bad link URL")

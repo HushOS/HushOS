@@ -818,6 +818,23 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * is minted, sent beside the link, and its digest put on the folder's list once the server took it.
      */
     fun createLink(item: Opened, password: String?, expiresAt: Instant?, expectedVersionId: String? = null, onSend: () -> Unit = {}): Pair<LinkView, String> = writing {
+        asShown(item) { now -> createLinkOnce(now, password, expiresAt, expectedVersionId, onSend) }
+    }
+
+    /*
+     * A share or a link of `item` as it was shown. The server refuses one that names a row it has moved past (`changeSeq`).
+     * The item is then listed again, and sent once more only while its name and contents are still the ones shown: every
+     * share and every link moves the item's change number too, so a second one from the same sheet often names the last.
+     */
+    private fun <T> asShown(item: Opened, send: (Opened) -> T): T = try { send(item) } catch (refused: ApiError) {
+        if (refused.status != 409 || refused.code != "stale") throw refused
+        list(item.node.parentId ?: item.id, item.node.workspaceId, fresh = true)
+        val now = nodes.row(item.node.workspaceId, item.id)
+        if (now == null || now.name != item.name || now.node.currentVersion?.id != item.node.currentVersion?.id) throw refused
+        send(now)
+    }
+
+    private fun createLinkOnce(item: Opened, password: String?, expiresAt: Instant?, expectedVersionId: String?, onSend: () -> Unit): Pair<LinkView, String> {
         val family = shareableAsFamily(item)
         val nodeKey = (if (family) writableKey(item) else nodes.key(item)) ?: throw ApiError(500, "Node not opened")
         val linkId = IdField.LINK.mint(item.node.workspaceId)
@@ -832,6 +849,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             .put("keyEpoch", item.node.keyEpoch.toLong()).put("linkEnvelope", created.linkEnvelope).put("linkSalt", created.linkSalt)
             .put("secretEnvelope", created.secretEnvelope).put("hasPassword", created.hasPassword)
             .put("expiresAt", expiresAt?.toString() ?: JSONObject.NULL)
+        item.node.changeSeq?.let { body.put("changeSeq", it) }
         record?.let { body.put("record", it.json()) }
         val url = linkUrl(api.session.origin, created.token, created.secret)
         val link = try {
@@ -844,7 +862,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // leaves the link standing, whatever the reason; the caller says so.
         if (record != null) {
             val listed = runCatching { noteFamilyShare(item.node.workspaceId, record, item.id, linkGrantee(link.id.lowercase())) }.isSuccess
-            return@writing link.copy(unlisted = !listed) to url
+            return link.copy(unlisted = !listed) to url
         }
         val made = link to url
         try {
@@ -852,7 +870,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         } catch (error: Exception) {
             throw GrantUnrecorded(made, error)
         }
-        made
+        return made
     }
 
     /* The URL of an existing link, from the owner's sealed copy of its secret; null for one made before it was kept. A link of an older derivation is refused. */
@@ -1149,6 +1167,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * before refuses it outright. A share made whose note in the ledger then failed throws GrantUnrecorded with it.
      */
     fun share(item: Opened, grantee: CheckedGrantee, role: String, expectedVersionId: String? = null, onSend: () -> Unit = {}): ShareResult = writing {
+        asShown(item) { now -> shareOnce(now, grantee, role, expectedVersionId, onSend) }
+    }
+
+    private fun shareOnce(item: Opened, grantee: CheckedGrantee, role: String, expectedVersionId: String?, onSend: () -> Unit): ShareResult {
         val family = shareableAsFamily(item)
         val nodeKey = (if (family) writableKey(item) else nodes.key(item)) ?: throw ApiError(500, "Node not opened")
         val contact = grantee.contact
@@ -1166,6 +1188,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // The server compares the record's grantee with this id as written: the same lowercase id on both.
         val body = JSONObject().put("workspaceId", item.node.workspaceId).put("granteeUserId", if (family) contact.userId.lowercase() else contact.userId).put("role", role)
             .put("keyEpoch", item.node.keyEpoch.toLong()).put("shareEnvelope", base64urlEncode(envelope))
+        item.node.changeSeq?.let { body.put("changeSeq", it) }
         record?.let { body.put("record", it.json()) }
         val share = try {
             api.createShare(item.id, body, expectedVersionId, onSend)
@@ -1179,7 +1202,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // whatever becomes of that write (or of the seal's note); the caller says when it isn't listed.
             runCatching { ShareSeals.of(context).record(mapOf(share.id to ShareSeals.Seal(keys.keyVersion, contact.keyVersion))) }
             val listed = runCatching { noteFamilyShare(item.node.workspaceId, record, item.id, contact.userId) }.isSuccess
-            return@writing made.copy(unlisted = !listed)
+            return made.copy(unlisted = !listed)
         }
         try {
             ShareSeals.of(context).record(mapOf(share.id to ShareSeals.Seal(keys.keyVersion, contact.keyVersion)))
@@ -1187,7 +1210,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         } catch (error: Exception) {
             throw GrantUnrecorded(made, error)
         }
-        made
+        return made
     }
 
     /* Out of the ledger first (saved before the revoke and the rotation after it), so no rotation seals to them again. */

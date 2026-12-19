@@ -21,7 +21,16 @@ import {
  */
 
 const WS = 'ws';
-const photo = { id: 'photo', workspaceId: WS, keyEpoch: 4 } as unknown as DriveNode;
+const photo = {
+    id: 'photo',
+    workspaceId: WS,
+    parentId: 'root',
+    kind: 'file',
+    name: 'Beach.jpg',
+    keyEpoch: 4,
+    changeSeq: 11,
+    currentVersion: { id: 'v-1' },
+} as unknown as DriveNode;
 const sam = { userId: 'sam', encryptionPublicKey: 'x', kemPublicKey: 'k' };
 const SHARE = { id: 'share-1' };
 const LINK = { id: 'link-1' };
@@ -32,6 +41,8 @@ function setup(ledgerFails = false) {
     const calls: string[] = [];
     let sealing: (() => void) | null = null;
     let hold = false;
+    /* The name an item listed again opens to. */
+    const listed = { name: photo.name };
     const api = {
         share: vi.fn(async () => {
             calls.push('share');
@@ -66,8 +77,14 @@ function setup(ledgerFails = false) {
             rotation: null,
         }),
     };
-    const rpc = (async (operation: string) => {
+    const rpc = (async (operation: string, input: { nodes?: unknown[] }) => {
         if (operation === 'driveOpenWorkspace') return {};
+        if (operation === 'driveOpenNodes')
+            return {
+                nodes: input.nodes!.map(() => ({
+                    metadata: { ...listed, mime: null, size: null, modified: null },
+                })),
+            };
         // Sealing takes a while; a test can hold it to stop the act meanwhile.
         if (operation === 'driveSealShare' || operation === 'driveSealLink')
             await new Promise<void>((resolve) => {
@@ -103,6 +120,7 @@ function setup(ledgerFails = false) {
         api,
         ledger,
         calls,
+        listed,
         holdSealing: () => {
             hold = true;
         },
@@ -304,5 +322,75 @@ describe('a copy that wasn’t shared', () => {
         expect(await fate(new DriveApiError('No.', 'unsupported', 501))).toBe('left');
         expect(await fate(new DriveApiError('Keys changed.', 'key-changed', 409))).toBe('left');
         expect(await fate(new TypeError('Failed to fetch'))).toBe('left');
+    });
+});
+
+/*
+ * A share or link names the change number of the item as it was shown, and the server refuses another
+ * (packages/db createShare, createLink). Left out, what someone renamed or replaced meanwhile under
+ * the same key would be shared as what the person saw.
+ */
+describe('a grant of the item as it was shown', () => {
+    const stale = () => new DriveApiError('This item changed.', 'stale', 409);
+    const ways = [
+        ['a share', 'share', (h: ReturnType<typeof setup>) => h.client.share(photo, sam, 'viewer')],
+        [
+            'a link',
+            'createLink',
+            (h: ReturnType<typeof setup>) =>
+                h.client.createLink(photo, { password: null, expiresAt: null }),
+        ],
+    ] as const;
+    /* The item as its folder lists it once the request was refused. */
+    const relist = (h: ReturnType<typeof setup>, now: Partial<DriveNode>) => {
+        h.listed.name = now.name ?? photo.name;
+        Object.assign(h.api, {
+            children: async () => ({
+                folder: { id: 'root', workspaceId: WS, parentId: null, kind: 'folder' },
+                ancestors: [],
+                children: [{ ...photo, ...now }],
+                nextCursor: null,
+            }),
+        });
+    };
+    const seqs = (sent: { mock: { calls: unknown[][] } }) =>
+        sent.mock.calls.map((call) => (call.at(-1) as { changeSeq?: number }).changeSeq);
+
+    test.each(ways)('%s names the item’s change number', async (_what, route, send) => {
+        const h = setup();
+        await send(h);
+        expect(seqs(h.api[route])).toEqual([11]);
+    });
+
+    test.each(ways)(
+        '%s refused over nothing the person saw is sent once more, naming the item as it is now',
+        async (_what, route, send) => {
+            const h = setup();
+            h.api[route].mockRejectedValueOnce(stale());
+            // Its own last share moved the number, and a key change its epoch: same name, same contents.
+            relist(h, { changeSeq: 15, keyEpoch: 6 });
+            await send(h);
+            expect(seqs(h.api[route])).toEqual([11, 15]);
+        },
+    );
+
+    test.each([
+        ...ways.map((way) => [way[0], 'another name', way, { name: 'Payroll.xlsx' }] as const),
+        ...ways.map(
+            (way) =>
+                [
+                    way[0],
+                    'other contents',
+                    way,
+                    { currentVersion: { id: 'v-2' } as never },
+                ] as const,
+        ),
+    ])('%s of an item with %s since is never sent again', async (_what, _since, way, now) => {
+        const [, route, send] = way;
+        const h = setup();
+        h.api[route].mockRejectedValue(stale());
+        relist(h, { changeSeq: 15, ...now });
+        await expect(send(h)).rejects.toMatchObject({ code: 'stale' });
+        expect(seqs(h.api[route])).toEqual([11]);
     });
 });

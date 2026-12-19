@@ -128,8 +128,14 @@ async function noticeShare(
     } else log.set({ share: { notify: 'limited' } });
 }
 
+/*
+ * The item's change number as the person sharing it saw it. Required once the released phone apps
+ * send it: up to 1.15.0 they send none.
+ */
+const seenSchema = t.Optional(t.Integer({ minimum: 1 }));
 const shareBody = {
     workspaceId: uuidSchema,
+    changeSeq: seenSchema,
     granteeUserId: uuidSchema,
     role: t.Union([t.Literal('viewer'), t.Literal('editor')]),
     keyEpoch: epochSchema,
@@ -139,6 +145,7 @@ const shareBody = {
 };
 const linkBody = {
     workspaceId: uuidSchema,
+    changeSeq: seenSchema,
     linkId: uuidSchema,
     linkIdSeed: idSeedSchema,
     token: linkTokenSchema,
