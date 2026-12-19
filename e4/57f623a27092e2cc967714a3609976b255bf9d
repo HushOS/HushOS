@@ -1,0 +1,143 @@
+packages/drive/src/client.open.test.ts
+  s_4677cab5ae2f49::t_ecf92ad7bf96fe 538-610
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_5bf7cee81d1dbf 1125-1131,1136,1140,1145,1154,1157-1158,1175-1179,1181,1190,1194,1320,1322-1323
+  s_4677cab5ae2f49::t_361e70978b926e 1219-1221,1301-1303,1479-1480,1489-1490,1531-1539
+  s_4677cab5ae2f49::t_c7a21caa92cb6e 236-241
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_98f59f9dc966e2 122,778
+apps/web/src/components/drive/list-actions.tsx
+  s_4677cab5ae2f49::t_1535aedc361251 31,223-225
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_45e98884341ac1 402-409,411-416
+  s_4677cab5ae2f49::t_4238b3495fa881 26,61-68
+apps/web/src/lib/drive/trash-selection.test.ts
+  s_4677cab5ae2f49::t_8c4cd80703f239 1-10,12-13,15-28,32-78,80-82,93-103,105-113,115-128
+  s_4677cab5ae2f49::t_4f4608d8d15f8d 11,14,29-31,79,83-92,104,114
+apps/web/src/lib/drive/trash-selection.ts
+  s_4677cab5ae2f49::t_79c80a9f101088 1-5,7-20,22-36,38-46,48-94,96,97,110-151
+  s_19664f1ca0a9ea::t_d77c3e1220ffd2 6,21,37,47,95,98-109
+packages/drive/src/client.test.ts
+  s_4677cab5ae2f49::t_51dd02f82ec1b8 1059
+packages/drive/src/mirror.ts
+  s_4677cab5ae2f49::t_09d4ebf2c7f210 18-25,37-39,52,80-81,84,87-96,108-109,183-190,192,194-195,197,199-201,205,208,210,232-233,236-237,249-250,257-258,268-270,273-274,276-280,284,295,297-299,303-304,339,351-353
+  s_4677cab5ae2f49::t_5929f0ad9a53e7 158-168,171-182,193
+packages/drive/src/mirror.test.ts
+  s_4677cab5ae2f49::t_750b16132594b3 4-5,76-92
+packages/drive/src/connection.ts
+  s_4677cab5ae2f49::t_e7dc7a4a80d0fc 10-11,16,21,24-26,28,31,36,40-44,55-76,79-85
+  s_4677cab5ae2f49::t_5d756edcc3d8f6 12,18,29,33
+packages/drive/src/client.catalogue.test.ts
+  s_4677cab5ae2f49::t_94b1cc38af7a56 350-354,364,387-395,401
+packages/drive/src/connection.test.ts
+  s_4677cab5ae2f49::t_5c183d88f86910 16-17,19,154-172,188,240-251
+  s_4677cab5ae2f49::t_e8ba0cc3d9d3a9 173-187
+apps/web/src/lib/families/families.removed.test.tsx
+  s_4677cab5ae2f49::t_4b6b4b84e5e13b 90,153-155
+  s_4677cab5ae2f49::t_46d91dc84cfc86 49-51,176-197
+apps/web/src/lib/drive/space-registry.test.ts
+  s_4677cab5ae2f49::t_0eb3480ac7daf7 1,49-67
+apps/web/src/lib/drive/space-registry.ts
+  s_4677cab5ae2f49::t_492024af17d0bd 98-100,102-106,110
+apps/web/src/lib/groups/context.ts
+  s_4677cab5ae2f49::t_08f87c79e10b3c 206-210
+  s_4677cab5ae2f49::t_383f16ef74711c 214-223
+apps/web/src/lib/groups/store.test.ts
+  s_4677cab5ae2f49::t_2a76d3ac2c4b47 15-23,166-175
+apps/web/src/lib/groups/store.ts
+  s_4677cab5ae2f49::t_12cf84948f88e5 1,286-292
+  s_4677cab5ae2f49::t_2a65e3d825cb06 3,101-105
+apps/web/src/lib/groups/sync.test.ts
+  s_4677cab5ae2f49::t_59395b79c09d14 552-553
+  s_4677cab5ae2f49::t_181ce1e56a0726 471-488
+apps/web/src/lib/groups/sync.ts
+  s_4677cab5ae2f49::t_eba726b8ecdaa5 691,698-699
+  s_b79e8552d97f35::t_24ddfc0faab8b5 22,271,372
+packages/drive/package.json
+  s_4677cab5ae2f49::t_9b6c38e350f07b 17
+apps/web/src/lib/groups/client.ts
+  s_4677cab5ae2f49::t_75b8068b17c89f 1,29
+apps/web/src/lib/trust/contact-guard.ts
+  s_4677cab5ae2f49::t_1ad4796261fd45 3-4,249,251-262,562,564-572
+  s_4677cab5ae2f49::t_918056a7e7f94f 450,458-466,469,487-500,502-510,629,639-652
+apps/web/src/lib/editor/drafts.ts
+  s_4677cab5ae2f49::t_d395f2898bdab7 2-4,98,100-110,119,121,215,225-226
+  s_4677cab5ae2f49::t_df0cbd3ef761de 118,122-132,134-150
+apps/web/src/lib/trust/contacts.ts
+  s_4677cab5ae2f49::t_da04fc04a084cd 35,727,744
+apps/web/src/lib/account/device-data.test.ts
+  s_4677cab5ae2f49::t_62c82251a0996c 313-314,364
+apps/web/src/lib/account/device-data.ts
+  s_4677cab5ae2f49::t_05af9229dd17a9 186
+apps/web/src/lib/account/account-database.ts
+  s_4677cab5ae2f49::t_6e145cf10a0546 1-10,16,24-29,58
+  s_4677cab5ae2f49::t_345b2fd990185a 11-15,17-23,30-57
+apps/web/src/lib/account/account-database.test.ts
+  s_4677cab5ae2f49::t_5ece91cf99cdf7 1-2,3,4-5,7,9-27,36,38-117,127,141-172,174-186,206-212
+  s_4677cab5ae2f49::t_2bce0454d9ea53 28-35,37,187-205
+  s_4677cab5ae2f49::t_d9f95d64660a4c 6,8,118,120-126,128-140,173
+e2e/device-databases.spec.ts
+  s_4677cab5ae2f49::t_c8bfa368ef4c55 1-113
+e2e/areas.ts
+  s_4677cab5ae2f49::t_cf5d63beb4a6b2 86-94
+apps/web/src/components/drive/drive-shell.tsx
+  s_4677cab5ae2f49::t_ff82bc581966d9 1,82
+apps/web/src/lib/account/session-notices.test.tsx
+  s_4677cab5ae2f49::t_91d8f83fed88a9 1-18,20,22-23,25,27-28
+apps/web/src/routes/s/$token.tsx
+  s_4677cab5ae2f49::t_47aba9bc53bde9 1,723
+apps/web/src/lib/account/session-notices.ts
+  s_8fafe7643ed9b1::t_c03fb3af5aa1e1 1-17
+apps/web/src/lib/groups/join.test.ts
+  s_4677cab5ae2f49::t_c33bc4a3f2ac29 748-781
+apps/web/src/lib/groups/join.ts
+  s_4677cab5ae2f49::t_d92d34fa3858d3 2,143,164,221,248,263
+apps/web/src/lib/groups/outbox.ts
+  s_4677cab5ae2f49::t_45761df9fd2974 16,146,153
+apps/web/src/lib/families/spaces.ts
+  s_4677cab5ae2f49::t_29cafb7fe0e50e 7,71-81,132,139-142,175,385-387
+packages/drive/src/transfers.test.ts
+  s_4677cab5ae2f49::t_4c31faf5309d3e 647-732
+packages/drive/src/transfers.ts
+  s_4677cab5ae2f49::t_8a9d0142551766 2,25,743-748,751,753-772,1786,1828,2386,2398-2410,2444,2468-2480,2759,2973-2975,2977-2978,2980,3192
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e457f623a27092e2cc967714a3609976b255bf9d",
+  "prompts": {},
+  "sessions": {
+    "s_19664f1ca0a9ea": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a1d18c10b3b1b3b72",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_8fafe7643ed9b1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a4f870b1e89559e32",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_b79e8552d97f35": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-afde01b51e3c75007",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
