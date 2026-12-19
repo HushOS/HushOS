@@ -159,6 +159,10 @@ async function tagFile(who: Person, name: string, tag: string) {
     await who.page.keyboard.press('t');
     const tagging = who.page.getByRole('dialog', { name: `Tags for “${name}”` });
     await tagging.getByPlaceholder('Find or add a tag').fill(tag);
+    // Until the list of tags is in, the dialog takes no Enter.
+    await expect(tagging.getByRole('button', { name: 'Add', exact: true })).toBeEnabled({
+        timeout: 30_000,
+    });
     await who.page.keyboard.press('Enter');
     await expect(tagging.getByRole('checkbox', { name: tag })).toBeChecked({ timeout: 30_000 });
     await tagging.getByRole('button', { name: 'Save tags' }).click();

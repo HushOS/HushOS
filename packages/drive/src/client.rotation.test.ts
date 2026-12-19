@@ -1,13 +1,20 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { createCryptoSession, type CryptoRequests, type CryptoResults } from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { createIdentity } from '@hushos/crypto/identity';
 import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
+import { kemKeypair } from '../../crypto/src/primitives/pq';
 import type { DriveApi, NodeView, RotateNodeWire, RotationWorkNode, UploadNodeInput } from './api';
 import { DriveApiError } from './api';
 import { createDriveClient, type DriveNode, type Rpc } from './client';
 import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
-import { createWriteGate, NOT_CAUGHT_UP } from './write-gate';
+import {
+    createWriteGate,
+    DRIVE_CLOSED,
+    KEY_CHANGE_GIVE_UP_MS,
+    NOT_CAUGHT_UP,
+    isUnsent,
+} from './write-gate';
 import { createMemoryMirror } from './mirror';
 import { createTransferManager } from './transfers';
 
@@ -30,7 +37,8 @@ const uuid = (c: string) =>
     `${c.repeat(8)}-${c.repeat(4)}-4${c.repeat(3)}-8${c.repeat(3)}-${c.repeat(12)}`;
 // ROOT ─ S (rotated) ─ P ─ C ─ D, and S ─ Q beside P; ROOT ─ M beside S, made since the
 // rotation began (its key epoch above the target), which a move takes into P.
-const [ROOT, S, P, Q, C, D, M] = ['a', 'b', 'c', 'd', 'e', 'f', '9'].map(uuid) as [
+const [ROOT, S, P, Q, C, D, M, N] = ['a', 'b', 'c', 'd', 'e', 'f', '9', '8'].map(uuid) as [
+    string,
     string,
     string,
     string,
@@ -47,6 +55,7 @@ const NAMES: Record<string, string> = {
     [C]: 'C',
     [D]: 'D',
     [M]: 'M',
+    [N]: 'N',
 };
 const TREE: [id: string, parent: string | null, epoch: number][] = [
     [ROOT, null, 1],
@@ -56,6 +65,7 @@ const TREE: [id: string, parent: string | null, epoch: number][] = [
     [C, P, 5],
     [D, C, 6],
     [M, ROOT, 50],
+    [N, ROOT, 51],
 ];
 const TARGET = 10;
 
@@ -835,7 +845,11 @@ describe('the device’s copy beside a rotation', () => {
                 hasMore: false,
             };
         },
-        more: { gate?: boolean; rotationPartBytes?: number } = {},
+        more: {
+            gate?: boolean;
+            rotationPartBytes?: number;
+            onWait?: (why: string) => () => void;
+        } = {},
     ) {
         const call = (await h.open('reload-device')) as unknown as Rpc;
         const api = { ...h.api, changes: async (_ws: string, since: number) => changes(since) };
@@ -848,6 +862,7 @@ describe('the device’s copy beside a rotation', () => {
                 mirror,
                 signers: async () => ({}),
                 writeGraceMs: gate ? 15_000 : 0,
+                onWait: more.onWait,
                 ...(gate ? { writeGate: gate } : {}),
                 ...(more.rotationPartBytes ? { rotationPartBytes: more.rotationPartBytes } : {}),
             },
@@ -941,7 +956,10 @@ describe('the device’s copy beside a rotation', () => {
             await client.buildCatalogue(WS);
             const rotating = client.rotate(h.row(S) as never).catch(() => {});
             await expect.poll(() => sent).toBe(true);
-            const waiting = client.keysSettled(WS);
+            let settled = false;
+            const waiting = client.keysSettled(WS).then(() => (settled = true));
+            await new Promise((resolve) => setImmediate(resolve));
+            expect(settled).toBe(false);
             if (how === 'Drive locks') client.close();
             else end();
             await waiting;
@@ -949,6 +967,411 @@ describe('the device’s copy beside a rotation', () => {
             await rotating;
         },
     );
+
+    /* A key change whose batch, once begun, is sent and not answered until `answer`. */
+    async function heldBatch(
+        routes: (h: Harness) => Record<string, unknown> = () => ({}),
+        wrap?: (call: Rpc) => Rpc,
+    ) {
+        const h = await setup();
+        Object.assign(h.api, routes(h));
+        let answer!: () => void;
+        const answered = new Promise<void>((resolve) => (answer = resolve));
+        let sent = false;
+        const rotateNodes = h.api.rotateNodes.bind(h.api);
+        h.api.rotateNodes = (async (...args: Parameters<typeof rotateNodes>) => {
+            sent = true;
+            await answered;
+            return rotateNodes(...args);
+        }) as typeof rotateNodes;
+        // What the person is told a write waits for, now and so far.
+        const told = { now: [] as string[], ever: [] as string[] };
+        const onWait = (why: string) => {
+            told.ever.push(why);
+            told.now.push(why);
+            return () => void told.now.splice(told.now.indexOf(why), 1);
+        };
+        const client = await reload(h, await mirrorOf(copyOf(h)), wrap, undefined, {
+            gate: true,
+            onWait,
+        });
+        await client.buildCatalogue(WS);
+        async function begin() {
+            const rotating = client.rotate(h.row(S) as never).catch(() => {});
+            await expect.poll(() => sent).toBe(true);
+            return { rotating };
+        }
+        return { h, client, answer, told, onWait, begin };
+    }
+    /* The same, with the batch on its way. */
+    async function midBatch(routes: Record<string, unknown> = {}) {
+        const held = await heldBatch(() => routes);
+        return { ...held, ...(await held.begin()) };
+    }
+
+    test('queued work gives a stalled key change as long as an upload does, saying what it waits for, then is refused', async () => {
+        const { client, answer, rotating, told, onWait } = await midBatch();
+        vi.useFakeTimers();
+        try {
+            const ended: string[] = [];
+            const waiting = client
+                .admitQueued(WS, onWait)
+                .catch((error: Error) => ended.push(error.message));
+            await vi.advanceTimersByTimeAsync(1_000);
+            // A moment is nothing to say.
+            expect(told.ever).toEqual([]);
+            await vi.advanceTimersByTimeAsync(KEY_CHANGE_GIVE_UP_MS - 2_000);
+            expect(told.now).toEqual([KEY_CHANGE_PENDING]);
+            expect(ended).toEqual([]);
+            await vi.advanceTimersByTimeAsync(1_000);
+            await waiting;
+            expect(ended).toEqual([KEY_CHANGE_PENDING]);
+            expect(told).toEqual({ now: [], ever: [KEY_CHANGE_PENDING] });
+        } finally {
+            vi.useRealTimers();
+            answer();
+            await rotating;
+        }
+    });
+
+    test('a lock ends queued work’s wait for the keys: refused as this place’s, never let through', async () => {
+        const { client, answer, rotating } = await midBatch();
+        const waiting = client.admitQueued(WS).then(
+            () => 'went on',
+            (error: Error) => error.message,
+        );
+        client.close();
+        expect(await waiting).toBe(DRIVE_CLOSED);
+        answer();
+        await rotating;
+    });
+
+    /* What a person presses that waits out this tab's own key change, and the requests that went. */
+    async function pressed() {
+        const sent: string[] = [];
+        const route = (name: string, answer: unknown) => async () => {
+            sent.push(name);
+            return answer;
+        };
+        const held = await midBatch({
+            trashBatch: route('trash', { results: [] }),
+            restoreBatch: route('restore', { results: [] }),
+            purge: route('purge', { ok: true }),
+            revokeLink: route('stop', { ok: true }),
+            updateLink: route('date', { link: {} }),
+            discardVersion: route('discard', { ok: true }),
+            removeUnsharedCopy: route('copy', { ok: true }),
+            emptyTrash: route('empty', { purged: 1, remaining: 0 }),
+            discardSupersededVersions: route('discard all', { discarded: 1, remaining: 0 }),
+        });
+        const { client, h } = held;
+        const { children } = await client.listFolder(ROOT);
+        const [item, into] = [M, N].map((id) => children.find((child) => child.id === id)!);
+        const link = { id: 'link-1', keyEpoch: 1 } as never;
+        const press = {
+            move: () => client.move(item!, into!),
+            trash: () => client.trashMany(WS, [M]),
+            restore: () => client.restoreMany(WS, [M]),
+            purge: () => client.purge(item!),
+            stop: () => client.revokeLink(item!, link),
+            date: () => client.updateLink(item!, link, { expiresAt: null }),
+            discard: () => client.discardVersion(item!, 'version-1'),
+        };
+        const went = () => (h.row(M).parentId === N ? [...sent, 'move'] : sent);
+        return { ...held, item: item!, press, went };
+    }
+    const PRESSED = ['move', 'trash', 'restore', 'purge', 'stop', 'date', 'discard'] as const;
+
+    test.each(PRESSED)(
+        'pressed while a batch of this tab’s own key change is on its way: %s waits for it, then goes',
+        async (what) => {
+            const { press, went, answer, rotating } = await pressed();
+            const writing = press[what]();
+            await new Promise((resolve) => setImmediate(resolve));
+            expect(went()).toEqual([]);
+            answer();
+            await rotating;
+            await writing;
+            expect(went()).toEqual([what]);
+        },
+    );
+
+    test.each(PRESSED)(
+        'a batch that hangs: %s says what it waits for, and is refused in half a minute, unsent',
+        async (what) => {
+            const { press, went, told, answer, rotating } = await pressed();
+            vi.useFakeTimers();
+            try {
+                let refused: unknown;
+                const writing = press[what]().catch((error: unknown) => (refused = error));
+                await vi.advanceTimersByTimeAsync(3_000);
+                expect(told.now).toEqual([KEY_CHANGE_PENDING]);
+                expect(refused).toBeUndefined();
+                await vi.advanceTimersByTimeAsync(28_000);
+                await writing;
+                expect((refused as Error).message).toBe(KEY_CHANGE_PENDING);
+                expect(isUnsent(refused)).toBe(true);
+                expect(told.now).toEqual([]);
+            } finally {
+                vi.useRealTimers();
+                answer();
+                await rotating;
+            }
+            expect(went()).toEqual([]);
+        },
+    );
+
+    test.each(PRESSED)('Drive locked while it waits: %s is never sent', async (what) => {
+        const { press, went, client, answer, rotating } = await pressed();
+        const writing = press[what]().then(
+            () => 'sent',
+            (error: Error) => error.message,
+        );
+        await new Promise((resolve) => setImmediate(resolve));
+        client.close();
+        expect(await writing).toBe(DRIVE_CLOSED);
+        answer();
+        await rotating;
+        expect(went()).toEqual([]);
+    });
+
+    test('Drive locked while a copy’s removal waits: the copy is said to be left, and nothing is sent', async () => {
+        const { client, item, went, answer, rotating } = await pressed();
+        const removing = client.removeUnsharedCopy(item, 'version-1', ROOT);
+        await new Promise((resolve) => setImmediate(resolve));
+        client.close();
+        expect(await removing).toBe('left');
+        answer();
+        await rotating;
+        expect(went()).toEqual([]);
+    });
+
+    test('emptying the Trash, or every earlier version, never waits: what came there meanwhile would go unseen', async () => {
+        const { client, went, answer, rotating } = await pressed();
+        const ended = Promise.all(
+            [client.emptyTrash(), client.discardSupersededVersions()].map((asked) =>
+                asked.then(
+                    () => 'sent',
+                    (error: Error) => error.message,
+                ),
+            ),
+        );
+        // Refused with the batch still out, not once it is answered.
+        expect(await ended).toEqual([KEY_CHANGE_PENDING, KEY_CHANGE_PENDING]);
+        answer();
+        await rotating;
+        expect(went()).toEqual([]);
+    });
+
+    type Granted = { keyEpoch: number; changeSeq?: number } & Record<string, unknown>;
+    /*
+     * The share and link routes as the server judges them (packages/db assertNodeEpoch): refused
+     * unless they name the item's key and number as they are, and a grant gives it a new number.
+     */
+    function grantRoutes() {
+        const taken: { what: 'share' | 'link'; input: Granted }[] = [];
+        let asked = 0;
+        const routes = (h: Harness) => {
+            const judge = (what: 'share' | 'link', id: string, input: Granted) => {
+                asked++;
+                const at = h.row(id);
+                if (input.keyEpoch !== at.keyEpoch || input.changeSeq !== at.changeSeq)
+                    throw new DriveApiError('This item changed.', 'stale', 409);
+                taken.push({ what, input });
+                h.touch(id);
+                return { changeSeq: h.row(id).changeSeq };
+            };
+            return {
+                share: async (_ws: string, id: string, input: Granted) => ({
+                    share: { id: 'share-1' },
+                    ...judge('share', id, input),
+                }),
+                createLink: async (_ws: string, id: string, input: Granted) => ({
+                    link: { id: input.linkId },
+                    ...judge('link', id, input),
+                }),
+            };
+        };
+        return { taken, routes, asked: () => asked };
+    }
+    const shown = async (client: Awaited<ReturnType<typeof reload>>) =>
+        (await client.listFolder(ROOT)).children.find((child) => child.id === S)!;
+    const OPEN_LINK = { password: null, expiresAt: null };
+    async function sam() {
+        const theirs = await createIdentity(crypto.getRandomValues(new Uint8Array(32)), uuid('7'));
+        return {
+            userId: uuid('7'),
+            encryptionPublicKey: theirs.encryptionPublicKey,
+            kemPublicKey: Buffer.from(
+                kemKeypair(crypto.getRandomValues(new Uint8Array(64))).publicKey,
+            ).toString('base64url'),
+        };
+    }
+
+    test('a share and a link of the folder being re-keyed, made while its batch is on its way, go under its new key', async () => {
+        const { taken, routes, asked } = grantRoutes();
+        const { h, client, answer, begin } = await heldBatch(routes);
+        // The row as the sheet was opened on it, from before the new key.
+        const seen = await shown(client);
+        const { rotating } = await begin();
+        const sharing = client.share(seen, await sam(), 'viewer');
+        const linking = client.createLink(seen, OPEN_LINK);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(asked()).toBe(0);
+        answer();
+        const [, made] = await Promise.all([sharing, linking]);
+        await rotating;
+        expect(taken.map(({ what }) => what).sort()).toEqual(['link', 'share']);
+        for (const { input } of taken) expect(input.keyEpoch).toBe(TARGET);
+        expect(seen.keyEpoch).not.toBe(TARGET);
+
+        // Someone with the link and no other key opens the folder, and what is in it.
+        const { input } = taken.find(({ what }) => what === 'link')!;
+        const visitor = createCryptoSession();
+        let id = 0;
+        const ask = ((operation: string, asked: unknown) =>
+            visitor.handle({ id: ++id, operation, input: asked } as Parameters<
+                typeof visitor.handle
+            >[0])) as unknown as Call;
+        await ask('driveOpenLink', {
+            workspaceId: WS,
+            nodeId: S,
+            keyEpoch: input.keyEpoch,
+            linkId: input.linkId as string,
+            secret: made.secret,
+            password: null,
+            salt: input.linkSalt as string,
+            linkEnvelope: input.linkEnvelope as string,
+        });
+        const { nodes } = await ask('driveOpenNodes', {
+            workspaceId: WS,
+            nodes: [S, P].map((each) => envelopesOf(h.row(each))),
+        });
+        expect(nodes.map((node) => node.error ?? node.metadata?.name)).toEqual(['S', 'P']);
+    });
+
+    test.each(['share', 'link'] as const)(
+        'a %s whose key change leaves between its seal and its send waits, and goes',
+        async (what) => {
+            const { taken, routes } = grantRoutes();
+            let begun: Promise<{ rotating: Promise<unknown> }> | null = null;
+            let begin: (() => Promise<{ rotating: Promise<unknown> }>) | null = null;
+            const held = await heldBatch(
+                routes,
+                (call) =>
+                    (async (operation: string, input: never) => {
+                        const sealed = await (call as (o: string, i: never) => Promise<unknown>)(
+                            operation,
+                            input,
+                        );
+                        if (begin && /^driveSeal(Share|Link)$/.test(operation) && !begun) {
+                            begun = begin();
+                            await begun;
+                        }
+                        return sealed;
+                    }) as unknown as Rpc,
+            );
+            // Another item's keys change, so M reads the same after the wait as before it.
+            begin = held.begin;
+            const item = (await held.client.listFolder(ROOT)).children.find(
+                (child) => child.id === M,
+            )!;
+            const granting =
+                what === 'share'
+                    ? held.client.share(item, await sam(), 'viewer')
+                    : held.client.createLink(item, OPEN_LINK);
+            await expect.poll(() => begun).not.toBeNull();
+            const { rotating } = await begun!;
+            await new Promise((resolve) => setImmediate(resolve));
+            expect(taken).toEqual([]);
+            held.answer();
+            await granting;
+            await rotating;
+            expect(taken.map((each) => each.what)).toEqual([what]);
+        },
+    );
+
+    test('a folder another device renamed while the share waited for its keys is not shared', async () => {
+        const { taken, routes } = grantRoutes();
+        const { h, client, answer, begin } = await heldBatch(routes);
+        const seen = await shown(client);
+        const { rotating } = await begin();
+        const sharing = client.share(seen, await sam(), 'viewer').then(
+            () => 'shared',
+            () => 'refused',
+        );
+        const linking = client.createLink(seen, OPEN_LINK).then(
+            () => 'shared',
+            () => 'refused',
+        );
+        const elsewhere = await h.open('renaming-device');
+        await elsewhere('driveOpenNodes', {
+            workspaceId: WS,
+            nodes: [ROOT, S].map((id) => envelopesOf(h.row(id))),
+        });
+        const { metadataEnvelope, metadataSignature } = await elsewhere('driveSealMetadata', {
+            workspaceId: WS,
+            nodeId: S,
+            kind: 'folder',
+            keyEpoch: h.row(S).keyEpoch,
+            metadataVersion: h.row(S).metadataVersion + 1,
+            metadata: { name: 'Divorce', mime: null, size: null, modified: null },
+        });
+        h.rows.set(S, {
+            ...h.row(S),
+            metadataEnvelope,
+            metadataSignature,
+            metadataVersion: h.row(S).metadataVersion + 1,
+        });
+        h.touch(S);
+        answer();
+        expect(await Promise.all([sharing, linking])).toEqual(['refused', 'refused']);
+        await rotating;
+        expect(taken).toEqual([]);
+    });
+
+    test('Drive locked while a share and a link wait for the keys: neither is sent', async () => {
+        const { routes, asked } = grantRoutes();
+        const { client, answer, begin } = await heldBatch(routes);
+        const seen = await shown(client);
+        const { rotating } = await begin();
+        const ended = [
+            client.share(seen, await sam(), 'viewer'),
+            client.createLink(seen, OPEN_LINK),
+        ].map((granting) =>
+            (granting as Promise<unknown>).then(
+                () => 'sent',
+                (error: Error) => error.message,
+            ),
+        );
+        await new Promise((resolve) => setImmediate(resolve));
+        client.close();
+        expect(await Promise.all(ended)).toEqual([DRIVE_CLOSED, DRIVE_CLOSED]);
+        answer();
+        await rotating;
+        expect(asked()).toBe(0);
+    });
+
+    test('a move into the folder being re-keyed, dropped while its batch is on its way, lands under the new key', async () => {
+        const { h, client, answer, rotating } = await midBatch();
+        // The rows as they were on screen when the person let go, from before the new keys.
+        const { children } = await client.listFolder(ROOT);
+        const [item, into] = [M, S].map((id) => children.find((child) => child.id === id)!);
+        const before = into!.keyEpoch;
+        const moving = client.move(item!, into!);
+        answer();
+        await rotating;
+        await moving;
+        expect(h.row(S).keyEpoch).not.toBe(before);
+        expect(h.row(M)).toMatchObject({ parentId: S, parentKeyEpoch: h.row(S).keyEpoch });
+        // A device that never saw the old keys opens it where it landed.
+        const fresh = await h.open('fresh-device');
+        const { nodes } = await fresh('driveOpenNodes', {
+            workspaceId: WS,
+            nodes: [ROOT, S, M].map((id) => envelopesOf(h.row(id))),
+        });
+        expect(nodes.map((node) => node.error)).toEqual([undefined, undefined, undefined]);
+    });
 
     test('a rotation sent in several parts through the write gate holds others back, never its own later parts', async () => {
         const h = await setup();

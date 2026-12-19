@@ -4,6 +4,7 @@ import { endRun, type SaveRun } from '@hushos/drive/save-runs';
 import type { QueryClient } from '@tanstack/react-query';
 import { sessionNow } from '@/lib/account/device-session';
 import { clientFor, folderQueryOptions, nodeSize } from '@/lib/drive/drive';
+import { placeTakesWrites } from '@/lib/drive/queued-writes';
 import { startSaveRun } from '@/lib/drive/runs/save-runs';
 import { purgeEarlierVersions } from './edit-save';
 import { RESULT_MAX_BYTES, TOOL_FAILED } from '@/lib/tools/protocol';
@@ -325,7 +326,7 @@ async function purgeEarlier(
             versions: (file) => client.versions(file),
             discardVersion: (file, versionId, whileCurrent) =>
                 client.discardVersion(file, versionId, whileCurrent),
-            admitQueued: (workspaceId) => client.admitQueued(workspaceId),
+            admitQueued: placeTakesWrites,
         },
         node,
         kept,

@@ -27,6 +27,7 @@ import {
     refuseWrite,
     waitsForKeyChange,
 } from '@/lib/drive/drive';
+import { placeTakesWrites } from '@/lib/drive/queued-writes';
 import { driveApi } from '@/lib/drive/drive-api';
 import { storageQueryOptions } from '@/lib/billing/queries';
 import { onTransferEvent, transfers } from '@/lib/drive/transfers/transfers';
@@ -148,7 +149,7 @@ function deps(queryClient: QueryClient): SaveRunDeps {
         makeFolder: async (parent, name, signAs, minted) => {
             const writable = await untilWritable(queryClient, parent);
             // As its uploads do (transfers.ts `writable`): waited for before its id is minted.
-            await clientFor(writable.workspaceId).admitQueued(writable.workspaceId);
+            await placeTakesWrites(writable.workspaceId);
             const [made] = await clientFor(writable.workspaceId).createFolderPath(
                 writable,
                 [name],

@@ -65,6 +65,7 @@ import {
     nodeSize,
     driveClient,
 } from '@/lib/drive/drive';
+import { placeTakesWrites } from '@/lib/drive/queued-writes';
 import { RunStopped, SaveRefused, startSaveRun } from '@/lib/drive/runs/save-runs';
 import {
     editTargetOf,
@@ -886,7 +887,16 @@ export function ImageEditor({
                 // Replace and delete the original: every earlier version, once this one is current.
                 const purged = result.versionId
                     ? await purgeEarlierVersions(
-                          clientFor(listed.workspaceId),
+                          {
+                              versions: (file) => clientFor(file.workspaceId).versions(file),
+                              discardVersion: (file, versionId, whileCurrent) =>
+                                  clientFor(file.workspaceId).discardVersion(
+                                      file,
+                                      versionId,
+                                      whileCurrent,
+                                  ),
+                              admitQueued: placeTakesWrites,
+                          },
                           listed,
                           result.versionId,
                           stands,

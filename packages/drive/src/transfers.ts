@@ -18,7 +18,7 @@ import {
 import { ITEM_CHANGED, KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { newId as mintScopedId, type IdKind } from '@hushos/crypto/ids';
 import type { DriveApi, NodeView, PartUrl } from './api';
-import { isBehind, isUnsent, markUnsent } from './write-gate';
+import { isBehind, isUnsent, KEY_CHANGE_GIVE_UP_MS, markUnsent } from './write-gate';
 import type { DriveErrorCode } from './protocol';
 import { DriveApiError, heldCode, LostAccessError } from './api';
 import type { DriveNode, Rpc } from './client';
@@ -558,13 +558,6 @@ export function backoffDelay(attempt: number, random = Math.random) {
 const STALE_LOOK_MS = 1_000;
 /* How often an upload waiting for a family folder's key change looks the folder up again. */
 const KEY_CHANGE_RECHECK_MS = 5_000;
-/*
- * How long an upload waits out a key change before it fails. A walk re-keys a
- * family folder batch by batch, a large one for some minutes; one that has not
- * finished in half an hour has stalled, and the person is told rather than left
- * with an upload that never moves.
- */
-const KEY_CHANGE_GIVE_UP_MS = 30 * 60_000;
 export const KEY_CHANGE_GAVE_UP =
     'The family folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later.';
 

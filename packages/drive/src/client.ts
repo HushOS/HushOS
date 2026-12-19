@@ -78,6 +78,7 @@ import {
     isUnsent,
     markUnsent,
     DRIVE_CLOSED,
+    KEY_CHANGE_GIVE_UP_MS,
     NOT_CAUGHT_UP,
     ROW_UNSETTLED,
     WriteRefused,
@@ -372,6 +373,11 @@ export type DriveClientOptions = {
      */
     writeGraceMs?: number;
     /*
+     * Says what a write is held back for, once that is more than a moment (`aloud`); what it
+     * returns takes that back, as the write goes on or is refused.
+     */
+    onWait?: (why: string) => () => void;
+    /*
      * Opens this account's identity in the worker: every write is signed with
      * it, and every check and share needs it. Started by `open`, and waited for
      * by everything but drawing (`ready`).
@@ -621,13 +627,21 @@ export class GrantUnrecordedError<T = unknown> extends Error {
 }
 /* What a new node's metadata is signed as: each rename or tag after it is one more. */
 const CREATED_METADATA_VERSION = 1;
+/* How long a wait to write lasts before it is said (`aloud`): less is nothing to say. */
+const WAIT_SAID_MS = 2_000;
+/*
+ * How long what someone pressed waits out a key change: as long as the app gives a request, so one
+ * that hangs is told, not left looking dead. Queued work has KEY_CHANGE_GIVE_UP_MS.
+ */
+const PRESSED_WAIT_MS = 30_000;
+const isKeysPending = (error: unknown) =>
+    error instanceof Error && error.message === KEY_CHANGE_PENDING;
+/* Refused by the gate, unsent, for a key change of this tab's own alone. */
+const heldByKeys = (error: unknown) => isBehind(error) && isKeysPending(error);
 /* Whether a seal or its write was refused for what a fresh look at the item may settle: its key moved. */
 function keyMoved(error: unknown) {
     if (error instanceof DriveApiError) return error.code === 'stale';
-    return (
-        error instanceof Error &&
-        (error.message === ITEM_CHANGED || error.message === KEY_CHANGE_PENDING)
-    );
+    return isKeysPending(error) || (error instanceof Error && error.message === ITEM_CHANGED);
 }
 /* Whether `now` is still what a person was shown as `seen`: the same name, over the same contents. */
 export function sameAsShown(seen: DriveNode, now: DriveNode) {
@@ -760,10 +774,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * session, and a check or a share needs the identity. Drawing never waits for either.
      */
     const rpc: Rpc = async (operation, input, rpcOptions) => {
+        const startedIn = session;
         if (!NEVER_WAITS.has(operation)) await ready(targetOf(input));
         if (SEALS.has(operation)) {
             const target = targetOf(input);
-            // Refused at once while behind: nothing waits between the caller's checks and the seal.
+            // A batch of this tab's own key change is let settle before anything is wrapped; the
+            // caller's last checks come at the send. Behind, it is refused at once, and so is another
+            // key change's own seal, which is asked for again (`rotate`).
+            if (target !== undefined && operation !== 'driveRotateNodes')
+                await pastKeyChange(target, startedIn);
             const refused = target === undefined ? null : refuseWrite(target);
             if (refused) throw new WriteRefused(refused);
         }
@@ -839,6 +858,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * stop opening (`isCurrent`).
      */
     const newestEpoch = new Map<string, number>();
+    /* The key each node was given by a key change of this tab's own, this session. */
+    const rekeyedHere = new Map<string, number>();
     function sentEpoch(nodeId: string, epoch: number) {
         if ((newestEpoch.get(nodeId) ?? -Infinity) < epoch) newestEpoch.set(nodeId, epoch);
     }
@@ -2160,19 +2181,66 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         for (const wake of keyWaiters) wake();
         keyWaiters.clear();
     }
-    /*
-     * `admitWrite` for work with nothing of its own to show or free while it waits: a rotation's next
-     * batch, the folders a drop or a save run makes. Waits out a key change of this tab's too.
-     */
-    async function admitQueued(workspaceId: string) {
-        for (;;) {
-            await keysSettled(workspaceId);
-            try {
-                return await admitWrite(workspaceId);
-            } catch (error) {
-                if (!(error instanceof Error && error.message === KEY_CHANGE_PENDING)) throw error;
-            }
+    /* `keysSettled`, refused once `deadline` is past with the keys still held, or once Drive locks. */
+    async function keysBy(workspaceId: string, startedIn: number, deadline: number) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const late = new Promise<true>((resolve) => {
+            timer = setTimeout(() => resolve(true), Math.max(0, deadline - Date.now()));
+        });
+        const gaveUp = await Promise.race([keysSettled(workspaceId), late]);
+        clearTimeout(timer);
+        if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
+        if (gaveUp) throw new WriteRefused(KEY_CHANGE_PENDING);
+    }
+    /* A wait for `workspaceId` to take writes, said by `onWait` while it lasts if it is more than a moment. */
+    async function aloud<T>(
+        workspaceId: string,
+        onWait: DriveClientOptions['onWait'],
+        wait: () => Promise<T>,
+    ) {
+        const startedIn = session;
+        let over: (() => void) | undefined;
+        const moment = setTimeout(() => {
+            const why = session === startedIn && writeRefusal(workspaceId);
+            if (why) over = onWait?.(why);
+        }, WAIT_SAID_MS);
+        try {
+            return await wait();
+        } finally {
+            clearTimeout(moment);
+            over?.();
         }
+    }
+    /*
+     * What someone pressed, held back by a key change of this tab's own: waited out until `deadline`,
+     * then refused as that, for them to try again. Refused too once Drive locked since `startedIn`,
+     * whatever it waited for: what was asked of one session is never sent in the next.
+     */
+    async function pastKeyChange(
+        workspaceId: string,
+        startedIn: number,
+        deadline = Date.now() + PRESSED_WAIT_MS,
+    ) {
+        await aloud(workspaceId, options.onWait, () => keysBy(workspaceId, startedIn, deadline));
+    }
+    /*
+     * `admitWrite` for work with no row of its own to wait in: a rotation's next batch, the folders a
+     * drop or a save run makes, an earlier version deleted after a save. Waits out a key change of this
+     * tab's too, for as long as an upload does, then refuses it. Silent without `onWait`.
+     */
+    async function admitQueued(workspaceId: string, onWait?: DriveClientOptions['onWait']) {
+        const startedIn = session;
+        const deadline = Date.now() + KEY_CHANGE_GIVE_UP_MS;
+        await aloud(workspaceId, onWait, async () => {
+            for (;;) {
+                await keysBy(workspaceId, startedIn, deadline);
+                try {
+                    return await admitWrite(workspaceId);
+                } catch (error) {
+                    if (!isKeysPending(error)) throw error;
+                }
+            }
+        });
     }
     /*
      * One loop for everything that waits, so six uploads don't each ask the server again; a lock ends
@@ -2269,14 +2337,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * (`how.check`) made only once the write gate has admitted it, right where it leaves
      * (`WriteGate.dispatch`). The drive is confirmed first (`ready`); `send` calls one write of
      * `server` (gated), synchronously. What either throws leaves the request unsent (`isUnsent`).
+     * `waits` (an item named and nothing sealed: one removed, a share or link stopped) waits out a
+     * batch of this tab's own key change first: stopping a second share goes right after the first.
+     * What carries a key never waits here, sealed: it would leave under the key the batch replaced.
+     * Nor does what empties a place whole: it would take what came there during the wait, unseen.
      */
     async function sendAdmitted<T>(
         workspaceId: string,
         beforeSend: (() => void | Promise<void>) | undefined,
         send: () => Promise<T>,
-        how: { commits?: boolean; check?: () => void } = {},
+        how: { commits?: boolean; check?: () => void; waits?: boolean } = {},
     ): Promise<T> {
+        const startedIn = session;
         await ready(workspaceId);
+        if (how.waits) await pastKeyChange(workspaceId, startedIn);
         const gate = options.writeGate;
         // Through the gate's dispatch boundary, so the final checks come after admission.
         if ((beforeSend || how.check) && gate?.gates(server))
@@ -2290,10 +2364,19 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         return send();
     }
-    /* A grant with its stop and its notice (`GrantOptions`) where the request really leaves. */
-    function atDispatch<T>(ws: string, bound: GrantOptions, send: () => Promise<T>): Promise<T> {
+    /*
+     * A grant with its stop and its notice (`GrantOptions`) where the request really leaves, and
+     * only in the session it was asked for in (`startedIn`).
+     */
+    function atDispatch<T>(
+        ws: string,
+        bound: GrantOptions,
+        startedIn: number,
+        send: () => Promise<T>,
+    ): Promise<T> {
         return sendAdmitted(ws, undefined, send, {
             check: () => {
+                if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
                 bound.signal?.throwIfAborted();
                 bound.onSend?.();
             },
@@ -3165,9 +3248,40 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /*
      * Moves one node under `destination`, whose key must already be open. The node's key goes
      * wrapped under the destination's, naming its epoch, which the server checks (moveNode): a
-     * key from before a rotation never replaces the node's current one.
+     * key from before a rotation never replaces the node's current one. Where this tab's own key
+     * change re-keyed either since the person let go, both are looked up and it goes again, from
+     * where they saw it only; re-keyed by another device, it is refused, and they look again.
      */
     async function move(node: DriveNode, destination: DriveNode) {
+        const startedIn = session;
+        const deadline = Date.now() + PRESSED_WAIT_MS;
+        for (let item = node, into = destination, again = 4; ;) {
+            try {
+                return await moveOnce(item, into);
+            } catch (error) {
+                // As for a share (`grantSeen`): caught by the next batch, it goes again.
+                const held = heldByKeys(error) && Date.now() < deadline;
+                if (!keyMoved(error) || (!held && again-- === 0)) throw error;
+                await pastKeyChange(node.workspaceId, startedIn, deadline);
+                const now = await lookAgain(item).catch(() => undefined);
+                const there = await lookAgain(into).catch(() => undefined);
+                if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
+                if (!there || now?.parentId !== node.parentId) throw error;
+                const ours = [
+                    [item, now],
+                    [into, there],
+                ].every(
+                    ([was, is]) =>
+                        was!.keyEpoch === is!.keyEpoch || rekeyedHere.get(is!.id) === is!.keyEpoch,
+                );
+                const moved = now.keyEpoch !== item.keyEpoch || there.keyEpoch !== into.keyEpoch;
+                if (!ours || !(moved || held)) throw error;
+                item = now;
+                into = there;
+            }
+        }
+    }
+    async function moveOnce(node: DriveNode, destination: DriveNode) {
         const ws = node.workspaceId;
         // Never under a key a walk's batch holds pending in `destination` (walk-holds.ts).
         // Confirmed before the hold is taken: nothing waits on the server holding a walk up.
@@ -3376,10 +3490,16 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         parentId: string,
     ): Promise<'gone' | 'changed' | 'left'> {
         try {
-            await api.removeUnsharedCopy(copy.workspaceId, copy.id, versionId, {
-                parentId,
-                metadataVersion: CREATED_METADATA_VERSION,
-            });
+            await sendAdmitted(
+                copy.workspaceId,
+                undefined,
+                () =>
+                    server.removeUnsharedCopy(copy.workspaceId, copy.id, versionId, {
+                        parentId,
+                        metadataVersion: CREATED_METADATA_VERSION,
+                    }),
+                { waits: true },
+            );
             return 'gone';
         } catch (error) {
             if (!(error instanceof DriveApiError)) return 'left';
@@ -3388,7 +3508,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
     }
     async function discardVersion(node: DriveNode, versionId: string, whileCurrent?: string) {
-        await api.discardVersion(node.workspaceId, versionId, whileCurrent);
+        await sendAdmitted(
+            node.workspaceId,
+            undefined,
+            () => server.discardVersion(node.workspaceId, versionId, whileCurrent),
+            { waits: true },
+        );
     }
 
     /*
@@ -3402,25 +3527,36 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         role: ShareRole,
         bound: GrantOptions = {},
     ) {
-        return grantSeen(node, (now) => shareOnce(now, contact, role, bound));
+        return grantSeen(node, (now, startedIn) => shareOnce(now, contact, role, bound, startedIn));
     }
     /*
      * A share or a link of `node` as it was shown. The server refuses one that names a row it has
      * moved past. The item is then looked up, and sealed and sent again only while its name and
      * contents are still the ones shown: someone else sharing it, or a key change, moves the number
-     * too. A refusal that looking again doesn't explain is the answer.
+     * too. A key change of this tab's own is waited out first (`pastKeyChange`), so what is sealed
+     * and what is named are the row it left. A refusal that looking again doesn't explain is the
+     * answer.
      */
-    async function grantSeen<T>(node: DriveNode, send: (node: DriveNode) => Promise<T>) {
+    async function grantSeen<T>(
+        node: DriveNode,
+        send: (node: DriveNode, startedIn: number) => Promise<T>,
+    ) {
+        const startedIn = session;
+        const deadline = Date.now() + PRESSED_WAIT_MS;
         let now = node;
-        for (let again = 3; ; again--) {
+        for (let again = 3; ;) {
             try {
-                return await send(now);
+                return await send(now, startedIn);
             } catch (error) {
-                if (!keyMoved(error) || again === 0) throw error;
+                // Caught by the change's next batch between the seal and the send: nothing was sent,
+                // and it goes again however many batches there are, until `deadline`.
+                const held = heldByKeys(error) && Date.now() < deadline;
+                if (!keyMoved(error) || (!held && again-- === 0)) throw error;
+                await pastKeyChange(node.workspaceId, startedIn, deadline);
                 const found = await lookAgain(now).catch(() => undefined);
                 if (!found || !sameAsShown(node, found)) throw error;
-                if (found.changeSeq === now.changeSeq && found.keyEpoch === now.keyEpoch)
-                    throw error;
+                const same = found.changeSeq === now.changeSeq && found.keyEpoch === now.keyEpoch;
+                if (same && !held) throw error;
                 now = found;
             }
         }
@@ -3448,6 +3584,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         contact: Parameters<typeof share>[1],
         role: ShareRole,
         bound: GrantOptions,
+        startedIn: number,
     ) {
         if (!currentUserId) throw new Error('Open Drive first.');
         // Share suite 4 seals to the KEM key too; there is no sealing to X25519 alone any more.
@@ -3479,7 +3616,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // straight before the request goes, with nothing to wait for between. Once sent, what the
         // server did is what this resolves with.
         await ready(ws);
-        const { share, changeSeq: moved } = await atDispatch(ws, bound, () =>
+        const { share, changeSeq: moved } = await atDispatch(ws, bound, startedIn, () =>
             bound.versionId
                 ? server.shareVersion(ws, node.id, bound.versionId, input)
                 : server.share(ws, node.id, input),
@@ -3644,7 +3781,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     },
                     () => server.revokeShare(node.workspaceId, share.id),
                     // Once off the ledger, sent: the stop the person asked for.
-                    { commits: true },
+                    { commits: true, waits: true },
                 ),
             );
         } catch (error) {
@@ -3971,12 +4108,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         },
         bound: GrantOptions = {},
     ) {
-        return grantSeen(node, (now) => createLinkOnce(now, input, bound));
+        return grantSeen(node, (now, startedIn) => createLinkOnce(now, input, bound, startedIn));
     }
     async function createLinkOnce(
         node: DriveNode,
         input: Parameters<typeof createLink>[1],
         bound: GrantOptions,
+        startedIn: number,
     ) {
         const { id: linkId, seed: linkIdSeed } = await newId('link', node.workspaceId);
         const sealed = await rpc('driveSealLink', {
@@ -4004,10 +4142,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         };
         // As for a share: the stop checked after the drive is confirmed, straight before sending.
         await ready(node.workspaceId);
-        const { link, changeSeq: moved } = await atDispatch(node.workspaceId, bound, () =>
-            bound.versionId
-                ? server.createVersionLink(node.workspaceId, node.id, bound.versionId, body)
-                : server.createLink(node.workspaceId, node.id, body),
+        const { link, changeSeq: moved } = await atDispatch(
+            node.workspaceId,
+            bound,
+            startedIn,
+            () =>
+                bound.versionId
+                    ? server.createVersionLink(node.workspaceId, node.id, bound.versionId, body)
+                    : server.createLink(node.workspaceId, node.id, body),
         );
         grantMoved(node, changeSeq, moved);
         const made = { link, token: sealed.token, secret: sealed.secret };
@@ -4072,11 +4214,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             };
         }
         return (
-            await api.updateLink(node.workspaceId, link.id, {
-                keyEpoch: link.keyEpoch,
-                seal,
-                expiresAt: input.expiresAt,
-            })
+            await sendAdmitted(
+                node.workspaceId,
+                undefined,
+                () =>
+                    server.updateLink(node.workspaceId, link.id, {
+                        keyEpoch: link.keyEpoch,
+                        seal,
+                        expiresAt: input.expiresAt,
+                    }),
+                { waits: !seal },
+            )
         ).link;
     }
     async function nodeLinks(node: DriveNode) {
@@ -4105,7 +4253,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         await ready(node.workspaceId);
                     },
                     () => server.revokeLink(node.workspaceId, link.id),
-                    { commits: true },
+                    { commits: true, waits: true },
                 ),
             );
         } catch (error) {
@@ -4517,7 +4665,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 const ids = work.nodes.map((n) => n.id);
                 // The worker holds the target key of each node kept from now on: nothing older from
                 // the device's copy is opened over it (`isCurrent`).
-                for (const n of work.nodes) if (kept.has(n.id)) sentEpoch(n.id, targetEpoch);
+                for (const n of work.nodes)
+                    if (kept.has(n.id)) {
+                        sentEpoch(n.id, targetEpoch);
+                        rekeyedHere.set(n.id, targetEpoch);
+                    }
                 try {
                     await rpc('driveRotateCommit', {
                         workspaceId: ws,
@@ -4980,6 +5132,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 (
                     await sendAdmitted(ws, undefined, () => server.restore(ws, node.id), {
                         check: beforeSend,
+                        waits: true,
                     })
                 ).node,
             );
@@ -5018,6 +5171,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     function trashMany(workspaceId: string, nodeIds: string[], beforeSend?: () => void) {
         return sendAdmitted(workspaceId, undefined, () => server.trashBatch(workspaceId, nodeIds), {
             check: beforeSend,
+            waits: true,
         });
     }
     function restoreMany(workspaceId: string, nodeIds: string[], beforeSend?: () => void) {
@@ -5025,27 +5179,33 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             workspaceId,
             undefined,
             () => server.restoreBatch(workspaceId, nodeIds),
-            {
-                check: beforeSend,
-            },
+            { check: beforeSend, waits: true },
         );
     }
     /* Delete forever for a selection in this workspace's trash, in one request (api.ts purgeBatch). */
     function purgeMany(workspaceId: string, nodeIds: string[], beforeSend?: () => void) {
         return sendAdmitted(workspaceId, undefined, () => server.purgeBatch(workspaceId, nodeIds), {
             check: beforeSend,
+            waits: true,
         });
     }
 
     /* Delete forever. The server refuses anything not itself in the trash. */
     async function purge(node: DriveNode) {
-        await api.purge(node.workspaceId, node.id);
+        await sendAdmitted(
+            node.workspaceId,
+            undefined,
+            () => server.purge(node.workspaceId, node.id),
+            { waits: true },
+        );
     }
     /* One batch of the trash; returns how many roots are still waiting. */
     /* `beforeSend`: the caller's checks, asked where the request leaves (`sendAdmitted`). */
     async function emptyTrash(beforeSend?: () => void) {
         const ws = ownDriveNow();
-        return sendAdmitted(ws, undefined, () => server.emptyTrash(ws), { check: beforeSend });
+        return sendAdmitted(ws, undefined, () => server.emptyTrash(ws), {
+            check: beforeSend,
+        });
     }
     /* What could be freed without losing anything current. */
     async function storageBreakdown() {
@@ -5145,6 +5305,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         confirming = undefined;
         identity = undefined;
         session++;
+        rekeyedHere.clear();
         openedNodes.clear();
         newestEpoch.clear();
         workspaceOf.clear();

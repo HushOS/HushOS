@@ -1,14 +1,22 @@
 import { expect, test, type Route } from '@playwright/test';
-import { listSettled, newFolder, newPage, registerAccount } from './helpers';
+import {
+    dragOnto,
+    listSettled,
+    newFolder,
+    newLink,
+    newPage,
+    openFolder,
+    registerAccount,
+} from './helpers';
 
 /*
- * A folder renamed and another made while files go up beside them. A page holds its writes back
+ * Folders renamed, made, moved, linked and deleted while files go up beside them. A page holds its writes back
  * while its feed is behind another device's change (docs/fast-open-design.md, rule 9), and tells its
  * own changes by the numbers the server's answers name. So the page's own pulls of the feed are held
  * here: the answers alone must say that nobody else changed anything.
  */
 
-test('a rename and a new folder go through while a drop of small files uploads', async ({
+test('a rename, a new folder, a move, a link and a delete go through while a drop of small files uploads', async ({
     browser,
 }) => {
     test.setTimeout(240_000);
@@ -16,11 +24,15 @@ test('a rename and a new folder go through while a drop of small files uploads',
     await registerAccount(page);
     const row = (name: string) =>
         page.locator('[data-node-id]').filter({ has: page.getByText(name, { exact: true }) });
-    const dialog = page.getByRole('dialog');
-    await newFolder(page);
-    await page.getByPlaceholder('Reports/2026').fill('Before');
-    await page.keyboard.press('Enter');
-    await expect(row('Before')).toBeVisible({ timeout: 60_000 });
+    // Not by role: a toast that offers Undo has it too.
+    const dialog = page.locator('[data-slot=dialog-content]');
+    for (const name of ['Before', 'Loose']) {
+        await newFolder(page);
+        await page.getByPlaceholder('Reports/2026').fill(name);
+        await page.keyboard.press('Enter');
+        await expect(dialog).toHaveCount(0, { timeout: 60_000 });
+        await expect(row(name)).toBeVisible({ timeout: 60_000 });
+    }
 
     // Opened again from the device: from here its writes wait for the feed.
     await page.goto('/app/drive');
@@ -81,6 +93,19 @@ test('a rename and a new folder go through while a drop of small files uploads',
     await expect(dialog).toHaveCount(0, { timeout: 60_000 });
     await expect(row('Beside')).toBeVisible();
 
+    // A link to one folder, another deleted, and a third moved: last, as its toast covers the menus.
+    await page.getByRole('button', { name: 'More for After', exact: true }).click();
+    await page.getByRole('menuitem', { name: /^Share/ }).click();
+    await newLink(page);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await page.getByRole('button', { name: 'More for Beside', exact: true }).click();
+    await page.getByRole('menuitem', { name: /^Move to Trash/ }).click();
+    await expect(row('Beside')).toHaveCount(0);
+    await dragOnto(page, row('Loose'), row('After'), 'Move to “After”');
+    await expect(page.getByText('“Loose” moved to “After”')).toBeVisible();
+    await expect(row('Loose')).toHaveCount(0);
+
     // The rest of the files, with the feed still out of reach.
     storing = true;
     await Promise.all(parts.map((route) => route.continue()));
@@ -90,8 +115,10 @@ test('a rename and a new folder go through while a drop of small files uploads',
 
     // As the server has it.
     await page.reload();
-    for (const name of ['After', 'Beside', ...names])
+    for (const name of ['After', ...names])
         await expect(row(name)).toBeVisible({ timeout: 60_000 });
-    await expect(row('Before')).toHaveCount(0);
+    for (const name of ['Before', 'Beside', 'Loose']) await expect(row(name)).toHaveCount(0);
+    await openFolder(page, 'After');
+    await expect(row('Loose')).toBeVisible({ timeout: 60_000 });
     await page.context().close();
 });

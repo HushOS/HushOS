@@ -1,6 +1,7 @@
 import type { DriveNode } from '@hushos/drive/client';
 import type { QueryClient } from '@tanstack/react-query';
 import { askCollision, type CollisionDecision } from '@/lib/drive/transfers/collisions';
+import { placeTakesWrites } from '@/lib/drive/queued-writes';
 import {
     clientFor,
     folderQueryOptions,
@@ -97,7 +98,7 @@ export async function enqueueDropped(
             continue;
         }
         // Queued work: news from another device, or a key change of this tab's, is waited for.
-        await clientFor(parent.workspaceId).admitQueued(parent.workspaceId);
+        await placeTakesWrites(parent.workspaceId);
         const [created] = await makeFolders(parent, [name]);
         madeHere.add(created!.id);
         parents.set(key, created!);

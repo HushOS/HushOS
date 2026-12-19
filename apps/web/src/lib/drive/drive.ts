@@ -40,6 +40,7 @@ import {
     recheckAcross,
     searchAcross,
 } from '@/lib/drive/everywhere';
+import { sayWaiting } from '@/lib/drive/wait-notice';
 
 /*
  * The browser's Drive client and its query layer. Folder listings live in the
@@ -58,6 +59,7 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     lowEpochs: true,
     mirror: typeof indexedDB === 'undefined' ? undefined : createIndexedDbMirror(),
     writeGate,
+    onWait: sayWaiting,
     trustGranter,
     // The server names the grantee here (a rotation, the re-seal pass): a legacy pin whose
     // migration can't be saved for room is sealed to its own keys unsaved, never left out.

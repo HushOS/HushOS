@@ -32,6 +32,7 @@ import { checkingFamily, familySynced, onFamilySynced } from '@/lib/families/fam
 import { familyIndexed, forgetFamilyIndex } from '@/lib/families/family-index-state';
 import { countFinishedRotation } from '@/lib/drive/rotation';
 import { restoreTransfers } from '@/lib/drive/transfers/transfers';
+import { sayWaiting } from '@/lib/drive/wait-notice';
 import { groupsApi } from '@/lib/groups/api';
 import { provideRotations } from '@/lib/groups/client';
 import { errorCopy } from '@/lib/groups/copy';
@@ -119,6 +120,7 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
     if (held) forgetSpace(workspaceId);
     const client = createDriveClient(authClient.rpc, driveApi, {
         writeGate,
+        onWait: sayWaiting,
         mirror:
             typeof indexedDB === 'undefined'
                 ? undefined
