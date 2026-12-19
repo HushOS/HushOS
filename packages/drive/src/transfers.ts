@@ -3021,8 +3021,15 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (!session) return true;
         return session.open() && (u.session === undefined || u.session === session.generation());
     }
-    /* Failed uploads taken off the list here: an unlock doesn't bring them back (restore). */
-    const removed = new Set<string>();
+    /*
+     * Failed uploads taken off the list here, each with what lets go of its hold: kept until a
+     * sign-out or the tab closes, so neither an unlock nor another tab sends what was dismissed.
+     */
+    const removed = new Map<string, () => void>();
+    function letRemovedGo() {
+        for (const release of removed.values()) release();
+        removed.clear();
+    }
     function remove(id: string) {
         const u = uploads.get(id);
         if (!u) return;
@@ -3032,10 +3039,9 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.generation++;
         uploads.delete(id);
         order.splice(order.indexOf(id), 1);
-        // A failed upload's rows stay on disk for another tab, or the next opening, to take up. A
+        // A failed upload's rows stay on disk for the next opening, and its hold with them. A
         // cancelled one's are still being deleted, and go before its hold does (forgetRows).
-        if (u.item.status !== 'cancelled') letHoldGo(u);
-        if (u.item.status === 'failed') removed.add(id);
+        if (u.item.status === 'failed') removed.set(id, u.release ?? (() => {}));
         // A failed copy's bytes may still sit in the worker: they go with the row.
         void releaseSource(u);
         emit();
@@ -3075,12 +3081,15 @@ export function createTransferManager(options: TransferManagerOptions) {
         const ids = await withHolds(async (held) => {
             const seen = await read();
             // Each row held first: another tab sending it now keeps it, until it lets go.
-            for (const id of new Set([...seen.entries, ...seen.waiting].map((row) => row.id))) {
+            const rows = new Map([...seen.waiting, ...seen.entries].map((row) => [row.id, row]));
+            for (const [id, row] of rows) {
                 if (epoch !== at) return [];
                 if (uploads.has(id) || removed.has(id) || waits.has(id)) continue;
                 const claim = options.claim?.(id);
                 if (!claim || (await claim.held)) held.set(id, claim?.release ?? (() => {}));
-                else if (epoch === at) waitFor(id);
+                // Only bytes on the device can go on from here. A picked file is asked for again,
+                // by the tab it was picked in once that reloads, not by whichever tab was waiting.
+                else if (epoch === at && row.stash) waitFor(id);
             }
             // Then read again: a row that tab finished meanwhile is gone.
             return takeUp(held, at, read);
@@ -3106,7 +3115,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         }
     }
 
-    /* The uploads another tab had when this one asked, by id, each waited for until it lets go. */
+    /* The stashed uploads another tab had when this one asked, by id, each waited for until it lets go. */
     const waits = new Map<string, AbortController>();
     /* Takes an upload up once the tab that has it closes, if it is still unfinished by then. */
     function waitFor(id: string) {
@@ -3288,6 +3297,8 @@ export function createTransferManager(options: TransferManagerOptions) {
             const u = uploads.get(id);
             if (u && onlyHere(u.item.origin) && !u.stash) await lost(u);
         }
+        // A lock while those were let go of: the worker can open nothing.
+        if (epoch !== at) return ids;
         // Stashed bytes need nobody: continue from them at once.
         for (const id of stashed) void resume(id);
         return ids;
@@ -3329,14 +3340,15 @@ export function createTransferManager(options: TransferManagerOptions) {
                 ]),
                 new Promise((resolve) => setTimeout(resolve, FORGET_TIMEOUT_MS)),
             ]);
-            for (const u of uploads.values()) {
-                u.generation++;
-                letHoldGo(u);
-            }
+            const dropped = [...uploads.values()];
+            for (const u of dropped) u.generation++;
             uploads.clear();
             order.length = 0;
             emit();
             await journal?.clear().catch(() => {});
+            // Only now: a tab that hasn't heard of the sign-out yet would be handed their rows.
+            for (const u of dropped) letHoldGo(u);
+            letRemovedGo();
             await options.stash?.sweep?.(new Set()).catch(() => {});
         } finally {
             stopping = false;
@@ -3357,6 +3369,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             u.inFlight.clear();
             letHoldGo(u);
         }
+        letRemovedGo();
         uploads.clear();
         order.length = 0;
         emit();

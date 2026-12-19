@@ -1906,18 +1906,32 @@ describe('two tabs on one device', () => {
         expect(h.journal.queued.has(id!)).toBe(true);
     });
 
-    test('a failed upload removed from the list is let go, and the next tab takes it up', async () => {
+    test('a picked file goes back to the tab it was picked in when that reloads, not to one left waiting', async () => {
+        const locks = deviceLocks();
+        const firstTab = locks();
+        const first = harness({ claim: firstTab.claim, send: () => new Promise(() => {}) });
+        const [id] = first.manager.enqueue([{ file: fakeFile(CHUNK), parent: node('root', null) }]);
+        await settle(50);
+        expect(first.item(id!).status).toBe('uploading');
+        const other = harness({ journal: first.journal, claim: locks().claim });
+        expect(await other.manager.restore('ws')).toEqual([]);
+        firstTab.close();
+        const reloaded = harness({ journal: first.journal, claim: locks().claim });
+        expect(await reloaded.manager.restore('ws')).toEqual([id]);
+        await settle(500);
+        expect(other.manager.getState().uploads).toEqual([]);
+        expect(reloaded.item(id!)).toMatchObject({ status: 'paused', needsFile: true });
+    });
+
+    /* A copy that failed in the first tab and was taken off its list, with another tab open. */
+    async function dismissed() {
         const stash = fakeStash();
         const locks = deviceLocks();
         const firstTab = locks();
-        let refusing = true;
         const first = harness({
             stash,
             claim: firstTab.claim,
-            send: async (_objectId, index) =>
-                refusing
-                    ? { ok: false, status: 400, retryable: false, message: 'refused' }
-                    : { ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 },
+            send: async () => ({ ok: false, status: 400, retryable: false, message: 'refused' }),
         });
         stash.files.set('copy-1', fakeFile(CHUNK, 'payload.bin'));
         const [id] = first.manager.enqueue([
@@ -1930,16 +1944,112 @@ describe('two tabs on one device', () => {
         ]);
         await settle(2_000);
         expect(first.item(id!).status).toBe('failed');
-        // Kept on disk to be tried again.
-        expect(first.journal.queued.has(id!)).toBe(true);
-        first.manager.remove(id!);
-        refusing = false;
-        // An unlock here restores again, and doesn't put back what the person took off the list.
-        first.manager.stopRestoring();
-        expect(await first.manager.restore('ws')).toEqual([]);
         const second = harness({ journal: first.journal, stash, claim: locks().claim });
         second.server.uploads = first.server.uploads;
-        expect(await second.manager.restore('ws')).toEqual([id]);
+        expect(await second.manager.restore('ws')).toEqual([]);
+        first.manager.remove(id!);
+        // Kept on disk for the next opening.
+        expect(first.journal.queued.has(id!)).toBe(true);
+        return { first, second, id: id!, locks };
+    }
+
+    test('a failed copy taken off the list is not sent from another tab, nor brought back by an unlock', async () => {
+        const { first, second } = await dismissed();
+        await settle(2_000);
+        expect(second.manager.getState().uploads).toEqual([]);
+        expect(second.server.completed).toEqual([]);
+        first.manager.stopRestoring();
+        expect(await first.manager.restore('ws')).toEqual([]);
+    });
+
+    test('another tab’s sign-out lets go of a dismissed upload too', async () => {
+        const { first, id, locks } = await dismissed();
+        const holder = locks.holders.get(id);
+        first.manager.invalidate();
+        expect(locks.holders.get(id)).not.toBe(holder);
+    });
+
+    test('a sign-out hands no row to a tab that has not heard of it yet', async () => {
+        const { first, second, ids, locks } = await sending();
+        await second.manager.restore('ws');
+        // One copy's row won't go (its database is busy) until sign-out stops waiting for it.
+        first.journal.removeQueued = () => new Promise(() => {});
+        let cleared!: () => void;
+        const clearing = new Promise<void>((resolve) => (cleared = resolve));
+        const clear = first.journal.clear.bind(first.journal);
+        first.journal.clear = async () => {
+            await clearing;
+            await clear();
+        };
+        const signedOut = first.manager.forgetAll();
+        await settle(10_000);
+        expect(first.manager.getState().uploads).toEqual([]);
+        expect(first.journal.queued.has(ids[2]!)).toBe(true);
+        expect(second.manager.getState().uploads).toEqual([]);
+        cleared();
+        await settle(2_000);
+        await signedOut;
+        expect(second.manager.getState().uploads).toEqual([]);
+        expect(locks.holders.size).toBe(0);
+    });
+
+    test('a sign-out hands no dismissed copy to a tab that has not heard of it yet', async () => {
+        const { first, second, locks } = await dismissed();
+        let cleared!: () => void;
+        const clearing = new Promise<void>((resolve) => (cleared = resolve));
+        const clear = first.journal.clear.bind(first.journal);
+        first.journal.clear = async () => {
+            await clearing;
+            await clear();
+        };
+        const signedOut = first.manager.forgetAll();
+        await settle(10_000);
+        expect(second.manager.getState().uploads).toEqual([]);
+        cleared();
+        await settle(2_000);
+        await signedOut;
+        expect(second.manager.getState().uploads).toEqual([]);
+        expect(locks.holders.size).toBe(0);
+    });
+
+    test('a lock while a restore is still giving up a lost copy opens no other copy’s bytes', async () => {
+        const stash = fakeStash();
+        const before = harness({ stash, send: () => new Promise(() => {}) });
+        stash.files.set('copy-1', fakeFile(CHUNK, 'kept.bin'));
+        const copy = (name: string, stashed?: string) => ({
+            file: fakeFile(CHUNK, name),
+            parent: node('root', null),
+            origin: 'copy' as const,
+            stash: stashed,
+        });
+        const [, kept] = before.manager.enqueue([copy('lost.bin'), copy('kept.bin', 'copy-1')]);
+        await settle(50);
+        const opened: string[] = [];
+        const open = stash.open.bind(stash);
+        stash.open = async (name, file) => {
+            opened.push(name);
+            return open(name, file);
+        };
+        let removed!: () => void;
+        const removing = new Promise<void>((resolve) => (removed = resolve));
+        const after = harness({
+            stash,
+            journal: {
+                ...before.journal,
+                removeQueued: async (id) => {
+                    await removing;
+                    await before.journal.removeQueued(id);
+                },
+            },
+        });
+        const restoring = after.manager.restore('ws');
+        await settle(50);
+        after.manager.stopRestoring();
+        removed();
+        await settle(500);
+        await restoring;
+        expect(after.item(kept!).status).toBe('paused');
+        expect(opened).toEqual([]);
     });
 });
 

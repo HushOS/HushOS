@@ -59,7 +59,7 @@ test('a lock stops waiting for another tab’s upload, and opening Drive after t
         file: { name: 'report.pdf', size: 10, lastModified: 0, type: 'application/pdf' },
         handle: null,
         origin: 'file',
-        stash: null,
+        stash: 'copy-1',
         createdAt: 0,
         updatedAt: 0,
     });
