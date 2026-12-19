@@ -267,6 +267,18 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
             'writes-beside-uploads',
         ],
     },
+    // What lets a write go, and what waits for it: a family's key change and the question before an
+    // editor's save wait there too, and only these specs hold one of them open.
+    {
+        paths: [
+            'packages/drive/src/client.ts',
+            'packages/drive/src/save-runs.ts',
+            'packages/drive/src/transfers.ts',
+            'packages/drive/src/write-gate.ts',
+            `${LIB}/drive/transfers/transfers.ts`,
+        ],
+        specs: ['families', 'editing-image-sharing'],
+    },
     { paths: [`${LIB}/api/groups`], specs: FAMILIES },
     { paths: [`${LIB}/api/admin`], specs: ['admin-storage', 'reports'] },
     { paths: [`${LIB}/api/billing`], specs: ['account', 'referrals'] },
