@@ -10,6 +10,12 @@ import HushOSCore
  */
 
 extension NodeView {
+    /* Whether `key` is the one this row's records are sealed under, so the key its `keyEpoch` names: it opens the name record. */
+    func opens(under key: Data) -> Bool {
+        guard let envelope = try? base64urlDecode(value: metadataEnvelope) else { return false }
+        return (try? metadataOpen(ctx: MetadataContext(workspaceId: workspaceId, nodeId: id, metadataVersion: metadataVersion), nodeKey: key, envelope: envelope)) != nil
+    }
+
     /* The node's key envelopes as the area ledger takes them: a root's parent is its workspace. */
     func servedKey() throws -> ServedNodeKey {
         ServedNodeKey(
@@ -450,7 +456,7 @@ extension Vault {
         guard let held = try areaLedger.writableNodeKey(workspaceId: item.node.workspaceId, nodeId: item.id) else {
             throw DriveAPIError.server(500, "Open the containing folder first.")
         }
-        guard held.epoch == item.node.keyEpoch else { throw DriveAPIError.stale("This item changed since it was opened. Refresh and retry.") }
+        guard held.epoch == item.node.keyEpoch else { throw DriveAPIError.stale(Self.changedSinceOpened) }
         return held.key
     }
 

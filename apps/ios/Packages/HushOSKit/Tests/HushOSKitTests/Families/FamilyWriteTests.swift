@@ -515,8 +515,9 @@ extension OnFakeDrive {
             let vault = phone.vault
             // What the mount leaves: the file's row and a key the share handed over, in a workspace nothing names a family's yet.
             try await vault.admitShare(share(into: family.workspaceId, family.file))
-            let mounted = try await vault.adopt(family.file, nodeKey: try randomBytes(length: 32),
-                                      metadata: NodeMetadata(name: "Recipes.txt", mime: "text/plain", size: nil, modified: nil, attributes: [:]), in: family.workspaceId)
+            let key = try randomBytes(length: 32)
+            let mounted = Opened(node: family.file, metadata: NodeMetadata(name: "Recipes.txt", mime: "text/plain", size: nil, modified: nil, attributes: [:]), nodeKey: key)
+            await vault.holdUnchecked(mounted, key: key)
             #expect(await vault.item(family.file.ref) != nil)
             guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
             #expect(await vault.item(family.file.ref) == nil, "the share's row outlived the folder becoming a family's")
@@ -1583,6 +1584,8 @@ extension OnFakeDrive {
             let rewrapped = try nodeOpen(ctx: NodeKeyContext(workspaceId: family.workspaceId, nodeId: family.photo.id, parentId: family.docs.id, parentKeyEpoch: 2, keyEpoch: 3),
                                          parentKey: family.docsKey, keyEnvelope: try base64urlDecode(value: try #require(moved["keyEnvelope"] as? String)))
             #expect(rewrapped == family.photoKey)
+            // Named by the photo's own epoch, not the folder's: what the server checks the wrapped key by.
+            #expect((moved["keyEpoch"] as? NSNumber)?.uint64Value == 3)
 
             server.clearRequests()
             let across = try await vault.relocate(family.photo.id, to: family.personalRoot.id)

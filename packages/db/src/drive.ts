@@ -1186,8 +1186,8 @@ export async function moveNode(input: {
     /*
      * The node key epoch `keyEnvelope` wraps. A key from before a rotation, wrapped under the new
      * parent, would replace the envelope of the node's current key, and the node and everything
-     * below it would never open again: refused as stale, naming the node as it is. Older clients
-     * send none.
+     * below it would never open again: refused as stale, naming the node as it is. The phone apps
+     * up to 1.15.0 send none; required once the released apps all send it.
      */
     keyEpoch?: number;
 }) {
@@ -1532,7 +1532,12 @@ export async function restoreNode(input: {
     /* The account writing: in a group area, checked again under the lock. */
     writer?: string;
     nodeId: string;
-    toRoot?: { parentKeyEpoch: number; keyEnvelope: Buffer };
+    /*
+     * `keyEpoch` as moveNode's: the node key epoch `keyEnvelope` wraps, refused as stale when the
+     * node has another by now. The phone apps up to 1.15.0 send none; required once the released
+     * apps all send it.
+     */
+    toRoot?: { parentKeyEpoch: number; keyEnvelope: Buffer; keyEpoch?: number };
 }) {
     return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
@@ -1549,13 +1554,24 @@ export async function restoreNode(input: {
         };
         if (parentTrashed) {
             if (!input.toRoot) return { status: 'parent-trashed' as const };
+            // Under the workspace's lock, as a rotation's batch takes it: nothing re-keys the node
+            // between this and the envelope's write.
+            if (
+                input.toRoot.keyEpoch !== undefined &&
+                input.toRoot.keyEpoch !== chain.node.key_epoch
+            ) {
+                const [current] = await selectNodes(tx, [input.nodeId]);
+                return { status: 'stale' as const, node: current! };
+            }
             const root = await walk(tx, chain.rootId);
             if (!root) return { status: 'not-found' as const };
             // A new parent, as a move gives: what a move may not take out of a rotation stays here too.
             if (await heldByRotation(tx, input.workspaceId, chain, root))
                 return { status: 'rotating' as const };
-            if (input.toRoot.parentKeyEpoch !== root.node.key_epoch)
-                return { status: 'stale' as const };
+            if (input.toRoot.parentKeyEpoch !== root.node.key_epoch) {
+                const [current] = await selectNodes(tx, [chain.rootId]);
+                return { status: 'stale' as const, node: current! };
+            }
             if (1 + chain.node.height_bound > MAX_DEPTH) return { status: 'too-deep' as const };
             set.parentId = chain.rootId;
             set.parentKeyEpoch = input.toRoot.parentKeyEpoch;

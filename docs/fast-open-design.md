@@ -123,7 +123,7 @@ Traced through the code on 2026-12-14, and timed on an iPhone. No client draws f
         - **What is shown** settles per row and never goes back for a failed poll: only the feed changes or removes a row.
     - The iPhone, the Mac and Android let a write wait until this session's pull has reached the head, and take writes and feed sessions in turn, so no write is prepared while rows are being reopened. A write that can't catch up is refused before anything is sent, with its own error, so a share or link revoke puts its ledger back, and queued uploads try again later instead of failing.
     - A refusal (401, 403, 404, 410) or a sign-out heard anywhere withdraws everything drawn from the device: the lists, search and Recent, and the device's copy of a refused workspace.
-    - The server also refuses a move whose envelope wraps a key from another epoch than the item's, when the move names the epoch (`keyEpoch`): the web sends it now, the phones are to follow.
+    - The server also refuses a move, or a restore to the top folder, whose envelope wraps a key from another epoch than the item's, when the request names the epoch (`keyEpoch`). Every client sends it, and wraps a key only once it has checked that the key is its row's. The phone apps up to 1.15.0 send none, so a request without one is still taken; it becomes required once the released apps all send it.
 
 ## 3. Where each rule lives
 

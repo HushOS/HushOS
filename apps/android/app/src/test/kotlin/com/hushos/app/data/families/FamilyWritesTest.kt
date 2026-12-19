@@ -201,6 +201,9 @@ class FamilyWritesTest {
         assertTrue(vault.nodes.viaLedger(family.workspaceId, notes.id))
         val moved = vault.move(notes.id, trips.id)
         assertEquals(trips.id, moved.node.parentId)
+        // The file's own epoch, not its new folder's: what the server checks the wrapped key by.
+        assertEquals(listOf<Long?>(notes.node.keyEpoch.toLong()), server.wrapsNamed.toList())
+        assertTrue(notes.node.keyEpoch != trips.node.keyEpoch)
         val renamed = vault.rename(notes.id, "Packing.txt")
         assertTrue(vault.nodes.viaLedger(family.workspaceId, renamed.id))
         val recipes = vault.listChildren(family.rootId, family.workspaceId).single { it.id == family.fileId }

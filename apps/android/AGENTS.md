@@ -575,6 +575,10 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - A batch goes in parts of at most 4 MiB, each node whole (`rotationParts`), in both walks. Each part is settled as it lands.
     - Test: `RotationPartsTest`.
 - A parent another device re-keyed is read from the server (`adoptServedKey`) before its children are wrapped under it.
+- A move within one drive, and a restore to the top folder, name the epoch of the key they wrap (`DriveApi.Rewrapped`), which the server checks against the item's.
+    - `Vault.rewrap` wraps a key only after it opened its own row's name record (`opensUnder`; the ledger does as much in a family folder): a key change running on this phone holds new keys beside rows it hasn't sent. `adopt` never files a write's answer under a key that doesn't open it.
+    - A `stale` move is listed again and wrapped once more; a restore is said, and the Trash read again.
+    - Test: `MovesTest`.
 - Test: `RotationRaceTest`. FakeDrive judges each node; `rekeyedElsewhere` and `beforeRotationSend` stand in for the other device.
 
 ## Identity and trust

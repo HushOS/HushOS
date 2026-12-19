@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import {
+    behindRow,
     closeDatabase,
     createTestAccount,
     createTestIdentity,
@@ -599,6 +600,62 @@ describe('rotation', () => {
         expect(await rotations.finishRotation(ws)).toBe(true);
         expect(await opens(c.id)).toBe(true);
     });
+
+    /*
+     * A move, and a restore to the top folder, write an envelope of the node's key made from a row
+     * read before. Another device's key change that lands after that read, even while the write
+     * waits for the workspace's lock, wins: the write is refused, naming the node as it is. Written
+     * over the new envelope, the old key's would leave the node, and all below it, shut for good.
+     */
+    test.each(['move', 'restore'] as const)(
+        'a %s waiting behind a key change of its item is refused, and the item keeps its new key',
+        async (write) => {
+            const outer = await folder(rootId, rootEpoch);
+            const inner = await folder(outer.id, outer.keyEpoch);
+            const aside = await folder(rootId, rootEpoch);
+            const at = { workspaceId: owner.workspaceId, writer: owner.userId, nodeId: inner.id };
+            if (write === 'restore')
+                for (const nodeId of [inner.id, outer.id])
+                    expect((await drive.trashNode({ ...at, nodeId })).status).toBe('ok');
+            const send = (keyEpoch: number): Promise<{ status: string }> =>
+                write === 'move'
+                    ? drive.moveNode({
+                          ...at,
+                          parentId: aside.id,
+                          parentKeyEpoch: aside.keyEpoch,
+                          keyEnvelope: env(),
+                          keyEpoch,
+                      })
+                    : drive.restoreNode({
+                          ...at,
+                          toRoot: { parentKeyEpoch: rootEpoch, keyEnvelope: env(), keyEpoch },
+                      });
+            const next = inner.keyEpoch + 1;
+            const fresh = env();
+            const refused = await behindRow(
+                {
+                    text: 'select 1 from workspaces where id = $1 for update',
+                    values: [owner.workspaceId],
+                },
+                () => send(inner.keyEpoch),
+                (held) =>
+                    held.query(
+                        'update drive_nodes set key_epoch = $2, key_envelope = $3 where id = $1',
+                        [inner.id, next, fresh],
+                    ),
+            );
+            expect(refused).toMatchObject({
+                status: 'stale',
+                node: { id: inner.id, keyEpoch: next },
+            });
+            const kept = await current(inner.id);
+            expect(kept.keyEnvelope!.equals(fresh)).toBe(true);
+            expect(kept.parentId).toBe(outer.id);
+            expect(kept.trashedAt !== null).toBe(write === 'restore');
+            // Read again, it goes.
+            expect((await send(next)).status).toBe('ok');
+        },
+    );
 
     test('a key change isn’t someone’s change to a copy: one that wasn’t shared still goes after it', async () => {
         const project = await folder(rootId, rootEpoch);

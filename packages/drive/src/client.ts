@@ -4933,7 +4933,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const result = await sendAdmitted(
             ws,
             undefined,
-            () => server.restore(ws, node.id, { parentKeyEpoch: toRoot.keyEpoch, keyEnvelope }),
+            () =>
+                server.restore(ws, node.id, {
+                    parentKeyEpoch: toRoot.keyEpoch,
+                    keyEnvelope,
+                    keyEpoch: node.keyEpoch,
+                }),
             { check: beforeSend },
         );
         return (await decorate([result.node]))[0]!;

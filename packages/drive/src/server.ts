@@ -971,7 +971,7 @@ export async function restoreNode(
     userId: string,
     workspaceId: string,
     nodeId: string,
-    toRoot?: { parentKeyEpoch: number; keyEnvelope: string },
+    toRoot?: { parentKeyEpoch: number; keyEnvelope: string; keyEpoch?: number },
 ) {
     await requireMember(userId, workspaceId);
     const result = await driveRepository.restoreNode({
@@ -982,6 +982,7 @@ export async function restoreNode(
             ? {
                   parentKeyEpoch: toRoot.parentKeyEpoch,
                   keyEnvelope: keyEnvelope(toRoot.keyEnvelope),
+                  keyEpoch: toRoot.keyEpoch,
               }
             : undefined,
     });
@@ -1000,7 +1001,7 @@ export async function restoreNode(
         case 'too-deep':
             throw tooDeep();
         case 'stale':
-            throw stale();
+            throw stale({ node: nodeView(result.node) });
         case 'removed':
             throw removedByOperator();
     }

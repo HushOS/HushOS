@@ -674,9 +674,19 @@ class DriveApi(val session: Shared.Session) : RootApi {
         NodeView.from(write(workspaceId, "/nodes/$nodeId/metadata", JSONObject().put("workspaceId", workspaceId).put("metadataVersion", metadataVersion.toLong())
             .put("keyEpoch", keyEpoch.toLong()).put("metadataEnvelope", metadataEnvelope).put("metadataSignature", metadataSignature)).getJSONObject("node"))
 
-    fun move(nodeId: String, workspaceId: String, parentId: String, parentKeyEpoch: ULong, keyEnvelope: String): NodeView =
-        NodeView.from(write(workspaceId, "/nodes/$nodeId/parent", JSONObject().put("workspaceId", workspaceId).put("parentId", parentId)
-            .put("parentKeyEpoch", parentKeyEpoch.toLong()).put("keyEnvelope", keyEnvelope)).getJSONObject("node"))
+    /*
+     * A node's key wrapped under a new parent's, and the epochs of both keys: the server refuses either that isn't current
+     * (409 `stale`). `keyEpoch` is the one of the key in `keyEnvelope`: without it the server can't tell an envelope of a key
+     * from before a key change.
+     */
+    class Rewrapped(val parentKeyEpoch: ULong, val keyEnvelope: String, val keyEpoch: ULong) {
+        fun into(body: JSONObject): JSONObject =
+            body.put("parentKeyEpoch", parentKeyEpoch.toLong()).put("keyEnvelope", keyEnvelope).put("keyEpoch", keyEpoch.toLong())
+    }
+
+    fun move(nodeId: String, workspaceId: String, parentId: String, wrapped: Rewrapped): NodeView =
+        NodeView.from(write(workspaceId, "/nodes/$nodeId/parent", wrapped.into(JSONObject().put("workspaceId", workspaceId).put("parentId", parentId)))
+            .getJSONObject("node"))
 
     fun copy(sourceNodeId: String, workspaceId: String, body: JSONObject): NodeView =
         NodeView.from(write(workspaceId, "/nodes/$sourceNodeId/copy", body.put("workspaceId", workspaceId)).getJSONObject("node"))
@@ -710,9 +720,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
         write(workspaceId, "/nodes/$nodeId/trash", JSONObject().put("workspaceId", workspaceId))
     }
 
-    fun restore(nodeId: String, workspaceId: String, toRoot: Pair<ULong, String>?, onSend: () -> Unit = {}): NodeView {
+    fun restore(nodeId: String, workspaceId: String, toRoot: Rewrapped?, onSend: () -> Unit = {}): NodeView {
         val body = JSONObject().put("workspaceId", workspaceId)
-        if (toRoot != null) body.put("toRoot", JSONObject().put("parentKeyEpoch", toRoot.first.toLong()).put("keyEnvelope", toRoot.second))
+        if (toRoot != null) body.put("toRoot", toRoot.into(JSONObject()))
         return NodeView.from(write(workspaceId, "/nodes/$nodeId/restore", body, onSend = onSend).getJSONObject("node"))
     }
 

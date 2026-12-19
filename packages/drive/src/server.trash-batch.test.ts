@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { db } from '../../db/src/client';
 import {
@@ -238,4 +238,32 @@ describe('delete forever for a selection', () => {
             (await server.purgeNodes(owner.userId, owner.workspaceId, [item.id])).results[0],
         ).toMatchObject({ status: 'purged' });
     }, 15_000);
+});
+
+/*
+ * The single routes that write a key envelope hand the epoch it names to the transaction that
+ * checks it. Lost on the way, the check is skipped without a word, and the old key's envelope
+ * replaces the one of the key the item has now.
+ */
+test('a move and a restore to the top folder naming a key the item no longer has are refused, 409 stale', async () => {
+    const outer = await folder(owner, top);
+    const inner = await folder(owner, outer);
+    const aside = await folder(owner, top);
+    const { userId, workspaceId } = owner;
+    const keyEnvelope = randomBytes(72).toString('base64url');
+    const old = inner.keyEpoch + 1;
+    const stale = { status: 409, code: 'stale', data: { node: { id: inner.id } } };
+    const into = { parentId: aside.id, parentKeyEpoch: aside.keyEpoch, keyEnvelope };
+    const moving = server.moveNode(userId, workspaceId, inner.id, { ...into, keyEpoch: old });
+    await expect(moving).rejects.toMatchObject(stale);
+    for (const id of [inner.id, outer.id]) await server.trashNode(userId, workspaceId, id);
+    const toRoot = { parentKeyEpoch: top.keyEpoch, keyEnvelope };
+    const restoring = server.restoreNode(userId, workspaceId, inner.id, {
+        ...toRoot,
+        keyEpoch: old,
+    });
+    await expect(restoring).rejects.toMatchObject(stale);
+    // A phone app from before this names none, and is still answered.
+    const back = await server.restoreNode(userId, workspaceId, inner.id, toRoot);
+    expect(back.node).toMatchObject({ parentId: top.id, trashedAt: null });
 });

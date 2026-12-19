@@ -39,7 +39,7 @@ struct VersionGrantTests {
         let node = NodeView(id: id, workspaceId: workspace, parentId: nil, kind: "file", keyEpoch: 4, parentKeyEpoch: 1, keyEnvelope: "",
                             metadataVersion: 1, metadataEnvelope: "", currentVersion: nil, trashedAt: nil, changeSeq: 1, createdAt: nil,
                             updatedAt: nil)
-        let photo = try await vault.adopt(node, nodeKey: try randomBytes(length: 32),
+        let photo = try await vault.hold(node, nodeKey: try randomBytes(length: 32),
                                           metadata: NodeMetadata(name: "IMG.jpg", mime: "image/jpeg", size: nil, modified: nil, attributes: [:]),
                                           in: workspace)
         let contact = Contact(userId: "sam", name: "Sam", email: "sam@example.com", identityVersion: 2,

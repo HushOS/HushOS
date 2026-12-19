@@ -512,7 +512,7 @@ extension OnFakeDrive {
             ]]
             // The next process: the pending record finishes the act, and the re-seal is queued with it.
             let restarted = await self.phone(server, folder: folder)
-            _ = try await restarted.vault.adopt(node, nodeKey: nodeKey, metadata: NodeMetadata(name: "plan.md", mime: nil, size: 3, modified: nil, attributes: [:]),
+            _ = try await restarted.vault.hold(node, nodeKey: nodeKey, metadata: NodeMetadata(name: "plan.md", mime: nil, size: 3, modified: nil, attributes: [:]),
                                                 in: workspace)
             _ = try await restarted.vault.trustGrantee(try contact(server), follow: false)
             #expect(ResealTo.contains(maya))
@@ -577,7 +577,7 @@ extension OnFakeDrive {
             ]]
             // The next process's upgrade pass seals that share again, to her new keys.
             let restarted = await self.phone(server, folder: folder)
-            _ = try await restarted.vault.adopt(node, nodeKey: nodeKey, metadata: NodeMetadata(name: "plan.md", mime: nil, size: 3, modified: nil, attributes: [:]),
+            _ = try await restarted.vault.hold(node, nodeKey: nodeKey, metadata: NodeMetadata(name: "plan.md", mime: nil, size: 3, modified: nil, attributes: [:]),
                                                 in: workspace)
             let outcome = try await restarted.vault.upgradeShares()
             #expect(outcome.rotated == 1)
@@ -663,7 +663,7 @@ extension OnFakeDrive {
                     "id": nodeId, "workspaceId": workspace, "kind": "file", "keyEpoch": 3, "parentKeyEpoch": 1, "keyEnvelope": "k",
                     "metadataVersion": 1, "metadataEnvelope": "m",
                 ]))
-                _ = try await phone.vault.adopt(node, nodeKey: try randomBytes(length: 32),
+                _ = try await phone.vault.hold(node, nodeKey: try randomBytes(length: 32),
                                                 metadata: NodeMetadata(name: "f\(index)", mime: nil, size: 3, modified: nil, attributes: [:]), in: workspace)
                 server.sharesMine.append([
                     "id": "share-\(index + 1)", "role": "viewer", "keyEpoch": 3, "createdAt": "2026-10-30T00:00:00Z", "suite": 3,
@@ -985,7 +985,7 @@ extension OnFakeDrive {
             defer { ResealPending.clear() }
             // Another phone of this account (a guard of its own): while its pass seals, this account replaces its keys.
             let other = await phone(server, folder: guardFolder())
-            _ = try await other.vault.adopt(node, nodeKey: try randomBytes(length: 32),
+            _ = try await other.vault.hold(node, nodeKey: try randomBytes(length: 32),
                                             metadata: NodeMetadata(name: "plan.md", mime: nil, size: 3, modified: nil, attributes: [:]), in: workspace)
             await other.vault.adopt(afterGuardCommit: { ResealPending.set(for: "the-next-signing-key") })
             let outcome = try await other.vault.upgradeShares()
@@ -1012,7 +1012,7 @@ extension OnFakeDrive {
                 "id": nodeId, "workspaceId": workspace, "kind": "file", "keyEpoch": 3, "parentKeyEpoch": 1, "keyEnvelope": "k",
                 "metadataVersion": 1, "metadataEnvelope": "m",
             ]))
-            _ = try await phone.vault.adopt(node, nodeKey: try randomBytes(length: 32),
+            _ = try await phone.vault.hold(node, nodeKey: try randomBytes(length: 32),
                                             metadata: NodeMetadata(name: "plan.md", mime: nil, size: 3, modified: nil, attributes: [:]), in: workspace)
             // A looking reader holds the settings from before the share was recorded.
             _ = try await phone.vault.contacts()
@@ -1155,7 +1155,7 @@ extension OnFakeDrive {
             // Another phone of this account (a guard of its own): the pass writes its first guard entry for Maya, and right
             // then a Continue on her queues a newer re-seal, to keys this pass never saw.
             let other = await phone(server, folder: guardFolder())
-            _ = try await other.vault.adopt(node, nodeKey: try randomBytes(length: 32),
+            _ = try await other.vault.hold(node, nodeKey: try randomBytes(length: 32),
                                             metadata: NodeMetadata(name: "plan.md", mime: nil, size: 3, modified: nil, attributes: [:]), in: workspace)
             let continued = maya
             await other.vault.adopt(afterGuardCommit: { ResealTo.add(continued) })

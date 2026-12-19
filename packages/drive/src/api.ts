@@ -682,14 +682,15 @@ export interface DriveApi {
             parentKeyEpoch: number;
             keyEnvelope: string;
             /* The node key epoch the envelope wraps: refused as stale when the node is at another. */
-            keyEpoch?: number;
+            keyEpoch: number;
         },
     ): Promise<{ node: NodeView }>;
     trash(workspaceId: string, nodeId: string): Promise<{ node: NodeView }>;
     restore(
         workspaceId: string,
         nodeId: string,
-        toRoot?: { parentKeyEpoch: number; keyEnvelope: string },
+        /* `keyEpoch` as move's: the node key epoch the envelope wraps. */
+        toRoot?: { parentKeyEpoch: number; keyEnvelope: string; keyEpoch: number },
     ): Promise<{ node: NodeView }>;
     trashBatch(workspaceId: string, nodeIds: string[]): Promise<{ results: TrashBatchItem[] }>;
     restoreBatch(workspaceId: string, nodeIds: string[]): Promise<{ results: RestoreBatchItem[] }>;

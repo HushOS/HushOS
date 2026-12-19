@@ -2183,7 +2183,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // ledger opens it when listed.
         var newer: Opened? = null
         val kept = synchronized(familyCopiesLock) {
-            if (!isFamilyWorkspace(node.workspaceId)) run { nodes.put(result, key); true }
+            // The answer is the row as the server has it now, which another device may have re-keyed since this write read its
+            // key. That key is never filed as the new row's: the next write would seal under it and name it as the new one.
+            // What is held stays, until a listing or the feed brings the row and its key.
+            if (!isFamilyWorkspace(node.workspaceId)) opensUnder(node, key).also { if (it) nodes.put(result, key) }
             else if (WriteIntent.decision(node.workspaceId) == true) run {
                 // The family write's reply gate first (its own count, then the session), then the newer-row rule, then kept.
                 requireWriteStands(node.workspaceId)
@@ -2709,25 +2712,47 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* A node's key wrapped under a new parent's; both in one workspace, or the envelope would name the wrong one. */
-    private fun rewrap(item: Opened, parent: Opened): String {
+    private fun rewrap(item: Opened, parent: Opened): DriveApi.Rewrapped {
+        fun wrapped(envelope: ByteArray) = DriveApi.Rewrapped(parent.node.keyEpoch, base64urlEncode(envelope), item.node.keyEpoch)
         if (!parent.node.workspaceId.equals(item.node.workspaceId, ignoreCase = true)) throw ApiError(400, "Move it within one drive.")
         // The key choke point of a move: a family folder's item is re-wrapped by the ledger, under a parent rooted at the
         // folder's current key only; never a family folder's key wrapped outside it.
         if (familyTarget(item.node.workspaceId)) {
             requireGuardKept(parent.node.workspaceId)
             return try {
-                // Never while a walk's batch holds keys pending in this folder (FamilyKeyLocks).
-                base64urlEncode(FamilyKeyLocks.hold(item.node.workspaceId) { areaLedger.rewrapNode(item.node.workspaceId, item.id, parent.id, parent.node.keyEpoch, item.node.keyEpoch) })
+                // Never while a walk's batch holds keys pending in this folder (FamilyKeyLocks). The ledger wraps a key only at
+                // the epoch it is named at, the item's and the parent's.
+                wrapped(FamilyKeyLocks.hold(item.node.workspaceId) { areaLedger.rewrapNode(item.node.workspaceId, item.id, parent.id, parent.node.keyEpoch, item.node.keyEpoch) })
             } catch (refused: com.hushos.core.CoreException) {
                 throw FamilyFailure(FamilyWords.keyChangeWords(refused.message.orEmpty()))
             }
         }
         val key = nodes.key(item) ?: throw ApiError(500, "Node not opened")
         val parentKey = nodes.key(parent) ?: throw ApiError(500, "Open the containing folder first.")
-        return base64urlEncode(nodeWrap(NodeKeyContext(item.node.workspaceId, item.id, parent.id, parent.node.keyEpoch, item.node.keyEpoch), parentKey, key))
+        // The epochs sent are the rows', so each key has to be its row's (a key change running here holds new keys beside rows
+        // it hasn't sent): another one named as the row's would pass the server's check and replace the item's envelope.
+        if (!opensUnder(item.node, key) || !opensUnder(parent.node, parentKey)) throw ApiError(409, "This item changed since it was opened. Refresh and try again.", "stale")
+        return wrapped(nodeWrap(NodeKeyContext(item.node.workspaceId, item.id, parent.id, parent.node.keyEpoch, item.node.keyEpoch), parentKey, key))
     }
 
+    /* Whether `key` is the one this row's records are sealed under, so the key its `keyEpoch` names: it opens the name record. */
+    private fun opensUnder(node: NodeView, key: ByteArray): Boolean = runCatching {
+        metadataOpen(MetadataContext(node.workspaceId, node.id, node.metadataVersion), key, base64urlDecode(node.metadataEnvelope))
+    }.isSuccess
+
     fun move(id: String, parentId: String): Opened = writing {
+        try { moveOnce(id, parentId) } catch (error: ApiError) {
+            if (error.status != 409 || error.code != "stale") throw error
+            // It, or the folder it goes to, got new keys since it was listed: both looked up again, and wrapped once more, as an
+            // upload is (movingInto).
+            val ws = resolve(parentId).node.workspaceId
+            familyOf(ws)?.let { group -> catchUpFamily(group) }
+            for (folder in setOfNotNull(parentId, resolve(id).node.parentId)) list(folder, ws, fresh = true)
+            moveOnce(id, parentId)
+        }
+    }
+
+    private fun moveOnce(id: String, parentId: String): Opened {
         val item = resolve(id)
         val parent = resolve(parentId)
         // Within one family folder through the ledger (rewrap); across spaces nothing moves.
@@ -2736,9 +2761,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val key = nodes.key(item) ?: throw ApiError(500, "Node not opened")
         val wrapped = rewrap(item, parent)
         sendingIntoFamily(item.node.workspaceId)
-        val node = api.move(id, item.node.workspaceId, parent.id, parent.node.keyEpoch, wrapped)
+        val node = api.move(id, item.node.workspaceId, parent.id, wrapped)
         // Both listings change: the folder it left and the one it entered.
-        adoptWritten(node.keepingVersionOf(item), key, item.metadata, item.node.workspaceId, id).also { foldersChanged(listOf(item.node.parentId, parent.id)) }
+        return adoptWritten(node.keepingVersionOf(item), key, item.metadata, item.node.workspaceId, id).also { foldersChanged(listOf(item.node.parentId, parent.id)) }
     }
 
     /*
@@ -2970,7 +2995,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         familyTarget(ws)
         val item = nodes.row(ws, entry.item.id) ?: open(entry.item.node)
         val key = nodes.key(item) ?: throw ApiError(500, "Node not opened")
-        val toRoot = if (entry.parentTrashed) (if (family) familyTop(top!!, ws) else resolve(rootId)).let { root -> root.node.keyEpoch to rewrap(item, root) } else null
+        val toRoot = if (entry.parentTrashed) (if (family) familyTop(top!!, ws) else resolve(rootId)).let { root -> rewrap(item, root) } else null
         sendingIntoFamily(item.node.workspaceId)
         val node = api.restore(item.id, item.node.workspaceId, toRoot) { gate?.let(::requireAllowed) }
         adoptWritten(node.keepingVersionOf(item), key, item.metadata, item.node.workspaceId, item.id).also { foldersChanged(listOf(it.node.parentId)) }

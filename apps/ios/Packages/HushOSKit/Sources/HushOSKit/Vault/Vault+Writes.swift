@@ -194,7 +194,10 @@ extension Vault {
         return try adopt(node.keeping(item.node.currentVersion), nodeKey: key, metadata: metadata, in: item.node.workspaceId)
     }
 
-    private func rewrap(_ item: Opened, under parent: Opened) async throws -> String {
+    private func rewrap(_ item: Opened, under parent: Opened) async throws -> DriveAPI.Rewrapped {
+        func wrapped(_ envelope: Data) -> DriveAPI.Rewrapped {
+            DriveAPI.Rewrapped(parentKeyEpoch: parent.node.keyEpoch, keyEnvelope: base64urlEncode(bytes: envelope), keyEpoch: item.node.keyEpoch)
+        }
         // One drive only: the server moves within a workspace, and a key is wrapped under a parent of its own.
         guard item.node.workspaceId.lowercased() == parent.node.workspaceId.lowercased() else {
             throw DriveAPIError.server(400, "Items can only move within one drive.")
@@ -204,14 +207,21 @@ extension Vault {
             // Never under a walk's pending key (see newKey).
             return try await FamilyLocks.keys.holding(item.node.workspaceId) {
                 try requireGuardKept(parent.node.workspaceId)
-                return base64urlEncode(bytes: try areaLedger.rewrapNode(workspaceId: item.node.workspaceId, nodeId: item.id, parentId: parent.id,
-                                                                        parentKeyEpoch: parent.node.keyEpoch, keyEpoch: item.node.keyEpoch))
+                // The ledger wraps a key only at the epoch it is named at, the item's and the parent's.
+                return wrapped(try areaLedger.rewrapNode(workspaceId: item.node.workspaceId, nodeId: item.id, parentId: parent.id,
+                                                         parentKeyEpoch: parent.node.keyEpoch, keyEpoch: item.node.keyEpoch))
             }
         }
         guard let key = nodeKey(of: item), let parentKey = nodeKey(of: parent) else { throw DriveAPIError.server(500, "Node not opened") }
+        // The epochs sent are the rows', so each key has to be its row's: an older one named as the current one would pass the
+        // server's check and replace the envelope of the key the item has now.
+        guard item.node.opens(under: key), parent.node.opens(under: parentKey) else { throw DriveAPIError.stale(Self.changedSinceOpened) }
         let ctx = NodeKeyContext(workspaceId: item.node.workspaceId, nodeId: item.id, parentId: parent.id, parentKeyEpoch: parent.node.keyEpoch, keyEpoch: item.node.keyEpoch)
-        return base64urlEncode(bytes: try nodeWrap(ctx: ctx, parentKey: parentKey, nodeKey: key))
+        return wrapped(try nodeWrap(ctx: ctx, parentKey: parentKey, nodeKey: key))
     }
+
+    /* Said when what is held of an item isn't what the server has now; nothing was sent, or the server refused it. */
+    static let changedSinceOpened = "This item changed since it was opened. Refresh and retry."
 
     /* Whether moving `nodeId` under `parentId` crosses spaces (another workspace: a family folder, someone's share, one's own files). */
     public func movesAcross(_ nodeId: String, to parentId: String) async throws -> Bool {
@@ -426,20 +436,28 @@ extension Vault {
 
     public func move(_ nodeId: String, to parentId: String) async throws -> Opened {
         return try await writing {
-            let item = try await resolve(nodeId)
-            let parent = try await resolve(parentId)
-            // Within one family folder through the ledger (see `rewrap`); across spaces `relocate` moves through uploads instead.
-            _ = try familyTarget(item.node.workspaceId)
-            _ = try familyTarget(parent.node.workspaceId)
-            guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
-            try sendingIntoFamily(item.node.workspaceId)
-            try sendingIntoFamily(parent.node.workspaceId)
-            let node = try await api.move(
-                nodeId: nodeId, workspaceId: item.node.workspaceId, parentId: parent.id,
-                parentKeyEpoch: parent.node.keyEpoch, keyEnvelope: try await rewrap(item, under: parent)
-            )
-            return try adopt(node.keeping(item.node.currentVersion), nodeKey: key, metadata: item.metadata, in: item.node.workspaceId)
+            do { return try await moveOnce(nodeId, to: parentId) } catch DriveAPIError.stale {
+                // It, or the folder it goes to, got new keys since it was listed: both listed again, and wrapped once more, as an upload is.
+                let workspaceId = try await resolve(parentId).node.workspaceId
+                for folder in Set([parentId, try await resolve(nodeId).node.parentId].compactMap { $0 }) { try await lookAgain(folder, in: workspaceId) }
+                return try await moveOnce(nodeId, to: parentId)
+            }
         }
+    }
+
+    private func moveOnce(_ nodeId: String, to parentId: String) async throws -> Opened {
+        let item = try await resolve(nodeId)
+        let parent = try await resolve(parentId)
+        // Within one family folder through the ledger (see `rewrap`); across spaces `relocate` moves through uploads instead.
+        _ = try familyTarget(item.node.workspaceId)
+        _ = try familyTarget(parent.node.workspaceId)
+        guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+        try sendingIntoFamily(item.node.workspaceId)
+        try sendingIntoFamily(parent.node.workspaceId)
+        let node = try await api.move(
+            nodeId: nodeId, workspaceId: item.node.workspaceId, parentId: parent.id, wrapped: try await rewrap(item, under: parent)
+        )
+        return try adopt(node.keeping(item.node.currentVersion), nodeKey: key, metadata: item.metadata, in: item.node.workspaceId)
     }
 
     /*
@@ -684,16 +702,18 @@ extension Vault {
                         allowed: @escaping @Sendable () async -> Bool = { true }) async throws -> Opened {
         return try await writing {
             if let place { try await requireIn(place, item) }
+            // As it was read last: a row the Trash listed before a key change is refused however often it is tried again.
+            let item = trustedRow(item.ref) ?? item
             let family = isFamilyWorkspace(item.node.workspaceId)
             if family {
                 if parentTrashed, top == nil { throw FamilyWriteError.unavailable }
                 _ = try familyTarget(item.node.workspaceId)
             }
             guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
-            var toRoot: (UInt64, String)? = nil
+            var toRoot: DriveAPI.Rewrapped? = nil
             if parentTrashed {
                 let root = family ? try await familyTop(top ?? "", in: item.node.workspaceId) : try await resolve(try rootId())
-                toRoot = (root.node.keyEpoch, try await rewrap(item, under: root))
+                toRoot = try await rewrap(item, under: root)
             }
             try sendingIntoFamily(item.node.workspaceId)
             let node = try await SendPermit.$current.withValue(allowed) {

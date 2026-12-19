@@ -388,7 +388,8 @@ export const driveApi = new Elysia()
                         parentId: uuidSchema,
                         parentKeyEpoch: epochSchema,
                         keyEnvelope: keyEnvelopeSchema,
-                        // The node key epoch the envelope wraps; older clients send none.
+                        // The node key epoch the envelope wraps. Required once the released phone
+                        // apps send it: up to 1.15.0 they send none.
                         keyEpoch: t.Optional(epochSchema),
                     }),
                     response: { 200: nodeResponse },
@@ -416,6 +417,8 @@ export const driveApi = new Elysia()
                             t.Object({
                                 parentKeyEpoch: epochSchema,
                                 keyEnvelope: keyEnvelopeSchema,
+                                // As the move's, and required when the move's is.
+                                keyEpoch: t.Optional(epochSchema),
                             }),
                         ),
                     }),

@@ -1233,7 +1233,8 @@ describe('trash and restore', () => {
     });
 
     test('restoring to the top folder opens the re-wrapped key under its new parent', async () => {
-        const { client, calls } = setup();
+        const { client, calls, api } = setup();
+        const sent = vi.spyOn(api, 'restore');
         const top = { ...held, id: ROOT, parentId: null, keyEpoch: 5 };
         const restored = await client.restore(
             { ...held, parentId: 'trashed-folder', trashedAt: '2026-10-20T10:00:00.000Z' },
@@ -1246,6 +1247,14 @@ describe('trash and restore', () => {
         }[];
         expect(opened).toMatchObject({ parentKeyEpoch: 5, keyEnvelope: 'rewrapped' });
         expect(restored).toMatchObject({ keyEnvelope: 'rewrapped', parentKeyEpoch: 5 });
+        // The server refuses a key the item no longer has only by the epoch named here: the
+        // wrapped key's own, never the top folder's.
+        expect(calls[0]!.input.keyEpoch).toBe(held.keyEpoch);
+        expect(sent.mock.calls[0]![2]).toEqual({
+            parentKeyEpoch: 5,
+            keyEnvelope: 'rewrapped',
+            keyEpoch: held.keyEpoch,
+        });
     });
 
     test('a restore refused while its key is wrapped for the top folder sends nothing', async () => {
