@@ -30,7 +30,11 @@ const clients = vi.hoisted(() => ({
         },
         pendingRotation: (): boolean => false,
         resumeRotation: async (): Promise<unknown> => null,
-        rotate: async (_node: DriveNode): Promise<unknown> => null,
+        rotate: async (
+            _node: DriveNode,
+            _onProgress?: undefined,
+            _onStarted?: () => void,
+        ): Promise<unknown> => null,
     },
 }));
 clients.family.listFolder = async () => ({ children: [{ ...stale, keyEpoch: clients.epoch }] });
@@ -50,6 +54,15 @@ vi.mock('@/lib/drive/drive', () => {
     };
 });
 vi.mock('@/components/ui/toast', () => ({ toast: { add: vi.fn() } }));
+// Moved on by every lock and unlock (lib/account/device-session.ts).
+const account = vi.hoisted(() => ({ session: 1 }));
+vi.mock('@/lib/account/device-session', () => ({
+    sessionNow: () => {
+        const held = account.session;
+        return () => account.session === held;
+    },
+}));
+
 vi.mock('@/lib/auth/auth-client', () => ({
     authClient: { store: { getState: () => ({ unlockedUserId: 'me' }) } },
 }));
@@ -147,6 +160,89 @@ describe('a key change queued behind one resumed on opening Drive', () => {
             vi.useRealTimers();
         }
         await opensAgain(queryClient);
+    });
+});
+
+describe('a key change that stopped, with a lock and an unlock before it is tried again', () => {
+    /* The server's side: what it still holds of the change, and how often everything was re-keyed. */
+    function stopping() {
+        const server = { pending: false, rekeyed: 0, unreachable: false };
+        let tries = 0;
+        clients.personal.rotate = async (_node, _onProgress, onStarted) => {
+            if (server.unreachable) throw new Error('Failed to fetch');
+            server.pending = true;
+            onStarted!();
+            if (++tries === 1) throw new Error('The people you trust could not be loaded.');
+            server.pending = false;
+            server.rekeyed++;
+            return { rotated: 1 };
+        };
+        clients.personal.pendingRotation = () => server.pending;
+        clients.personal.resumeRotation = async () => {
+            server.pending = false;
+            server.rekeyed++;
+            return { rotated: 1 };
+        };
+        return server;
+    }
+
+    test('is finished once, by the opening that resumes it', async () => {
+        vi.useFakeTimers();
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const server = stopping();
+        try {
+            void rotateAfterRevoke(queryClient, stale);
+            await vi.advanceTimersByTimeAsync(1_000);
+            // Locked, and unlocked by the same person: Drive opens, and resumes it.
+            account.session += 2;
+            resumePendingRotation(queryClient);
+            await vi.advanceTimersByTimeAsync(20 * 60_000);
+            expect(server.rekeyed).toBe(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    test('is tried again all the same when it never reached the server, which can’t have it resumed', async () => {
+        vi.useFakeTimers();
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const server = stopping();
+        server.unreachable = true;
+        try {
+            void rotateAfterRevoke(queryClient, stale);
+            await vi.advanceTimersByTimeAsync(1_000);
+            account.session += 2;
+            server.unreachable = false;
+            resumePendingRotation(queryClient);
+            await vi.advanceTimersByTimeAsync(20 * 60_000);
+            // Stopping the share is only half done until everything beneath it has new keys.
+            expect(server.rekeyed).toBe(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    test('is resumed though Drive opened again before the try the lock broke off had ended', async () => {
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const server = stopping();
+        let breakOff!: () => void;
+        clients.personal.rotate = async (_node, _onProgress, onStarted) => {
+            server.pending = true;
+            onStarted!();
+            await new Promise<void>((resolve) => (breakOff = resolve));
+            throw new Error('Your account was locked. Please try again.');
+        };
+        const tried = rotateAfterRevoke(queryClient, stale);
+        await vi.waitFor(() => expect(breakOff).toBeTypeOf('function'));
+        account.session += 2;
+        // Drive opens: one is still walking, as far as this tab knows.
+        resumePendingRotation(queryClient);
+        expect(server.rekeyed).toBe(0);
+        breakOff();
+        await tried;
+        await vi.waitFor(() => expect(server.rekeyed).toBe(1));
+        await rotationSettled();
+        expect(server.pending).toBe(false);
     });
 });
 

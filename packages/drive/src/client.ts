@@ -4436,9 +4436,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * batch never holds a node beside its parent (deferChildren): children go
      * once the parent's new key is the server's.
      */
-    async function rotate(node: DriveNode, onProgress?: (done: number) => void) {
+    /* `onStarted`: the server holds it from here, so it can be resumed (`pendingRotation`) whatever becomes of this walk. */
+    async function rotate(
+        node: DriveNode,
+        onProgress?: (done: number) => void,
+        onStarted?: () => void,
+    ) {
         const ws = node.workspaceId;
         const { rotation } = await api.startRotation(ws, node.id);
+        onStarted?.();
         return runRotation(ws, node.id, rotation.targetEpoch, node.kind, node.parentId, onProgress);
     }
     async function runRotation(

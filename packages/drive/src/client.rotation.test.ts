@@ -547,7 +547,12 @@ describe('a batch sent in parts', () => {
             if (h.batches.length === 3) throw new Error('The connection dropped.');
         });
 
-        await expect(h.client.rotate(h.row(S) as never)).rejects.toThrow('The connection dropped.');
+        // Broken off, but the server holds it: the caller leaves it to the next opening to resume.
+        const started = vi.fn();
+        await expect(h.client.rotate(h.row(S) as never, undefined, started)).rejects.toThrow(
+            'The connection dropped.',
+        );
+        expect(started).toHaveBeenCalledTimes(1);
 
         // S alone, then P and Q one part each.
         expect(h.batches.map((batch) => batch.length)).toEqual([1, 1, 1]);
