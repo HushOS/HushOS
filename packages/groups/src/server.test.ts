@@ -4213,13 +4213,17 @@ describe('roster calls the phones and the web build (Core 5a)', () => {
                         isNull(driveRotations.finishedAt),
                     ),
                 );
-            await db
-                .update(workspaces)
-                .set({
-                    keyEpochSeq: root.targetEpoch,
-                    changeSeq: sql`greatest(${workspaces.changeSeq}, ${root.changeSeq})`,
-                })
-                .where(eq(workspaces.id, root.workspaceId));
+            await db.transaction(async (tx) => {
+                // Where the device it was built on stood, past changes these rows don't have.
+                await tx.execute(sql`set local hushos.numbers_by_hand = 'on'`);
+                await tx
+                    .update(workspaces)
+                    .set({
+                        keyEpochSeq: root.targetEpoch,
+                        changeSeq: sql`greatest(${workspaces.changeSeq}, ${root.changeSeq})`,
+                    })
+                    .where(eq(workspaces.id, root.workspaceId));
+            });
             for (const document of root.documents)
                 await db.insert(workspaceDocuments).values({
                     workspaceId: root.workspaceId,

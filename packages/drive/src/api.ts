@@ -626,16 +626,21 @@ export interface DriveApi {
         from: number,
         count?: number,
     ): Promise<PartUrls>;
+    /*
+     * `published`: this request put the file there. False when it was there already (a completion sent
+     * again after its answer was lost): the node is then as it is by now, maybe changed since by
+     * someone else. Absent from a server older than it.
+     */
     completeUpload(
         workspaceId: string,
         uploadId: string,
         parts: { partNumber: number; etag: string }[],
-    ): Promise<{ status: 'completed'; node: NodeView | null }>;
+    ): Promise<{ status: 'completed'; published?: boolean; node: NodeView | null }>;
     attachUpload(
         workspaceId: string,
         uploadId: string,
         input: UploadAttachInput,
-    ): Promise<{ status: 'completed'; node: NodeView | null }>;
+    ): Promise<{ status: 'completed'; published?: boolean; node: NodeView | null }>;
     abortUpload(workspaceId: string, uploadId: string): Promise<{ aborted: boolean }>;
     downloadUrl(
         workspaceId: string,
@@ -730,7 +735,7 @@ export interface DriveApi {
             /* In a family folder, the record its maker signed. */
             record?: ShareRecordView;
         },
-    ): Promise<{ share: ShareView }>;
+    ): Promise<{ share: ShareView; changeSeq?: number }>;
     /*
      * The same share, for one version of a file (a cleaned photo): refused (409 stale) unless that
      * version is the file's current and only readable one. Its own route, so a server from before
@@ -748,14 +753,14 @@ export interface DriveApi {
             /* In a family folder, the record its maker signed. */
             record?: ShareRecordView;
         },
-    ): Promise<{ share: ShareView }>;
+    ): Promise<{ share: ShareView; changeSeq?: number }>;
     nodeShares(workspaceId: string, nodeId: string): Promise<{ shares: ShareView[] }>;
     /* Replaces a live share's envelope at the current epoch with a suite 4 one; 409 for any other suite. */
     resealShare(
         workspaceId: string,
         shareId: string,
         input: { keyEpoch: number; shareEnvelope: string },
-    ): Promise<{ resealed: true }>;
+    ): Promise<{ resealed: true; changeSeq?: number }>;
     revokeShare(workspaceId: string, shareId: string): Promise<{ revoked: boolean }>;
     sharedWithMe(): Promise<{ shares: SharedWithMeView[] }>;
     createLink(
@@ -773,7 +778,7 @@ export interface DriveApi {
             expiresAt: string | null;
             record?: ShareRecordView;
         },
-    ): Promise<{ link: LinkView }>;
+    ): Promise<{ link: LinkView; changeSeq?: number | null }>;
     /* The same link, for one version of a file, as shareVersion. */
     createVersionLink(
         workspaceId: string,
@@ -791,7 +796,7 @@ export interface DriveApi {
             expiresAt: string | null;
             record?: ShareRecordView;
         },
-    ): Promise<{ link: LinkView }>;
+    ): Promise<{ link: LinkView; changeSeq?: number | null }>;
     updateLink(
         workspaceId: string,
         linkId: string,
@@ -805,7 +810,7 @@ export interface DriveApi {
             };
             expiresAt?: string | null;
         },
-    ): Promise<{ link: LinkView }>;
+    ): Promise<{ link: LinkView; changeSeq?: number | null }>;
     /* Change feeds: the caller's workspace, and each share received (410 once it is revoked). */
     changes(workspaceId: string, since: number, limit?: number): Promise<ChangeFeed>;
     /* Sealed workspace documents, replaced whole; a write names the version it saw (0 for none) and is refused stale. */

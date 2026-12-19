@@ -154,6 +154,34 @@ async function dropAbandoned(admin: Client, migrated: string) {
 }
 
 /*
+ * Every change number a transaction takes is held by an item it changed, or the transaction fails:
+ * each client tells its own changes from other devices' by the numbers its replies name, so one no
+ * item holds (taken for the lock alone, or by a write then refused) would read as another device's
+ * change and hold its writes back (packages/db/src/drive.ts nextChangeSeq). Kept by the test
+ * databases alone, so every suite that writes to a drive checks it. A test that moves the counter by
+ * hand says so with `set local hushos.numbers_by_hand = 'on'`.
+ */
+const NUMBERS_HELD = `
+    create or replace function test_numbers_held() returns trigger language plpgsql as $$
+        declare held int;
+        begin
+            if current_setting('hushos.numbers_by_hand', true) = 'on' then return null; end if;
+            select count(*) into held from drive_nodes
+                where workspace_id = new.id
+                  and change_seq > old.change_seq and change_seq <= new.change_seq;
+            if held <> new.change_seq - old.change_seq then
+                raise exception 'Of % change numbers taken, items hold %.',
+                    new.change_seq - old.change_seq, held;
+            end if;
+            return null;
+        end $$;
+    drop trigger if exists test_numbers_held on workspaces;
+    create constraint trigger test_numbers_held after update on workspaces
+        deferrable initially deferred for each row
+        when (old.change_seq is distinct from new.change_seq)
+        execute function test_numbers_held();`;
+
+/*
  * Each package gets its own databases, named after the configured one plus the
  * package, because Turbo runs package test suites in parallel and they all
  * empty theirs between tests. TEST_DATABASE_URL overrides the base name.
@@ -210,6 +238,14 @@ export function databaseSetup(suffix: string) {
             });
             if (migrate.status !== 0)
                 throw new Error(`Test database migration failed:\n${migrate.stderr}`);
+
+            const migrated = new Client({ connectionString: testUrl });
+            await migrated.connect();
+            try {
+                await migrated.query(NUMBERS_HELD);
+            } finally {
+                await migrated.end();
+            }
 
             for (let worker = 1; worker <= project.config.maxWorkers; worker += 1) {
                 await admin.query(`create database "${run}${worker}" template "${name}"`);

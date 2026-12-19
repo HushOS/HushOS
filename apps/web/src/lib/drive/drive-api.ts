@@ -1,5 +1,6 @@
 import { DriveApiError, type DriveApi, type LinkApi, type ReportApi } from '@hushos/drive/api';
 import { LINK_TOKEN_HEADER } from '@hushos/drive/protocol';
+import { createWriteGate } from '@hushos/drive/write-gate';
 import { anonymousApiClient, apiClient } from '@/lib/platform/api-client';
 
 const api = () => apiClient().drive;
@@ -72,7 +73,8 @@ async function unwrapDrive<R extends { data: unknown; error: unknown; status: nu
     return data as NonNullable<R['data']>;
 }
 
-export const driveApi: DriveApi = {
+/* Every Drive request this browser sends, as sent: reached only through `driveApi`, below. */
+const serverApi: DriveApi = {
     capabilities: () => unwrapDrive(api().capabilities.get()),
     workspace: () => unwrapDrive(api().workspace.get()),
     allocateEpochs: (workspaceId, count) =>
@@ -288,6 +290,15 @@ export const driveApi: DriveApi = {
     reportOperators: () => unwrapDrive(api().reports.operators.get()),
     report: (input) => unwrapDrive(api().reports.post(input)),
 };
+
+/*
+ * Fast-open rule 9 (docs/fast-open-design.md): every Drive write this browser sends is asked of
+ * the write gate first, classed by its route (@hushos/drive/write-gate DRIVE_ROUTES). Each Drive
+ * client registers with it (lib/drive/drive.ts, lib/families/spaces.ts) and refuses a write to the
+ * workspace whose rows it drew from the device until its feed is at the server's head.
+ */
+export const writeGate = createWriteGate();
+export const driveApi: DriveApi = writeGate.wrap(serverApi);
 
 /* A link's visitor routes take no session, and are sent none; the token goes in a header, never the path. */
 const linkRoutes = () => anonymousApiClient().drive.links;

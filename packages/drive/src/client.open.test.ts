@@ -9,6 +9,7 @@ import { DriveApiError, type ChangeFeed, type DriveApi, type NodeView } from './
 import { createDriveClient, type DriveClientOptions, type DriveNode, type Rpc } from './client';
 import { createIndexedDbMirror, createMemoryMirror, type TreeMirror } from './mirror';
 import { emptyRegistry } from './tags';
+import { createWriteGate, NOT_CAUGHT_UP, ROW_UNSETTLED } from './write-gate';
 
 /*
  * A reload draws from the workspace this device kept, before the server answers
@@ -76,6 +77,9 @@ async function setup(
         sealing?: () => Promise<void>;
         openIdentity?: () => Promise<unknown>;
         mirror?: TreeMirror;
+        /* Requests through a write gate (write-gate.ts), the wait for the feed at most this long. */
+        graceMs?: number;
+        familyShares?: DriveClientOptions['familyShares'];
     } = {},
 ) {
     const mirror = extra.mirror ?? createMemoryMirror();
@@ -145,7 +149,10 @@ async function setup(
                 throw new Error(`unexpected ${operation}`);
         }
     }) as unknown as Rpc;
-    const client = createDriveClient(worker, api, {
+    const gate = extra.graceMs === undefined ? null : createWriteGate();
+    const client = createDriveClient(worker, gate ? gate.wrap(api) : api, {
+        ...(gate ? { writeGate: gate, writeGraceMs: extra.graceMs } : {}),
+        familyShares: extra.familyShares,
         mirror,
         signers: extra.signers ?? (async () => ({})),
         trustGranter: extra.trustGranter,
@@ -920,5 +927,231 @@ describe('readiness coming back, and a refusal heard on the feed', () => {
         expect(told).toEqual([{ error: refusal }]);
         await expect(h.client.open(USER)).rejects.toBe(refusal);
         expect(asked).toBe(2);
+    });
+});
+
+/*
+ * Rule 9's write gate (write-gate.ts) in front of the sharing ledger and a grant's stop: a write
+ * it keeps back was never sent, and a stop is checked where the request really leaves.
+ */
+describe('sharing through the write gate', () => {
+    const child: NodeView = { ...root, id: 'notes', parentId: 'root', kind: 'file', changeSeq: 2 };
+    const feed = (): ChangeFeed => ({
+        changes: [root, child].map((node) => ({ kind: 'node', changeSeq: node.changeSeq!, node })),
+        nextCursor: 2,
+        hasMore: false,
+        resync: false,
+        head: 2,
+        droppedThrough: 0,
+    });
+    /* A drive built and confirmed, whose polls fail while `offline` and whose pulls wait while `held`. */
+    async function behindable(extra: Parameters<typeof setup>[1] = {}) {
+        const net = {
+            offline: false,
+            held: null as ReturnType<typeof deferred<void>> | null,
+            /* Where the server's feed stands: past 2, it has news this catalogue hasn't filed. */
+            head: 2,
+        };
+        const sent: string[] = [];
+        const h = await setup('saved', {
+            graceMs: 0,
+            ...extra,
+            api: {
+                workspace: async () => view('saved'),
+                changes: async (_ws: string, _since: number, limit?: number) => {
+                    if (net.offline && limit === undefined) throw new TypeError('Failed to fetch');
+                    if (net.held && limit !== undefined) await net.held.promise;
+                    return { ...feed(), nextCursor: net.head, head: net.head };
+                },
+                revokeShare: async () => void sent.push('revokeShare'),
+                revokeLink: async () => void sent.push('revokeLink'),
+                share: async () => (sent.push('share'), { share: { id: 's2' } }),
+                ...extra.api,
+            },
+        });
+        h.identity.resolve();
+        await h.client.open(USER);
+        await h.client.ready();
+        await h.client.buildCatalogue(WS);
+        expect(h.client.writeRefusal(WS, null)).toBeNull();
+        return { ...h, net, sent };
+    }
+    const notes = { ...child, name: 'notes' } as DriveNode;
+
+    test('a stop the gate keeps back leaves the ledger as it was, and sends nothing', async () => {
+        const shares: Record<string, string[]> = { notes: ['sam'] };
+        const links: Record<string, string> = { l1: 'notes' };
+        const h = await behindable({
+            ledger: {
+                read: async () => ({ shares, links }),
+                addShare: async (node, person) => void (shares[node] = [person]),
+                removeShare: async (node) => {
+                    delete shares[node];
+                },
+                addLink: async (id, node) => void (links[id] = node),
+                removeLink: async (id) => {
+                    delete links[id];
+                },
+            },
+        });
+        h.net.offline = true;
+        await expect(h.client.changesSince(WS, 2)).rejects.toThrow('Failed to fetch');
+
+        await expect(
+            h.client.revokeShare(notes, { id: 's1', grantee: { id: 'sam' } } as never),
+        ).rejects.toThrow(NOT_CAUGHT_UP);
+        await expect(h.client.revokeLink(notes, { id: 'l1' } as never)).rejects.toThrow(
+            NOT_CAUGHT_UP,
+        );
+        expect(shares).toEqual({ notes: ['sam'] });
+        expect(links).toEqual({ l1: 'notes' });
+        expect(h.sent).toEqual([]);
+    });
+
+    test('a stop refused while behind touches nothing: the ledger is left as it was', async () => {
+        const shares: Record<string, string[]> = { notes: ['sam'] };
+        let removals = 0;
+        const h = await behindable({
+            ledger: {
+                read: async () => ({ shares, links: {} }),
+                addShare: async (node, person) => void (shares[node] = [person]),
+                removeShare: async (node) => {
+                    removals++;
+                    delete shares[node];
+                },
+                addLink: async () => {},
+                removeLink: async () => {},
+            },
+        });
+        // News the catch-up hasn't filed: behind.
+        h.net.held = deferred();
+        h.net.head = 3;
+        await h.client.changesSince(WS, 2);
+        await expect(
+            h.client.revokeShare(notes, { id: 's1', grantee: { id: 'sam' } } as never),
+        ).rejects.toThrow(ROW_UNSETTLED);
+        expect(removals).toBe(0);
+        expect(shares).toEqual({ notes: ['sam'] });
+        expect(h.sent).toEqual([]);
+        h.net.held.resolve();
+    });
+
+    test('a stop whose ledger write landed is sent, though news came meanwhile', async () => {
+        const shares: Record<string, string[]> = { notes: ['sam'] };
+        let h!: Awaited<ReturnType<typeof behindable>>;
+        h = await behindable({
+            ledger: {
+                read: async () => ({ shares, links: {} }),
+                addShare: async (node, person) => void (shares[node] = [person]),
+                // While the ledger is saved, a poll hears of a change from another device.
+                removeShare: async (node) => {
+                    delete shares[node];
+                    h.net.held = deferred();
+                    h.net.head = 3;
+                    await h.client.changesSince(WS, 2);
+                },
+                addLink: async () => {},
+                removeLink: async () => {},
+            },
+        });
+        await h.client.revokeShare(notes, { id: 's1', grantee: { id: 'sam' } } as never);
+        // The person asked for it, and the ledger already says so: it went.
+        expect(h.sent).toEqual(['revokeShare']);
+        expect(shares).toEqual({});
+        h.net.held!.resolve();
+    });
+
+    test('a family grant’s end the gate keeps back owes no removal from the folder’s list', async () => {
+        let pending: unknown[] = [];
+        const h = await behindable({
+            familyShares: {
+                readPending: () => pending,
+                writePending: (_ws: string, next: unknown[]) => void (pending = next),
+            } as never,
+        });
+        h.net.offline = true;
+        await expect(h.client.changesSince(WS, 2)).rejects.toThrow('Failed to fetch');
+
+        await expect(
+            h.client.endFamilyGrant(WS, {
+                kind: 'share',
+                id: 's1',
+                nodeId: 'notes',
+                granteeUserId: 'sam',
+                record: null,
+            }),
+        ).rejects.toThrow(NOT_CAUGHT_UP);
+        expect(pending).toEqual([]);
+        expect(h.sent).toEqual([]);
+    });
+
+    test('a share met by news while it is sealed is refused at once, never said to be going', async () => {
+        let h!: Awaited<ReturnType<typeof behindable>>;
+        let told = 0;
+        h = await behindable({
+            // News comes while the share is sealed: it doesn't wait for the catch-up to file it.
+            sealing: async () => {
+                h.net.held = deferred();
+                h.net.head = 3;
+                await h.client.changesSince(WS, 2);
+            },
+        });
+        await expect(
+            h.client.share(
+                notes,
+                { userId: 'sam', encryptionPublicKey: 'x', kemPublicKey: 'k' },
+                'viewer',
+                {
+                    onSend: () => {
+                        told++;
+                    },
+                },
+            ),
+        ).rejects.toThrow(ROW_UNSETTLED);
+        expect(h.sent).toEqual([]);
+        expect(told).toBe(0);
+        h.net.held!.resolve();
+    });
+
+    test('a confirmed workspace past what the catalogue filed holds writes until a pull reaches it', async () => {
+        let head = 2;
+        const h = await setup('saved', {
+            graceMs: 0,
+            api: {
+                // The server's feed stands at 5 as it confirms the drive; this device filed 2.
+                workspace: async () => ({ ...view('saved'), changeSeq: 5 }),
+                changes: async () => ({ ...feed(), nextCursor: head, head }),
+            },
+        });
+        h.identity.resolve();
+        await h.client.buildCatalogue(WS);
+        await h.client.open(USER);
+        await h.client.ready();
+        expect(h.client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+        head = 5;
+        await h.client.changesSince(WS, 2);
+        await vi.waitFor(() => expect(h.client.writeRefusal(WS, null)).toBeNull());
+    });
+
+    test('a share’s own change of its item is this session’s: a poll reporting it, not filed yet, holds nothing back', async () => {
+        let h!: Awaited<ReturnType<typeof behindable>>;
+        h = await behindable({
+            api: {
+                // Granting changes the item on the server, as sealedOnNode does.
+                share: async () => {
+                    h.net.head = 3;
+                    return { share: { id: 's2' }, changeSeq: 3 };
+                },
+            },
+        });
+        // Its news can't be pulled.
+        h.net.held = deferred();
+        await h.client.share(
+            notes,
+            { userId: 'sam', encryptionPublicKey: 'x', kemPublicKey: 'k' },
+            'viewer',
+        );
+        await h.client.changesSince(WS, 2);
+        expect(h.client.writeRefusal(WS, null)).toBeNull();
     });
 });

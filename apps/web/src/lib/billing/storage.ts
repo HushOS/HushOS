@@ -32,7 +32,10 @@ export async function removeEarlierVersions(
 ) {
     try {
         await queryClient.fetchQuery(driveOpenQueryOptions(userId));
-        const purged = await drainTrash(() => driveClient.discardSupersededVersions(), stands);
+        const purged = await drainTrash(
+            (check) => driveClient.discardSupersededVersions(check),
+            stands,
+        );
         if (purged === null) return null;
         await Promise.all([
             invalidateFolders(queryClient),

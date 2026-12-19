@@ -136,10 +136,12 @@ export function trashRun(
         // Rows carry their own folders: the catalogue leaves out what is in the Trash.
         const above = new Map(items.map((item) => [item.node.id, item.ancestors]));
         return {
-            restore: (workspaceId: string, ids: string[]) =>
-                client(workspaceId).restoreMany(workspaceId, ids),
-            purge: (workspaceId: string, ids: string[]) =>
-                client(workspaceId).purgeMany(workspaceId, ids),
+            // `refuse` asked again where each request really leaves (trash-batch.ts, `beforeSend`):
+            // a family refused or unanswered meanwhile, or a session that ended, sends nothing.
+            restore: (workspaceId: string, ids: string[], beforeSend?: () => void) =>
+                client(workspaceId).restoreMany(workspaceId, ids, beforeSend),
+            purge: (workspaceId: string, ids: string[], beforeSend?: () => void) =>
+                client(workspaceId).purgeMany(workspaceId, ids, beforeSend),
             ancestorsOf: (node: DriveNode) => above.get(node.id) ?? [],
             refuse,
             pause,
@@ -204,16 +206,21 @@ export function trashRun(
  * into the account signed in since. Resolves to what went, or null when the session ended first.
  */
 export async function drainTrash(
-    step: () => Promise<{ purged: number; remaining: number }>,
+    step: (beforeSend: () => void) => Promise<{ purged: number; remaining: number }>,
     stands: () => boolean,
     onStep?: (purged: number) => unknown,
 ) {
     let purged = 0;
+    // Asked again where each request leaves (the client's `sendAdmitted`): a sign-out that began
+    // between this check and the send sends nothing.
+    const stillHere = () => {
+        if (!stands()) throw new Error(RUN_OVER);
+    };
     for (;;) {
         if (!stands()) return null;
         let done;
         try {
-            done = await step();
+            done = await step(stillHere);
         } catch (error) {
             // The refusal a sign-out causes is no news to whoever is here next.
             if (!stands()) return null;

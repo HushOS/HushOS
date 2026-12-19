@@ -1325,7 +1325,8 @@ export async function shareNode(
             const shares = await driveRepository.listNodeShares(workspaceId, nodeId);
             const share = shares.find((row) => row.id === result.share.id);
             if (!share) throw notFound();
-            return { share: shareView(share) };
+            // Sharing changes the item (sealedOnNode): the number its change took, for its maker.
+            return { share: shareView(share), changeSeq: result.changeSeq };
         }
     }
 }
@@ -1356,7 +1357,7 @@ export async function resealShare(
     if (result.status === 'unsupported')
         throw new DriveError('unsupported', 'Update HushOS to share.', 409);
     if (result.status === 'family-sharing') throw familySharing();
-    return { resealed: true as const };
+    return { resealed: true as const, changeSeq: result.changeSeq };
 }
 
 export async function revokeShare(userId: string, workspaceId: string, shareId: string) {
@@ -1872,8 +1873,14 @@ export async function completeUpload(
 ) {
     await requireUploadAccess(userId, workspaceId, uploadId);
     /* Seen as whoever asks stands when it was settled, not when they asked. */
-    const completed = (result: { node: NodeRow | null; shareId: string | null }) => ({
+    const completed = (result: {
+        status: 'published' | 'completed';
+        node: NodeRow | null;
+        shareId: string | null;
+    }) => ({
         status: 'completed' as const,
+        // Not for one that was completed before: what it answers with may be someone else's change.
+        published: result.status === 'published',
         node: result.node ? viewFor(result)(result.node) : null,
     });
     const started = await driveRepository.startCompleting(workspaceId, uploadId, userId);
@@ -2002,6 +2009,7 @@ export async function attachUpload(
         case 'completed':
             return {
                 status: 'completed' as const,
+                published: result.status === 'published',
                 node: result.node ? viewFor(result)(result.node) : null,
             };
         case 'not-found':
@@ -2263,7 +2271,7 @@ export async function createLink(
         case 'family-sharing':
             throw familySharing();
         case 'ok':
-            return { link: linkView(result.link) };
+            return { link: linkView(result.link), changeSeq: result.changeSeq };
     }
 }
 
@@ -2323,7 +2331,7 @@ export async function updateLink(
         case 'forbidden':
             throw notYours();
         case 'ok':
-            return { link: linkView(result.link) };
+            return { link: linkView(result.link), changeSeq: result.changeSeq };
     }
 }
 

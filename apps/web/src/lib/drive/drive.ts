@@ -24,7 +24,7 @@ import {
     onGuardMovedElsewhere,
 } from '@/lib/trust/contacts';
 import { sessionNow } from '@/lib/account/device-session';
-import { driveApi, linkApi, reportApi } from '@/lib/drive/drive-api';
+import { driveApi, linkApi, reportApi, writeGate } from '@/lib/drive/drive-api';
 import { keyChangeWords } from '@/lib/families/key-change-words';
 import { asSaved } from '@/lib/drive/saved-here';
 import { heldToSession, restoreBatch, trashBatch, type TrashParts } from '@/lib/drive/trash-batch';
@@ -57,6 +57,7 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     // The drive it opens is this account's own, a personal drive: its new folders need not ask for epochs.
     lowEpochs: true,
     mirror: typeof indexedDB === 'undefined' ? undefined : createIndexedDbMirror(),
+    writeGate,
     trustGranter,
     // The server names the grantee here (a rotation, the re-seal pass): a legacy pin whose
     // migration can't be saved for room is sealed to its own keys unsaved, never left out.
@@ -369,9 +370,12 @@ export function refreshSharing(queryClient: QueryClient) {
 }
 
 /* Trash and Undo for a selection, sent through the Drive client of each item's workspace (lib/drive/trash-batch.ts). */
+// Each request's `refuse` (the session too, `heldToSession`) asked again where it leaves.
 const trashParts: Omit<TrashParts, 'purge'> = {
-    trash: (workspaceId, nodeIds) => clientFor(workspaceId).trashMany(workspaceId, nodeIds),
-    restore: (workspaceId, nodeIds) => clientFor(workspaceId).restoreMany(workspaceId, nodeIds),
+    trash: (workspaceId, nodeIds, beforeSend) =>
+        clientFor(workspaceId).trashMany(workspaceId, nodeIds, beforeSend),
+    restore: (workspaceId, nodeIds, beforeSend) =>
+        clientFor(workspaceId).restoreMany(workspaceId, nodeIds, beforeSend),
     ancestorsOf: (node) => clientFor(node.workspaceId).ancestorsOf(node.id),
     // The family folder's write state now, not when the selection was offered its menu.
     refuse: (workspaceId) => spaces.refuseChange(workspaceId) ?? null,

@@ -219,10 +219,7 @@ async function run({ page, steps }: Scenario) {
  * What this client still gets wrong. Each is expected to fail, so one that is fixed fails here
  * until it is taken off the list.
  */
-const WRONG: Record<string, string> = {
-    'a deletion the server forgets halfway through a sync is not missed':
-        'pullFeed heeds `resync` on the first page only',
-};
+const WRONG: Record<string, string> = {};
 
 describe('the feed scenarios both clients run', () => {
     test('names only scenarios there are', () => {

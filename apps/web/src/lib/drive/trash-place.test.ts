@@ -76,6 +76,11 @@ function setup(groupId: string | null) {
         whileWrapping: () => {},
         /* How many delete requests are turned away whole (409) before one is taken. */
         busyPurges: 0,
+        /*
+         * The write gate's wait for the feed, as a batch's client meets it: before the caller's checks
+         * at the dispatch boundary (`beforeSend`) and the request itself.
+         */
+        gateWait: async () => {},
     };
     const fake = (name: string) => {
         const record = (what: string) => {
@@ -114,7 +119,9 @@ function setup(groupId: string | null) {
                     ),
                 };
             },
-            purgeMany: async (workspaceId: string, ids: string[]) => {
+            purgeMany: async (workspaceId: string, ids: string[], beforeSend?: () => void) => {
+                await state.gateWait();
+                beforeSend?.();
                 record(`purgeMany ${workspaceId} ${ids.join(',')}`);
                 if (state.busyPurges-- > 0)
                     throw new DriveApiError('Try again in a moment.', 'conflict', 409);
@@ -227,6 +234,34 @@ describe('which client a Trash row’s request goes through', () => {
         expect(seen).toEqual([key('a')]);
         expect((error as Error).message).toBe('Keys changed.');
         expect(sent).toEqual([`family purgeMany ${FAMILY} a`]);
+    });
+});
+
+describe('a Trash run and the write gate', () => {
+    test('emptying the Trash asks whether the session stands again where each request leaves', async () => {
+        let signedIn = true;
+        let sent = 0;
+        // The client's request: a sign-out starts while the drive is confirmed, before it leaves.
+        const step = async (beforeSend: () => void) => {
+            signedIn = false;
+            beforeSend();
+            sent += 1;
+            return { purged: 10, remaining: 0 };
+        };
+        expect(await drainTrash(step, () => signedIn)).toBeNull();
+        expect(sent).toBe(0);
+    });
+
+    test('a family refused while a delete waits for the feed sends nothing: its checks are asked where it leaves', async () => {
+        const { sent, state, run } = setup(GROUP);
+        // The family's latest check went unanswered meanwhile.
+        state.gateWait = async () => {
+            state.refusal[FAMILY] = FAMILY_NOT_ACCEPTED;
+        };
+        const { gone, error } = await run.purge([row('a')]);
+        expect(gone).toEqual([]);
+        expect((error as Error).message).toBe(FAMILY_NOT_ACCEPTED);
+        expect(sent).toEqual([]);
     });
 });
 

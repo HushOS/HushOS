@@ -5,6 +5,7 @@ import { DriveApiError, type DriveApi, type NodeView } from './api';
 import type { DriveNode, Rpc } from './client';
 import { scopedId } from '../../db/src/ids';
 import { createMemoryJournal } from './journal';
+import type { WriteGate } from './write-gate';
 import {
     createTransferManager,
     type TransferManagerOptions,
@@ -157,8 +158,14 @@ export function harness(
         completeHold?: () => Promise<void>;
         /* A rewrap held until it resolves (a cancel or a lock while it is on its way). */
         rewrapHold?: () => Promise<void>;
+        /* A new upload's sealing held until it resolves (a worker busy with the uploads beside it). */
+        prepareHold?: () => Promise<void>;
         /* What an upload into a workspace waits for (DriveClient.ready, through the app). */
         writable?: TransferManagerOptions['writable'];
+        /* The write gate every request goes through, as the app wires it. */
+        gate?: WriteGate;
+        /* How many files go at once; two without it. */
+        slots?: number;
         /* The account's session (a sign-out closes it). */
         session?: TransferManagerOptions['session'];
         /* How many part addresses a begin hands back (all by default), and a lookup of more held until it resolves. */
@@ -309,6 +316,7 @@ export function harness(
             case 'driveUploadPrepare':
             case 'driveUploadReopen': {
                 const { plaintextSize } = input as CryptoRequests['driveUploadPrepare'];
+                if (operation === 'driveUploadPrepare') await options.prepareHold?.();
                 if (operation === 'driveUploadPrepare')
                     refuseOtherEpoch(input as CryptoRequests['driveUploadPrepare']);
                 if (operation === 'driveUploadPrepare')
@@ -561,7 +569,7 @@ export function harness(
     const published: string[] = [];
     const manager = createTransferManager({
         rpc,
-        api,
+        api: options.gate ? options.gate.wrap(api) : api,
         journal,
         stash: options.stash,
         random: options.random,
@@ -580,6 +588,7 @@ export function harness(
         claim: options.claim,
         session: options.session,
         writable: options.writable,
+        dispatch: options.gate?.dispatch,
         onPublished: (n) => published.push(n.id),
         // Ids as the server derives them, minted without Web Crypto's real-time digest,
         // which fake timers would never let resolve.
@@ -590,7 +599,7 @@ export function harness(
             return { id: scopedId(kind, workspaceId, seed)!, seed };
         },
         maxPartsInFlight: 3,
-        maxActiveFiles: 2,
+        maxActiveFiles: options.slots ?? 2,
         maxAttempts: 3,
     });
     // The fake store learns of a landed part the same way the journal does: from its etag.
@@ -605,7 +614,7 @@ export function harness(
     };
     return {
         manager,
-        api: api as Pick<DriveApi, 'beginUpload' | 'uploadState'>,
+        api: api as Pick<DriveApi, 'beginUpload' | 'uploadState' | 'completeUpload'>,
         calls,
         signed,
         givenEpochs,

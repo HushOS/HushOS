@@ -578,10 +578,11 @@ export const uploadStateResponse = t.Object({
 
 /*
  * POST /drive/uploads/:id/complete and /attach: the published node, or null when a retry finds
- * the upload completed and its node gone since.
+ * the upload completed and its node gone since. `published` is false for any such retry.
  */
 export const completedUploadResponse = t.Object({
     status: t.Literal('completed'),
+    published: t.Boolean(),
     node: t.Nullable(node),
 });
 
@@ -628,16 +629,23 @@ export const copyRemovedResponse = t.Object({
 });
 
 /* POST /drive/nodes/:id/shares: the new share as the owner lists it. */
-export const shareResponse = t.Object({ share: t.Object(shareFields) });
+export const shareResponse = t.Object({ share: t.Object(shareFields), changeSeq: t.Integer() });
 
 /* PUT /drive/shares/:id/envelope. */
-export const resealedResponse = t.Object({ resealed: t.Literal(true) });
+export const resealedResponse = t.Object({
+    resealed: t.Literal(true),
+    changeSeq: t.Integer(),
+});
 
 /* DELETE /drive/shares/:id and DELETE /drive/links/:id. */
 export const revokedResponse = t.Object({ revoked: t.Boolean() });
 
 /* POST /drive/nodes/:id/links and PATCH /drive/links/:id: the link as the owner lists it. */
-export const linkResponse = t.Object({ link: t.Object(linkFields) });
+export const linkResponse = t.Object({
+    link: t.Object(linkFields),
+    /* Null when only its end date changed, which changes nothing of the item. */
+    changeSeq: t.Nullable(t.Integer()),
+});
 
 /* PUT /drive/workspaces/:id/documents/:kind: the document as written. */
 export const putDocumentResponse = t.Object({

@@ -731,6 +731,7 @@ function processOf(srv: Server, disk: ReturnType<typeof createMemoryRunJournal>,
                           ).length,
                 forbidden,
             ),
+        holdingOnly: async (_ws, ids) => ids,
         mayPurge: () =>
             call(
                 'may-purge',

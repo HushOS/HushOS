@@ -29,7 +29,7 @@ export async function emptyTrashAll(
 ) {
     await queryClient.fetchQuery(driveOpenQueryOptions(userId));
     const purged = await drainTrash(
-        () => driveClient.emptyTrash(),
+        (check) => driveClient.emptyTrash(check),
         stands,
         (gone) => {
             onProgress?.(gone);

@@ -175,6 +175,16 @@ describe('completing', () => {
         expect(await files()).toBe(1);
         expect(await storage()).toEqual({ used: MiB, reserved: 0n });
     });
+
+    test('completed again, the file changed by someone else since: the answer says this request didn’t publish it', async () => {
+        const uploadId = await begun();
+        const first = await complete(uploadId);
+        expect(first.published).toBe(true);
+        await server.trashNode(owner.userId, owner.workspaceId, first.node!.id);
+        const again = await complete(uploadId);
+        expect(again).toMatchObject({ status: 'completed', published: false });
+        expect(again.node!.trashedAt).not.toBeNull();
+    });
 });
 
 /* The job finishes, an hour on, an upload whose object the store has and whose route went away. */

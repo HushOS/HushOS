@@ -166,6 +166,7 @@ function recoveryTab(runs: RunJournal, exclusive: SaveRunDeps['exclusive'], sent
             sent.push(`purge ${ids.join(',')}`);
             return new Map(ids.map((id) => [id, 'done' as const]));
         },
+        holdingOnly: async (_ws: string, ids: string[]) => ids,
         mayPurge: async () => true,
         abortUpload: async (_ws: string, id: string) => {
             sent.push(`abort ${id}`);

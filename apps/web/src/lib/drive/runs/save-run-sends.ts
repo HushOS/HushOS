@@ -11,12 +11,27 @@ import {
     type ItemFate,
     type SaveRunDeps,
 } from '@hushos/drive/save-runs';
-import { purgeBatch, type TrashParts } from '@/lib/drive/trash-batch';
+import {
+    purgeBatch,
+    RefusedAtSend,
+    refusing,
+    SESSION_OVER,
+    type TrashParts,
+} from '@/lib/drive/trash-batch';
 
 /* The two batch routes a clean-up sends, from the workspace's own client (lib/drive/drive.ts clientFor). */
 export type CleanUpClient = {
-    trashMany: (workspaceId: string, nodeIds: string[]) => Promise<{ results: TrashBatchItem[] }>;
-    purgeMany: (workspaceId: string, nodeIds: string[]) => Promise<{ results: PurgeBatchItem[] }>;
+    /* `check`: asked again right where the request leaves, synchronously; it throws to send nothing. */
+    trashMany: (
+        workspaceId: string,
+        nodeIds: string[],
+        check?: () => void,
+    ) => Promise<{ results: TrashBatchItem[] }>;
+    purgeMany: (
+        workspaceId: string,
+        nodeIds: string[],
+        check?: () => void,
+    ) => Promise<{ results: PurgeBatchItem[] }>;
 };
 
 /*
@@ -25,15 +40,25 @@ export type CleanUpClient = {
  * forever, every try of an abort and every resend of a busy delete, so a sign-out between two
  * sends nothing more, under no other account. `refuseChange` is asked at the same points before
  * a trash or a delete forever: a family folder that may not be changed now (read-only here, its
- * keys changed, not known) has nothing removed, and the items stay `refused` (the row kept).
+ * keys changed, not known) has nothing removed, and the items stay `refused` (the row kept). The
+ * session and `refuseNow`, what is known of that without asking, are checked once more where each
+ * request leaves, since the drive is confirmed in between.
  */
 export function cleanUpSends(
     stillOn: () => boolean,
     clientFor: (workspaceId: string) => CleanUpClient,
     abort: (workspaceId: string, uploadId: string) => Promise<unknown>,
     refuseChange: (workspaceId: string) => Promise<string | null>,
-    options: { pause?: (ms: number) => Promise<void> } = {},
+    options: {
+        pause?: (ms: number) => Promise<void>;
+        refuseNow?: (workspaceId: string) => string | null;
+    } = {},
 ): Pick<SaveRunDeps, 'abortUpload' | 'trash' | 'purge'> {
+    const check = (workspaceId: string) =>
+        refusing(
+            (ws) => (stillOn() ? (options.refuseNow?.(ws) ?? null) : SESSION_OVER),
+            workspaceId,
+        );
     return {
         // An upload still finishing is asked about again for about ten seconds (askAbort).
         abortUpload: (workspaceId, uploadId) =>
@@ -46,11 +71,17 @@ export function cleanUpSends(
                     return fates;
                 }
                 try {
-                    const answer = await clientFor(workspaceId).trashMany(workspaceId, batch);
+                    const answer = await clientFor(workspaceId).trashMany(
+                        workspaceId,
+                        batch,
+                        check(workspaceId),
+                    );
                     for (const [id, fate] of trashFatesOf(answer.results)) fates.set(id, fate);
                 } catch (error) {
+                    if (error instanceof RefusedAtSend)
+                        for (const id of batch) fates.set(id, 'refused');
                     // A family manager's pause is not lost access: kept for after the hold.
-                    if (heldNow(error)) for (const id of batch) fates.set(id, 'held');
+                    else if (heldNow(error)) for (const id of batch) fates.set(id, 'held');
                     else if (deniedWhole(error)) for (const id of batch) fates.set(id, 'denied');
                     else throw error;
                 }
@@ -62,7 +93,7 @@ export function cleanUpSends(
             const refusedWhole = new Set<string>();
             const heldWhole = new Set<string>();
             const send = whileSignedIn(stillOn, (w: string, n: string[]) =>
-                clientFor(w).purgeMany(w, n),
+                clientFor(w).purgeMany(w, n, check(w)),
             );
             const parts: TrashParts = {
                 trash: () => Promise.reject(new Error('not used')),

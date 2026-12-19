@@ -161,3 +161,35 @@ describe('a family folder that may not be changed', () => {
         expect(resend.sent).toEqual(['purge 1']);
     });
 });
+
+describe('the clean-up where each request leaves', () => {
+    test.each([
+        ['a sign-out', { on: false, refused: null }],
+        ['the family folder turning read-only', { on: true, refused: 'Read-only now.' }],
+    ])('%s while the drive is confirmed for it: nothing is sent', async (_what, then) => {
+        const sent: string[] = [];
+        const now = { on: true, refused: null as string | null };
+        // As DriveClient sendAdmitted: the drive confirmed, then the check and the send together.
+        const request = async (what: string, check?: () => void) => {
+            await Promise.resolve();
+            Object.assign(now, then);
+            check?.();
+            sent.push(what);
+            return { results: [] };
+        };
+        const sends = cleanUpSends(
+            () => now.on,
+            () => ({
+                trashMany: (_ws, _ids, check) => request('trash', check),
+                purgeMany: (_ws, _ids, check) => request('purge', check),
+            }),
+            async () => {},
+            async () => null,
+            { pause: async () => {}, refuseNow: () => now.refused },
+        );
+        expect((await sends.trash('ws', ['node-a'])).get('node-a')).toBe('refused');
+        Object.assign(now, { on: true, refused: null });
+        expect((await sends.purge('ws', ['node-a'])).get('node-a')).toBe('refused');
+        expect(sent).toEqual([]);
+    });
+});

@@ -17,6 +17,7 @@ import {
 } from './transfers';
 import { abandonRuns, liveRuns, lockGeneration, lockRuns, resultsWaiting } from './save-runs-live';
 import { sourcesSignatureForms, type ResultSource } from './trust';
+import { isUnsent } from './write-gate';
 import { UploadFeed } from './upload-feed';
 
 /*
@@ -116,9 +117,12 @@ export class SaveRefused extends Error {
  * person's to clean up (the share ended, the family was left), so there is
  * nothing more they can do and the row goes. `left` when the clean-up could
  * not finish (no network, an item refused): the run's row stays for the next
- * open.
+ * open. `kept-in-trash`: a folder it made holds, or may hold, something it
+ * didn't put there (another person's file, or one's own from another device),
+ * so it stays in the Trash, to be put back from there, and is never deleted
+ * forever; the row goes.
  */
-export type Cleanup = 'deleted' | 'trashed' | 'nothing' | 'left' | 'no-access';
+export type Cleanup = 'deleted' | 'trashed' | 'kept-in-trash' | 'nothing' | 'left' | 'no-access';
 
 export type StopReason = 'cancelled' | 'no-room' | 'failed' | 'locked' | 'signed-out';
 
@@ -182,7 +186,7 @@ const OPENINGS: Record<Exclude<StopReason, 'failed'>, string> = {
  * saved" once a new version landed, while one may still land, or while new
  * files or folders it made may still be there (`remains`: `left` when the
  * row stays for the next open, `no-access` when the space is no longer the
- * person's to clean up).
+ * person's to clean up, `in-trash` when it was left in the Trash).
  */
 export function stoppedWords(
     reason: StopReason,
@@ -191,7 +195,7 @@ export function stoppedWords(
         failure?: string | null;
         keptVersions?: number;
         uncertainVersions?: number;
-        remains?: 'left' | 'no-access' | 'stays' | 'held' | null;
+        remains?: 'left' | 'no-access' | 'stays' | 'held' | 'in-trash' | null;
     } = {},
 ) {
     const kept = options.keptVersions ?? 0;
@@ -205,7 +209,9 @@ export function stoppedWords(
                 ? ' Some of what was made may still be there.'
                 : options.remains === 'held'
                   ? ' Changes are paused in this family, so what was made is still there. You’ll be asked about it next time.'
-                  : '';
+                  : options.remains === 'in-trash'
+                    ? ' What was made is in the Trash, not deleted, since something else may be in it.'
+                    : '';
     const opening =
         reason === 'failed'
             ? sentence(options.failure ?? 'This couldn’t be saved.')
@@ -360,6 +366,8 @@ export function ownIdTaken(error: unknown) {
 }
 
 export function refusedOutright(error: unknown) {
+    // Kept back by the write gate: it never left the browser.
+    if (isUnsent(error)) return true;
     return (
         error instanceof DriveApiError &&
         error.status >= 400 &&
@@ -492,6 +500,15 @@ export type SaveRunDeps = {
      */
     trash: (workspaceId: string, nodeIds: string[]) => Promise<Map<string, ItemFate>>;
     purge: (workspaceId: string, nodeIds: string[]) => Promise<Map<string, ItemFate>>;
+    /*
+     * Of `ids`, in the Trash now, those that are files or hold nothing but `ours`: the rest are never
+     * deleted forever, nor is one this device can't answer for (DriveClient `holdingOnly`).
+     */
+    holdingOnly: (
+        workspaceId: string,
+        ids: string[],
+        ours: ReadonlySet<string>,
+    ) => Promise<string[]>;
     /*
      * Whether the person may delete forever in a workspace: the server lets
      * only a member (their own, their family's folders), never an editor
@@ -787,6 +804,8 @@ function createRun(
      * that landed: only these may still be there after a clean-up that couldn't remove them.
      */
     const mayBePublished = new Set<string>();
+    /* The folders among them, answered or not: what a clean-up looks inside before deleting forever. */
+    const foldersSent = new Set<string>();
     /*
      * Folder creations sent and not yet answered: a stop waits for each to settle before its
      * clean-up asks the server, so a folder the server creates after the clean-up looked (and
@@ -1024,6 +1043,10 @@ function createRun(
             resolve: () => {},
             reject: () => {},
         };
+        // Whether this output's attach put its node on the row (`onAttach`), to take it off unsent.
+        let attachAdded = false;
+        // Whether its completion's record made its node maybe published (`beforeComplete`).
+        let completeAdded = false;
         const settledPromise = new Promise<unknown>((resolve, reject) => {
             output.resolve = resolve;
             output.reject = reject;
@@ -1077,6 +1100,8 @@ function createRun(
                             output.nodeId = nodeId;
                             if (!output.tracked) return;
                             // Both kept until it lands: the begun node never published, the new one may.
+                            attachAdded =
+                                !row.nodeIds.includes(nodeId) && !mayBePublished.has(nodeId);
                             if (!row.nodeIds.includes(nodeId)) row.nodeIds.push(nodeId);
                             void persist();
                             // On disk before the attach is sent, or not sent at all.
@@ -1084,13 +1109,33 @@ function createRun(
                             if (stopping) throw new Error('This save run is stopping.');
                             mayBePublished.add(nodeId);
                         },
+                        // Kept back unsent by the write gate after it was recorded: never made, so
+                        // the clean-up never names it (a gate still behind would refuse the batch).
+                        onAttachUnsent: ({ nodeId }) => {
+                            if (!attachAdded) return;
+                            attachAdded = false;
+                            row.nodeIds = row.nodeIds.filter((id) => id !== nodeId);
+                            mayBePublished.delete(nodeId);
+                            answered(nodeId);
+                            void persist();
+                        },
                         // On disk before the completion is sent: nothing is published that the row
                         // the next open cleans up from does not name.
                         beforeComplete: async () => {
                             await recorded();
                             if (stopping) throw new Error('This save run is stopping.');
                             if (output.uploadId) completing.add(output.uploadId);
+                            completeAdded =
+                                output.nodeId !== null && !mayBePublished.has(output.nodeId);
                             if (output.nodeId) mayBePublished.add(output.nodeId);
+                        },
+                        // Never sent after all (the write gate, a cancel at dispatch): neither
+                        // completing nor maybe published, so a clean-up counts nothing as saved.
+                        onCompleteUnsent: () => {
+                            if (output.uploadId) completing.delete(output.uploadId);
+                            if (completeAdded && output.nodeId)
+                                mayBePublished.delete(output.nodeId);
+                            completeAdded = false;
                         },
                     },
                 },
@@ -1177,6 +1222,7 @@ function createRun(
                 versionUploads,
                 completing,
                 published: mayBePublished,
+                folders: foldersSent,
                 mayExist,
                 current,
             }).catch(() => ({
@@ -1280,6 +1326,7 @@ function createRun(
                     await Promise.resolve();
                     if (stopping) throw new Error('This save run is stopping.');
                     mayBePublished.add(id);
+                    foldersSent.add(id);
                     mintedId = id;
                     if (recordIt) sentId = id;
                     if (sent) creating.add(sent);
@@ -1341,6 +1388,18 @@ function createRun(
                             parentNow = fresh;
                         }
                         continue;
+                    }
+                    // Kept back by the write gate: never sent, so never made. Its id leaves the row
+                    // and what may be published, or the clean-up would name it beside what was
+                    // made, and a gate still behind would refuse that whole batch.
+                    if (isUnsent(error)) {
+                        const unsent = sentId ?? mintedId;
+                        if (unsent) {
+                            row.nodeIds = row.nodeIds.filter((id) => id !== unsent);
+                            answered(unsent);
+                            mayBePublished.delete(unsent);
+                            void persist();
+                        }
                     }
                     throw error;
                 } finally {
@@ -1517,6 +1576,10 @@ async function cleanUp(
         completing?: Set<string>;
         /* Nodes whose publication was sent; without it (an interrupted run), any may have been. */
         published?: Set<string>;
+        /* Folders among them; without it (an interrupted run), any node may be one. */
+        folders?: Set<string>;
+        /* The person was told everything in what goes is deleted with it. */
+        everything?: boolean;
         /* Folders whose creation got no definite answer: one not found yet may still be made. */
         mayExist?: Set<string>;
         /* The run's session: once it ends (a sign-out) nothing more is asked or written. */
@@ -1531,7 +1594,7 @@ async function cleanUp(
      * `held` when a family manager's pause kept the clean-up from them (the row kept for later),
      * `stays` when a sign-out stopped the clean-up (the journal went with the account).
      */
-    remains: 'left' | 'no-access' | 'held' | 'stays' | null;
+    remains: 'left' | 'no-access' | 'held' | 'stays' | 'in-trash' | null;
     /* Kept for a folder whose creation may still land (mayExist), not found yet. */
     waiting: boolean;
     /* Those folders, when they are all that kept the row: everything else was settled. */
@@ -1617,9 +1680,14 @@ async function cleanUp(
         () => {
             held = true;
         },
-        { published: options.published, destinations: row.destinations },
+        {
+            published: options.published,
+            folders: options.folders,
+            everything: options.everything,
+            destinations: row.destinations,
+        },
     ).catch((): Cleanup => 'left');
-    removed = discarded === 'deleted' || discarded === 'nothing';
+    removed = discarded === 'deleted' || discarded === 'nothing' || discarded === 'kept-in-trash';
     // A folder whose creation went unanswered, not found now: the server may still make it.
     if (!stillOn()) return signedOutNow();
     const waitingOn = [...(options.mayExist ?? [])].filter((id) => notFound.has(id));
@@ -1650,7 +1718,9 @@ async function cleanUp(
     // Said by whether anything may remain: a pause that kept only a reservation (a version never
     // published, an upload's room) keeps the row for later but says nothing remains.
     const remains = !someRemain
-        ? null
+        ? discarded === 'kept-in-trash'
+            ? ('in-trash' as const)
+            : null
         : held && cleanup === 'left'
           ? ('held' as const)
           : cleanup === 'left'
@@ -1723,7 +1793,7 @@ function swapRow(
 
 /* Published results to the Trash, then deleted forever where the person may; anything refused is `left`. */
 async function discard(
-    deps: Pick<SaveRunDeps, 'trash' | 'purge' | 'mayPurge' | 'lookFolder'>,
+    deps: Pick<SaveRunDeps, 'trash' | 'purge' | 'mayPurge' | 'lookFolder' | 'holdingOnly'>,
     workspaceId: string,
     nodeIds: string[],
     /* Asked before every request: false (a sign-out) stops here, leaving the rest. */
@@ -1735,6 +1805,10 @@ async function discard(
     reach: {
         /* Nodes whose publication was sent; without it (an interrupted run), any may have been. */
         published?: Set<string>;
+        /* Which of the nodes are folders; without them, any may be. */
+        folders?: Set<string>;
+        /* Whatever the folders hold goes too: the person was told so. */
+        everything?: boolean;
         /* The folders the nodes were made in (the run's targets); without them, reach is unknown. */
         destinations?: string[];
     } = {},
@@ -1770,14 +1844,23 @@ async function discard(
     if (mayPurge === null) return 'left';
     if (!mayPurge) return 'trashed';
     if (!stillOn()) return 'left';
-    const purged = await deps.purge(workspaceId, inTrash);
-    if (inTrash.some((id) => purged.get(id) === 'held')) {
+    // A folder is deleted forever with everything in it, so it is looked into first: anything someone
+    // put there meanwhile is theirs. In the Trash already, nothing more can be put in.
+    const looked = reach.everything ? [] : inTrash.filter((id) => reach.folders?.has(id) ?? true);
+    const ours = new Set([...nodeIds, ...(reach.published ?? [])]);
+    const clear = looked.length
+        ? await deps.holdingOnly(workspaceId, looked, ours).catch((): string[] => [])
+        : [];
+    const going = inTrash.filter((id) => !looked.includes(id) || clear.includes(id));
+    if (!going.length) return 'kept-in-trash';
+    if (!stillOn()) return 'left';
+    const purged = await deps.purge(workspaceId, going);
+    if (going.some((id) => purged.get(id) === 'held')) {
         onHeld();
         return 'left';
     }
-    if (inTrash.some((id) => !['done', 'gone'].includes(purged.get(id) ?? 'refused')))
-        return 'left';
-    return 'deleted';
+    if (going.some((id) => !['done', 'gone'].includes(purged.get(id) ?? 'refused'))) return 'left';
+    return going.length < inTrash.length ? 'kept-in-trash' : 'deleted';
 }
 
 /*
@@ -1986,7 +2069,12 @@ async function cleanUpNow(deps: SaveRunDeps, row: RunRow) {
     // The session this clean-up began in: after a sign-out it asks nothing more and writes nothing.
     const current = () => signedIn(deps);
     if (!current()) return 'left';
-    const result = await cleanUp(deps, row, [], { mayExist, current });
+    const result = await cleanUp(deps, row, [], {
+        mayExist,
+        current,
+        // Offered as a folder found since, with how many items it holds: the answer was for them all.
+        everything: row.holds !== undefined || row.uncounted === true,
+    });
     // Kept only to wait for folders that may still land, all else done: the row names just those,
     // with the person's answer, and later opens only look for them (interruptedRuns).
     const waitingOn = result.onlyWaitingOn;

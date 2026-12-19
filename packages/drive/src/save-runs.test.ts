@@ -65,6 +65,7 @@ import { DESTINATION_CHANGED } from './transfers';
 import { freeLock, runLocks } from './save-runs.locks.harness';
 import type { EnqueueInput, TransferManagerOptions, UploadItem } from './transfers';
 import { sourcesSignatureForms } from './trust';
+import { WriteRefused } from './write-gate';
 
 /*
  * The save path decides, before anything is made, whether a run may write and
@@ -461,6 +462,8 @@ function world(
         denied: false,
         /* A family manager paused this person's changes: every write refused `held` (403). */
         held: false,
+        /* What each folder holds, whoever put it there. */
+        inside: new Map<string, string[]>(),
         /* Items in a folder, for lookFolder. */
         items: new Map<string, number>(),
         /* There, but out of this person's reach (a share that ended): answered not found. */
@@ -554,6 +557,8 @@ function world(
             }
             return fates;
         },
+        holdingOnly: async (_ws, ids, ours) =>
+            ids.filter((id) => (server.inside.get(id) ?? []).every((held) => ours.has(held))),
         mayPurge: async () => options.member ?? true,
         findChild: async (_parent, id) => (server.live.has(id) ? folder(id) : null),
         lookFolder: async (_ws, id) => {
@@ -1158,6 +1163,64 @@ describe('a save run', () => {
         expect(resultsWaiting()).toBe(false);
     });
 
+    test('a cancel deletes a folder the run made only while nothing but the run’s own is in it', async () => {
+        for (const [also, purged, cleanup] of [
+            [[], ['made-1', 'node-b'], 'deleted'],
+            // Someone moved their own file in meanwhile: deleting the folder forever would take it.
+            [['theirs'], ['node-b'], 'kept-in-trash'],
+        ] as const) {
+            const w = world();
+            const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
+            const made = await run.folder('Extracted', { sources: OWN_WRITING });
+            void run
+                .file({ name: 'a', bytes: bytes(), mime: null, into: made, ...own })
+                .catch(() => {});
+            void run.file({ name: 'b', bytes: bytes(), mime: null, ...own }).catch(() => {});
+            await tick();
+            const [a, b] = w.ids();
+            w.begin(a!, 'up-a', 'node-a');
+            w.land(a!, 'node-a', 'up-a');
+            w.begin(b!, 'up-b', 'node-b');
+            w.land(b!, 'node-b', 'up-b');
+            await tick();
+            w.server.inside.set('made-1', ['node-a', ...also]);
+            const stopped = await run.cancel();
+            expect([...w.server.purged].sort()).toEqual(purged);
+            expect(w.server.trash.has('made-1')).toBe(cleanup === 'kept-in-trash');
+            expect(stopped.cleanup).toBe(cleanup);
+            expect(stopped.message).toBe(
+                cleanup === 'deleted'
+                    ? RUN_CANCELLED
+                    : 'Cancelled. What was made is in the Trash, not deleted, since something else may be in it.',
+            );
+            expect(w.runs.rows.size).toBe(0);
+        }
+    });
+
+    test('what an interrupted run made is left in the Trash when a folder holds what its row never named', async () => {
+        const w = world();
+        const left: RunRow = {
+            id: 'r',
+            account: 'me',
+            workspaceId: 'ws-own',
+            nodeIds: ['made', 'node-a'],
+            uploadIds: [],
+            at: 1,
+        };
+        await w.runs.put(left);
+        w.server.live.add('made').add('node-a');
+        w.server.inside.set('made', ['unknown']);
+        expect(await cleanUpInterrupted(w.deps, left)).toBe('kept-in-trash');
+        expect([...w.server.purged]).toEqual(['node-a']);
+        expect(w.server.trash.has('made')).toBe(true);
+        expect(w.runs.rows.size).toBe(0);
+        // Told how many items a folder found later holds, the person deletes them all.
+        const told: RunRow = { ...left, nodeIds: ['made'], holds: 1 };
+        await w.runs.put(told);
+        expect(await cleanUpInterrupted(w.deps, told)).toBe('deleted');
+        expect(w.server.purged.has('made')).toBe(true);
+    });
+
     test('a result handed in while the run is stopping is refused and never reaches the queue; finish fails too', async () => {
         const w = world();
         const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
@@ -1288,6 +1351,46 @@ describe('a save run', () => {
         ).rejects.toThrow();
         await stopping;
         expect(w.server.purged.has('node-sibling')).toBe(true);
+    });
+
+    test('an attach the write gate kept back after the run recorded it leaves the row as it was', async () => {
+        const w = world();
+        const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
+        void run.file({ name: 'a', bytes: bytes(), mime: null, ...own }).catch(() => {});
+        await tick();
+        const [a] = w.ids();
+        w.begin(a!, 'up-a', 'node-begun');
+        const produced = w.queued.get(a!)!.input.produced!;
+        await produced.onAttach!({ workspaceId: 'ws-own', nodeId: 'node-sibling' });
+        // Refused unsent where it leaves: never made, so the clean-up never names it.
+        produced.onAttachUnsent!({ workspaceId: 'ws-own', nodeId: 'node-sibling' });
+        await tick();
+        expect(w.runs.rows.get(run.id)!.nodeIds).toEqual(['node-begun']);
+    });
+
+    test('a completion the write gate kept back after the run recorded it is never counted as maybe saved', async () => {
+        const w = world();
+        // The server says the upload is still open: no completion ever reached it.
+        w.deps.abortUpload = (_ws, _uploadId) =>
+            askAbort(
+                async () => {
+                    throw new DriveApiError('refused', 'conflict', 409, { upload: 'completing' });
+                },
+                { stillOn: () => true, pause: async () => {} },
+            );
+        const doc = { ...folder('doc'), kind: 'file', parentId: 'f' } as DriveNode;
+        const run = await startRun(w.deps, { targets: [doc, folder('f')], results: [] });
+        void run
+            .version({ file: doc, folder: folder('f'), startedFrom: 'v1', bytes: bytes(), ...own })
+            .catch(() => {});
+        await tick();
+        const [version] = w.ids();
+        w.begin(version!, 'up-v', 'doc');
+        const produced = w.queued.get(version!)!.input.produced!;
+        await produced.beforeComplete!();
+        produced.onCompleteUnsent!();
+        const stopped = await run.cancel();
+        expect(stopped.uncertainVersions).toBe(0);
     });
 
     test('per-item refusals, a purge left busy or no answer to an abort keep the row: nothing is called deleted', async () => {
@@ -1610,6 +1713,31 @@ describe('a save run', () => {
         const before = tries;
         await expect(run.folder('Again', own)).rejects.toMatchObject({ reason: 'failed' });
         expect(tries).toBe(before + 1);
+    });
+
+    test('a folder creation the write gate kept back is never named for the clean-up, only the one made', async () => {
+        const w = world();
+        const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
+        w.deps.makeFolder = async (parent, _name, _signAs, minted) => {
+            await minted('made');
+            w.server.live.add('made');
+            return folder('made', parent.workspaceId);
+        };
+        await run.folder('Out', own);
+        // The next is minted, then refused before it leaves (the feed behind): never made.
+        w.deps.makeFolder = async (_parent, _name, _signAs, minted) => {
+            await minted('kept');
+            throw new WriteRefused();
+        };
+        // What the clean-up asks to remove, batch by batch.
+        const asked: string[][] = [];
+        const trash = w.deps.trash.bind(w.deps);
+        w.deps.trash = async (ws, ids) => (asked.push(ids), trash(ws, ids));
+        await expect(run.folder('Again', own)).rejects.toMatchObject({ reason: 'failed' });
+        await run.cancel().catch(() => {});
+        // Named beside it, the folder never made would have the gate refuse the whole batch.
+        expect(asked).toEqual([['made']]);
+        expect(w.server.purged).toEqual(new Set(['made']));
     });
 
     test('a rotation retry whose fresh listing names another folder makes nothing there', async () => {

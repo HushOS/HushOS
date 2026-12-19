@@ -1095,7 +1095,7 @@ describe('rotation', () => {
                 keyEpoch: resealed.keyEpoch,
                 shareEnvelope: randomBytes(4565),
             }),
-        ).toEqual({ status: 'ok' });
+        ).toMatchObject({ status: 'ok' });
         expect(await send(resealedWork, ws.targetEpoch)).toBe('stale');
         expect(await live(driveShares, earlyShare)).toEqual({
             revokedAt: null,

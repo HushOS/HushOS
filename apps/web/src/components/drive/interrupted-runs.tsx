@@ -41,6 +41,11 @@ export function InterruptedRuns() {
                     type: 'error',
                     title: 'You can no longer change that folder, so what was made may still be there.',
                 });
+            else if (outcome === 'kept-in-trash')
+                toast.add({
+                    type: 'success',
+                    title: 'What was made is in the Trash, not deleted, since something else may be in it.',
+                });
             else if (outcome === 'left' || outcome === 'busy' || outcome === 'not-recorded')
                 toast.add({
                     type: 'error',

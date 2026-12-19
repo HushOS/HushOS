@@ -27,7 +27,7 @@ import {
     waitsForKeyChange,
 } from '@/lib/drive/drive';
 import { noteSaved } from '@/lib/drive/saved-here';
-import { driveApi } from '@/lib/drive/drive-api';
+import { driveApi, writeGate } from '@/lib/drive/drive-api';
 import { lostAccess, openForWriting, sharedRefusal } from '@/lib/drive/shared-folder';
 import { askCollision } from '@/lib/drive/transfers/collisions';
 import { createLanding } from '@/lib/drive/transfers/landing';
@@ -249,9 +249,17 @@ export const transfers = createTransferManager({
     rpc: authClient.rpc,
     claim: claimUpload,
     // Each destination's own client confirms it first (DriveClient.ready): one's own drive, a
-    // share's (through one's own client), or a family folder's.
-    writable: (workspaceId) => clientFor(workspaceId).ready(workspaceId),
+    // share's (through one's own client), or a family folder's. Then, while that client's feed is
+    // behind the server's head, it brings the feed in and waits, and is refused if it can't
+    // (rule 9): nothing is sealed meanwhile, and the gate on every request asks again as it goes.
+    writable: async (workspaceId) => {
+        const client = clientFor(workspaceId);
+        await client.ready(workspaceId);
+        await client.admitWrite(workspaceId);
+    },
     api: driveApi,
+    // A run's record, and the cancel and lock checks, made where the request leaves the write gate.
+    dispatch: writeGate.dispatch,
     journal: typeof indexedDB === 'undefined' ? undefined : createIndexedDbJournal(),
     // Nothing is queued from a sign-out until the next sign-in, nor by work begun before one.
     session: deviceSession,

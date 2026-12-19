@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { deleteDB, openDB } from 'idb';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
     DriveApiError,
     type ChangeFeed,
@@ -10,6 +10,14 @@ import {
 } from './api';
 import { createDriveClient, type Rpc } from './client';
 import { createIndexedDbMirror, createMemoryMirror, type TreeMirror } from './mirror';
+import { CHUNK, fakeFile, harness, node as transferNode } from './transfers.harness';
+import {
+    createWriteGate,
+    DRIVE_CLOSED,
+    NOT_CAUGHT_UP,
+    ROW_UNSETTLED,
+    type WriteGate,
+} from './write-gate';
 import { integrityIssues, PENDING, shownIntegrity } from './trust';
 
 /*
@@ -1810,5 +1818,1259 @@ describe('rows filed before their check', () => {
         expect(shownIntegrity(client.localListing('root')!.children[0]!.integrity)?.metadata).toBe(
             'verified',
         );
+    });
+});
+
+/*
+ * Rule 9's write gate (docs/fast-open-design.md, write-gate.ts): once a client has drawn rows from
+ * the device's copy or built its catalogue, every write to its workspace that goes through the
+ * gated api is refused while its feed isn't at the server's head, and goes once it is. What is
+ * shown never goes back for it.
+ */
+type Server = ReturnType<typeof server>;
+const allVerified = async (_ws: string, nodes: { id: string }[]) =>
+    nodes.map((n) => ({
+        id: n.id,
+        metadata: 'verified' as const,
+        via: null,
+        metadataRekey: null,
+        versions: [],
+    }));
+/* A tab whose requests go through the write gate, and the writes that reached the server. */
+function gatedTab(
+    s: Server,
+    mirror: TreeMirror,
+    options: {
+        worker?: Rpc;
+        verify?: typeof allVerified;
+        graceMs?: number;
+        gate?: WriteGate;
+    } = {},
+) {
+    const gate = options.gate ?? createWriteGate();
+    const sent: string[] = [];
+    const begun = new Map<string, { id: string; parentId: string }>();
+    const base = {
+        ...s.api,
+        // Numbered as the real server numbers (packages/db nextChangeSeq): one for each item a write
+        // changes, named in its reply, and none for a write that changes none (an upload begun).
+        trash: async (_ws: string, nodeId: string) => {
+            sent.push(`trash ${nodeId}`);
+            s.trash(nodeId);
+            return { node: s.rows.get(nodeId)!.node };
+        },
+        trashBatch: async (_ws: string, nodeIds: string[]) => {
+            sent.push(`trashBatch ${nodeIds.join(' ')}`);
+            return {
+                results: nodeIds.map((id) => {
+                    if (!s.rows.has(id)) return { id, status: 'refused', reason: 'not-found' };
+                    s.trash(id);
+                    const { changeSeq } = s.rows.get(id)!.node;
+                    return { id, status: 'trashed', trashedAt: 'now', changeSeq };
+                }),
+            };
+        },
+        purgeBatch: async (_ws: string, nodeIds: string[]) => {
+            sent.push(`purgeBatch ${nodeIds.join(' ')}`);
+            return {
+                results: nodeIds.map((id) => {
+                    if (!s.rows.has(id)) return { id, status: 'refused', reason: 'not-found' };
+                    s.purge(id);
+                    return { id, status: 'purged', changeSeq: s.rows.get(id)!.node.changeSeq };
+                }),
+            };
+        },
+        createFolders: async (_ws: string, folders: { id: string; parentId: string }[]) => {
+            sent.push(`createFolders ${folders.map((folder) => folder.id).join(' ')}`);
+            for (const { id, parentId } of folders) s.folder(id, parentId);
+            const nodes = folders.map((folder) => s.rows.get(folder.id)!.node);
+            return { nodes, changeSeq: nodes.at(-1)!.changeSeq };
+        },
+        beginUpload: async (_ws: string, input: { node: { id: string; parentId: string } }) => {
+            sent.push(`beginUpload ${input.node.id}`);
+            const upload = { id: `upload-${input.node.id}`, nodeId: input.node.id };
+            begun.set(upload.id, input.node);
+            return { upload, parts: [], urlExpiresAt: '' };
+        },
+        completeUpload: async (_ws: string, uploadId: string) => {
+            sent.push(`completeUpload ${uploadId}`);
+            const { id, parentId } = begun.get(uploadId)!;
+            s.file(id, parentId);
+            return { status: 'completed', published: true, node: s.rows.get(id)!.node };
+        },
+        abortUpload: async (_ws: string, uploadId: string) => {
+            sent.push(`abortUpload ${uploadId}`);
+            return { aborted: true };
+        },
+        attachUpload: async (
+            _ws: string,
+            uploadId: string,
+            input: { mode: string; node?: { id: string; parentId: string } },
+        ) => {
+            sent.push(`attachUpload ${uploadId}`);
+            // A sibling's reply names the node it published; a same-node attach, the file it replaced.
+            if (input.node) s.file(input.node.id, input.node.parentId);
+            else s.rename('a.md', 'a.md');
+            const { node } = s.rows.get(input.node?.id ?? 'a.md')!;
+            return { status: 'completed', published: true, node };
+        },
+    } as unknown as DriveApi;
+    const api = gate.wrap(base);
+    const client = createDriveClient(options.worker ?? rpc, api, {
+        mirror,
+        verify: options.verify ?? allVerified,
+        writeGate: gate,
+        // Refused at once while behind, unless a test lets it wait for the feed.
+        writeGraceMs: options.graceMs ?? 0,
+    });
+    return { client, api, base, sent };
+}
+/* Where the server's feed stands now: a poll from here is empty. */
+async function head(s: Server) {
+    return (await s.api.changes(WS, 0, 100_000)).nextCursor;
+}
+/* The tab's own pulls (the app's polls name no page size), each where it started. */
+function recordPulls(base: DriveApi) {
+    const sinces: number[] = [];
+    const changes = base.changes.bind(base);
+    base.changes = async (ws, since, limit) => {
+        if (limit !== undefined) sinces.push(since);
+        return changes(ws, since, limit);
+    };
+    return sinces;
+}
+/* Pulls (not the app's polls) that fail while `failing.on`. */
+function failingPulls(base: DriveApi) {
+    const failing = { on: false };
+    const changes = base.changes.bind(base);
+    base.changes = async (ws, since, limit) => {
+        if (failing.on && limit !== undefined) throw new Error('Failed to fetch');
+        return changes(ws, since, limit);
+    };
+    return failing;
+}
+async function builtTab(s: Server, options: Parameters<typeof gatedTab>[2] = {}) {
+    const mirror = createMemoryMirror();
+    await tab(s.api, mirror).buildCatalogue(WS);
+    const gated = gatedTab(s, mirror, options);
+    await gated.client.buildCatalogue(WS);
+    expect(gated.client.catalogueState.phase).toBe('ready');
+    return { ...gated, mirror };
+}
+
+describe('the write gate', () => {
+    test('a poll that fails closes it, and the next poll, even an empty one, opens it again', async () => {
+        const s = shelves();
+        const { client, api, base, sent } = await builtTab(s);
+        await api.trash(WS, 'a.md');
+        expect(sent).toEqual(['trash a.md']);
+
+        const changes = base.changes.bind(base);
+        base.changes = async () => {
+            throw new Error('Failed to fetch');
+        };
+        await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+        await expect(api.trash(WS, 'b.md')).rejects.toThrow(NOT_CAUGHT_UP);
+        expect(sent).toEqual(['trash a.md']);
+
+        base.changes = changes;
+        const page = await client.changesSince(WS, await head(s));
+        expect(page.changes).toEqual([]);
+        await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
+        await api.trash(WS, 'b.md');
+        expect(sent).toEqual(['trash a.md', 'trash b.md']);
+    });
+
+    test('two of this session’s own writes at once never close it on each other, and are filed later as its own', async () => {
+        const s = shelves();
+        const { client, api, base, sent } = await builtTab(s);
+        const before = await head(s);
+        // No pull gets through: only the replies say where the server stands.
+        const pulls = gated<ChangeFeed>();
+        const changes = base.changes.bind(base);
+        base.changes = (ws, since, limit) =>
+            limit === undefined ? changes(ws, since, limit) : pulls.after(() => changes(ws, since));
+        // Answered in the other order than they landed: between the two, a number nobody explained.
+        const first = gated<void>();
+        const trash = base.trash.bind(base);
+        base.trash = async (ws, id) => {
+            const reply = await trash(ws, id);
+            if (id === 'a.md') await first.held;
+            return reply;
+        };
+        const slower = api.trash(WS, 'a.md');
+        const faster = api.trash(WS, 'b.md');
+        await expect.poll(() => client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+        first.release();
+        await slower;
+        // Both are explained: a third goes, with nothing pulled yet.
+        expect(client.writeRefusal(WS, null)).toBeNull();
+        await api.trash(WS, 'notes.md');
+        expect(sent).toEqual(['trash a.md', 'trash b.md', 'trash notes.md']);
+        // Nor does the poll that reports all three close it; it files them.
+        const page = await client.changesSince(WS, before);
+        expect(page.changes).toHaveLength(3);
+        expect(client.writeRefusal(WS, null)).toBeNull();
+        pulls.release();
+        await faster;
+        await expect.poll(() => childIds(client, 'docs')).toEqual([]);
+    });
+
+    test('another device’s change between two of this session’s own holds writes until it is filed', async () => {
+        const s = shelves();
+        const { client, api, base } = await builtTab(s);
+        const pulls = gated<ChangeFeed>();
+        const changes = base.changes.bind(base);
+        base.changes = (ws, since, limit) =>
+            limit === undefined ? changes(ws, since, limit) : pulls.after(() => changes(ws, since));
+        await api.trash(WS, 'a.md');
+        // Docs re-keyed elsewhere; this tab's next write lands after it.
+        s.rekey('docs');
+        const second = api.trash(WS, 'b.md');
+        await expect.poll(() => client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+        pulls.release();
+        // Filed before the write resolves, so the operation's next step goes.
+        await second;
+        expect(client.writeRefusal(WS, null)).toBeNull();
+    });
+
+    test('a folder of many small files goes up over six slots beside other writes, none of them refused', async () => {
+        const s = shelves();
+        for (let index = 0; index < 400; index++) s.file(`old-${index}.md`, 'photos');
+        const gate = createWriteGate();
+        const mirror = createMemoryMirror();
+        const { client, api, base } = gatedTab(s, mirror, { gate, graceMs: 15_000 });
+        await client.buildCatalogue(WS);
+        // Replies come back in another order than the server took the writes in.
+        const late = async (turns: number) => {
+            for (let turn = 0; turn < turns; turn++)
+                await new Promise((resolve) => setImmediate(resolve));
+        };
+        // And a pull takes a while.
+        const changes = base.changes.bind(base);
+        base.changes = async (ws, since, limit) => {
+            const page = await changes(ws, since, limit);
+            if (limit !== undefined) await late(5);
+            return page;
+        };
+        let sealing = 0;
+        const h = harness({
+            gate,
+            slots: 6,
+            writable: (ws) => client.admitWrite(ws),
+            // While each is sealed, another of this session's own writes lands: a drag full of
+            // files to the Trash, say. Its news is still to be pulled when the upload begins.
+            prepareHold: async () => {
+                void api.trash(WS, `old-${sealing++}.md`);
+                await late(1);
+            },
+            openNodes: async () => ({ parent: transferNode('docs', 'root') }),
+        });
+        let landed = 0;
+        h.api.completeUpload = async (_ws, uploadId) => {
+            const turn = ++landed;
+            s.file(uploadId, 'docs');
+            const published = s.rows.get(uploadId)!.node;
+            await late((turn * 7) % 5);
+            return { status: 'completed', published: true, node: published };
+        };
+        const ids = h.manager.enqueue(
+            Array.from({ length: 60 }, (_, index) => ({
+                file: fakeFile(CHUNK, `small-${index}.bin`),
+                parent: transferNode('docs', 'root'),
+            })),
+        );
+        const status = () => ids.map((id) => h.item(id!).error ?? h.item(id!).status);
+        let renames = 0;
+        // Meanwhile another device changes things now and then, and the app polls.
+        while (
+            status().some((one) => ['queued', 'preparing', 'uploading', 'completing'].includes(one))
+        ) {
+            // Once for every ten files that land, however long they take to.
+            if (landed >= 10 * (renames + 1)) s.rename('notes.md', `notes-${++renames}.md`);
+            await client.changesSince(WS, await head(s));
+            await late(3);
+        }
+        expect(status().filter((one) => one !== 'done')).toEqual([]);
+        // Only the other device's changes had any sealed again, never this session's own.
+        expect(sealing).toBeLessThan(2 * ids.length);
+        await client.catchUp();
+        expect(childIds(client, 'docs')).toHaveLength(62);
+        await api.trash(WS, 'a.md');
+    });
+
+    test('a completion answered again, the file changed by someone else since, is no change of this session’s', async () => {
+        const s = shelves();
+        const { client, api, base } = await builtTab(s);
+        // Nothing but the replies is heard.
+        base.changes = () => new Promise(() => {});
+        s.rename('a.md', 'renamed-elsewhere.md');
+        base.completeUpload = async () => ({
+            status: 'completed',
+            published: false,
+            node: s.rows.get('a.md')!.node,
+        });
+        void api.completeUpload(WS, 'u', []);
+        await expect.poll(() => client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+    });
+
+    test('a write while news is being filed is refused at once, never held for the feed', async () => {
+        const s = shelves();
+        const { client, api, base, sent } = await builtTab(s);
+        s.rename('a.md', 'a-renamed.md');
+        const pulls = gated<ChangeFeed>();
+        const changes = base.changes.bind(base);
+        base.changes = (ws, since, limit) =>
+            limit === undefined ? changes(ws, since, limit) : pulls.after(() => changes(ws, since));
+        await client.changesSince(WS, 0);
+        // Settles before the catch-up does: it waited for nothing.
+        await expect(api.trash(WS, 'b.md')).rejects.toThrow(ROW_UNSETTLED);
+        expect(sent).toEqual([]);
+        pulls.release();
+        await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
+    });
+
+    test('a poll that brings news closes it at once, until a catch-up has filed that news', async () => {
+        const s = shelves();
+        const { client, api, base, sent } = await builtTab(s);
+        s.rename('a.md', 'a-renamed.md');
+        const pulls = gated<ChangeFeed>();
+        const changes = base.changes.bind(base);
+        base.changes = (ws, since, limit) =>
+            limit === undefined ? changes(ws, since, limit) : pulls.after(() => changes(ws, since));
+
+        await client.changesSince(WS, 0);
+        await expect(api.trash(WS, 'b.md')).rejects.toThrow(ROW_UNSETTLED);
+        pulls.release();
+        await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
+        expect(client.search('renamed').map((hit) => hit.node.id)).toEqual(['a.md']);
+        await api.trash(WS, 'b.md');
+        expect(sent).toEqual(['trash b.md']);
+    });
+
+    test('an empty page that says resync closes it until a refile, which takes out what was deleted unnamed', async () => {
+        const s = shelves();
+        const { client, api } = await builtTab(s);
+        const before = await head(s);
+        // b.md deleted forever, and its tombstone gone from the server since.
+        s.purge('b.md');
+        s.expire('b.md');
+
+        const page = await client.changesSince(WS, before);
+        expect(page).toMatchObject({ changes: [], resync: true });
+        await expect(api.trash(WS, 'a.md')).rejects.toThrow(ROW_UNSETTLED);
+        await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
+        expect(childIds(client, 'docs')).toEqual(['a.md']);
+        expect(client.search('b.md')).toEqual([]);
+    });
+
+    test('a catch-up that keeps finding the mirror moved stays behind, filing nothing, until one gets through', async () => {
+        const s = shelves();
+        const base = createMemoryMirror();
+        await tab(s.api, base).buildCatalogue(WS);
+        // Another tab keeps pulling past this one: the mirror never stands where its pull ended.
+        const moving = { on: false };
+        const mirror: TreeMirror = {
+            ...base,
+            snapshot: async (ws) => {
+                const snapshot = await base.snapshot(ws);
+                return moving.on ? { ...snapshot, cursor: snapshot.cursor + 1 } : snapshot;
+            },
+        };
+        const { client, api, base: server } = gatedTab(s, mirror);
+        await client.buildCatalogue(WS);
+        const failing = failingPulls(server);
+        s.rename('a.md', 'a-renamed.md');
+        // A catch-up that fails: the next one refiles from the mirror.
+        failing.on = true;
+        await expect(client.catchUp()).rejects.toThrow('Failed to fetch');
+        failing.on = false;
+
+        moving.on = true;
+        await client.catchUp();
+        await expect(api.trash(WS, 'b.md')).rejects.toThrow(NOT_CAUGHT_UP);
+        // Nothing of the moving mirror was filed.
+        expect(client.search('renamed')).toEqual([]);
+        expect(client.search('a.md').map((hit) => hit.node.id)).toEqual(['a.md']);
+
+        moving.on = false;
+        await client.changesSince(WS, await head(s));
+        await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
+        expect(client.search('renamed').map((hit) => hit.node.id)).toEqual(['a.md']);
+    });
+
+    test('a refile that finds another tab ahead pulls on from where the mirror stands, not from the start', async () => {
+        const s = shelves();
+        const base = createMemoryMirror();
+        const other = tab(s.api, base);
+        await other.buildCatalogue(WS);
+        let partway = false;
+        const mirror: TreeMirror = {
+            ...base,
+            snapshot: async (ws) => {
+                if (partway) {
+                    partway = false;
+                    // Meanwhile the other tab pulls three more changes.
+                    s.file('c.md', 'docs');
+                    s.file('d.md', 'docs');
+                    s.file('e.md', 'docs');
+                    await other.catchUp();
+                }
+                return base.snapshot(ws);
+            },
+        };
+        const { client, base: server } = gatedTab(s, mirror);
+        await client.buildCatalogue(WS);
+        const failing = failingPulls(server);
+        s.rename('a.md', 'a-renamed.md');
+        failing.on = true;
+        await expect(client.catchUp()).rejects.toThrow('Failed to fetch');
+        failing.on = false;
+
+        const from = await head(s);
+        const sinces = recordPulls(server);
+        partway = true;
+        await client.catchUp();
+        // Its own pull from where it stood, then on from the other tab's cursor.
+        expect(sinces).toEqual([expect.any(Number), await head(s)]);
+        expect(sinces[0]).toBeLessThan(from);
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md', 'c.md', 'd.md', 'e.md']);
+        expect(client.writeRefusal(WS, null)).toBeNull();
+    });
+
+    test('a created item another tab changed, filed only from the device’s copy, is exempt no more', async () => {
+        const s = shelves();
+        const base = createMemoryMirror();
+        const other = tab(s.api, base);
+        await other.buildCatalogue(WS);
+        let partway = false;
+        const mirror: TreeMirror = {
+            ...base,
+            snapshot: async (ws) => {
+                if (partway) {
+                    partway = false;
+                    // The other tab pulls a change of what this session made: this tab's pull
+                    // never sees its page, only the copy.
+                    s.rename('made', 'renamed');
+                    await other.catchUp();
+                }
+                return base.snapshot(ws);
+            },
+        };
+        const { client, api, base: server } = gatedTab(s, mirror);
+        await client.buildCatalogue(WS);
+        s.folder('made', 'root');
+        await api.createFolders(WS, [{ id: 'made', parentId: 'root' }] as never);
+        // A catch-up that fails: the next one refiles from the copy.
+        const failing = failingPulls(server);
+        s.rename('a.md', 'a-renamed.md');
+        failing.on = true;
+        await expect(client.catchUp()).rejects.toThrow('Failed to fetch');
+        failing.on = false;
+        partway = true;
+        await client.catchUp();
+        // Behind again (the feed out of reach): the changed item is no longer this session's own.
+        server.changes = async () => {
+            throw new Error('Failed to fetch');
+        };
+        await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+        expect(client.writeRefusal(WS, { items: ['made'] })).toBe(NOT_CAUGHT_UP);
+    });
+
+    test('a build’s refile that finds another tab ahead pulls on through it before filing', async () => {
+        const s = shelves();
+        const base = createMemoryMirror();
+        const other = tab(s.api, base);
+        await other.buildCatalogue(WS);
+        s.rename('a.md', 'a-renamed.md');
+        let snapshots = 0;
+        const mirror: TreeMirror = {
+            ...base,
+            snapshot: async (ws) => {
+                // The build's own read, then the refile after its pull: the other tab pulled on.
+                if (++snapshots === 2) {
+                    s.file('late.md', 'root');
+                    await other.catchUp();
+                }
+                return base.snapshot(ws);
+            },
+        };
+        const { client, base: server } = gatedTab(s, mirror);
+        const sinces = recordPulls(server);
+        await client.buildCatalogue(WS);
+
+        expect(sinces).toHaveLength(2);
+        expect(sinces[1]).toBe(await head(s));
+        expect(client.catalogueState.phase).toBe('ready');
+        expect(childIds(client, 'root')).toContain('late.md');
+        expect(client.writeRefusal(WS, null)).toBeNull();
+    });
+
+    test('a build whose last catch-up gave up ends behind, and the next poll puts it right', async () => {
+        const s = shelves();
+        const base = createMemoryMirror();
+        await tab(s.api, base).buildCatalogue(WS);
+        const moving = { on: false };
+        const mirror: TreeMirror = {
+            ...base,
+            snapshot: async (ws) => {
+                const snapshot = await base.snapshot(ws);
+                return moving.on ? { ...snapshot, cursor: snapshot.cursor + 1 } : snapshot;
+            },
+        };
+        const checks = gated<void>();
+        const { client, api } = gatedTab(s, mirror, {
+            verify: async (ws, nodes) => (await checks.held, allVerified(ws, nodes)),
+        });
+        const building = client.buildCatalogue(WS);
+        // The build's pull is in; its rows' checks are still out.
+        await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
+        const before = await head(s);
+        // Then a deletion goes by unnamed: the build's last catch-up refiles, and the mirror moves.
+        s.purge('b.md');
+        s.expire('b.md');
+        await client.changesSince(WS, before);
+        moving.on = true;
+        checks.release();
+        await building;
+
+        expect(client.catalogueState.phase).toBe('ready');
+        await expect(api.trash(WS, 'a.md')).rejects.toThrow(NOT_CAUGHT_UP);
+        moving.on = false;
+        await client.changesSince(WS, await head(s));
+        await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
+        expect(client.search('b.md')).toEqual([]);
+    });
+
+    test('a row the device drew that the pull changed holds writes until it has opened again', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+        s.rename('a.md', 'a-renamed.md');
+        // The worker's second batch waits for the feed; every one after it waits for `rest`.
+        const feedHeard = gated<void>();
+        const rest = gated<void>();
+        const inner = worker();
+        let calls = 0;
+        const opener = (async (operation: string, input: never) => {
+            const call = ++calls;
+            if (call === 2) await feedHeard.held;
+            if (call >= 3) await rest.held;
+            return (inner as (o: string, i: never) => Promise<unknown>)(operation, input);
+        }) as unknown as Rpc;
+        const feed = gated<ChangeFeed>();
+        const { client, api, base } = gatedTab(s, mirror, { worker: opener });
+        const changes = base.changes.bind(base);
+        base.changes = (...args) => feed.after(() => changes(...args));
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.catalogueState.opened).toBeGreaterThan(0);
+        await expect(api.trash(WS, 'b.md')).rejects.toThrow(NOT_CAUGHT_UP);
+
+        feed.release();
+        feedHeard.release();
+        await expect.poll(() => client.rowSettled('b.md')).toBe(true);
+        // The pull is filed, but the worker still holds a.md's key as the device drew it.
+        expect(client.rowSettled('a.md')).toBe(false);
+        await expect(api.trash(WS, 'b.md')).rejects.toThrow(ROW_UNSETTLED);
+
+        rest.release();
+        await building;
+        expect(client.writeRefusal(WS, null)).toBeNull();
+        await api.trash(WS, 'b.md');
+    });
+
+    test('what this session made may still be removed or completed while behind, and nothing else', async () => {
+        const s = shelves();
+        const { client, api, base, sent } = await builtTab(s);
+        await api.createFolders(WS, [{ id: 'made', parentId: 'root' }] as never);
+        await api.beginUpload(WS, {
+            node: { existing: false, id: 'uploaded', parentId: 'docs' },
+        } as never);
+        // Made in another place: it exempts nothing here, whatever its id.
+        await api.createFolders('elsewhere', [{ id: 'a.md', parentId: 'top' }] as never);
+
+        // Offline for the feed from here: behind, and no catch-up gets through.
+        base.changes = async () => {
+            throw new Error('Failed to fetch');
+        };
+        await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+        sent.length = 0;
+
+        // A save run's clean-up of its own outputs, and an upload it began.
+        await api.trashBatch(WS, ['made', 'uploaded']);
+        await api.completeUpload(WS, 'upload-uploaded', []);
+        // Aborting an upload touches nothing the device drew (what a lock's clean-up sends).
+        await api.abortUpload(WS, 'upload-other');
+        expect(sent).toEqual([
+            'trashBatch made uploaded',
+            'completeUpload upload-uploaded',
+            'abortUpload upload-other',
+        ]);
+        // The server chose the upload's id: it names an upload to complete, never an item to remove.
+        await expect(api.trash(WS, 'upload-uploaded')).rejects.toThrow(NOT_CAUGHT_UP);
+        // Nothing new is wrapped under what it made: the feed may have re-keyed it meanwhile.
+        await expect(
+            api.createFolders(WS, [{ id: 'inner', parentId: 'made' }] as never),
+        ).rejects.toThrow(NOT_CAUGHT_UP);
+        await expect(api.trashBatch(WS, ['made', 'a.md'])).rejects.toThrow(NOT_CAUGHT_UP);
+        await expect(api.trash(WS, 'a.md')).rejects.toThrow(NOT_CAUGHT_UP);
+        await expect(
+            api.createFolders(WS, [{ id: 'beside', parentId: 'root' }] as never),
+        ).rejects.toThrow(NOT_CAUGHT_UP);
+        expect(sent).toHaveLength(3);
+    });
+
+    test('queued work behind after one failed poll catches the feed up itself, with no other poll (a hidden tab)', async () => {
+        const s = shelves();
+        const { client, base } = await builtTab(s, { graceMs: 60_000 });
+        const changes = base.changes.bind(base);
+        base.changes = async () => {
+            throw new Error('Failed to fetch');
+        };
+        await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+        base.changes = changes;
+        s.rename('a.md', 'a-renamed.md');
+        await client.admitWrite(WS);
+        expect(client.writeRefusal(WS, null)).toBeNull();
+        expect(client.search('renamed').map((hit) => hit.node.id)).toEqual(['a.md']);
+    });
+
+    test('queued work through an outage asks again a few times, then says the connection, never another device', async () => {
+        const s = shelves();
+        const { client, base } = await builtTab(s, { graceMs: 15_000 });
+        vi.useFakeTimers();
+        try {
+            let asked = 0;
+            base.changes = async () => {
+                asked++;
+                throw new Error('Failed to fetch');
+            };
+            await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+            asked = 0;
+            const waiting = [1, 2, 3, 4, 5, 6].map(() =>
+                client.admitWrite(WS).catch((error: Error) => error.message),
+            );
+            await vi.advanceTimersByTimeAsync(15_000);
+            expect(await Promise.all(waiting)).toEqual(waiting.map(() => NOT_CAUGHT_UP));
+            // Again after the first, but six uploads waiting don't each hammer the server.
+            expect(asked).toBeGreaterThan(2);
+            expect(asked).toBeLessThan(15);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    test('a folder this session made may go to the Trash while behind, but is deleted forever only with nothing of others in it', async () => {
+        const s = shelves();
+        const { client, api, base } = await builtTab(s);
+        s.folder('made', 'root');
+        await api.createFolders(WS, [{ id: 'made', parentId: 'root' }] as never);
+        s.file('ours', 'made');
+        const ours = new Set(['made', 'ours']);
+        // Someone moves their file in; nothing this device heard names it, nor the folder.
+        s.move('notes.md', 'made');
+        await expect(client.changesSince(WS, await head(s))).resolves.toBeDefined();
+        expect(client.writeRefusal(WS, { items: ['made'] })).toBeNull();
+        await api.trash(WS, 'made');
+        expect(await client.holdingOnly(WS, ['made', 'a.md'], ours)).toEqual(['a.md']);
+        // Taken out again by them: then it may go.
+        s.move('notes.md', 'root');
+        expect(await client.holdingOnly(WS, ['made'], ours)).toEqual(['made']);
+        // Not known, so not deleted.
+        base.changes = async () => {
+            throw new Error('Failed to fetch');
+        };
+        await expect(client.holdingOnly(WS, ['made'], ours)).rejects.toThrow('Failed to fetch');
+    });
+
+    test('queued work in a new session asks for the feed at once, though the last one’s wait is still between two tries', async () => {
+        const s = shelves();
+        const { client, base } = await builtTab(s, { graceMs: 60_000 });
+        const changes = base.changes.bind(base);
+        const offline = async () => {
+            throw new Error('Failed to fetch');
+        };
+        vi.useFakeTimers();
+        try {
+            base.changes = offline;
+            await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+            const before = client.admitWrite(WS).catch((error: Error) => error.message);
+            await vi.advanceTimersByTimeAsync(10);
+            // Locked and unlocked again within that pause.
+            client.close();
+            expect(await before).toBe(DRIVE_CLOSED);
+            void client.open('user').catch(() => {});
+            base.changes = changes;
+            await client.buildCatalogue(WS);
+            base.changes = offline;
+            await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+            base.changes = changes;
+            // No timer moves on: only an ask at once lets it through.
+            await client.admitWrite(WS);
+            expect(client.writeRefusal(WS)).toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    test('a write refused as behind brings the feed in, so trying it again works with no poll between', async () => {
+        const s = shelves();
+        const { client, api, base } = await builtTab(s);
+        s.rename('notes.md', 'renamed.md');
+        // A listing shows it, the app's next poll is seconds away.
+        (base as { children?: unknown }).children = async () => ({
+            folder: s.rows.get('root')!.node,
+            ancestors: [],
+            children: ['docs', 'photos', 'notes.md'].map((id) => s.rows.get(id)!.node),
+            nextCursor: null,
+        });
+        await client.listFolder('root');
+        await expect(api.trash(WS, 'a.md')).rejects.toThrow(ROW_UNSETTLED);
+        await expect.poll(() => client.writeRefusal(WS)).toBeNull();
+        await api.trash(WS, 'a.md');
+    });
+
+    test('another device’s change a rotation’s work lists is news, never taken for this session’s own', async () => {
+        const s = shelves();
+        const { client, api, base } = await builtTab(s);
+        // No pull gets through: only the listing says where the server stands.
+        base.changes = () => new Promise(() => {});
+        s.rename('a.md', 'renamed-elsewhere.md');
+        base.rotationWork = (async () => ({
+            rotation: { nodeId: 'docs', targetEpoch: 5 },
+            nodes: [s.rows.get('a.md')!.node],
+            nextCursor: null,
+            done: false,
+        })) as never;
+        void api.rotationWork(WS, 'docs');
+        await expect.poll(() => client.writeRefusal(WS)).toBe(ROW_UNSETTLED);
+    });
+
+    test('a made item’s own change the feed names before its answer comes keeps its exemption', async () => {
+        const s = shelves();
+        const { client, api, base } = await builtTab(s);
+        await api.createFolders(WS, [{ id: 'made', parentId: 'root' }] as never);
+        const answer = gated<void>();
+        const trash = base.trash.bind(base);
+        base.trash = async (ws, id) => {
+            const reply = await trash(ws, id);
+            await answer.held;
+            return reply;
+        };
+        const trashing = api.trash(WS, 'made');
+        await client.changesSince(WS, 0);
+        await expect.poll(() => client.parentOf('made')).toBe('root');
+        answer.release();
+        await trashing;
+        base.changes = async () => {
+            throw new Error('Failed to fetch');
+        };
+        await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+        expect(client.writeRefusal(WS, { items: ['made'] })).toBeNull();
+    });
+
+    test('queued work waiting for the feed when its client closes is refused as that place’s, never let through', async () => {
+        const s = shelves();
+        const { client, base } = await builtTab(s, { graceMs: 60_000 });
+        s.rename('a.md', 'a-renamed.md');
+        const pulls = gated<ChangeFeed>();
+        const changes = base.changes.bind(base);
+        base.changes = (ws, since, limit) =>
+            limit === undefined ? changes(ws, since, limit) : pulls.after(() => changes(ws, since));
+        await client.changesSince(WS, 0);
+        // The transfer manager's `writable`, waiting before it mints or seals anything.
+        const waiting = client.admitWrite(WS);
+
+        client.close();
+        await expect(waiting).rejects.toThrow(DRIVE_CLOSED);
+        pulls.release();
+    });
+
+    test('a pull no poll asked for (catchUp, a family folder’s follower) closes it until what it brought is filed', async () => {
+        const s = shelves();
+        const holding = { on: false, reached: false };
+        const reopened = gated<void>();
+        const opener = (async (operation: string, input: never) => {
+            if (holding.on) {
+                holding.reached = true;
+                await reopened.held;
+            }
+            return (rpc as (o: string, i: never) => Promise<unknown>)(operation, input);
+        }) as unknown as Rpc;
+        const { client, api, sent } = await builtTab(s, { worker: opener });
+        s.rekey('docs');
+        s.rewrap('a.md');
+        holding.on = true;
+        const catching = client.catchUp();
+        // The worker is opening what the pull changed, under keys it doesn't hold yet.
+        await expect.poll(() => holding.reached).toBe(true);
+        await expect(api.trash(WS, 'b.md')).rejects.toThrow(ROW_UNSETTLED);
+        reopened.release();
+        await catching;
+        expect(client.writeRefusal(WS, null)).toBeNull();
+        await api.trash(WS, 'b.md');
+        expect(sent).toEqual(['trash b.md']);
+    });
+
+    test('a rebuild from an emptied copy keeps writes back until every row has opened again', async () => {
+        const s = shelves();
+        const holding = { on: false, reached: false };
+        const reopened = gated<void>();
+        const opener = (async (operation: string, input: never) => {
+            if (holding.on) {
+                holding.reached = true;
+                await reopened.held;
+            }
+            return (rpc as (o: string, i: never) => Promise<unknown>)(operation, input);
+        }) as unknown as Rpc;
+        const { client, base, mirror } = await builtTab(s, { worker: opener });
+        // Refused once: what the device held is withdrawn, the copy cleared; the worker still holds
+        // the keys it opened.
+        const changes = base.changes.bind(base);
+        base.changes = async () => {
+            throw new DriveApiError('Forbidden.', 'forbidden' as never, 403);
+        };
+        await expect(client.changesSince(WS, 0)).rejects.toThrow('Forbidden.');
+        expect(await mirror.cursor(WS)).toBe(0);
+        base.changes = changes;
+
+        holding.on = true;
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => holding.reached).toBe(true);
+        // The pull is in, the rows are opening again: not yet.
+        expect(client.writeRefusal(WS, null)).toBe(NOT_CAUGHT_UP);
+        reopened.release();
+        await building;
+        expect(client.catalogueState.phase).toBe('ready');
+        expect(client.writeRefusal(WS, null)).toBeNull();
+    });
+
+    test('a client the page let go of leaves the gate, and comes back when it is opened again', async () => {
+        const gate = createWriteGate();
+        let registered = 0;
+        const client = createDriveClient(rpc, gate.wrap(server().api), {
+            mirror: createMemoryMirror(),
+            writeGate: {
+                ...gate,
+                register: (source) => {
+                    registered++;
+                    const leave = gate.register(source);
+                    return () => (registered--, leave());
+                },
+            },
+        });
+        expect(registered).toBe(1);
+        // A lock, or a family folder forgotten or pruned (which closes its client).
+        client.close();
+        expect(registered).toBe(0);
+        void client.open('user').catch(() => {});
+        expect(registered).toBe(1);
+    });
+
+    test('a pull closes it at its first page of news, not once its last page is in', async () => {
+        const s = shelves();
+        const { client, api, base } = await builtTab(s);
+        // Docs re-keyed, then more than a page of changes: the pull takes two pages.
+        s.rekey('docs');
+        for (let index = 0; index < 600; index++) s.file(`f${index}`, 'root');
+        const second = gated<ChangeFeed>();
+        let pages = 0;
+        const changes = base.changes.bind(base);
+        base.changes = (ws, since, limit) => {
+            if (limit === undefined) return changes(ws, since, limit);
+            return ++pages === 2
+                ? second.after(() => changes(ws, since, limit))
+                : changes(ws, since, limit);
+        };
+        const catching = client.catchUp();
+        await expect.poll(() => pages).toBe(2);
+        // The first page is in the mirror, Docs' new key with it; the catalogue still holds the old.
+        await expect(api.trash(WS, 'b.md')).rejects.toThrow(ROW_UNSETTLED);
+        second.release();
+        await catching;
+        expect(client.writeRefusal(WS, null)).toBeNull();
+    });
+
+    test('a Trash request’s checks run where it leaves: one that fails there sends nothing', async () => {
+        const s = shelves();
+        const { client, sent } = await builtTab(s);
+        // The family turns unanswered before the request leaves: its own check stops it.
+        await expect(
+            client.purgeMany(WS, ['b.md'], () => {
+                throw new Error('This family’s latest check got no answer.');
+            }),
+        ).rejects.toThrow('got no answer');
+        expect(sent).toEqual([]);
+    });
+
+    test('a sibling an attach published is this session’s own, a same-node attach makes nothing', async () => {
+        const s = shelves();
+        const { client, api, base } = await builtTab(s);
+        await api.attachUpload(WS, 'u1', {
+            mode: 'sibling',
+            node: { id: 'sibling', parentId: 'docs' },
+        } as never);
+        await api.attachUpload(WS, 'u2', { mode: 'same-node' } as never);
+        base.changes = async () => {
+            throw new Error('Failed to fetch');
+        };
+        await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+        expect(client.writeRefusal(WS, { items: ['sibling'] })).toBeNull();
+        expect(client.writeRefusal(WS, { items: ['u2'] })).toBe(NOT_CAUGHT_UP);
+    });
+
+    test('a creation answered after a lock exempts nothing in the next session', async () => {
+        const s = shelves();
+        const { client, api, base } = await builtTab(s);
+        const answer = gated<void>();
+        const create = base.createFolders.bind(base);
+        base.createFolders = async (ws, folders) => (await answer.held, create(ws, folders));
+        const creating = api.createFolders(WS, [{ id: 'late', parentId: 'root' }] as never);
+        // Locked, unlocked, built again: then the old session's answer comes.
+        client.close();
+        void client.open('user').catch(() => {});
+        await client.buildCatalogue(WS);
+        answer.release();
+        await creating;
+        base.changes = async () => {
+            throw new Error('Failed to fetch');
+        };
+        await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+        expect(client.writeRefusal(WS, { items: ['late'] })).toBe(NOT_CAUGHT_UP);
+    });
+
+    test('a cold build whose copy another tab cleared before it was read takes the tree in again', async () => {
+        const s = shelves();
+        const base = createMemoryMirror();
+        let cleared = false;
+        const mirror: TreeMirror = {
+            ...base,
+            snapshot: async (ws) => {
+                // Between this build's pull and its reading of the copy, another tab starts over.
+                if (!cleared) {
+                    cleared = true;
+                    await base.clear(ws);
+                }
+                return base.snapshot(ws);
+            },
+        };
+        const { client } = gatedTab(s, mirror);
+        await client.buildCatalogue(WS);
+        expect(client.catalogueState.phase).toBe('ready');
+        expect(childIds(client, 'docs')).toEqual(['a.md', 'b.md']);
+        expect(childIds(client, 'root')).toContain('notes.md');
+        expect(client.writeRefusal(WS, null)).toBeNull();
+    });
+
+    test('another tab’s pull past what this one filed holds writes from the moment it is seen', async () => {
+        const s = shelves();
+        const base = createMemoryMirror();
+        const other = tab(s.api, base);
+        await other.buildCatalogue(WS);
+        const { client, api, base: server } = gatedTab(s, base);
+        await client.buildCatalogue(WS);
+        // The other tab pulls a re-key this tab hasn't filed; this tab's own pull is still out.
+        s.rekey('docs');
+        await other.catchUp();
+        const held = gated<ChangeFeed>();
+        const changes = server.changes.bind(server);
+        server.changes = (...args) => held.after(() => changes(...args));
+        const catching = client.catchUp();
+        await expect.poll(() => client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+        await expect(api.trash(WS, 'b.md')).rejects.toThrow(ROW_UNSETTLED);
+        held.release();
+        await catching;
+        expect(client.writeRefusal(WS, null)).toBeNull();
+    });
+
+    test('a write’s reply naming a later change holds other writes until it is filed', async () => {
+        const s = shelves();
+        const { client, api, base, sent } = await builtTab(s);
+        // Another device changed something first; this write's own change comes after it.
+        s.rekey('docs');
+        const pulls = gated<ChangeFeed>();
+        const changes = base.changes.bind(base);
+        base.changes = (ws, since, limit) =>
+            limit === undefined ? changes(ws, since, limit) : pulls.after(() => changes(ws, since));
+        const first = api.trash(WS, 'b.md');
+        // Its own filing is out: the reply alone says the catalogue is behind.
+        await expect.poll(() => sent.length).toBe(1);
+        await expect(api.trash(WS, 'a.md')).rejects.toThrow(ROW_UNSETTLED);
+        pulls.release();
+        await first;
+        expect(client.writeRefusal(WS, null)).toBeNull();
+    });
+
+    test('a resync said partway through a pull starts it over, so what went unnamed leaves', async () => {
+        const s = shelves();
+        const { client, base } = await builtTab(s);
+        for (let index = 0; index < 600; index++) s.file(`f${index}`, 'root');
+        // Between the pull's first page and its second, b.md is deleted forever and its tombstone
+        // dropped: the second page says resync.
+        const second = gated<void>();
+        let pages = 0;
+        const changes = base.changes.bind(base);
+        base.changes = async (ws, since, limit) => {
+            if (limit !== undefined && ++pages === 2) {
+                await second.held;
+                s.purge('b.md');
+                s.expire('b.md');
+            }
+            return changes(ws, since, limit);
+        };
+        const catching = client.catchUp();
+        await expect.poll(() => pages).toBe(2);
+        second.release();
+        await catching;
+        expect(childIds(client, 'docs')).toEqual(['a.md']);
+    });
+
+    test('a created item another device changes since is exempt no more', async () => {
+        const s = shelves();
+        const { client, api, base } = await builtTab(s);
+        s.folder('made', 'root');
+        await api.createFolders(WS, [{ id: 'made', parentId: 'root' }] as never);
+        // Re-keyed elsewhere after this session made it.
+        expect(client.writeRefusal(WS, { items: ['made'] })).toBeNull();
+        s.rekey('made');
+        // The poll hears of it; the catch-up that would file it is still out.
+        const pulls = gated<ChangeFeed>();
+        const changes = base.changes.bind(base);
+        base.changes = (ws, since, limit) =>
+            limit === undefined ? changes(ws, since, limit) : pulls.after(() => changes(ws, since));
+        await client.changesSince(WS, 0);
+        expect(client.writeRefusal(WS, { items: ['made'] })).toBe(ROW_UNSETTLED);
+        pulls.release();
+    });
+
+    test('a late listing at an older key than the worker holds never reaches it', async () => {
+        const s = shelves();
+        const opened: { id: string; keyEpoch: number }[] = [];
+        const recorder = (async (
+            operation: string,
+            input: { nodes: { id: string; keyEpoch: number }[] },
+        ) => {
+            if (operation === 'driveOpenNodes')
+                opened.push(...input.nodes.map(({ id, keyEpoch }) => ({ id, keyEpoch })));
+            return (rpc as (o: string, i: unknown) => Promise<unknown>)(operation, input);
+        }) as unknown as Rpc;
+        s.rekey('docs');
+        const { client, base } = await builtTab(s, { worker: recorder });
+        expect(opened).toContainEqual({ id: 'docs', keyEpoch: 2 });
+        // A listing that crossed the feed: Docs as it was before its key changed.
+        const old = { ...s.rows.get('docs')!.node, keyEpoch: 1 };
+        (base as { children?: unknown }).children = async () => ({
+            folder: old,
+            ancestors: [s.rows.get('root')!.node],
+            children: [],
+            nextCursor: null,
+        });
+        opened.length = 0;
+        await client.listFolder('docs').catch(() => {});
+        expect(opened).not.toContainEqual({ id: 'docs', keyEpoch: 1 });
+    });
+
+    test('a key the worker opened from a listing before the build waits until its row reopens as it now is', async () => {
+        const s = shelves();
+        const holding = { on: false, reached: false };
+        const reopened = gated<void>();
+        const opener = (async (operation: string, input: never) => {
+            if (holding.on) {
+                holding.reached = true;
+                await reopened.held;
+            }
+            return (rpc as (o: string, i: never) => Promise<unknown>)(operation, input);
+        }) as unknown as Rpc;
+        const { client, base } = gatedTab(s, createMemoryMirror(), { worker: opener });
+        // Docs listed from the server before the catalogue is built: the worker holds its key.
+        (base as { children?: unknown }).children = async () => ({
+            folder: s.rows.get('docs')!.node,
+            ancestors: [s.rows.get('root')!.node],
+            children: [],
+            nextCursor: null,
+        });
+        // Known to this client as the feed names it, then listed: the worker holds Docs' key.
+        await client.changesSince(WS, 0);
+        await client.listFolder('docs');
+        // Then re-keyed elsewhere; the first build's pull brings it at its new key.
+        s.rekey('docs');
+        holding.on = true;
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => holding.reached).toBe(true);
+        expect(client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+        reopened.release();
+        await building;
+        expect(client.writeRefusal(WS, null)).toBeNull();
+    });
+
+    test('a key the worker installed for a listing whose answer is still out waits for its row to reopen', async () => {
+        const s = shelves();
+        // The listing's open reached the worker (its key is installed) but its answer is held;
+        // the build's batches after its first are held too.
+        const answered = gated<void>();
+        const rest = gated<void>();
+        const mode = { listing: false, held: false, batches: 0 };
+        const opener = (async (operation: string, input: never) => {
+            const listing = mode.listing;
+            const result = await (rpc as (o: string, i: never) => Promise<unknown>)(
+                operation,
+                input,
+            );
+            if (operation === 'driveOpenNodes') {
+                if (listing) {
+                    mode.held = true;
+                    await answered.held;
+                } else if (++mode.batches >= 2) await rest.held;
+            }
+            return result;
+        }) as unknown as Rpc;
+        const { client, base } = gatedTab(s, createMemoryMirror(), { worker: opener });
+        await client.changesSince(WS, 0);
+        const old = s.rows.get('photos')!.node;
+        (base as { children?: unknown }).children = async () => ({
+            folder: old,
+            ancestors: [s.rows.get('root')!.node],
+            children: [],
+            nextCursor: null,
+        });
+        mode.listing = true;
+        const listing = client.listFolder('photos').catch(() => {});
+        await expect.poll(() => mode.held).toBe(true);
+        mode.listing = false;
+        // Re-keyed elsewhere; the build's pull and snapshot have Photos at its new key.
+        s.rekey('photos');
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => mode.batches).toBeGreaterThanOrEqual(2);
+        // Docs is open, but the worker holds Photos' old key: nothing may be written yet.
+        expect(client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+        answered.release();
+        await listing;
+        rest.release();
+        await building;
+        await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
+    });
+
+    test('a build whose pull failed is caught up by the next poll’s refile, not left behind for good', async () => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+        const { client, base } = gatedTab(s, mirror);
+        // The device's rows open; the build's own pull fails.
+        const failing = failingPulls(base);
+        failing.on = true;
+        await client.buildCatalogue(WS).catch(() => {});
+        failing.on = false;
+        expect(client.writeRefusal(WS, null)).toBe(NOT_CAUGHT_UP);
+        s.rename('a.md', 'a-renamed.md');
+        await client.changesSince(WS, 0);
+        await expect.poll(() => client.catalogueState.phase).toBe('ready');
+        await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
+    });
+
+    test('a write that lands during a first build doesn’t wait for the whole tree to be pulled', async () => {
+        const s = shelves();
+        const { client, api, base } = gatedTab(s, createMemoryMirror());
+        // The first pull never ends (a big drive, a slow line).
+        let pulling = false;
+        base.changes = () => ((pulling = true), new Promise(() => {}));
+        void client.buildCatalogue(WS);
+        await expect.poll(() => pulling).toBe(true);
+        await expect(api.trash(WS, 'a.md')).resolves.toBeDefined();
+        await expect(api.purgeBatch(WS, ['a.md'])).resolves.toBeDefined();
+    });
+
+    test('a listing that shows a change past what is filed holds writes until it is filed', async () => {
+        const s = shelves();
+        const { client, base } = await builtTab(s);
+        // Another device renamed something; no poll has said so, but a listing shows it.
+        s.rename('notes.md', 'renamed.md');
+        (base as { children?: unknown }).children = async () => ({
+            folder: s.rows.get('root')!.node,
+            ancestors: [],
+            children: ['docs', 'photos', 'notes.md'].map((id) => s.rows.get(id)!.node),
+            nextCursor: null,
+        });
+        await client.listFolder('root');
+        expect(client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+    });
+
+    test('a listing that crossed a build’s pull never puts an older key back before its row opens', async () => {
+        const s = shelves();
+        const opened: { id: string; keyEpoch: number }[] = [];
+        const rest = gated<void>();
+        let calls = 0;
+        let listing = false;
+        const recorder = (async (
+            operation: string,
+            input: { nodes: { id: string; keyEpoch: number }[] },
+        ) => {
+            if (operation === 'driveOpenNodes') {
+                opened.push(...input.nodes.map(({ id, keyEpoch }) => ({ id, keyEpoch })));
+                // The build's batches wait; the listing's open doesn't.
+                if (!listing && ++calls >= 1) await rest.held;
+            }
+            return (rpc as (o: string, i: unknown) => Promise<unknown>)(operation, input);
+        }) as unknown as Rpc;
+        const { client, base } = gatedTab(s, createMemoryMirror(), { worker: recorder });
+        // Photos at its old key, as a listing fetched before the re-key answers late.
+        const old = s.rows.get('photos')!.node;
+        s.rekey('photos');
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => calls).toBe(1);
+        (base as { children?: unknown }).children = async () => ({
+            folder: old,
+            ancestors: [s.rows.get('root')!.node],
+            children: [],
+            nextCursor: null,
+        });
+        opened.length = 0;
+        listing = true;
+        await client.listFolder('photos').catch(() => {});
+        listing = false;
+        expect(opened).not.toContainEqual({ id: 'photos', keyEpoch: old.keyEpoch });
+        rest.release();
+        await building;
+    });
+
+    test('a fill from nothing starts over when a tombstone is dropped while it fills', async () => {
+        const s = shelves();
+        for (let index = 0; index < 600; index++) s.file(`f${index}`, 'root');
+        const mirror = createMemoryMirror();
+        const { client, base } = gatedTab(s, mirror);
+        // Between the first page and the second, b.md is deleted forever and its tombstone dropped.
+        let pages = 0;
+        const changes = base.changes.bind(base);
+        base.changes = async (ws, since, limit) => {
+            if (limit !== undefined && ++pages === 2) {
+                s.purge('b.md');
+                s.expire('b.md');
+            }
+            return changes(ws, since, limit);
+        };
+        await client.buildCatalogue(WS);
+        expect(client.catalogueState.phase).toBe('ready');
+        expect(childIds(client, 'docs')).toEqual(['a.md']);
+    });
+
+    test('what is shown, searched and in Recent stays as it was through a failed poll', async () => {
+        const s = shelves();
+        const { client, base } = await builtTab(s);
+        const shown = () => [
+            childIds(client, 'docs'),
+            client.rowSettled('a.md'),
+            client.search('a.md').map((hit) => hit.node.id),
+            recentIds(client),
+            client.settledListing('docs')?.children.length,
+        ];
+        const before = shown();
+        base.changes = async () => {
+            throw new Error('Failed to fetch');
+        };
+        await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+        expect(client.writeRefusal(WS, null)).toBe(NOT_CAUGHT_UP);
+        expect(shown()).toEqual(before);
     });
 });
