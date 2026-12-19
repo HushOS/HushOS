@@ -7,6 +7,7 @@ import {
     type DriveApi,
     type NodeChange,
     type NodeView,
+    type WorkspaceView,
 } from './api';
 import { createDriveClient, type Rpc } from './client';
 import { createIndexedDbMirror, createMemoryMirror, type TreeMirror } from './mirror';
@@ -3126,5 +3127,110 @@ describe('the write gate', () => {
         await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
         expect(client.writeRefusal(WS, null)).toBe(NOT_CAUGHT_UP);
         expect(shown()).toEqual(before);
+    });
+});
+
+describe('tags and search while rows settle', () => {
+    const TAG = '11111111-1111-4111-8111-111111111111';
+    const TAGGED = '22222222-2222-4222-8222-222222222222';
+
+    test('answer from settled rows while the tree opens, keep them through a failed poll, and drop what the feed removed', async () => {
+        const s = shelves();
+        s.file(TAGGED, 'docs');
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+        s.rename('a.md', 'a-renamed.md');
+
+        // The worker's second batch of rows waits for the feed; every one after it for `rest`.
+        const feedHeard = gated<void>();
+        const rest = gated<void>();
+        const inner = worker();
+        let batches = 0;
+        const opener = (async (operation: string, input: never) => {
+            if (operation === 'driveOpenDocument')
+                return {
+                    document: {
+                        version: 2,
+                        tags: [{ id: TAG, name: 'Receipts' }],
+                        items: { [TAG]: [TAGGED] },
+                    },
+                };
+            const batch = ++batches;
+            if (batch === 2) await feedHeard.held;
+            if (batch >= 3) await rest.held;
+            return (inner as (o: string, i: never) => Promise<unknown>)(operation, input);
+        }) as unknown as Rpc;
+        const feed = gated<ChangeFeed>();
+        let offline = false;
+        const changes = s.api.changes.bind(s.api);
+        const api = {
+            ...s.api,
+            changes: (...args: Parameters<DriveApi['changes']>) =>
+                feed.after(async () => {
+                    if (offline) throw new Error('Failed to fetch');
+                    return changes(...args);
+                }),
+            document: async () => ({
+                document: {
+                    kind: 'tags',
+                    version: 1,
+                    envelope: 'e',
+                    updatedAt: '',
+                    envelopeSuite: 1,
+                },
+            }),
+        } as unknown as DriveApi;
+        const client = createDriveClient(opener, api, {
+            mirror,
+            verify: allVerified,
+            view: async () =>
+                ({
+                    workspaceId: WS,
+                    changeSeq: 0,
+                    grant: null,
+                    root: s.rows.get('root')!.node,
+                    rotation: null,
+                }) as unknown as WorkspaceView,
+        });
+        await client.open('user');
+        client.want({ folder: 'docs' });
+        const building = client.buildCatalogue(WS);
+        await client.tags();
+        await expect.poll(() => childIds(client, 'docs')).toContain(TAGGED);
+        // Drawn from the device, no pull in yet: neither tags nor search answer, and both say so.
+        expect(client.byTags([TAG])).toEqual([]);
+        expect(client.tagCounts().get(TAG)).toBeUndefined();
+        expect(client.search('b.md')).toEqual([]);
+        expect(client.settling()).toBe(true);
+
+        feed.release();
+        feedHeard.release();
+        await expect.poll(() => client.rowSettled(TAGGED)).toBe(true);
+        // The tree is still opening: what is settled answers, as search does.
+        expect(client.catalogueState.phase).toBe('opening');
+        expect(client.byTags([TAG]).map((node) => node.id)).toEqual([TAGGED]);
+        expect(client.tagCounts().get(TAG)).toBe(1);
+        expect(client.search('b.md').map((hit) => hit.node.id)).toEqual(['b.md']);
+        expect(client.settling()).toBe(true);
+
+        rest.release();
+        await building;
+        expect(client.settling()).toBe(false);
+
+        // A poll that fails changes none of it.
+        offline = true;
+        await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+        expect(client.byTags([TAG]).map((node) => node.id)).toEqual([TAGGED]);
+        expect(client.tagCounts().get(TAG)).toBe(1);
+        expect(client.search('b.md').map((hit) => hit.node.id)).toEqual(['b.md']);
+        expect(client.settling()).toBe(false);
+
+        // What the feed removes leaves both.
+        offline = false;
+        s.purge(TAGGED);
+        await client.changesSince(WS, 0);
+        await expect.poll(() => client.byTags([TAG])).toEqual([]);
+        expect(client.tagCounts().get(TAG)).toBeUndefined();
+        expect(client.search(TAGGED)).toEqual([]);
     });
 });

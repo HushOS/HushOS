@@ -928,6 +928,27 @@ describe('readiness coming back, and a refusal heard on the feed', () => {
         await expect(h.client.open(USER)).rejects.toBe(refusal);
         expect(asked).toBe(2);
     });
+
+    test('search says it is still getting ready while rows wait for their checks', async () => {
+        let opens = false;
+        const h = await setup('saved', {
+            api: { workspace: async () => view('saved'), changes: async () => feed() },
+            openIdentity: async () => {
+                if (!opens) throw new Error('The identity didn’t open.');
+            },
+        });
+        await h.client.open(USER);
+        await vi.waitFor(() => expect(h.client.workspace?.workspaceId).toBe(WS));
+        await h.client.buildCatalogue(WS);
+        expect(h.client.catalogueState.phase).toBe('ready');
+        expect(h.client.rowSettled('notes')).toBe(false);
+        // An empty answer now is "not yet", never "no matches".
+        expect(h.client.settling()).toBe(true);
+        opens = true;
+        await h.client.ready();
+        await vi.waitFor(() => expect(h.client.rowSettled('notes')).toBe(true));
+        expect(h.client.settling()).toBe(false);
+    });
 });
 
 /*
