@@ -372,6 +372,47 @@ class DeviceFirstTest {
     }
 
     /*
+     * Another device moved a folder out of one it then deleted for good, into a new folder this phone hasn't been sent yet.
+     * The moved folder can't be placed here, but it isn't gone: what is drawn of it stays, offline too. Fails if it is judged
+     * by the deleted folder it left.
+     */
+    @Test
+    fun aFolderMovedOutOfADeletedOneIsNotGoneWhileItsNewPlaceIsUnknown() {
+        val outer = server.folder(server.root, "Outer")
+        val moved = server.folder(outer, "Moved")
+        val vault = vault()
+        vault.buildCatalogue()
+        val home = server.folder(server.root, "New home")
+        server.missedByFeed.add(home)
+        server.moveAs(moved, home)
+        server.bury(outer)
+        vault.sync()
+        assertEquals("the deleted one is, the moved one isn't", true to false, vault.confirmedGone(outer) to vault.confirmedGone(moved))
+    }
+
+    /*
+     * The same, with the move heard of last: the phone first takes the folder for deleted with the one it was in. Fails if it
+     * is still taken for that once the feed says where it went.
+     */
+    @Test
+    fun aFolderTakenForDeletedIsNotOnceTheFeedSaysWhereItWent() {
+        val outer = server.folder(server.root, "Outer")
+        val moved = server.folder(outer, "Moved")
+        lastStart()
+        val home = server.folder(server.root, "New home")
+        server.missedByFeed.addAll(listOf(home, moved))
+        server.moveAs(moved, home)
+        server.bury(outer)
+        val vault = vault()
+        vault.buildCatalogue()
+        assertTrue("as far as the feed has said, it went with its folder", vault.confirmedGone(moved))
+        server.missedByFeed.remove(moved)
+        server.touch(moved)
+        vault.sync()
+        assertEquals(false, vault.confirmedGone(moved))
+    }
+
+    /*
      * While the phone pulls the feed a page at a time, another device changes files whose first change an earlier page already
      * carried: one is moved on to a third folder, where it no longer opens here, and one is deleted for good. The later page
      * has the last word: the moved one is listed, as an item that doesn't open, only where it is now, and the deleted one

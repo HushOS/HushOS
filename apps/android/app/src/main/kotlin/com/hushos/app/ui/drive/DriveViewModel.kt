@@ -4610,14 +4610,23 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /*
      * Runs `add` with the folder it goes into: `folderId`, or, where that is Files' top folder and it isn't known yet, once it
      * is. Android may stop the app while a picker is open; its result then comes back as the drive is only opening. Nothing
-     * is added to another session's drive: `dropped` runs if this one ends first.
+     * is added to another session's drive. `dropped` runs if this one ends first, or the drive hasn't opened after
+     * TOP_FOLDER_MS, which is said.
      */
     fun intoFolder(folderId: String?, dropped: () -> Unit = {}, add: (String) -> Unit) {
         if (folderId != null) return add(folderId)
         val from = vault ?: return dropped()
         viewModelScope.launch {
-            val top = state.first { vault !== from || it.rootId != null }.rootId
-            if (vault === from && top != null) add(top) else dropped()
+            var added = false
+            try {
+                val top = kotlinx.coroutines.withTimeoutOrNull(TOP_FOLDER_MS) { state.first { vault !== from || it.rootId != null } }?.rootId
+                if (vault !== from) return@launch
+                if (top == null) { notify("Your files didn’t open, so nothing was added. Try again once they have."); return@launch }
+                added = true
+                add(top)
+            } finally {
+                if (!added) dropped()
+            }
         }
     }
 
@@ -5150,6 +5159,9 @@ private const val KEPT_FAMILIES_MS = 60_000L
 
 /* The longest a pick waits for its folder to catch up with the server before its files are named and queued (catchUp). */
 internal const val CATCH_UP_MS = 5_000L
+
+/* How long something to add waits for the drive to open (DriveViewModel.intoFolder). */
+internal const val TOP_FOLDER_MS = 60_000L
 
 /* A decrypted thumbnail's key: the item and the version it shows, so a replaced file asks for its new one. */
 fun thumbnailKey(item: Opened): String = item.id + "@" + (item.node.currentVersion?.id ?: "")

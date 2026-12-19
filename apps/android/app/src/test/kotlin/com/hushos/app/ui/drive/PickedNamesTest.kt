@@ -313,6 +313,28 @@ class PickedNamesTest {
     }
 
     /*
+     * The drive never opens after the app came back with a picked file and a photo: after a minute that is said, the photo's
+     * copy goes, and neither turns up later. Fails if they wait on unsaid, or the photo stays in the cache.
+     */
+    @Test
+    fun whatWasPickedIsGivenUpAloudWhenTheDriveNeverOpens() {
+        model.viewModelScope.cancel()
+        model = DriveViewModel(app)
+        eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+        Menu(null).let { it.answer(it.adder.pickFiles, listOf(picked("Notes.txt"))) }
+        val photo = java.io.File(app.cacheDir, "Photo.jpg").apply { writeText("photo") }
+        model.intoFolder(null, dropped = { photo.delete() }) { model.uploadTaken(photo, it) }
+        repeat(3) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20)) }
+        assertTrue("kept while it waits", photo.exists())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(TOP_FOLDER_MS))
+        assertEquals("Your files didn’t open, so nothing was added. Try again once they have.", model.state.value.notice?.text)
+        assertTrue("its copy is gone", !photo.exists())
+        model.loadRoot()
+        eventually("the drive opens after all") { model.searchesEverything() }
+        assertEquals(emptyList<String>(), queued())
+    }
+
+    /*
      * The drive is drawn from the phone and can't catch up with the server (no network): a picked folder isn't merged into
      * rows that may be out of date, and that is said. Fails if the pick is gone without a word.
      */

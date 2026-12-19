@@ -558,7 +558,8 @@ internal fun Vault.heldNode(workspaceId: String, id: String): NodeView? = nodes.
 /*
  * Rows the mirror keeps and the catalogue can't place: an older row of one, opened where it was before, is not answered
  * either. One in a folder deleted for good, with the feed read to its head (`atHead`), is marked as its tombstone will
- * (Info closes); filed again, the mark goes.
+ * (Info closes); filed again, the mark goes. One moved out of there into a folder not held here yet is not gone: where it is
+ * now is kept, so it is never judged by the deleted folder it left (`isGone`).
  */
 private fun Vault.holdBack(rows: List<NodeView>, ordered: List<NodeView>, atHead: Boolean, workspaceId: String) {
     val placed = ordered.mapTo(HashSet()) { it.id }
@@ -569,7 +570,9 @@ private fun Vault.holdBack(rows: List<NodeView>, ordered: List<NodeView>, atHead
         var missing = row.parentId
         var steps = 0
         while (missing != null && steps++ < 256) missing = (left[missing] ?: break).parentId
-        if (atHead && missing != null && missing in cataloguePurged) remove(workspaceId, row.id) else forget(workspaceId, row.id)
+        if (atHead && missing != null && missing in cataloguePurged) { remove(workspaceId, row.id); continue }
+        forget(workspaceId, row.id)
+        if (atHead) { nodes.notGone(workspaceId, row.id); row.parentId?.let { catalogueParents[row.id] = it } }
     }
 }
 
