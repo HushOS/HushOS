@@ -218,6 +218,28 @@ extension OfflineStore {
         #expect(await vault.row(of: Offline.KeptID(id: id, workspaceId: mine.node.workspaceId, family: UUID().uuidString)) == nil)
     }
 
+    /*
+     * A share's folder is coming down when the account signs out: the file under way stops for that, and its keep is about
+     * to say it failed. Nothing is written down of it after the wipe, nor is a folder asked for just before. Fails if the
+     * names and ids of what was being kept are back on a phone the account left.
+     */
+    @Test func aKeepTheSignOutStoppedRecordsNothingAfterTheWipe() {
+        Offline.forgetAll()
+        let account = CopyEpoch()
+        let session = SharedKeychain.Session(origin: "https://drive.test", token: "t", userId: UUID().uuidString.lowercased())
+        let vault = Vault(api: DriveAPI(session: session), session: session, account: account)
+        #expect(vault.rememberFolder(opened("k", folder: true, workspace: "sam")))
+        vault.recordKeepFailure("bad", folder: "k", reason: "Couldn’t reach HushOS.")
+        #expect(Offline.keepFailures().keys.sorted() == ["bad"])
+        TemporaryCopies.endAccount(account)
+        Offline.forgetAll()
+
+        vault.recordKeepFailure("next", folder: "k", reason: "It stopped.")
+        #expect(!vault.rememberFolder(opened("k2", folder: true, workspace: "sam")))
+        #expect(Offline.keepFailures().isEmpty)
+        #expect(Offline.keptFolders().isEmpty)
+    }
+
     @Test func removingTheFolderForgetsItsFailures() {
         Offline.forgetAll()
         Offline.rememberFolder(opened("k", folder: true))

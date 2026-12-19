@@ -242,6 +242,33 @@ extension OnFakeDrive {
             #expect(listings.count == 1)
         }
 
+        /*
+         * My files' list is on its way when the account signs out (its session ended, then the mirror emptied): it isn't kept.
+         * Fails if the sealed list is back on a phone the account left.
+         */
+        @Test func aListThatLandsAfterASignOutIsNotKept() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let (file, account) = (CatalogueFeedTests.newMirror(), CopyEpoch())
+            let phone = try await family.phone(server, account: account)
+            defer { phone.done() }
+            let vault = phone.vault
+            await vault.useMirror(try #require(Mirror(url: file)), page: 2)
+            _ = try await vault.saveTags { registry in _ = try registry.add(name: "Beach") }
+            _ = try await vault.tags()
+            let mirror = try #require(Mirror(url: file))
+            #expect(mirror.document("tags:\(family.personal)") != nil)
+
+            server.lock.withLock { server.holds = { $0.httpMethod == "GET" && $0.url?.path.hasSuffix("/documents/tags") == true } }
+            let late = Task { try await vault.tags() }
+            #expect(await server.arrived())
+            TemporaryCopies.endAccount(account)
+            mirror.wipe()
+            server.heldRelease.signal()
+            _ = await late.result
+            #expect(mirror.document("tags:\(family.personal)") == nil)
+        }
+
         /* My files' list and a family folder's are two lists: the same name in each is two tags, and a save to one leaves the other. */
         @Test func myFilesAndAFamilyFolderKeepSeparateLists() async throws {
             let family = try FamilyFixture()

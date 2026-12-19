@@ -243,7 +243,9 @@ extension Vault {
         let document: DocumentView?
         do {
             document = try await api.document(workspaceId: workspaceId, kind: Self.tagsKind)
-            if let data = try? JSONEncoder().encode(Cached(envelope: document?.envelope, version: document?.version ?? 0, envelopeSuite: document?.envelopeSuite)) { mirror?.putDocument(cacheKey, data) }
+            if let data = try? JSONEncoder().encode(Cached(envelope: document?.envelope, version: document?.version ?? 0, envelopeSuite: document?.envelopeSuite)) {
+                try? mirror?.putDocument(cacheKey, data, gate: copyGate(familyWorkspace: nil))
+            }
         } catch DriveAPIError.transport(let message) {
             guard let data = mirror?.document(cacheKey), let cached = try? JSONDecoder().decode(Cached.self, from: data) else { throw DriveAPIError.transport(message) }
             document = cached.envelope.map { DocumentView(kind: Self.tagsKind, version: cached.version, envelope: $0, updatedAt: "", envelopeSuite: cached.envelopeSuite) }

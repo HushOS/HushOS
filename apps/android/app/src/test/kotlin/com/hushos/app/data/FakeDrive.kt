@@ -43,6 +43,7 @@ import com.hushos.core.settingsKeyCreate
 import com.hushos.core.settingsKeyOpen
 import com.hushos.core.settingsSeal
 import com.hushos.core.shareSeal
+import com.hushos.core.thumbnailEncrypt
 import com.hushos.core.versionSeal
 import com.hushos.core.versionSign
 import com.sun.net.httpserver.HttpExchange
@@ -309,10 +310,11 @@ class FakeDrive : AutoCloseable {
         seedNode(node(parentId).workspaceId, parentId, "folder", NodeMetadata(name, null, null, null, attributes))
     }
 
-    fun file(parentId: String, name: String, bytes: ByteArray, attributes: Map<String, String> = emptyMap(), mime: String = "text/plain"): String = synchronized(lock) {
+    fun file(parentId: String, name: String, bytes: ByteArray, attributes: Map<String, String> = emptyMap(), mime: String = "text/plain",
+             thumbnail: ByteArray? = null): String = synchronized(lock) {
         val ws = node(parentId).workspaceId
         val id = seedNode(ws, parentId, "file", NodeMetadata(name, mime, bytes.size.toULong(), "2026-09-30T12:00:00Z", attributes))
-        newVersion(id, bytes)
+        newVersion(id, bytes, thumbnail = thumbnail)
         id
     }
 
@@ -377,7 +379,7 @@ class FakeDrive : AutoCloseable {
     }
 
     /* Its workspace's owner uploads new content for `id`: a new current version, sealed and signed as an upload is. */
-    fun newVersion(id: String, bytes: ByteArray, bumped: Boolean = true) = synchronized(lock) {
+    fun newVersion(id: String, bytes: ByteArray, bumped: Boolean = true, thumbnail: ByteArray? = null) = synchronized(lock) {
         val ws = node(id).workspaceId
         val node = node(id)
         val versionId = UUID.randomUUID().toString()
@@ -385,13 +387,16 @@ class FakeDrive : AutoCloseable {
         val contentKey = randomBytes(32u)
         val nonce = randomBytes(16u)
         val suite = contentSuite()
-        val sealed = versionSeal(VersionContext(ws, id, versionId, objectId), keyOf(id), contentKey, bytes.size.toULong(), 0u)
-        val content = Content(ws, objectId, suite, contentKey, nonce, bytes.size.toULong(), 0u)
+        val thumbnailBytes = (thumbnail?.size ?: 0).toUInt()
+        val sealed = versionSeal(VersionContext(ws, id, versionId, objectId), keyOf(id), contentKey, bytes.size.toULong(), thumbnailBytes)
+        val content = Content(ws, objectId, suite, contentKey, nonce, bytes.size.toULong(), thumbnailBytes)
         val out = ByteArrayOutputStream()
         for (index in 0uL until sealed.layout.chunkCount) {
             val start = (index * sealed.layout.chunkBytes).toInt()
             out.write(chunkEncrypt(content, index, bytes.copyOfRange(start, start + chunkLength(bytes.size.toULong(), index).toInt())))
         }
+        // As an upload seals it: the trailer after the last chunk.
+        if (thumbnail != null) out.write(thumbnailEncrypt(content, thumbnail))
         objects[objectId] = out.toByteArray()
         val signature = versionSign(owners.getValue(ws).keys.signingSeed, VersionStatement(ws, id, versionId, objectId, suite), sealed.envelope)
         node.version = Version(versionId, objectId, base64urlEncode(sealed.envelope), suite, sealed.layout.chunkCount.toLong(), base64urlEncode(nonce),
@@ -880,7 +885,9 @@ class FakeDrive : AutoCloseable {
                 })))
             } ?: (404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists."))
             get && at("drive", "versions", "*", "url") -> versionById(segments[2])?.let { ok(JSONObject().put("url", objectUrl(it.second.objectId))) }
-            get && at("drive", "thumbnails") -> ok(JSONObject().put("urls", JSONArray()))
+            get && at("drive", "thumbnails") -> ok(JSONObject().put("urls", JSONArray(query["versions"].orEmpty().split(",").mapNotNull { id ->
+                versionById(id)?.let { JSONObject().put("versionId", id).put("url", objectUrl(it.second.objectId)) }
+            })))
             post && at("drive", "workspaces", "*", "epochs") -> ok(JSONObject().put("from", nextEpoch++))
             post && at("drive", "folders") -> {
                 // As packages/db's createFolders: an id already there (an earlier send of the same request made it).

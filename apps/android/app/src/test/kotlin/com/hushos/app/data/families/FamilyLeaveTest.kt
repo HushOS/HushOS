@@ -54,7 +54,7 @@ class FamilyLeaveTest {
         phone.vault.download(file.id, copy, workspaceId = family.workspaceId)
         assertEquals("marker-family", copy.readText())
         val versionId = file.node.currentVersion!!.id
-        phone.vault.mirror.putThumbnail(versionId, byteArrayOf(1, 2, 3))
+        phone.vault.mirror.putThumbnail(versionId, family.workspaceId, byteArrayOf(1, 2, 3))
         return Triple(phone, copy, versionId)
     }
 
@@ -92,6 +92,51 @@ class FamilyLeaveTest {
         val (listed, gone) = phone.sync.listReconciling()
         assertTrue(listed.isEmpty() && gone.isEmpty())
         assertFalse(family.asked.any { it.startsWith("GET /groups/${family.groupId}") })
+    }
+
+    /* A photo Sam added to the family folder, with a thumbnail: its node and version, once `phone` listed the folder. */
+    private fun photo(phone: FamilyFixture.Phone): Pair<String, String> {
+        val id = server.file(family.rootId, "Dunes.jpg", ByteArray(2000) { it.toByte() }, mime = "image/jpeg", thumbnail = ByteArray(600) { (it % 199).toByte() })
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        val row = phone.vault.listChildren(family.rootId, family.workspaceId).single { it.id == id }
+        return id to row.node.currentVersion!!.id
+    }
+
+    /*
+     * The family goes while a picture of its is on its way from the store: what arrives after the wipe is not kept, and
+     * nobody is shown it. Fails if the fetch writes the family's thumbnail back into the phone once the wipe has passed.
+     */
+    @Test
+    fun aPictureStillOnItsWayWhenTheFamilyGoesIsNotKept() {
+        val phone = family.phone()
+        val (id, versionId) = photo(phone)
+        var left: FamilySync.Leaving? = null
+        server.beforeAnswer = { _, path ->
+            if (path.startsWith("/store/objects/")) {
+                server.beforeAnswer = null
+                left = phone.sync.leave(family.groupId)
+            }
+        }
+        val late = runCatching { phone.vault.thumbnail(id, family.workspaceId) }
+        assertTrue("the family went while the picture was out: $left", left is FamilySync.Leaving.Left)
+        assertTrue("refused: $late", late.exceptionOrNull() is FamilyFailure)
+        assertNull("the family's thumbnail is back on the phone", phone.vault.mirror.thumbnail(versionId))
+    }
+
+    /*
+     * A thumbnail an earlier run of the app kept goes with the family too, when this run first hears of the removal and
+     * never listed the folder. Fails if a removal takes only the thumbnails of rows opened since the app started.
+     */
+    @Test
+    fun aPictureKeptByAnEarlierRunGoesWithTheFamily() {
+        val before = family.phone()
+        val (id, versionId) = photo(before)
+        assertNotNull(before.vault.thumbnail(id, family.workspaceId))
+        assertNotNull(before.vault.mirror.thumbnail(versionId))
+        family.notMember = true
+        val phone = family.phone()
+        assertEquals(FamilyState.Wiped, phone.sync.sync(family.summary))
+        assertNull(phone.vault.mirror.thumbnail(versionId))
     }
 
     /*

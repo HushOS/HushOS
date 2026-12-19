@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import SQLite3
 import Testing
 @testable import HushOSKit
 
@@ -96,6 +97,91 @@ extension OnFakeDrive {
 
             _ = await vault.forgetWorkspaces([family.workspaceId])
             await #expect(throws: (any Error).self) { _ = try await vault.thumbnail(of: row) }
+        }
+
+        /* A phone in the family over the mirror at `file`, with the photo's row as its list holds it. */
+        private func listed(_ family: FamilyFixture, _ server: FamilyServer, _ id: String, mirror file: URL, account: CopyEpoch = CopyEpoch())
+            async throws -> (phone: FamilyFixture.Phone, row: Opened, version: String) {
+            let phone = try await family.phone(server, account: account)
+            await phone.vault.useMirror(try #require(Mirror(url: file)), page: 2)
+            guard case .accepted = await phone.sync.sync(family.summary) else { throw FamilyFailure(message: "not accepted") }
+            _ = try await phone.vault.children(of: family.rootId)
+            let row = try #require(await phone.vault.item(id))
+            return (phone, row, try #require(row.node.currentVersion?.id))
+        }
+
+        /*
+         * The picture is on its way from the store when the account leaves the phone (a sign-out, another account signing in:
+         * AccountStore.wipe ends the session, then empties the mirror), or when its family does: between the vault letting its
+         * folders go and the rest of the removal, or after it whole. Nothing of it is in the mirror once it lands. Fails if a
+         * fetch begun before writes after.
+         */
+        enum Leaving: CaseIterable { case account, family, familyFolders }
+        @Test(arguments: Leaving.allCases) func aPictureThatLandsAfterItWentFromThePhoneIsNotKept(leaving: Leaving) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let id = try Self.photo(family, server, thumbnail: Data(repeating: 9, count: 400))
+            let (file, account) = (CatalogueFeedTests.newMirror(), CopyEpoch())
+            let (phone, row, version) = try await listed(family, server, id, mirror: file, account: account)
+            defer { phone.done() }
+            let vault = phone.vault
+            server.lock.withLock { server.holds = { $0.url?.host == "store.test" } }
+            let late = Task { try await vault.thumbnail(of: row) }
+            #expect(await server.arrived())
+            switch leaving {
+            case .account:
+                TemporaryCopies.endAccount(account)
+                Mirror(url: file)?.wipe()
+            case .familyFolders: _ = await vault.forgetWorkspaces([family.workspaceId])
+            case .family:
+                server.lock.withLock { server.notMember = true }
+                #expect(await phone.sync.sync(family.summary) == .wiped)
+            }
+            server.heldRelease.signal()
+            let answer = await late.result
+            #expect(throws: (any Error).self) { try answer.get() }
+            #expect(try #require(Mirror(url: file)).thumbnail(version) == nil, "the picture is back on the phone")
+        }
+
+        /*
+         * The app was closed since it kept the picture, and hears of the removal before it lists the folder again. Fails if
+         * a removal leaves in the mirror what an earlier run of the app kept of the family; what is another drive's stays.
+         */
+        @Test func aPictureAnEarlierRunKeptGoesWithItsFamily() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let id = try Self.photo(family, server, thumbnail: Data(repeating: 9, count: 400))
+            let file = CatalogueFeedTests.newMirror()
+            let (before, row, version) = try await listed(family, server, id, mirror: file)
+            defer { before.done() }
+            #expect(try await before.vault.thumbnail(of: row) != nil)
+            let mirror = try #require(Mirror(url: file))
+            #expect(mirror.thumbnail(version) != nil)
+            try mirror.putThumbnail("mine", of: family.personal, Data([1]), gate: TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch()))
+
+            let phone = try await family.phone(server, records: before.records, guards: before.guards)
+            await phone.vault.useMirror(try #require(Mirror(url: file)), page: 2)
+            server.lock.withLock { server.notMember = true }
+            #expect(await phone.sync.sync(family.summary) == .wiped)
+            #expect(mirror.thumbnail(version) == nil)
+            #expect(mirror.thumbnail("mine") != nil)
+        }
+
+        /*
+         * A mirror an earlier version wrote never said whose each picture was: they are drawn still, and go with the first
+         * family that goes. Fails if one outlives its family, or the update loses them all.
+         */
+        @Test func picturesKeptBeforeTheyWereSaidWhoseGoWithAnyFamily() throws {
+            let file = CatalogueFeedTests.newMirror()
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            var db: OpaquePointer?
+            #expect(sqlite3_open(file.path, &db) == SQLITE_OK)
+            #expect(sqlite3_exec(db, "CREATE TABLE thumbnails (version_id TEXT PRIMARY KEY, bytes BLOB NOT NULL); INSERT INTO thumbnails VALUES ('old', x'01')", nil, nil, nil) == SQLITE_OK)
+            sqlite3_close(db)
+            let mirror = try #require(Mirror(url: file))
+            #expect(mirror.thumbnail("old") == Data([1]))
+            mirror.dropThumbnails(of: [UUID().uuidString])
+            #expect(mirror.thumbnail("old") == nil)
         }
     }
 }

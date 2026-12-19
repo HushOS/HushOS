@@ -174,10 +174,13 @@ extension Offline {
         return done
     }
 
-    /* The family's name, for the notice: kept here because a family that went is no longer listed by name. */
-    static func note(family groupId: String, name: String?) {
+    /*
+     * The family's name, for the notice: kept here because a family that went is no longer listed by name. Only for the
+     * account signed in now, and, learned for a `keep` on its way, while nothing let go of what it was asked for.
+     */
+    static func note(family groupId: String, name: String?, for session: SharedKeychain.Session, keep: FamilyKeep? = nil) {
         guard let name, !name.isEmpty, families().names[groupId.lowercased()] != name else { return }
-        update { $0.names[groupId.lowercased()] = name }
+        _ = try? acting(for: session) { if keep?.stands != false { update { $0.names[groupId.lowercased()] = name } } }
     }
 
     /*

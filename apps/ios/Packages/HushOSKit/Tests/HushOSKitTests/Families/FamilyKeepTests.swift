@@ -225,6 +225,24 @@ extension OnFakeDrive {
             }
         }
 
+        /*
+         * A keep asked for before the removal is still under way when it ends: the family's name it read, and its failure, are
+         * not written back. Fails if either names a family this phone let go of.
+         */
+        @Test func aKeepUnderWayAsTheFamilyGoesWritesNothingOfItAfter() async throws {
+            let kit = try kit()
+            try await on(kit) { phone in
+                let late = ask(kit.family.photo.id, kit, folder: kit.family.docs.id)
+                try await keepBoth(kit, phone)
+                kit.server.notMember = true
+                #expect(await phone.sync.sync(kit.family.summary) == .wiped)
+                Offline.note(family: kit.family.groupId, name: "Lindqvist family", for: await phone.vault.session, keep: late)
+                phone.vault.recordKeepFailure(late.keptID, folder: kit.family.docs.id, reason: "x", keep: late)
+                #expect(Offline.keepFailures().isEmpty)
+                #expect(Offline.families().names.isEmpty, "the name of a family that went is kept again")
+            }
+        }
+
         @Test func oneThingKeptIsNamedWhenItGoes() async throws {
             let kit = try kit()
             try await on(kit) { phone in

@@ -1129,6 +1129,28 @@ extension OnFakeDrive {
         }
 
         /*
+         * The folder's feed is asked where a file is, or what changed, and the family goes before the answer lands: the
+         * index on disk names none of its items again. Fails if what a late page says is indexed whatever happened since.
+         */
+        @Test(arguments: [true, false]) func aFeedThatLandsAfterTheFamilyWentIndexesNothing(lookingAFileUp: Bool) async throws {
+            let s = try await Self.source()
+            defer { s.phone.done() }
+            let index = ParentIndex(file: FileManager.default.temporaryDirectory.appendingPathComponent("parents-\(UUID().uuidString).json"))
+            await s.phone.vault.adopt(index: index)
+            let (server, vault, photo) = (s.server, s.phone.vault, s.family.photo.ref)
+            server.lock.withLock { server.holdsReply = { $0.url?.path.hasSuffix("/changes") == true } }
+            let late = Task { () -> Void in
+                if lookingAFileUp { _ = try await vault.placed(photo) } else { _ = try await vault.familyChanges(in: photo.workspaceId, since: 0) }
+            }
+            #expect(await server.arrived())
+            server.lock.withLock { server.notMember = true }
+            #expect(await s.phone.sync.sync(s.family.summary) == .wiped)
+            server.heldRelease.signal()
+            _ = await late.result
+            #expect(index.read().isEmpty, "\(index.read())")
+        }
+
+        /*
          * The app lets the family go (its record goes on disk) while the extension still holds an
          * accepted family from a moment ago: every call refuses at once, nothing is sent, and the
          * server going quiet changes nothing. Fails if a cached acceptance outlives a revocation, or

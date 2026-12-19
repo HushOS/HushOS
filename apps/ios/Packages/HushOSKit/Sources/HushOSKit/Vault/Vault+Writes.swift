@@ -1629,6 +1629,7 @@ extension Vault {
      * never looked up by id alone. Nil means start over.
      */
     func familyChanges(in workspaceId: String, since cursor: Int) async throws -> Changes? {
+        let gate = copyGate(familyWorkspace: workspaceId)
         let feed = try await api.changes(workspaceId: workspaceId, since: cursor)
         if feed.resync { return nil }
         var updated: [Opened] = []
@@ -1649,7 +1650,8 @@ extension Vault {
                     deleted.append(node.id)
                     continue
                 }
-                if let parent = node.parentId { rememberParent(node.id, parent: parent) }
+                // Let go of while the feed, or a listing of the batch, was asked: nothing of it goes back in the index on disk.
+                if let parent = node.parentId, (try? gate.check()) != nil { rememberParent(node.id, parent: parent) }
                 let folder = node.parentId ?? node.id
                 if listings[folder] == nil {
                     do {

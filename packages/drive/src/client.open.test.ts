@@ -1,3 +1,5 @@
+import 'fake-indexeddb/auto';
+import { deleteDB } from 'idb';
 import { describe, expect, test, vi } from 'vitest';
 import { createCryptoSession } from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
@@ -5,7 +7,7 @@ import { createIdentity } from '@hushos/crypto/identity';
 import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
 import { DriveApiError, type ChangeFeed, type DriveApi, type NodeView } from './api';
 import { createDriveClient, type DriveClientOptions, type DriveNode, type Rpc } from './client';
-import { createMemoryMirror } from './mirror';
+import { createIndexedDbMirror, createMemoryMirror, type TreeMirror } from './mirror';
 import { emptyRegistry } from './tags';
 
 /*
@@ -73,9 +75,10 @@ async function setup(
         /* Runs while a share is sealed in the worker. */
         sealing?: () => Promise<void>;
         openIdentity?: () => Promise<unknown>;
+        mirror?: TreeMirror;
     } = {},
 ) {
-    const mirror = createMemoryMirror();
+    const mirror = extra.mirror ?? createMemoryMirror();
     await mirror.keepWorkspace!(USER, view(saved));
     const server = deferred<ReturnType<typeof view>>();
     const identity = deferred();
@@ -181,6 +184,19 @@ describe('a reload with the workspace kept on the device', () => {
         void h.client.buildCatalogue(WS);
         await vi.waitFor(() => expect(h.client.localListing('root')).not.toBeNull());
         expect(h.index('driveVerify')).toBe(-1);
+    });
+
+    test('an answer that lands after the device was wiped from another tab is not kept', async () => {
+        const name = `mirror-${Math.random()}`;
+        const h = await setup('saved', { mirror: createIndexedDbMirror(name) });
+        await h.client.open(USER);
+        h.identity.resolve();
+        // Signed out in another tab, which this one never hears of; then the server's answer comes.
+        await deleteDB(name);
+        h.server.resolve(view('server', 2));
+        await h.client.saveTags(emptyRegistry());
+        expect(h.opened('server')).toBeGreaterThan(0);
+        expect(await createIndexedDbMirror(name).savedWorkspace!(USER)).toBeNull();
     });
 
     test('a write waits for the server’s workspace, and never seals under the kept one', async () => {

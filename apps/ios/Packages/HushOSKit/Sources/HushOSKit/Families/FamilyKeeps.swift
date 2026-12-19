@@ -237,7 +237,7 @@ extension FamilySync {
         guard lastCheckAccepted(groupId) else { return look }
         let workspaces = Offline.workspaces(ofFamily: groupId)
         guard !workspaces.isEmpty else { return look }
-        Offline.note(family: groupId, name: families[groupId])
+        Offline.note(family: groupId, name: families[groupId], for: vault.session)
         for workspace in workspaces.sorted() {
             if pulling {
                 guard (try? await vault.pullFamily(workspace)) != nil, lastCheckAccepted(groupId) else { continue }
@@ -270,6 +270,8 @@ public struct FamilyKeep: Codable, Sendable, Equatable {
     public var plan: KeepPlan?
 
     public var keptID: Offline.KeptID { Offline.KeptID(id: nodeId, workspaceId: family.workspaceId, family: family.groupId) }
+    /* Nothing let go of the family or the folder since it was asked for. */
+    var stands: Bool { Offline.mark(family: family.groupId, workspace: family.workspaceId) == mark }
 
     public init(family: FamilyUpload.Family, nodeId: String, folder: String?, mark: String, plan: KeepPlan? = nil) {
         self.family = family
@@ -322,7 +324,7 @@ public struct FamilyKeeps: Sendable {
     /* `body` with the file as its family's folder has it now, once the family is accepted in this process. */
     private func step(_ keep: FamilyKeep, _ body: (Opened) async throws -> FamilyKeepStep) async -> FamilyKeepStep {
         let (group, workspace) = (keep.family.groupId, keep.family.workspaceId)
-        guard Offline.mark(family: group, workspace: workspace) == keep.mark else { return .ended }
+        guard keep.stands else { return .ended }
         do {
             try await families.ensureOpen(group)
             guard await families.familyAreas()[workspace.lowercased()]?.lowercased() == group.lowercased() else { throw FamilyWriteError.notOpen }
@@ -331,7 +333,7 @@ public struct FamilyKeeps: Sendable {
                 // Not found is the folder's (or this account's place in the family), which a check settles: never this file's.
                 do { try await vault.pullFamily(workspace) } catch DriveAPIError.notFound { throw FamilyWriteError.notOpen }
             }
-            Offline.note(family: group, name: await families.name(group))
+            Offline.note(family: group, name: await families.name(group), for: vault.session, keep: keep)
             switch try await vault.settledStanding(NodeRef(workspaceId: workspace, nodeId: keep.nodeId), isFolder: false) {
             case .live(let item, _): return try await body(item)
             case .gone: return .failed(DriveAPIError.notFound("This file isn’t there any more."))

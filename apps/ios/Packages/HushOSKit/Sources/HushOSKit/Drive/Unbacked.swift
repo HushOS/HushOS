@@ -432,6 +432,10 @@ public enum TemporaryCopies {
     static let forgetLock = NSLock()
     nonisolated(unsafe) static var forgotten: [String: UInt64] = [:]
 
+    /* These folders' forget generation moved, for a caller holding the copies' lock: nothing begun of them before is kept after. */
+    static func letGo(_ workspaces: Set<String>) {
+        for id in workspaces { forgotten[id.lowercased(), default: 0] += 1 }
+    }
 
     /*
      * A copy about to be made of an item, kept to the account's session now and, for a family

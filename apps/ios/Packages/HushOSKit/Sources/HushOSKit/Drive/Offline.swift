@@ -98,7 +98,7 @@ public enum Offline {
 
     /* `family`: the family whose folder it is in. False when nothing could be written. */
     @discardableResult
-    public static func rememberFolder(_ folder: Opened, family groupId: String? = nil) -> Bool {
+    static func rememberFolder(_ folder: Opened, family groupId: String? = nil) -> Bool {
         changing { () -> Bool in
             let at = KeptID(folder, family: groupId)
             guard !isGoing(at) else { return false }
@@ -199,7 +199,7 @@ public enum Offline {
 
     /* A file in a kept folder that couldn't be kept: the rest of the folder stays kept. */
     @discardableResult
-    public static func recordKeepFailure(_ file: KeptID, folder folderId: String, reason: String, now: Date = Date()) -> KeepFailure? {
+    static func recordKeepFailure(_ file: KeptID, folder folderId: String, reason: String, now: Date = Date()) -> KeepFailure? {
         changing { () -> KeepFailure in
             var map = keepFailures()
             let attempts = (map[file.key]?.attempts ?? 0) + 1
@@ -499,6 +499,24 @@ extension Vault {
         // Kept before its drive was recorded: whichever row of that id is held.
         guard let workspace = kept.workspaceId else { return openedItem(kept.id) }
         return isFamilyWorkspace(workspace) == (kept.groupId != nil) ? item(NodeRef(workspaceId: workspace, nodeId: kept.id)) : nil
+    }
+
+    /* A folder kept on this phone from now on; false when it couldn't be, or this session ended. */
+    public nonisolated func rememberFolder(_ folder: Opened, family groupId: String? = nil) -> Bool {
+        copySession.whileOpen { Offline.rememberFolder(folder, family: groupId) } ?? false
+    }
+
+    /*
+     * A file that couldn't be kept, recorded only while this session stands: a sign-out is what stops a keep under way, and
+     * must not be written down as its failure after the wipe. `keep`: a family's file, and nothing of it once its family or
+     * folder was let go of since the keep was asked for.
+     */
+    public nonisolated func recordKeepFailure(_ file: Offline.KeptID, folder folderId: String, reason: String, keep: FamilyKeep? = nil) {
+        copySession.whileOpen {
+            _ = Offline.changing { () -> Void in
+                if keep?.stands != false { Offline.recordKeepFailure(file, folder: folderId, reason: reason) }
+            }
+        }
     }
 
     /* Keeps a file: downloads its current version into the offline store and records it. */

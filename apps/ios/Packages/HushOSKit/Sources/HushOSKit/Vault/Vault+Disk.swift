@@ -91,9 +91,11 @@ extension Vault: DiskDrive {
 
     /* The folder a family's item is in, as its feed says, for a process that has never met it. Only where to look: the listing is checked as any is. */
     func placed(_ ref: NodeRef) async throws -> String? {
+        let gate = copyGate(familyWorkspace: ref.workspaceId)
         guard let node = try await lastChange(of: ref.nodeId, in: ref.workspaceId, since: 0)?.node,
               node.ref == ref, node.trashedAt == nil, let parent = node.parentId else { return nil }
-        rememberParent(ref.nodeId, parent: parent)
+        // Let go of while the feed was asked: its ids are out of the index on disk, and stay out.
+        if (try? gate.check()) != nil { rememberParent(ref.nodeId, parent: parent) }
         return parent
     }
 
