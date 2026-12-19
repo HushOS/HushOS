@@ -1,0 +1,43 @@
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_29cab2574ab3a0 734-736
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_341d4dd9176a85 388-389,1206,1212-1213,1217-1219,2354,2359,2362,2364-2365,2375-2376,2378,2381-2389,2395-2397,2400-2403,2405
+apps/ios/App/Sharing/Received.swift
+  s_4677cab5ae2f49::t_f6248c6853e3da 397-398
+apps/ios/App/Sharing/Sharing.swift
+  s_4677cab5ae2f49::t_8cf87f3c35b316 840-841,1080-1081
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Links.swift
+  s_4677cab5ae2f49::t_982f39c0590934 297-299,306-307
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyShares.swift
+  s_4677cab5ae2f49::t_51e4d57267e959 411
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Contacts.swift
+  s_4677cab5ae2f49::t_721c028887847d 491-493,500-501
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/RotationsOwed.swift
+  s_4677cab5ae2f49::t_6bd9c442d01dac 8-10,20-27,31-33,37-39,42-44,46-53,59-62,67-82,87-88,94,100-111,115,118-139,141-144,146-226
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Identity.swift
+  s_4677cab5ae2f49::t_4467a65d3f10ce 232,235,243-244,254-255,268,324
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Rotation.swift
+  s_4677cab5ae2f49::t_45951fceb9019c 174-175,180,185-202,210-213,305-307,310-311,315-316,318-321,325-329,332-359,361-363,367-374,376,380-408,412-416,430,480,509,623,661-662,671
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_b3fea950d8e18e 218-220
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/OwedWritesTests.swift
+  s_4677cab5ae2f49::t_ea9f25c7973363 64,84-86,88,110-115,121-129,131-133,137-274,276-279,284-388,400,405-428,556-557,560,572-574,582-585,631-634,640-649
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/RotationTests.swift
+  s_4677cab5ae2f49::t_0106ab5cd109e8 848
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "59892b56dffd3adfb0d5c3c1d984594a94027ce9",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
