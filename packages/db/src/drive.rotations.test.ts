@@ -475,6 +475,131 @@ describe('rotation', () => {
         ).toBe('ok');
     });
 
+    /*
+     * F holds P, P holds N, N holds C; N then P go to the Trash, and F's keys change. A restore of N
+     * to the top folder takes it out of the subtree, so C would never be listed as work, and the
+     * finish would clear the previous envelopes C opens through: C, and all below it, shut for good.
+     */
+    const nested = async () => {
+        const f = await folder(rootId, rootEpoch);
+        const p = await folder(f.id, f.keyEpoch);
+        const n = await folder(p.id, p.keyEpoch);
+        const c = await folder(n.id, n.keyEpoch);
+        for (const { id } of [n, p])
+            expect(
+                (await drive.trashNode({ workspaceId: owner.workspaceId, nodeId: id })).status,
+            ).toBe('ok');
+        return { f, p, n, c };
+    };
+    const running = async (nodeId: string) => {
+        const started = await rotations.startRotation({
+            workspaceId: owner.workspaceId,
+            nodeId,
+            startedBy: owner.userId,
+        });
+        if (started.status !== 'ok') throw new Error(started.status);
+        return {
+            workspaceId: owner.workspaceId,
+            rootId: nodeId,
+            targetEpoch: started.rotation.targetEpoch,
+            userId: owner.userId,
+        };
+    };
+    const toTop = async (nodeId: string) =>
+        drive.restoreNode({
+            workspaceId: owner.workspaceId,
+            nodeId,
+            toRoot: { parentKeyEpoch: (await current(rootId)).keyEpoch, keyEnvelope: env() },
+        });
+    /* Whether a node is wrapped under the key its parent has now, all the way up: it opens. */
+    const opens = async (id: string): Promise<boolean> => {
+        const node = await current(id);
+        if (!node.parentId) return true;
+        const parent = await current(node.parentId);
+        return node.parentKeyEpoch === parent.keyEpoch && opens(parent.id);
+    };
+
+    test('a node it re-keyed is not restored to the top folder until what is inside is too', async () => {
+        const { f, p, n, c } = await nested();
+        const ws = await running(f.id);
+        const rekey = async (id: string, parentKeyEpoch: number) =>
+            expect(
+                await signed.rotateNodes({
+                    ...ws,
+                    nodes: [rotated(await current(id), parentKeyEpoch)],
+                }),
+            ).toEqual([{ id, status: 'ok' }]);
+        const work = async () =>
+            (await rotations.listRotationWork(ws)).nodes.map((node) => node.id);
+        await rekey(f.id, rootEpoch);
+        // Not reached yet, N would still leave the subtree under a key being replaced.
+        expect((await toTop(n.id)).status).toBe('rotating');
+        await rekey(p.id, ws.targetEpoch);
+        await rekey(n.id, ws.targetEpoch);
+        expect((await toTop(n.id)).status).toBe('rotating');
+        expect((await current(n.id)).parentId).toBe(p.id);
+        expect(await work()).toEqual([c.id]);
+        expect(await rotations.finishRotation(ws)).toBe(false);
+
+        await rekey(c.id, ws.targetEpoch);
+        expect(await rotations.finishRotation(ws)).toBe(true);
+        expect((await toTop(n.id)).status).toBe('ok');
+        expect((await current(n.id)).parentId).toBe(rootId);
+        expect(await opens(c.id)).toBe(true);
+    });
+
+    /* Of the top folder itself, N stays in the subtree, but C still opens only through the envelope bound to P. */
+    test('nor is one when the whole drive is being re-keyed', async () => {
+        const { f, p, n, c } = await nested();
+        const ws = await running(rootId);
+        await signed.rotateNodes({ ...ws, nodes: [rotated(await current(rootId), 1)] });
+        for (const { id } of [f, p, n])
+            await signed.rotateNodes({
+                ...ws,
+                nodes: [rotated(await current(id), ws.targetEpoch)],
+            });
+        expect((await toTop(n.id)).status).toBe('rotating');
+        await signed.rotateNodes({ ...ws, nodes: [rotated(await current(c.id), ws.targetEpoch)] });
+        expect(await rotations.finishRotation(ws)).toBe(true);
+        expect((await toTop(n.id)).status).toBe('ok');
+        expect(await opens(c.id)).toBe(true);
+    });
+
+    test('its own folder is not restored to the top folder while it runs', async () => {
+        const { n, c } = await nested();
+        const ws = await running(n.id);
+        expect((await toTop(n.id)).status).toBe('rotating');
+        const before = await current(n.id);
+        await signed.rotateNodes({ ...ws, nodes: [rotated(before, before.parentKeyEpoch)] });
+        expect((await toTop(n.id)).status).toBe('rotating');
+        await signed.rotateNodes({ ...ws, nodes: [rotated(await current(c.id), ws.targetEpoch)] });
+        expect(await rotations.finishRotation(ws)).toBe(true);
+        expect((await toTop(n.id)).status).toBe('ok');
+        expect(await opens(c.id)).toBe(true);
+    });
+
+    /* In place, nothing is wrapped or leaves the subtree: what is inside stays work, and is re-keyed. */
+    test('what it re-keyed is restored in place while it runs, and what is inside stays work', async () => {
+        const { f, p, n, c } = await nested();
+        const ws = await running(f.id);
+        await signed.rotateNodes({ ...ws, nodes: [rotated(await current(f.id), rootEpoch)] });
+        for (const { id } of [p, n])
+            await signed.rotateNodes({
+                ...ws,
+                nodes: [rotated(await current(id), ws.targetEpoch)],
+            });
+        const back = await drive.restoreNodes({
+            workspaceId: owner.workspaceId,
+            nodeIds: [n.id, p.id],
+            writer: owner.userId,
+        });
+        expect(back.map((item) => item.status)).toEqual(['restored', 'restored']);
+        expect((await rotations.listRotationWork(ws)).nodes.map((node) => node.id)).toEqual([c.id]);
+        await signed.rotateNodes({ ...ws, nodes: [rotated(await current(c.id), ws.targetEpoch)] });
+        expect(await rotations.finishRotation(ws)).toBe(true);
+        expect(await opens(c.id)).toBe(true);
+    });
+
     test('a key change isn’t someone’s change to a copy: one that wasn’t shared still goes after it', async () => {
         const project = await folder(rootId, rootEpoch);
         const copy = await file(project.id, project.keyEpoch);
