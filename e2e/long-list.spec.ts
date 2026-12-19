@@ -97,8 +97,16 @@ async function otherTab(p: Page) {
 async function makeFolder(p: Page, folder: string) {
     await p.keyboard.press('Shift+N');
     await p.getByPlaceholder('Reports/2026').fill(folder);
+    // The dialog closes and the row is drawn before the server has the folder, so a tab closed on
+    // the dialog alone can take the request with it.
+    const made = p.waitForResponse(
+        (answer) =>
+            answer.request().method() === 'POST' &&
+            new URL(answer.url()).pathname === '/api/drive/folders',
+    );
     await p.keyboard.press('Enter');
     await expect(p.getByRole('dialog')).toHaveCount(0);
+    expect((await made).ok()).toBe(true);
 }
 
 /* Uploads small text files named `names` into the folder `p` shows, and lets the transfers go. */
