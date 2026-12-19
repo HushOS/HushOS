@@ -78,17 +78,21 @@ class FamilyTagsTest {
 
     /*
      * Maya may not write in the family folder on this phone (its member list no longer committed here, as after a refusal):
-     * a tag change is refused before anything is asked of the server, not even the list read it would be based on. Fails if
-     * a family tag write skips the family's write gate, or sends a request before it.
+     * a tag change is refused before anything is asked of the server, not even the list read it would be based on, nor, in a
+     * drive just opened from the phone, whether that drive is up to date. Fails if a family tag write skips the family's
+     * write gate, or sends a request before it.
      */
     @Test
     fun aReadOnlyFamilyFolderRefusesATagWriteBeforeAnyRequest() {
         family.documents["tags"] = 1 to family.sealedTags(1, samsTags("Holiday"))
         val phone = opened()
         phone.vault.areaLedger.uncommit(family.groupId, false)
-        val sent = server.requests.size
-        assertThrows(Refused::class.java) { phone.vault.saveTags(family.workspaceId) { it.add("Mine") } }
-        assertEquals("a request went out for a refused tag write", emptyList<String>(), server.requests.drop(sent))
+        for (fromDevice in listOf(false, true)) {
+            phone.vault.earlyOpened = fromDevice
+            val sent = server.requests.size
+            assertThrows(Refused::class.java) { phone.vault.saveTags(family.workspaceId) { it.add("Mine") } }
+            assertEquals("a request went out for a refused tag write", emptyList<String>(), server.requests.drop(sent))
+        }
         assertEquals(emptyList<Pair<String, Int>>(), family.documentWrites)
         assertEquals(1, family.documents.getValue("tags").first)
     }

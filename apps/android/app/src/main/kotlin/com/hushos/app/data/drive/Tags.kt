@@ -193,15 +193,26 @@ private fun Vault.familyTags(ws: String): Pair<TagRegistry, Int> {
  * anything is asked of the server while this phone may not write there, and sealed by the area ledger under the
  * folder's key at its write version.
  */
-fun Vault.saveTags(ws: String = workspaceId, change: (TagRegistry) -> Unit): TagRegistry = writing { saveTagsAt(ws, change) }
+fun Vault.saveTags(ws: String = workspaceId, change: (TagRegistry) -> Unit): TagRegistry {
+    // Before `writing`, whose own precondition (requireAtHead) may ask the server for the workspace and the feed.
+    tagsAreFamilys(ws)
+    return writing { saveTagsAt(ws, change) }
+}
 
-private fun Vault.saveTagsAt(ws: String, change: (TagRegistry) -> Unit): TagRegistry {
+/* Whether `ws`'s tags are a family folder's, refused where a list may not be written now. */
+private fun Vault.tagsAreFamilys(ws: String): Boolean {
     val family = try {
         familyTarget(ws)
     } catch (refused: com.hushos.app.data.families.FamilyFailure) {
         throw familyTagRefusal("Tags weren’t saved", refused)
     }
     if (!family && !ws.equals(workspaceId, ignoreCase = true)) throw Refused("Tags aren’t available here", "Only your own files and family folders have tags.")
+    return family
+}
+
+private fun Vault.saveTagsAt(ws: String, change: (TagRegistry) -> Unit): TagRegistry {
+    // Asked again: the catch-up may have taken a moment, and this decision is the one the final gate goes by.
+    val family = tagsAreFamilys(ws)
     var attempt = 0
     while (true) {
         val (registry, version) = tags(ws)
