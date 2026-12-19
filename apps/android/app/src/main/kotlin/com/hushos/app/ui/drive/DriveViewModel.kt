@@ -419,6 +419,9 @@ data class RestoreProblem(
  * What the screens read: the gate, folder listings, recents and the trash,
  * refreshed after every write, plus thumbnails decrypted once and kept.
  */
+/* A write that didn't happen for want of a connection. */
+private const val OFFLINE_WRITE = "You’re offline, so that didn’t happen. Try again once you’re connected."
+
 /* How many folders a family tag's view lists, at most, to find items this session hasn't opened yet. */
 private const val FAMILY_TAG_WALK = 200
 
@@ -3245,7 +3248,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val landed = ok || inPart
         if (ok) answered?.invoke()
         // Offline the write did not happen: say so plainly rather than failing without a word (a transfer's row says it).
-        if (!ok && failure == null && state.value.unreachable) notify("You’re offline, so that didn’t happen. Try again once you’re connected.")
+        if (!ok && failure == null && state.value.unreachable) notify(OFFLINE_WRITE)
         // The catalogue answers listings, so pull the feed first: the write is in it already.
         if (landed) sync(restored = restored)
         if (landed && folder != null) families.relist(listOf(folder)).forEach { plain ->
@@ -3424,7 +3427,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         errors.filter { !com.hushos.app.data.platform.Problems.offline(it) }.forEach { android.util.Log.w("HushOS", "request failed", it) }
         if (!single) return
         val error = errors[0]
-        if (com.hushos.app.data.platform.Problems.offline(error)) notify("You’re offline, so that didn’t happen. Try again once you’re connected.")
+        if (com.hushos.app.data.platform.Problems.offline(error)) notify(OFFLINE_WRITE)
         else { lastFailure = error; _state.update { it.copy(error = com.hushos.app.data.platform.Problems.of(error)) } }
     }
 
@@ -4814,7 +4817,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             sync()
             // Where each picked folder merges is chosen from the listings below: only once they are the feed's, never the
             // device's own rows from before it (a folder moved since would take the files with it).
-            if (io { it.requireAtHead() } == null) return@launch
+            if (io { it.requireAtHead() } == null) {
+                // Offline it is only the line at the top otherwise, and the folder picked would be gone without a word.
+                if (vault === pick.from && state.value.unreachable) notify(OFFLINE_WRITE)
+                return@launch
+            }
             val listings = HashMap<String, List<Opened>>()
             val made = HashSet<String>()
             suspend fun listing(id: String): List<Opened>? {

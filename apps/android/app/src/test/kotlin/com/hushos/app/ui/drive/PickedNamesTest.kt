@@ -313,6 +313,25 @@ class PickedNamesTest {
     }
 
     /*
+     * The drive is drawn from the phone and can't catch up with the server (no network): a picked folder isn't merged into
+     * rows that may be out of date, and that is said. Fails if the pick is gone without a word.
+     */
+    @Test
+    fun aFolderPickedBeforeTheDriveCaughtUpSaysItWasNotAdded() {
+        model.viewModelScope.cancel()
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) throw IOException("no network") }
+        model = DriveViewModel(app)
+        eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+        model.loadRoot()
+        model.refresh(trips)
+        eventually("drawn from the phone") { model.state.value.folders[trips]?.size == 1 && model.state.value.loading.isEmpty() }
+        Robolectric.buildContentProvider(PickedTrips::class.java).create("picked.trips")
+        val upload = model.uploadFolder(DocumentsContract.buildTreeDocumentUri("picked.trips", "Trips"), trips, "Trips") { _, _ -> }
+        eventually("decided") { upload.isCompleted }
+        eventually("said") { notices == listOf("You’re offline, so that didn’t happen. Try again once you’re connected.") }
+        assertEquals(emptyList<String>(), queued())
+    }
+
     /* The screen is left as its question opens (before a frame draws it). Fails if its pick never says that its free file went up under a new name. */
     @Test
     fun leavingWithAQuestionOpenStillSaysTheNotice() {

@@ -31,6 +31,8 @@ object Problems {
             // Refusals carry a sentence the app wrote (a later format, an old link, older settings): said as written.
             error is Refused -> Problem(error.title, raw ?: SERVER)
             error is NotFound -> GONE
+            // A write refused because this drive couldn't be brought up to date: its own sentence, which says nothing changed.
+            error is com.hushos.app.data.drive.NotCaughtUp -> raw?.let { Problem("That didn’t work", it) } ?: GENERIC
             error is ApiError -> when {
                 error.status == 404 || error.status == 410 -> GONE
                 error.status == 402 || error.status == 413 || error.status == 507 || roomy(raw) -> Problem("Not enough room", ROOM)

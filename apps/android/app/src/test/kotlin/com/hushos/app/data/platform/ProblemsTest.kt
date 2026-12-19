@@ -36,6 +36,13 @@ class ProblemsTest {
         assertEquals(false, Problems.offline(java.io.IOException("No space left on device")))
     }
 
+    /* Fails if a write refused before it was sent, the server in trouble, says to sign out and back in rather than that nothing changed. */
+    @Test
+    fun aWriteRefusedWhileCatchingUpSaysNothingChanged() {
+        assertEquals("HushOS couldn’t check this drive was up to date, so nothing was changed. Try again.",
+            Problems.say(com.hushos.app.data.drive.NotCaughtUp(ApiError(503, "Service unavailable")), "This didn’t finish."))
+    }
+
     @Test
     fun aGoneItemAndAServerFaultEachHaveTheirOwnWords() {
         assertEquals("It’s no longer here", Problems.of(NotFound("This item no longer exists.")).title)
