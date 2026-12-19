@@ -8,9 +8,10 @@ import { heldToSession, restoreBatch, trashBatch, type TrashParts } from '@/lib/
  * says nothing of it: no toast with the first account's names, and no Undo that would send anything
  * as whoever is here now. Only the server and what draws the toasts are stand-ins.
  */
-type Said = { title: string; actionProps?: { onClick: () => void } };
+type Said = { title: string; description?: string; actionProps?: { onClick: () => void } };
 const world = vi.hoisted(() => ({
     session: 1,
+    account: 'me',
     /* Every toast on screen, by id. */
     toasts: new Map<string, unknown>(),
     /* What reached the server, and a hold on its next answer. */
@@ -24,6 +25,9 @@ vi.mock('@/lib/account/device-session', () => ({
         const held = world.session;
         return () => world.session === held;
     },
+}));
+vi.mock('@/lib/auth/auth-client', () => ({
+    authClient: { store: { getState: () => ({ unlockedUserId: world.account }) } },
 }));
 vi.mock('@/components/ui/toast', () => ({
     toast: {
@@ -72,7 +76,18 @@ beforeEach(() => {
     world.toasts.clear();
     world.sent.length = 0;
     world.refreshed = 0;
+    world.account = 'me';
     world.answer = Promise.resolve();
+});
+
+test('Undo pressed once its session is over, by the same person, says where the file is and sends nothing', async () => {
+    await trash();
+    world.session++;
+    shown()[0]!.actionProps!.onClick();
+    expect(shown()).toMatchObject([
+        { title: 'Still in Trash', description: 'Restore it from there.', actionProps: undefined },
+    ]);
+    expect(world.sent).toEqual(['trash taxes']);
 });
 
 test('a move to Trash answered after a lock names nothing and offers no Undo', async () => {
@@ -86,7 +101,7 @@ test('a move to Trash answered after a lock names nothing and offers no Undo', a
     expect(world.refreshed).toBe(0);
 });
 
-test('Undo puts it back, and one pressed in the next session sends nothing and takes its toast away', async () => {
+test('Undo puts it back, and one pressed in someone else’s session sends nothing and takes its toast away', async () => {
     await trash();
     shown()[0]!.actionProps!.onClick();
     await vi.waitFor(() => expect(shown()[0]!.title).toBe('“Taxes 2026.pdf” is back'));
@@ -96,6 +111,7 @@ test('Undo puts it back, and one pressed in the next session sends nothing and t
     await trash();
     const { onClick } = shown()[0]!.actionProps!;
     world.session++;
+    world.account = 'someone-else';
     onClick();
     await vi.waitFor(() => expect(shown()).toEqual([]));
     expect(world.sent).toEqual(['trash taxes', 'restore taxes', 'trash taxes']);

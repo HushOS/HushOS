@@ -3,6 +3,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import type { Dispatch, SetStateAction } from 'react';
 import { toast } from '@/components/ui/toast';
 import { sessionNow } from '@/lib/account/device-session';
+import { authClient } from '@/lib/auth/auth-client';
 import {
     driveError,
     refreshFolders,
@@ -17,7 +18,7 @@ import { cue } from '@/lib/platform/sounds';
  * and the other lists' (components/drive/folder-view.tsx, list-actions.tsx). All of it, Undo
  * included, belongs to the session it began in: once that is over (a lock, a sign-out) nothing
  * more is sent, said or refreshed, so the next account never reads these names, and an Undo
- * pressed then changes nothing.
+ * pressed then changes nothing. The toast itself goes with the session (lib/account/session-notices.ts).
  */
 export type TrashingView = {
     /* The listings to read again once it is done. */
@@ -33,6 +34,7 @@ export async function trashSelection(
     view: TrashingView,
 ) {
     const stands = sessionNow();
+    const account = authClient.store.getState().unlockedUserId;
     const { moved, gone, error } = await trashNodes(nodes, stands, (ids) => {
         view.setGone?.((current) => new Set([...current, ...ids]));
         view.setBack?.((current) => new Map([...current].filter(([id]) => !ids.includes(id))));
@@ -42,7 +44,7 @@ export async function trashSelection(
         timeout: 8_000,
         actionProps: {
             children: 'Undo',
-            onClick: () => void undoTrash(queryClient, moved, view, id, stands),
+            onClick: () => void undoTrash(queryClient, moved, view, id, stands, account),
         },
     };
     // Everything picked is in the trash, itself or inside a folder that went.
@@ -90,9 +92,21 @@ async function undoTrash(
     view: TrashingView,
     toastId: string,
     stands: () => boolean,
+    account: string | null,
 ) {
-    if (!stands()) return toast.close(toastId);
     const one = nodes.length === 1;
+    if (!stands()) {
+        // Whoever moved them is here again: told where they are, never left with a press that did nothing.
+        if (!account || authClient.store.getState().unlockedUserId !== account)
+            return toast.close(toastId);
+        return toast.update(toastId, {
+            type: 'error',
+            title: 'Still in Trash',
+            description: one ? 'Restore it from there.' : 'Restore them from there.',
+            actionProps: undefined,
+            timeout: 8_000,
+        });
+    }
     toast.update(toastId, {
         type: 'loading',
         title: one ? `Putting “${nodes[0]!.name}” back` : `Putting ${nodes.length} items back`,
