@@ -3071,6 +3071,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         const workspaceId = typeof from === 'string' ? from : undefined;
         const wanted = (row: { shared?: boolean }) => typeof from !== 'object' || row.shared;
         const at = epoch;
+        const began = forgets;
         const read = async () => ({
             entries: (workspaceId
                 ? await journal.list(workspaceId)
@@ -3089,7 +3090,8 @@ export function createTransferManager(options: TransferManagerOptions) {
                 if (!claim || (await claim.held)) held.set(id, claim?.release ?? (() => {}));
                 // Only bytes on the device can go on from here. A picked file is asked for again,
                 // by the tab it was picked in once that reloads, not by whichever tab was waiting.
-                else if (epoch === at && row.stash) waitFor(id);
+                else if (epoch === at && row.stash && !forgottenSince(row, began))
+                    waitFor(id, row.workspaceId);
             }
             // Then read again: a row that tab finished meanwhile is gone.
             return takeUp(held, at, read);
@@ -3116,13 +3118,13 @@ export function createTransferManager(options: TransferManagerOptions) {
     }
 
     /* The stashed uploads another tab had when this one asked, by id, each waited for until it lets go. */
-    const waits = new Map<string, AbortController>();
+    const waits = new Map<string, { stop: AbortController; workspaceId: string }>();
     /* Takes an upload up once the tab that has it closes, if it is still unfinished by then. */
-    function waitFor(id: string) {
+    function waitFor(id: string, workspaceId: string) {
         if (!options.claim || !journal) return;
         const at = epoch;
         const stop = new AbortController();
-        waits.set(id, stop);
+        waits.set(id, { stop, workspaceId });
         const { held: granted, release } = options.claim(id, stop.signal);
         void withHolds(async (held) => {
             if (!(await granted)) return;
@@ -3131,7 +3133,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         })
             .catch(() => {})
             .then(() => {
-                if (waits.get(id) === stop) waits.delete(id);
+                if (waits.get(id)?.stop === stop) waits.delete(id);
             });
     }
     /*
@@ -3140,7 +3142,7 @@ export function createTransferManager(options: TransferManagerOptions) {
      */
     function stopRestoring() {
         epoch++;
-        for (const stop of waits.values()) stop.abort();
+        for (const { stop } of waits.values()) stop.abort();
         waits.clear();
     }
 
@@ -3154,6 +3156,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         read: () => Promise<{ entries: JournalEntry[]; waiting: QueuedEntry[] }>,
     ) {
         if (!journal || epoch !== at) return [];
+        const began = forgets;
         const rows = await read();
         const mine = (row: { id: string }) => held.has(row.id);
         const entries = rows.entries.filter(mine);
@@ -3174,7 +3177,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         for (const entry of entries) {
             queuedById.delete(entry.id);
             if (epoch !== at) return [];
-            if (uploads.has(entry.id)) continue;
+            if (uploads.has(entry.id) || forgottenSince(entry, began)) continue;
             const queued = waiting.find((row) => row.id === entry.id) ?? null;
             // Expired, or begun under the previous suite, which nothing here can
             // resume: the server's side is aborted and the file goes back to the person.
@@ -3251,7 +3254,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         // Files that were waiting and never began: the server holds nothing for them.
         for (const queued of queuedById.values()) {
             if (epoch !== at) return [];
-            if (uploads.has(queued.id)) continue;
+            if (uploads.has(queued.id) || forgottenSince(queued, began)) continue;
             const u = makeInternal(
                 {
                     id: queued.id,
@@ -3318,31 +3321,61 @@ export function createTransferManager(options: TransferManagerOptions) {
         emit();
     }
 
-    /*
-     * A workspace this account is no longer in (its family wiped from this device): every upload
-     * into it stops, and its rows and stashes go, those no tab here has taken up included. The
-     * cancels move each upload's generation on before anything is awaited, so no step of one still
-     * running writes its row back; what they tell the server and the worker finishes on its own. A
-     * journal that can't be read or written rejects, so the caller asks again.
-     */
-    async function forgetWorkspace(workspaceId: string) {
+    /* Each workspace let go of here (forgetWorkspace), by which forget it was: rows read before it are stale. */
+    let forgets = 0;
+    const forgottenAt = new Map<string, number>();
+    function forgottenSince(row: { workspaceId: string }, began: number) {
+        return (forgottenAt.get(row.workspaceId) ?? 0) > began;
+    }
+    /* Stops every upload into a workspace, and every wait for another tab's; returns those stopped. */
+    function stopInto(workspaceId: string) {
+        for (const [id, wait] of waits)
+            if (wait.workspaceId === workspaceId) {
+                wait.stop.abort();
+                waits.delete(id);
+            }
+        const stopped: Internal[] = [];
         for (const u of uploads.values()) {
             // One already settled for good names no folder any more.
             if ((u.parent ?? u.replaces ?? u.entry ?? u.queued)?.workspaceId !== workspaceId)
                 continue;
+            stopped.push(u);
             void cancel(u.item.id).catch(() => {});
             // A save run settles its own results by the cancel it just heard of.
             if (!u.produced) remove(u.item.id);
         }
-        if (!journal) return;
-        for (const row of await journal.list(workspaceId)) {
-            if (row.stash) await options.stash?.remove(row.stash);
-            await journal.remove(row.id);
+        return stopped;
+    }
+    /*
+     * A workspace this account is no longer in (its family wiped from this device): every upload
+     * into it stops, and its rows and stashes go, those no tab here has taken up included. The
+     * cancels move each upload's generation on before anything is awaited, so no step of one still
+     * running writes its row back; what they tell the server and the worker finishes on its own.
+     * This tab's holds on them go last: another tab waiting for one is handed no row. A journal that
+     * can't be read or written rejects, so the caller asks again.
+     */
+    async function forgetWorkspace(workspaceId: string) {
+        const stopped = stopInto(workspaceId);
+        if (journal) {
+            const rows = [
+                ...(await journal.list(workspaceId)),
+                ...(await journal.listQueued(workspaceId)),
+            ];
+            for (const { id, stash } of rows) {
+                if (stash) await options.stash?.remove(stash);
+                await journal.remove(id);
+                await journal.removeQueued(id);
+            }
+            forgottenAt.set(workspaceId, ++forgets);
+            // Taken up from a row read just before it went.
+            stopped.push(...stopInto(workspaceId));
+            for (const { id } of rows) {
+                removed.get(id)?.();
+                removed.delete(id);
+            }
         }
-        for (const row of await journal.listQueued(workspaceId)) {
-            if (row.stash) await options.stash?.remove(row.stash);
-            await journal.removeQueued(row.id);
-        }
+        // Not left to the cancels, which wait on the worker first.
+        for (const u of stopped) letHoldGo(u);
     }
 
     /*

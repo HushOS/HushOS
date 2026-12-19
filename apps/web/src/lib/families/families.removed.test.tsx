@@ -82,6 +82,9 @@ test('its clients, mirrors, listings, tags, thumbnails, uploads and drafts go, a
     const mirrors = async () => (await indexedDB.databases()).map(({ name }) => name);
     await createIndexedDbMirror(AREA_MIRROR_PREFIX + AREA).apply(AREA, 0, [], 4);
     expect(await mirrors()).toContain(AREA_MIRROR_PREFIX + AREA);
+    // Another tab, with a page of the folder's changes on its way.
+    const elsewhere = createIndexedDbMirror(AREA_MIRROR_PREFIX + AREA);
+    expect(await elsewhere.cursor(AREA)).toBe(4);
 
     const queries = new QueryClient();
     const listing = (workspaceId: string) => ({ folder: { workspaceId }, children: [] });
@@ -143,6 +146,9 @@ test('its clients, mirrors, listings, tags, thumbnails, uploads and drafts go, a
     // Never the personal client, which would judge the family's files by personal rules.
     expect(() => clientFor(AREA)).toThrow(FOLDER_GONE);
     expect(await mirrors()).not.toContain(AREA_MIRROR_PREFIX + AREA);
+    // That page comes in: refused, since the mirror made again is another.
+    expect(await elsewhere.apply(AREA, 0, [], 9)).toBe(false);
+    expect(await elsewhere.cursor(AREA)).toBe(0);
     expect(
         queries
             .getQueryCache()
