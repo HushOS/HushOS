@@ -1,0 +1,25 @@
+apps/ios/AGENTS.md
+  s_74bad5870d9d78::t_046ed4af55d43c 18,224,666,912,1538,1568-1574
+AGENTS.md
+  s_74bad5870d9d78::t_046ed4af55d43c 28,30
+crates/hushos-core/AGENTS.md
+  s_74bad5870d9d78::t_046ed4af55d43c 340,1180,1182-1184
+apps/android/AGENTS.md
+  s_74bad5870d9d78::t_046ed4af55d43c 34,323,819,1906-1913
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0eafcea0c8be187605ebcfca2de238759f29638a",
+  "prompts": {},
+  "sessions": {
+    "s_74bad5870d9d78": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e86d1240-a359-4687-a593-245707f8e561",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
