@@ -7,6 +7,7 @@ import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.freshMirror
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.deviceRemember
@@ -40,7 +41,7 @@ import java.util.concurrent.Executors
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class SaveRunEngineTest {
-    enum class Point { ROOM, LISTING, ALLOCATE, FOLDER, BEGIN, PART, COMPLETE, ABORT, TRASH, PURGE, JOURNAL }
+    enum class Point { ROOM, LISTING, ALLOCATE, FOLDER, BEGIN, PART, COMPLETE, ABORT, TRASH, LOOK, PURGE, JOURNAL }
     /*
      * REVOKED: from that wait on, the share has ended and the server answers 404 for it. SIGNOUT: the person signs out (runs
      * abandoned, the journal gone). SLOW: a journal write takes its time and the process dies before it lands. LATE: a folder's
@@ -53,7 +54,7 @@ class SaveRunEngineTest {
     private val asking = listOf(Fault.NETWORK, Fault.REFUSED, Fault.OUTAGE, Fault.CANCEL, Fault.DEATH, Fault.SIGNOUT)
     private val all = listOf(Fault.NETWORK, Fault.LOST, Fault.REFUSED, Fault.OUTAGE, Fault.CANCEL, Fault.CRASH, Fault.DEATH, Fault.REVOKED, Fault.SIGNOUT)
     private fun faultsOf(point: Point) = when (point) {
-        Point.ROOM, Point.LISTING, Point.ALLOCATE -> asking
+        Point.ROOM, Point.LISTING, Point.ALLOCATE, Point.LOOK -> asking
         Point.PART -> listOf(Fault.NETWORK, Fault.REFUSED, Fault.OUTAGE, Fault.CANCEL, Fault.DEATH, Fault.SIGNOUT)
         Point.JOURNAL -> listOf(Fault.REFUSED, Fault.CRASH, Fault.CANCEL, Fault.DEATH, Fault.SLOW, Fault.SIGNOUT)
         Point.FOLDER -> all + Fault.LATE
@@ -72,6 +73,7 @@ class SaveRunEngineTest {
             method == "POST" && p.matches(Regex("drive/uploads/[^/]+/complete")) -> Point.COMPLETE
             method == "POST" && p.matches(Regex("drive/uploads/[^/]+/abort")) -> Point.ABORT
             method == "POST" && p.matches(Regex("drive/workspaces/[^/]+/trash-batch")) -> Point.TRASH
+            method == "GET" && p.matches(Regex("drive/workspaces/[^/]+/changes")) -> Point.LOOK
             method == "DELETE" && p.matches(Regex("drive/nodes/[^/]+")) -> Point.PURGE
             else -> null
         }
@@ -123,6 +125,7 @@ class SaveRunEngineTest {
         val fId = server.folder(server.root, "f")
         val docId = server.file(fId, "doc.txt", "first".toByteArray())
         server.file(fId, "report.pdf", "r".toByteArray())
+        freshMirror()
         val vault = Vault(context, DriveApi(Shared.session(context)!!))
         val f = vault.listChildren(server.root).single { it.id == fId }
         val doc = vault.listChildren(fId).single { it.id == docId }
@@ -336,10 +339,14 @@ class SaveRunEngineTest {
             if (stopped.keptVersions > versions(s)) found += "says ${stopped.keptVersions} versions kept, ${versions(s)} exist"
             if (versions(s) > stopped.keptVersions + stopped.uncertainVersions) found += "${versions(s)} versions published, ${stopped.keptVersions + stopped.uncertainVersions} said"
         }
+        // What a stop left in the Trash, and said so, has no row: the person puts it back or empties the Trash.
+        val inTrashSaid = message != null && "is in the Trash" in message
+        fun inTrash(id: String) = lineage(s, id).any { above -> runCatching { s.server.node(above) }.getOrNull()?.trashedAt != null }
+        fun said(id: String) = excused || (inTrashSaid && inTrash(id))
         val offered = rows.filter { !it.done }
         if (signedOut && !(outcome is Outcome.Finished && offered.isEmpty())) {
             // The journal went with the account: what is there must have been said to remain.
-            if (!dead && !excused) for (id in published) found += "$id is there after a sign-out that didn't say so"
+            if (!dead) for (id in published) if (!said(id)) found += "$id is there after a sign-out that didn't say so"
         } else if (outcome is Outcome.Finished && offered.isEmpty()) {
             for (id in outcome.made.nodes) if (id !in published) found += "a saved result $id isn't there"
             if (versions(s) < outcome.made.saved) found += "a saved version isn't there"
@@ -352,11 +359,12 @@ class SaveRunEngineTest {
             val names = s.server.children(s.f.id).filter { it.trashedAt == null }.map { s.server.record(it.id).name.lowercase() }
             if (names.size != names.toSet().size) found += "two children of the folder share a name: ${names.sorted()}"
         } else {
-            for (id in published) if (lineage(s, id).none { it in named } && !excused) found += "$id is published, named by no row${message?.let { " (said: $it)" } ?: ""}"
+            for (id in published) if (lineage(s, id).none { it in named } && !said(id)) found += "$id is published, named by no row${message?.let { " (said: $it)" } ?: ""}"
             // The next launch, from the journal alone, on a working network.
             val healthy = VaultSaveWriter(s.vault) { StorageAllowance(1L shl 40, 0L, 1L shl 40) }
-            for (row in offered) SaveRuns.cleanUp(row, healthy, disk)
-            if (!excused) for (id in published(s)) found += "$id is still there after the next launch's clean-up"
+            val cleaned = offered.map { SaveRuns.cleanUp(it, healthy, disk) }
+            for (id in published(s)) if (!said(id) && !(SaveCleanup.KEPT_IN_TRASH in cleaned && inTrash(id)))
+                found += "$id is still there after the next launch's clean-up"
             // Only a folder whose creation may still land keeps its row past that launch; once the creation window has
             // passed, the launch after settles it.
             for (row in disk.list().filter { !it.done }) if (row.uploadIds.isNotEmpty() || !row.nodeIds.all { it in row.uncertain })
@@ -385,7 +393,7 @@ class SaveRunEngineTest {
             assertEquals("$name: a clean run", emptyList<String>(), cleanFound)
             val counts = clean.world.reached
             for (point in Point.values()) {
-                val reached = maxOf(1, counts[point] ?: 0, if (point in listOf(Point.ABORT, Point.TRASH, Point.PURGE)) 3 else 0)
+                val reached = maxOf(1, counts[point] ?: 0, if (point in listOf(Point.ABORT, Point.TRASH, Point.LOOK, Point.PURGE)) 3 else 0)
                 val ks = (listOf(1) + if (reached > 1) listOf(2 + random.nextInt(reached - 1)) else emptyList()).distinct()
                 for (k in ks) for (fault in faultsOf(point)) {
                     tried++

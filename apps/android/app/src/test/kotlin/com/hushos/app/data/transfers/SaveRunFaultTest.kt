@@ -20,14 +20,14 @@ import java.util.concurrent.Executors
  * The save path's one rule, checked by breaking it everywhere (the web's save-runs.faults.test.ts, iOS's
  * SaveRunFaultTests): a run is driven against a drive that records everything it publishes and every reservation, and
  * each of the run's waits (a listing, a folder's creation, a begin, a part, a streamed file's read, a completion, a
- * journal write, an abort, a trash, a purge) is made to fail in turn: no network, an answer lost after the server acted, a refusal, a full disk, or
+ * journal write, an abort, a trash, a look at what is in a folder, a purge) is made to fail in turn: no network, an answer lost after the server acted, a refusal, a full disk, or
  * the process dying there. After each:
  *
  * - everything the drive published is named by a row that survived (itself or a folder above it), or counted in what the
  *   run said it kept, or said to be what may remain;
  * - nothing the journal offers at the next launch is a save that finished;
- * - the next launch, from the journal alone, removes everything of a run that did not finish, and aborts every
- *   reservation the journal knew of.
+ * - the next launch, from the journal alone, removes everything of a run that did not finish, or leaves a folder whose
+ *   contents no row names in the Trash and says so, and aborts every reservation the journal knew of.
  *
  * A new wait is covered by adding it to `Point`. Process death is everything failing from that point: nothing more
  * reaches the drive or the disk.
@@ -45,6 +45,7 @@ class SaveRunFaultTest {
         JOURNAL(listOf(Fault.REFUSED, Fault.FULL, Fault.DEATH, Fault.CRASH) + PEOPLE),
         ABORT(SERVER),
         TRASH(SERVER),
+        LOOK(listOf(Fault.NETWORK, Fault.REFUSED, Fault.DEATH, Fault.OUTAGE) + PEOPLE),
         PURGE(SERVER),
     }
 
@@ -147,6 +148,11 @@ class SaveRunFaultTest {
                 if (node?.state == "trash") { node.state = "purged"; SaveItemFate.DONE } else SaveItemFate.GONE
             }
         }
+        fun changed() = synchronized(lock) {
+            ChangedItems(nodes.filterValues { it.state != "purged" }.mapValues { it.value.parent }, nodes.filterValues { it.state == "purged" }.keys.toSet())
+        }
+        /* In the Trash, itself or with a folder above it. */
+        fun inTrash(id: String): Boolean = lineage(id).any { above -> synchronized(lock) { nodes[above]?.state } == "trash" }
         /* A folder deleted forever takes everything inside it. */
         private fun gone(id: String): Boolean {
             val node = nodes[id] ?: return true
@@ -240,6 +246,7 @@ class SaveRunFaultTest {
         override fun trash(ids: List<String>, workspaceId: String) = call(Point.TRASH, { world.trash(ids) }, { ids.associateWith { SaveItemFate.REFUSED } })
         override fun purge(ids: List<String>, workspaceId: String) = call(Point.PURGE, { world.purge(ids) }, { ids.associateWith { SaveItemFate.REFUSED } })
         override fun mayPurge(workspaceId: String): Boolean? = true
+        override fun changedSince(workspaceId: String, since: Int) = call(Point.LOOK, { world.changed() }, ::refuse)
     }
 
     private val own = SaveSources.OwnWriting
@@ -370,18 +377,22 @@ class SaveRunFaultTest {
             if ("Nothing else was saved" in message && world.published.isNotEmpty()) found += "says nothing else was saved: ${world.published} there"
             if (stopped.keptVersions > world.versions) found += "says ${stopped.keptVersions} versions kept, ${world.versions} exist"
         }
+        // What a stop left in the Trash, and said so, has no row: the person puts it back or empties the Trash.
+        val inTrashSaid = message != null && "is in the Trash" in message
+        fun said(id: String) = excused || (inTrashSaid && world.inTrash(id))
         val offered = rows.filter { !it.done }
         if (outcome is Outcome.Finished && offered.isEmpty()) {
             for (id in outcome.made.nodes) if (id !in world.published) found += "a saved result $id isn't there"
             if (world.versions < outcome.made.versions) found += "a saved version isn't there"
         } else if (signedOut) {
             // The journal went with the account: only what it said may remain may be there.
-            if (!dead && !excused) for (id in world.published) found += "$id is there after a sign-out that didn't say so"
+            if (!dead) for (id in world.published) if (!said(id)) found += "$id is there after a sign-out that didn't say so"
         } else {
-            for (id in world.published) if (world.lineage(id).none { it in named } && !excused) found += "$id is published, named by no row"
+            for (id in world.published) if (world.lineage(id).none { it in named } && !said(id)) found += "$id is published, named by no row"
             val healthy = FaultyDrive(world, healthy = true)
-            for (row in offered) SaveRuns.cleanUp(row, healthy, disk)
-            if (!excused) for (id in world.published) found += "$id is still there after the next launch's clean-up"
+            val cleaned = offered.map { SaveRuns.cleanUp(it, healthy, disk) }
+            for (id in world.published) if (!said(id) && !(SaveCleanup.KEPT_IN_TRASH in cleaned && world.inTrash(id)))
+                found += "$id is still there after the next launch's clean-up"
             // Only a folder whose creation may still land keeps its row past that launch; once the creation window has
             // passed, the launch after settles it.
             for (row in disk.list().filter { !it.done }) if (row.uploadIds.isNotEmpty() || !row.nodeIds.all { it in row.uncertain })
@@ -406,7 +417,7 @@ class SaveRunFaultTest {
             assertTrue("$name: a clean run didn't finish", clean.outcome is Outcome.Finished)
             val counts = HashMap(clean.world.reached)
             // The clean-up's waits are only reached once something fails: tried a few times each.
-            for (point in listOf(Point.ABORT, Point.TRASH, Point.PURGE)) counts[point] = maxOf(counts[point] ?: 0, 3)
+            for (point in listOf(Point.ABORT, Point.TRASH, Point.LOOK, Point.PURGE)) counts[point] = maxOf(counts[point] ?: 0, 3)
             counts[Point.JOURNAL] = (counts[Point.JOURNAL] ?: 0) + 2
             for (point in Point.values()) for (k in 1..maxOf(1, counts[point] ?: 0)) for (fault in point.faults) {
                 tried++

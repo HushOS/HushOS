@@ -294,7 +294,7 @@ object ImageConvert {
         if (error is kotlinx.coroutines.CancellationException || error is ImagesPdf.StoppedWhileSaving) return how
         if (how.sessionRefused) return how
         if (error is NotAuthenticated) return error
-        if (how.cleanup != SaveCleanup.LEFT) return error
+        if (!how.cleanup.leavesSome) return error
         val reason = (error as? ImageConvertRefused)?.message ?: SaveRuns.reason(error) ?: (error as? ToolFailed)?.message
             ?: toolFailedMessage()
         return ImageConvertRefused("$reason ${how.message}")
