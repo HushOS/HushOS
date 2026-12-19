@@ -199,17 +199,30 @@ public enum FilesDomain {
     }
 
     /*
-     * Sign-out and account deletion: the location goes, and with it every copy Files kept of
+     * Sign-out, account deletion and a removal: the location goes, and with it every copy Files kept of
      * the account's files. The record goes only with it: a location that failed to go stays
-     * its account's, refused to anyone else.
+     * its account's, refused to anyone else. Whether every location went. `still`: an account's wipe
+     * (`AccountWipe`), asked before each location goes and after each wait on the system: the same account
+     * signed in again writes a record equal to the one leaving, and keeps it and its location.
      */
-    public static func remove(record: FilesDomainOwner = .shared, families: FamilyFilesDomains = .shared) async {
+    @discardableResult
+    public static func remove(record: FilesDomainOwner = .shared, families: FamilyFilesDomains = .shared, while still: @escaping @Sendable () -> Bool = { true }) async -> Bool {
+        await remove(record: record, families: families, while: still) {
+            if await removeAll(NSFileProviderDomain(identifier: identifier, displayName: name)) { return true }
+            // Refused because there is none (an earlier try took it): gone all the same.
+            return (try? await NSFileProviderManager.domains())?.contains { $0.identifier == identifier } == false
+        }
+    }
+
+    /* `drop`: the drive's location removed, and whether it went. */
+    static func remove(record: FilesDomainOwner, families: FamilyFilesDomains, while still: @escaping @Sendable () -> Bool, drop: @Sendable () async -> Bool) async -> Bool {
         // Whose location this removes: a sign-in that registered meanwhile (its record written) keeps its own.
         let leaving = record.read()
         // The families' locations first, each record only once its location went: one that stays is refused to anyone else.
-        await families.removeAll()
-        guard record.read() == leaving else { return }
-        if await removeAll(NSFileProviderDomain(identifier: identifier, displayName: name)), record.read() == leaving { record.clear() }
+        let families = await families.removeAll(while: still)
+        guard still(), record.read() == leaving, await drop(), still(), record.read() == leaving else { return false }
+        record.clear()
+        return families
     }
 
     /*

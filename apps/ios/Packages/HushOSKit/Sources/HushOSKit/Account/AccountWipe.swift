@@ -1,0 +1,93 @@
+import Foundation
+
+/*
+ * A wipe owed: whose account leaves the phone, and the session it leaves with (by its tag). Written before anything of the
+ * account goes and cleared only once everything went, so a wipe cut short, or put off for want of the lock, is finished at the
+ * next launch or return to the front, and by the Files extension, even when no session is left to start it from.
+ */
+public struct OwedWipe: Codable, Sendable, Equatable {
+    public let owner: AccountOwner
+    let session: String
+
+    public init(_ session: SharedKeychain.Session) {
+        owner = AccountOwner(session)
+        self.session = session.tag
+    }
+}
+
+/*
+ * Everything of an account going from this phone, on a sign-out, a deletion and a removal, while the Files sheet may be signing
+ * someone in from its own process. `SessionLock` orders the two.
+ */
+public enum AccountWipe {
+    public enum Outcome: Equatable, Sendable {
+        /* The session and the account's data went. The wipe stays owed while a Files location is still to go. */
+        case wiped
+        /* Another session was stored first: nothing of it was touched, and nothing is owed any more (its sign-in claimed the phone). */
+        case replaced
+        /* The lock wasn't had, its time ran out, or the keychain didn't answer: the wipe stays owed. */
+        case deferred
+    }
+
+    /* Nil while the stored session is still the one leaving, or none is and the data is nobody else's. */
+    static func look(_ owed: OwedWipe, stored: SharedKeychain.Lookup<SharedKeychain.Session>, owner: AccountOwner?) -> Outcome? {
+        guard case .read(let session) = stored else { return .deferred }
+        if let session { return session.tag == owed.session ? nil : .replaced }
+        return owner == nil || owner == owed.owner ? nil : .replaced
+    }
+
+    /*
+     * Under the lock: a look, the Files locations (`locations` says whether they all went, and asks the look it is handed
+     * before each step of its own), then the look again and, in the same synchronous step, `wipe`: the session and the data.
+     */
+    @MainActor public static func run(
+        _ owed: OwedWipe, store: AccountStore = .shared,
+        stored: @escaping @Sendable () -> SharedKeychain.Lookup<SharedKeychain.Session> = { SharedKeychain.sessionLookup },
+        patience: Duration = .seconds(5),
+        locations: @escaping @Sendable (_ still: @escaping @Sendable () -> Bool) async -> Bool,
+        wipe: () -> Void
+    ) async -> Outcome {
+        let outcome = await SessionLock.hold(patience: patience) { hold -> Outcome in
+            let look: @Sendable () -> Outcome? = {
+                let found = Self.look(owed, stored: stored(), owner: store.owner())
+                // Asked last: the time may have run out while the keychain answered.
+                return hold.stands ? found : .deferred
+            }
+            var found = look()
+            var gone = false
+            if found == nil {
+                gone = await hold.whileStanding { await locations { look() == nil } } ?? false
+                found = look()
+            }
+            if let found {
+                if found == .replaced { store.settle() }
+                return found
+            }
+            wipe()
+            if gone { store.settle() }
+            return .wiped
+        }
+        return outcome ?? .deferred
+    }
+
+    /*
+     * The Files extension's part of a wipe still owed, when it is asked for anything while nobody is signed in: the session
+     * and the data, at once and only if the lock is free. The locations, the app's queue and its notices are the app's to
+     * end, so the wipe stays owed.
+     */
+    public static func finishOwed(
+        store: AccountStore = .shared, stored: @Sendable () -> SharedKeychain.Lookup<SharedKeychain.Session> = { SharedKeychain.sessionLookup },
+        deleteSession: @Sendable () -> Void = { SharedKeychain.delete(SharedKeychain.sessionAccount) }
+    ) async {
+        guard store.owed() != nil else { return }
+        _ = await SessionLock.hold(patience: .zero) { _ in
+            let session = stored()
+            let owner = store.owner()
+            guard let owed = store.owed(), look(owed, stored: session, owner: owner) == nil else { return }
+            // Done already, but for the app's part.
+            if case .read(nil) = session, owner == nil { return }
+            deleteSession()
+            store.wipe()
+        }
+    }
+}

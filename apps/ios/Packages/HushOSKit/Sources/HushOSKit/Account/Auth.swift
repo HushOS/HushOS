@@ -345,34 +345,59 @@ public enum Auth {
             wrappingNonce: envelopeJson["wrappingNonce"] as? String ?? "",
             encryptedKey: envelopeJson["encryptedKey"] as? String ?? ""
         )
-        // Another account's data on this phone goes before this one's session exists, and that account's session goes
-        // first, so nothing still at work for it (a rollback mark, in this process or an extension) writes after the wipe.
-        let owner = AccountOwner(userId: user.id, origin: origin)
-        if AccountStore.shared.owner() != owner { SharedKeychain.delete(SharedKeychain.sessionAccount) }
-        AccountStore.shared.claim(owner)
-        // The session this one replaces (a re-sign-in after Change password or Rotate account key included) is closed first.
-        SessionChange.closeLastSession()
-        try SharedKeychain.write(SharedKeychain.configAccount, SharedKeychain.Config(origin: origin))
-        try SharedKeychain.write(SharedKeychain.sessionAccount, SharedKeychain.Session(origin: origin, token: token, userId: user.id))
-        // After the claim above, which wipes another account's state: this is the new session's.
-        if let advertised { adverts.remember(advertised, for: origin) }
-        // A device the proof did not bring back describes itself and gets a key; a failure waits for the next launch.
-        if let device = SessionDevice(json: reply.body["device"] as? [String: Any]) {
-            try? await registerDevice(if: device, userId: user.id, email: user.email.isEmpty ? email : user.email, made: made)
-        }
-        // A remembered device for this user and credential is kept; otherwise make one now.
-        if let existing = try? SharedKeychain.device?.open(),
-           existing.bundle.userId.lowercased() == user.id.lowercased(),
-           existing.bundle.credentialVersion == envelope.credentialVersion {
-            return user
-        }
+        // Made first and written with the session, in one step under the lock: written later, it could follow the account's wipe.
         let accountKey = try accountUnlock(userId: user.id, exportKey: exportKey, envelope: envelope)
         let memory = try deviceRemember(
             userId: user.id, accountKey: accountKey, keyVersion: envelope.keyVersion,
             credentialVersion: envelope.credentialVersion, deviceKeyId: UUID().uuidString.lowercased()
         )
-        try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory))
+        let device = reply.body["device"] as? [String: Any]
+        do {
+            try await land(AccountOwner(userId: user.id, origin: origin)) {
+                // A remembered device for this user and credential is kept (read after the claim, which removes another account's).
+                let existing = try? SharedKeychain.device?.open()
+                if existing?.bundle.userId.lowercased() != user.id.lowercased() || existing?.bundle.credentialVersion != envelope.credentialVersion {
+                    try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory))
+                }
+                try SharedKeychain.write(SharedKeychain.configAccount, SharedKeychain.Config(origin: origin))
+                try SharedKeychain.write(SharedKeychain.sessionAccount, SharedKeychain.Session(origin: origin, token: token, userId: user.id))
+            }
+        } catch let busy as SessionBusy {
+            // On a device the server made for this sign-in alone, it would stand in Devices signed in. One the phone's key brought
+            // back may be a stored session's, which ending this one would sign out: left to run out.
+            if device?["attached"] as? Bool == false { await endSession(origin: origin, token: token) }
+            throw busy
+        }
+        // After the claim above, which wipes another account's state: this is the new session's.
+        if let advertised { adverts.remember(advertised, for: origin) }
+        // A device the proof did not bring back describes itself and gets a key; a failure waits for the next launch.
+        if let device = SessionDevice(json: device) {
+            try? await registerDevice(if: device, userId: user.id, email: user.email.isEmpty ? email : user.email, made: made)
+        }
         return user
+    }
+
+    /*
+     * A sign-in claims the phone and stores its session (`store`) in one step under `SessionLock`: before a wipe's last look,
+     * or after the wipe. Another account's data goes before this one's session exists, and that account's session first, so
+     * nothing still at work for it (a rollback mark, in this process or an extension) writes after the wipe. `waits`: an
+     * extension (the Files sheet) that can't have the lock stores nothing (`SessionBusy`). The app goes on without it: its
+     * sign-ins wait for its own wipes (`AppModel.wiping`), and the extension's part of one (`AccountWipe.finishOwed`) is over
+     * long before the wait is.
+     */
+    static func land(_ owner: AccountOwner, in phone: AccountStore = .shared, waits: Bool = Bundle.main.bundleURL.pathExtension == "appex",
+                     patience: Duration = .seconds(15), deleteSession: () -> Void = { SharedKeychain.delete(SharedKeychain.sessionAccount) },
+                     store: () throws -> Void) async throws {
+        func step() throws {
+            if phone.wouldWipe(owner) { deleteSession() }
+            phone.claim(owner)
+            // The session this one replaces (a re-sign-in after Change password or Rotate account key included) is closed first.
+            SessionChange.closeLastSession()
+            try store()
+        }
+        if try await SessionLock.hold(patience: patience, { _ in try step() }) != nil { return }
+        if waits { throw SessionBusy() }
+        try step()
     }
 
     /*
@@ -495,7 +520,7 @@ public enum Auth {
 
     /* Ends the session on the server (best effort) and forgets it here; AccountStore.wipe removes the rest. */
     /* Ends a session by its token alone, touching nothing this phone has stored. Best effort: it runs out by itself otherwise. */
-    static func endSession(origin: String, token: String) async {
+    public static func endSession(origin: String, token: String) async {
         let cookieName = origin.hasPrefix("https:") ? "__Host-hushos-session" : "hushos-session"
         _ = try? await send(origin, "/api/auth/logout", [:], cookie: "\(cookieName)=\(token)")
     }

@@ -393,7 +393,7 @@ extension Auth {
         try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory))
     }
 
-    /* Proves the password once more, then the server removes the account; every local trace goes with it. */
+    /* Proves the password once more, then the server removes the account; what is on this phone is the caller's to wipe (`AppModel.deleted`). */
     public static func deleteAccount(password: String, twoStep: StepAnswer? = nil) async throws {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
@@ -407,9 +407,10 @@ extension Auth {
         }
         var body: [String: Any] = ["attemptToken": attemptToken, "finishLoginRequest": finish.request]
         if let twoStep { body["twoStep"] = try twoStep.json() }
+        let leaving = SharedKeychain.session
         try done(try await call("/api/auth/delete/finish", method: "POST", body: body, whole: true, lost: StepWords.lostDeleted), lost: StepWords.lostDeleted)
-        SharedKeychain.delete(SharedKeychain.sessionAccount)
-        SharedKeychain.delete(SharedKeychain.deviceAccount)
+        // Owed from here, so the wipe happens even if the app stops before it.
+        if let leaving { AccountStore.shared.owe(OwedWipe(leaving)) }
     }
 
     /* Recovery needs the recovery phrase and runs on the web for now. */

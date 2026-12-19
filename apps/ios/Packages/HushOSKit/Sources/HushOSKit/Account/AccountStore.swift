@@ -42,6 +42,13 @@ public struct AccountStore: Sendable {
     ]
 
     private var ownerFile: URL { root.appendingPathComponent("local/account-owner") }
+    /* Not among the account's files: it outlives the wipe it is for (`OwedWipe`). */
+    private var owedFile: URL { root.appendingPathComponent("local/wipe-owed.json") }
+
+    /* Written before anything goes, and gone once everything went, or the next sign-in claimed the phone. */
+    public func owe(_ wipe: OwedWipe) { put(wipe, in: owedFile) }
+    public func owed() -> OwedWipe? { (try? Data(contentsOf: owedFile)).flatMap { try? JSONDecoder().decode(OwedWipe.self, from: $0) } }
+    func settle() { try? FileManager.default.removeItem(at: owedFile) }
 
     init(root: URL, temporary: URL, marksFloor: MarkFloor = MarkFloor(), guardGeneration: GuardGeneration = GuardGeneration(),
          copies: CopyEpoch = CopyEpoch(), tools: ToolWork = ToolWork(), archives: String = UUID().uuidString,
@@ -80,15 +87,19 @@ public struct AccountStore: Sendable {
      * Before `owner` signs in: another account's data (another user, or the same user id on
      * another server), or data nobody is recorded as owning (kept before this store existed,
      * or recorded without its server), is removed first. The same account signing in again
-     * (after its session ended) keeps what it kept. Returns whether anything was removed.
+     * (after its session ended) keeps what it kept, unless a wipe of it is still owed, which
+     * this is then. Returns whether anything was removed.
      */
     @discardableResult
     public func claim(_ owner: AccountOwner) -> Bool {
-        let other = recorded() != .owner(owner)
+        let other = wouldWipe(owner)
         if other { wipe() }
-        record(owner)
+        put(owner, in: ownerFile)
+        settle()
         return other
     }
+
+    func wouldWipe(_ owner: AccountOwner) -> Bool { recorded() != .owner(owner) || owed() != nil }
 
     /*
      * A session already signed in when this store first runs: its data is its own, and an
@@ -98,9 +109,9 @@ public struct AccountStore: Sendable {
     public func adopt(_ owner: AccountOwner) {
         switch recorded() {
         case .none:
-            record(owner)
+            put(owner, in: ownerFile)
         case let .legacy(userId) where userId == owner.userId:
-            record(owner)
+            put(owner, in: ownerFile)
         case let .owner(existing) where existing == owner:
             break
         default:
@@ -148,9 +159,9 @@ public struct AccountStore: Sendable {
     /* The server says this phone was removed from the account: the same as a sign-out. */
     public func wipeAfterRemoval() { wipe() }
 
-    private func record(_ owner: AccountOwner) {
-        try? FileManager.default.createDirectory(at: ownerFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONEncoder().encode(owner).write(to: ownerFile, options: .atomic)
+    private func put(_ value: some Encodable, in file: URL) {
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode(value).write(to: file, options: .atomic)
     }
 
     /* This app's (or extension's) store: the group container, its temporary folder, and the stores behind them. */

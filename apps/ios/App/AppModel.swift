@@ -65,6 +65,15 @@ final class AppModel {
      */
     func start() async {
         defer { if let url = deferredSignup { deferredSignup = nil; open(url) } }
+        // A wipe an earlier run began or put off: before anything opens.
+        if let owed = AccountStore.shared.owed() {
+            let removed = SharedKeychain.session.map { SessionVerdicts.of($0) == .removed } ?? false
+            switch await wipe(owed) {
+            case .wiped: return removedNotice = removed
+            case .deferred: return
+            case .replaced: break
+            }
+        }
         while true {
             switch await SessionLaunch.decide(stored: { SharedKeychain.session }, check: { try await Auth.checkSession($0, within: $1) }) {
             case .signIn(let session):
@@ -79,9 +88,13 @@ final class AppModel {
                 return
             case .wipe(let session):
                 guard SharedKeychain.session == session else { continue }
-                await forgetRemovedDevice()
-                removedNotice = true
-                return
+                switch await wipe(OwedWipe(session)) {
+                case .wiped: return removedNotice = true
+                // Sign-in, and tried again on coming back to the front or at the next launch.
+                case .deferred: return
+                // Files stored another session first: that one's drive.
+                case .replaced: continue
+                }
             case let .open(session, user, device):
                 guard SharedKeychain.session == session else { continue }
                 guard let user else {
@@ -336,6 +349,7 @@ final class AppModel {
 
     private func checkAccountOnce() async {
         guard state == .signedIn || state == .signedOut, wiping == nil else { return }
+        if state == .signedOut, let owed = AccountStore.shared.owed(), await wipe(owed) != .replaced { return }
         let shown = state == .signedIn ? vault?.api.session : nil
         let change = SessionChange.decide(shown: shown, last: owner ?? lastOwner, stored: SharedKeychain.session, declined: declinedToken)
         // The last session's family sync, ledger keys and vault go before anything follows the new one, and the last
@@ -414,42 +428,34 @@ final class AppModel {
         driveStore = nil
     }
 
+    /* The session the account shown leaves with: the one stored, when that is this account's newer one (Files signed in again). */
+    private var leaving: SharedKeychain.Session? {
+        guard let shown = vault?.api.session else { return nil }
+        return SharedKeychain.session.flatMap { AccountOwner($0) == AccountOwner(shown) ? $0 : nil } ?? shown
+    }
+
+    /* Everything of the account shown goes from this phone, and its session at the server: never one Files stored meanwhile. */
     func signOut() async {
-        sessionClosed()
-        await BackgroundTransfers.shared.cancelAll()
-        await Auth.signOut()
-        await FilesDomain.remove()
-        // Everything of the account on this phone: kept and opened files, the mirror, the device key, searches.
-        AccountStore.shared.wipe()
-        TransferNotices.shared.clear()
-        // The families' sync and its ledger keys go with the session.
-        FamilySync.forget()
+        guard wiping == nil, let leaving else { return }
+        let outcome = await wipe(OwedWipe(leaving)) { await Auth.endSession(origin: leaving.origin, token: leaving.token) }
         lastEmail = ""
-        lastOwner = nil
-        user = nil
-        vault = nil
-        owner = nil
-        state = .signedOut
+        if outcome == .replaced { Task { await checkAccount() } }
     }
 
     func setUser(_ user: SessionUser) { self.user = user }
 
     /* After deletion there is nothing left on the server; forget the Files location too, and say so. */
     func deleted() async {
-        sessionClosed()
-        await FilesDomain.remove()
-        SharedKeychain.delete(SharedKeychain.sessionAccount)
-        AccountStore.shared.wipe()
-        TransferNotices.shared.clear()
-        FamilySync.forget()
-        user = nil
-        vault = nil
-        owner = nil
+        if let leaving { _ = await wipe(OwedWipe(leaving)) }
         lastEmail = ""
         state = .deleted
     }
 
-    func leaveDeleted() { state = .signedOut }
+    /* On to sign-in, or to the drive of a session Files stored meanwhile; a wipe left owed is tried again. */
+    func leaveDeleted() {
+        state = .signedOut
+        Task { await checkAccount() }
+    }
 
     /*
      * The session is out: back to sign-in with the address filled, Files location left until then. Over because this phone was
@@ -458,7 +464,8 @@ final class AppModel {
      * is back, when the app comes to the front, and at the next launch. Its drive opens again if it stands.
      */
     func sessionLost(ended: SharedKeychain.Session? = nil) {
-        guard !ownChange.mutesSessionEnd else { return }
+        // A wipe under way ends it itself.
+        guard !ownChange.mutesSessionEnd, wiping == nil else { return }
         // The session said to have ended is no longer the one stored (a sign-in since replaced it): nothing of the
         // stored one goes. The account is looked at again instead, which adopts the stored session.
         if let ended, let stored = SharedKeychain.session, stored != ended {
@@ -503,7 +510,8 @@ final class AppModel {
         // A rotation of this phone's own is under way, or its new words are on screen (ownChange): "You've been signed out" would take them away, and the
         // sign-in that follows them is already planned. The check stays unanswered, so its alert never shows.
         guard !ownChange.mutesSessionEnd else { return }
-        guard !checkingRemoval else { return }
+        // Nor does a sign-out under way, whose session is out from its start, say that the person was signed out.
+        guard !checkingRemoval, wiping == nil else { return }
         guard let ended = SharedKeychain.session else {
             sessionCheck = .kept
             return
@@ -531,38 +539,57 @@ final class AppModel {
     /*
      * The server said this phone was removed, of `ended`: wiped on that answer, if nothing has changed since it was asked for
      * (SessionWatch: nobody signed in meanwhile). Nothing suspends before `wiping` is set, so a sign-in that starts
-     * after finds the wipe and waits for it rather than racing it.
+     * after finds the wipe and waits for it rather than racing it. One in the Files sheet is held to `SessionLock`.
      */
     private func forgetRemoved(_ ended: SharedKeychain.Session) async {
         guard wiping == nil, Devices.mayForgetRemoved(ended: ended, current: SharedKeychain.session, owner: AccountStore.shared.owner()) else { return }
-        let wipe = Task { await forgetRemovedDevice() }
-        wiping = wipe
-        await wipe.value
-        wiping = nil
-        removedNotice = true
+        switch await wipe(OwedWipe(ended)) {
+        case .wiped: removedNotice = true
+        case .replaced: Task { await checkAccount() }
+        case .deferred: break
+        }
     }
 
     /*
-     * The server says this phone was removed from the account: what it kept for the account goes
-     * (kept files, the mirror, the remembered account key, the device key), as on sign-out, without
-     * asking the server for anything more. Housekeeping, not a guarantee: whatever was copied off
-     * the phone before stays where it went.
+     * The one way an account leaves this phone, on a sign-out (`atServer` ends its session there), a deletion, a removal (what
+     * was copied off the phone before stays where it went) and a wipe still owed. Owed first, so one cut short or put off is
+     * finished later; then the session is out in every process, the queue stops, and what is on the phone goes under the lock
+     * a sign-in in the Files sheet takes too (`AccountWipe`). Sign-ins here wait for `wiping`.
      */
-    private func forgetRemovedDevice() async {
+    private func wipe(_ owed: OwedWipe, atServer: @escaping () async -> Void = {}) async -> AccountWipe.Outcome {
+        // All of this before anything waits. Already at sign-in (a wipe put off), someone may sign in before this ends: the
+        // screens are theirs then.
+        let showed = state != .signedOut
+        AccountStore.shared.owe(owed)
+        if let leaving = SharedKeychain.session, OwedWipe(leaving) == owed, SessionVerdicts.of(leaving) != .removed { SessionVerdicts.record(.ended, leaving) }
         sessionClosed()
-        await BackgroundTransfers.shared.cancelAll()
-        await FilesDomain.remove()
-        SharedKeychain.delete(SharedKeychain.sessionAccount)
-        // Everything of the account, the families' join checks included, as on sign-out (AccountStore).
-        AccountStore.shared.wipeAfterRemoval()
-        TransferNotices.shared.clear()
-        // The old session's sync and the ledger keys it held leave memory.
         FamilySync.forget()
-        lastOwner = nil
-        user = nil
-        vault = nil
-        owner = nil
-        state = .signedOut
+        let wipe = Task { await wipeNow(owed, showed: showed, atServer: atServer) }
+        wiping = Task { _ = await wipe.value }
+        let outcome = await wipe.value
+        wiping = nil
+        return outcome
+    }
+
+    private func wipeNow(_ owed: OwedWipe, showed: Bool, atServer: () async -> Void) async -> AccountWipe.Outcome {
+        await BackgroundTransfers.shared.cancelAll()
+        await atServer()
+        let outcome = await AccountWipe.run(owed, locations: { still in await FilesDomain.remove(while: still) }) {
+            SharedKeychain.delete(SharedKeychain.sessionAccount)
+            AccountStore.shared.wipe()
+            TransferNotices.shared.clear()
+            // The old session's sync and the ledger keys it held leave memory.
+            FamilySync.forget()
+        }
+        // Not wiped: whose queue and notices may still be here, for another account's session to clear first (SessionChange).
+        if state != .signedIn || showed { lastOwner = outcome == .wiped ? nil : owed.owner }
+        if showed {
+            user = nil
+            vault = nil
+            owner = nil
+            state = .signedOut
+        }
+        return outcome
     }
 
     /* Universal links, hushos:// links, and hushos://node/<id>: kept until the drive can open them. */

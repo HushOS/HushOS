@@ -582,9 +582,12 @@ public final class FamilyFilesDomains: @unchecked Sendable {
      * its location went (one that stays is refused to anyone else). Unknown locations: nothing.
      * The one removal not verified (`removeVerified`): it is the account wipe, and the account count
      * it moves first refuses every acceptance begun before it; one begun after loses its record with
-     * its location here, and the next sync adds both.
+     * its location here, and the next sync adds both. Whether every location went. `still`: an account's
+     * wipe, asked before each step (`FilesDomain.remove`): once it fails nothing more goes or is written.
      */
-    public func removeAll() async {
+    @discardableResult
+    public func removeAll(while still: @escaping @Sendable () -> Bool = { true }) async -> Bool {
+        guard still() else { return false }
         // At once, before any queued call: every acceptance begun before this (in any process) is refused from here.
         var moved: UInt64?
         _ = (0 ..< 3).contains { _ in
@@ -594,10 +597,16 @@ public final class FamilyFilesDomains: @unchecked Sendable {
             }
         }
         let after = moved
+        let gone = Gone()
         await enqueue { [self] in
             guard let identifiers = (try? await manager.domains()).map({ Array($0.keys) }) else { return }
             var present = Set(identifiers)
-            for identifier in identifiers where (try? await manager.remove(identifier)) != nil { present.remove(identifier) }
+            for identifier in identifiers {
+                guard still() else { return }
+                if (try? await manager.remove(identifier)) != nil { present.remove(identifier) }
+            }
+            guard still() else { return }
+            gone.all = present.isEmpty
             records.update { stored in
                 // A record written after the wipe began (the next account's acceptance, whose generation counts the account
                 // change) stays: what goes is every record from before it whose location went or never stood.
@@ -607,7 +616,11 @@ public final class FamilyFilesDomains: @unchecked Sendable {
                 }
             }
         }.value
+        return gone.all
     }
+
+    /* Written by `removeAll`'s queued work, read once that is over. */
+    private final class Gone: @unchecked Sendable { var all = false }
 
     /*
      * A family location whose record is another account's met the account signed in now (it outlived
