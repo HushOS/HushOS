@@ -1,0 +1,27 @@
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_98f59f9dc966e2 122,778
+apps/web/src/components/drive/list-actions.tsx
+  s_4677cab5ae2f49::t_1535aedc361251 31,223-225
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_45e98884341ac1 392-399,401-406
+apps/web/src/lib/drive/trash-selection.test.ts
+  s_4677cab5ae2f49::t_8c4cd80703f239 1-112
+apps/web/src/lib/drive/trash-selection.ts
+  s_4677cab5ae2f49::t_79c80a9f101088 1-137
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7921aa0653d8239d24b4c4e88cf92288b480252b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
