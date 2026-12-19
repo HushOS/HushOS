@@ -316,6 +316,30 @@ export async function underUnrotatedParent(tx: Tx, workspaceId: string, parent: 
 }
 
 /*
+ * Whether a running rotation keeps a node from a new parent: it has reached the
+ * node (one still carrying its previous envelope), or the node would leave its
+ * subtree, or `destination` is not re-keyed yet (underUnrotatedParent). What is
+ * in a node the rotation has reached, and is not re-keyed itself, opens only
+ * through that previous envelope, which is bound to the old parent; and out of
+ * the subtree it is no work any more, so the rotation would finish without it
+ * and none of it would open again. Asked by every write that changes a
+ * parent: a move, and a restore to the top folder.
+ */
+async function heldByRotation(tx: Tx, workspaceId: string, node: Walk, destination: Walk) {
+    const rotation = await activeRotation(tx, workspaceId);
+    if (!rotation) return false;
+    const [self] = await tx
+        .select({ prev: driveNodes.prevKeyEnvelope })
+        .from(driveNodes)
+        .where(eq(driveNodes.id, node.node.id));
+    const inside = (walked: Walk) =>
+        walked.node.id === rotation.nodeId ||
+        walked.ancestors.some((ancestor) => ancestor.id === rotation.nodeId);
+    if (self?.prev || (inside(node) && !inside(destination))) return true;
+    return underUnrotatedParent(tx, workspaceId, destination);
+}
+
+/*
  * Locks the workspace row until the transaction ends, as taking a change number does, without taking
  * one: for a write that may change no node, or finds out only later. With the writer named, a group
  * area also checks, under that lock, that they may still write there (requireStillWriter). Returns
@@ -1193,22 +1217,8 @@ export async function moveNode(input: {
             return { status: 'cycle' as const };
         if (destination.depth + 1 + chain.node.height_bound > MAX_DEPTH)
             return { status: 'too-deep' as const };
-        // While a rotation runs, nothing leaves its subtree and a node the rotation has
-        // reached (one still carrying its previous envelope) stays put.
-        const rotation = await activeRotation(tx, input.workspaceId);
-        if (rotation) {
-            const [self] = await tx
-                .select({ prev: driveNodes.prevKeyEnvelope })
-                .from(driveNodes)
-                .where(eq(driveNodes.id, input.nodeId));
-            const inside = (walked: Walk) =>
-                walked.node.id === rotation.nodeId ||
-                walked.ancestors.some((a) => a.id === rotation.nodeId);
-            if (self?.prev || (inside(chain) && !inside(destination)))
-                return { status: 'rotating' as const };
-            if (await underUnrotatedParent(tx, input.workspaceId, destination))
-                return { status: 'rotating' as const };
-        }
+        if (await heldByRotation(tx, input.workspaceId, chain, destination))
+            return { status: 'rotating' as const };
         if (input.parentKeyEpoch !== destination.node.key_epoch) {
             const [current] = await selectNodes(tx, [input.parentId]);
             return { status: 'stale' as const, node: current! };
@@ -1541,7 +1551,8 @@ export async function restoreNode(input: {
             if (!input.toRoot) return { status: 'parent-trashed' as const };
             const root = await walk(tx, chain.rootId);
             if (!root) return { status: 'not-found' as const };
-            if (await underUnrotatedParent(tx, input.workspaceId, root))
+            // A new parent, as a move gives: what a move may not take out of a rotation stays here too.
+            if (await heldByRotation(tx, input.workspaceId, chain, root))
                 return { status: 'rotating' as const };
             if (input.toRoot.parentKeyEpoch !== root.node.key_epoch)
                 return { status: 'stale' as const };
