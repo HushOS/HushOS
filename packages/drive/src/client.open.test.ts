@@ -435,6 +435,26 @@ describe('the server’s grant at the version the kept one opened', () => {
  * failed (Couldn't check) settles a row as surely as one that passed, and a settled row offers
  * Trash. A refusal heard on the feed while the workspace is asked for stands over that answer.
  */
+describe('a check that waits for the drive', () => {
+    test('goes by whom this person trusts once it runs, not as it was asked for', async () => {
+        let trusted: Record<string, { current: string; retired: string[] }> = {
+            sam: { current: 'sams-key', retired: [] },
+        };
+        const h = await setup('saved', { signers: (async () => trusted) as never });
+        await h.client.open(USER);
+        h.server.resolve(view('saved'));
+        const checking = h.client.checkNow([root]);
+        await new Promise((done) => setTimeout(done, 20));
+        expect(h.index('driveVerify')).toBe(-1);
+        // Sam is removed while the identity is still opening.
+        trusted = {};
+        h.identity.resolve();
+        await checking;
+        const checks = h.calls.filter((call) => call.operation === 'driveVerify');
+        expect(checks.map((call) => call.input.signers)).toEqual([{}]);
+    });
+});
+
 describe('changes asked of the server', () => {
     const child: NodeView = { ...root, id: 'notes', parentId: 'root', kind: 'file', changeSeq: 2 };
     const feed = (changes: NodeView[]): ChangeFeed => ({

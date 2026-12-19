@@ -1086,6 +1086,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /* Records checked by the client's verifier: the family's member list, or the personal trust set. */
     async function checkRecords(workspaceId: string, nodes: DriveSignedNode[]) {
         if (options.verify) return options.verify(workspaceId, nodes);
+        // Whom this person trusts: a failure is said at once, whatever the drive waits for, and they
+        // are asked for again once nothing is left to wait for. Someone removed while the drive was
+        // still being confirmed would otherwise vouch for what they wrote.
+        await trustedSigners();
+        await ready(workspaceId);
         const { nodes: verified } = await rpc('driveVerify', {
             workspaceId,
             signers: await trustedSigners(),
