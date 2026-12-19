@@ -1,5 +1,5 @@
 import { ITEM_CHANGED, KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { DriveApiError, type DriveApi, type NodeView, type VersionView } from './api';
 import { createDriveClient, type Rpc } from './client';
 
@@ -211,6 +211,43 @@ describe('attributes when a record is sealed again', () => {
             operation: 'driveCopyFile',
             metadata: { name: 'copy.txt', attributes: ATTRIBUTES[FILE] },
         });
+    });
+
+    test('a copy is judged by whom this person trusts as it is sealed, not as it was asked for', async () => {
+        const h = harness();
+        let trusted: Record<string, unknown> = { sam: { current: 'sams-key', retired: [] } };
+        let hold!: () => void;
+        let waiting = false;
+        const judgedBy: unknown[] = [];
+        const client = createDriveClient(
+            (async (operation: string, input: { signers?: unknown }) => {
+                if (operation === 'driveCopyFile') judgedBy.push(input.signers);
+                return (h.rpc as (o: string, i: unknown) => Promise<unknown>)(operation, input);
+            }) as unknown as Rpc,
+            h.api,
+            {
+                signers: async () => trusted as never,
+                rotationTrust: async () => {
+                    waiting = true;
+                    await new Promise<void>((resolve) => (hold = resolve));
+                    return { groupId: 'family', staged: null, writers: [] };
+                },
+            },
+        );
+        await client.open('owner');
+        const top = await client.listFolder(ROOT);
+        const file = (await client.listFolder(FOLDER)).children.find((c) => c.id === FILE)!;
+        const copying = client.copyFile(
+            file,
+            top.children.find((c) => c.id === DEST)!,
+            'copy',
+        );
+        await vi.waitFor(() => expect(waiting).toBe(true));
+        // Sam is removed while the copy still waits; what he wrote must not be signed as one's own.
+        trusted = {};
+        hold();
+        await copying;
+        expect(judgedBy).toEqual([{}]);
     });
 
     test('a copy of a folder gives every folder and file made its own source’s attributes', async () => {

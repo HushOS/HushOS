@@ -1086,6 +1086,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /* Records checked by the client's verifier: the family's member list, or the personal trust set. */
     async function checkRecords(workspaceId: string, nodes: DriveSignedNode[]) {
         if (options.verify) return options.verify(workspaceId, nodes);
+        // Whom this person trusts: a failure is said at once, whatever the drive waits for, and they
+        // are asked for again once nothing is left to wait for. Someone removed while the drive was
+        // still being confirmed would otherwise vouch for what they wrote.
+        await trustedSigners();
+        await ready(workspaceId);
         const { nodes: verified } = await rpc('driveVerify', {
             workspaceId,
             signers: await trustedSigners(),
@@ -1108,6 +1113,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function trustedSigners() {
         if (!options.signers) throw new Error('HushOS couldn’t load the people you trust.');
         return options.signers();
+    }
+
+    /*
+     * The trust set for what re-signs a record as this person's own, asked last, once everything the
+     * seal would wait for is over: what someone wrote who is removed during a wait would otherwise
+     * be vouched for, under this person's name, for good.
+     */
+    async function signersToSeal(workspaceId: string, startedIn: number) {
+        for (;;) {
+            await ready(workspaceId);
+            await pastKeyChange(workspaceId, startedIn);
+            const signers = await trustedSigners();
+            if (keyChanges === 0 || workspaceId !== catalogueWorkspace) return signers;
+        }
     }
 
     /*
@@ -3369,6 +3388,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * shares the object. Nothing is downloaded or re-uploaded.
      */
     async function copyFile(node: DriveNode, destination: DriveNode, name: string) {
+        const startedIn = session;
         const ws = destination.workspaceId;
         const version = node.currentVersion;
         if (node.kind !== 'file' || !version) throw new Error(`“${node.name}” has no content yet.`);
@@ -3376,16 +3396,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const { id, seed } = await newId('node', ws);
         const { id: versionId, seed: versionIdSeed } = await newId('version', ws);
         const signed = signedNodeOf(node, [version]);
-        const signers = await trustedSigners();
+        // A failure to load them is said here, before anything waits; who they are is asked again below.
+        await trustedSigners();
         const group = options.rotationTrust ? await options.rotationTrust() : null;
         // Never under a key a walk's batch holds pending in `destination` (walk-holds.ts).
         // Confirmed before the hold is taken: nothing waits on the server holding a walk up.
         await ready(ws);
-        const sealed = await holdFolder(worker, ws, destination, () =>
+        const sealed = await holdFolder(worker, ws, destination, async () =>
             rpc('driveCopyFile', {
                 workspaceId: ws,
                 // The source's records are checked in the worker before anything is re-signed.
-                signers,
+                signers: await signersToSeal(ws, startedIn),
                 source: {
                     nodeId: node.id,
                     ...versionEnvelopeOf(version),
@@ -4431,9 +4452,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * batch never holds a node beside its parent (deferChildren): children go
      * once the parent's new key is the server's.
      */
-    async function rotate(node: DriveNode, onProgress?: (done: number) => void) {
+    /* `onStarted`: the server holds it from here, so it can be resumed (`pendingRotation`) whatever becomes of this walk. */
+    async function rotate(
+        node: DriveNode,
+        onProgress?: (done: number) => void,
+        onStarted?: () => void,
+    ) {
         const ws = node.workspaceId;
         const { rotation } = await api.startRotation(ws, node.id);
+        onStarted?.();
         return runRotation(ws, node.id, rotation.targetEpoch, node.kind, node.parentId, onProgress);
     }
     async function runRotation(
@@ -4450,9 +4477,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // What may be sealed again: the owner's ledger, never the server's list alone.
         // What the owner recorded as it stands now: a rotation seals again only what the ledger holds.
         const ledger = (await options.ledger?.read({ fresh: true })) ?? { shares: {}, links: {} };
-        // Who this person trusts: every record is checked before it is signed again, and
-        // without the trust set the rotation stops here and is retried, never run unchecked.
-        const signers = await trustedSigners();
+        // Who this person trusts: every record is checked before it is signed again, and without the
+        // trust set the rotation stops here and is retried, never run unchecked. Asked again for each
+        // batch, right before it is sealed: what it verifies is signed as this person's own for good.
+        await trustedSigners();
         // A family folder's walk is checked against its member list (the worker requires it).
         const group = options.rotationTrust ? await options.rotationTrust() : null;
         // And carries the shares and links whose record verifies and whose digest is on the
@@ -4519,7 +4547,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 workspaceId: ws,
                 targetEpoch,
                 granterUserId: currentUserId,
-                signers,
                 ...(group ? { group } : {}),
                 ...(family ? { familyShares: family } : {}),
                 nodes: await Promise.all(
@@ -4600,6 +4627,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 ),
             };
             let applied = 0;
+            await trustedSigners();
             // The keys the worker made become the nodes' own only for what the server applied:
             // whatever stops this batch, every other key it made is dropped, so a retry in this
             // tab walks those nodes again instead of finding them pending.
@@ -4625,7 +4653,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // News came while the batch was made, and nothing of it was sent: made again after it.
             let behind = false;
             try {
-                const sealed = await rpc('driveRotateNodes', input);
+                const sealed = await rpc('driveRotateNodes', {
+                    ...input,
+                    signers: await trustedSigners(),
+                });
                 listAfter = sealed.familyShares;
                 if (sealed.familyShares) {
                     const unsealable = new Set(

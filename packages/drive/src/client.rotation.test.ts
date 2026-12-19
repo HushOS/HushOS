@@ -6,7 +6,7 @@ import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
 import { kemKeypair } from '../../crypto/src/primitives/pq';
 import type { DriveApi, NodeView, RotateNodeWire, RotationWorkNode, UploadNodeInput } from './api';
 import { DriveApiError } from './api';
-import { createDriveClient, type DriveNode, type Rpc } from './client';
+import { createDriveClient, type DriveClientOptions, type DriveNode, type Rpc } from './client';
 import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import {
     createWriteGate,
@@ -107,7 +107,9 @@ const envelopesOf = (row: NodeView) => ({
     version: null,
 });
 
-async function setup(options: { rotationPartBytes?: number } = {}) {
+async function setup(
+    options: { rotationPartBytes?: number; signers?: DriveClientOptions['signers'] } = {},
+) {
     const root = crypto.getRandomValues(new Uint8Array(32));
     const grant = await createWorkspaceGrant(root, USER, WS, 1);
     const identity = await createIdentity(root, USER);
@@ -251,11 +253,15 @@ async function setup(options: { rotationPartBytes?: number } = {}) {
      * but for the store's PUTs, which land at once. Every operation is noted as it is asked.
      */
     const asked: string[] = [];
+    /* Whom each batch was judged by. */
+    const judgedBy: unknown[] = [];
     let askedNext: ((operation: string) => void) | null = null;
     /* What this tab's walk committed and dropped after each batch, as it told the worker. */
     const settled = { committed: [] as string[][], dropped: [] as string[][] };
     const tab = (async (operation: string, input: unknown) => {
         asked.push(operation);
+        if (operation === 'driveRotateNodes')
+            judgedBy.push((input as { signers: unknown }).signers);
         if (operation === 'driveRotateCommit' || operation === 'driveRotateDrop')
             settled[operation === 'driveRotateCommit' ? 'committed' : 'dropped'].push(
                 (input as { nodeIds: string[] }).nodeIds,
@@ -478,6 +484,7 @@ async function setup(options: { rotationPartBytes?: number } = {}) {
         upload,
         asks,
         asked,
+        judgedBy,
         rows,
         batches,
         settled,
@@ -534,6 +541,21 @@ describe('two devices walking one rotation', () => {
     });
 });
 
+describe('someone removed while a key change walks', () => {
+    test('vouches for nothing sealed after it: each batch is judged by whom this person trusts then', async () => {
+        const sams = await createIdentity(crypto.getRandomValues(new Uint8Array(32)), 'sam');
+        const sam = { sam: { current: sams.signingPublicKey, retired: [] } };
+        let trusted: Record<string, unknown> = sam;
+        const h = await setup({ signers: async () => trusted as never });
+        // The second batch comes up: what it verified is signed already; what follows isn't.
+        h.setBeforeNode(async (id) => {
+            if (id === P) trusted = {};
+        });
+        await h.client.rotate(h.row(S) as never);
+        expect(h.judgedBy).toEqual([sam, sam, {}, {}]);
+    });
+});
+
 describe('a batch sent in parts', () => {
     /*
      * P and Q go in one batch, here one part each. The first part lands; the second is lost on
@@ -547,7 +569,12 @@ describe('a batch sent in parts', () => {
             if (h.batches.length === 3) throw new Error('The connection dropped.');
         });
 
-        await expect(h.client.rotate(h.row(S) as never)).rejects.toThrow('The connection dropped.');
+        // Broken off, but the server holds it: the caller leaves it to the next opening to resume.
+        const started = vi.fn();
+        await expect(h.client.rotate(h.row(S) as never, undefined, started)).rejects.toThrow(
+            'The connection dropped.',
+        );
+        expect(started).toHaveBeenCalledTimes(1);
 
         // S alone, then P and Q one part each.
         expect(h.batches.map((batch) => batch.length)).toEqual([1, 1, 1]);

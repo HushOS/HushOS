@@ -1,6 +1,11 @@
 import type { Signer } from '@hushos/drive/api';
 import type { QueryClient } from '@tanstack/react-query';
-import { contactKeys, followServedKeys, forgetSettingsRead } from '@/lib/trust/contacts';
+import {
+    contactKeys,
+    followServedKeys,
+    forgetSettingsRead,
+    trustedSigners,
+} from '@/lib/trust/contacts';
 import { driveClient, driveKeys, recheckAllIntegrity } from '@/lib/drive/drive';
 
 /*
@@ -44,12 +49,16 @@ export function afterContactAdded(queryClient: QueryClient, pin: { resealShares?
 /*
  * "Try again" on a check that could not run: what it rests on (the settings
  * with the pins, the identity and its history) is read afresh, then every
- * listing is checked again.
+ * listing is checked again, by that one read: the settings query takes it too.
+ * Read again for the checks, a second request that failed would leave the mark
+ * though the press had just loaded them.
  */
 export async function retryChecks(queryClient: QueryClient, userId: string) {
     // Never the copy one settings read hands the readers that only look (lib/trust/contacts.ts).
     forgetSettingsRead();
-    await queryClient.invalidateQueries({ queryKey: contactKeys.settings(userId) });
+    await trustedSigners(userId).catch(() =>
+        queryClient.invalidateQueries({ queryKey: contactKeys.settings(userId) }),
+    );
     afterTrustChanged(queryClient);
 }
 

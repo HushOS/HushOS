@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto';
 import type { ContactIdentity } from '@hushos/auth/api';
 import type { SettingsEnvelope } from '@hushos/crypto';
 import { CONTACTS_FULL, SETTINGS_MAX_BYTES, keyCommitment, pinTrust } from '@hushos/crypto/pins';
-import { pinOfServed } from '@hushos/drive/trust';
+import { pinOfServed, type signersFromPins } from '@hushos/drive/trust';
 import { QueryClient } from '@tanstack/react-query';
 import { openDB } from 'idb';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
@@ -65,6 +65,19 @@ vi.mock('@/lib/drive/drive-api', () => ({ onStaleIdentity: () => {} }));
 vi.mock('@/lib/trust/own-identity', () => ({
     openOwnIdentity: async () => ({ envelope: { keyVersion: 1 }, keyVersion: 1 }),
 }));
+
+/* Runs as the signing keys are worked out of the pins read, before they are handed out. */
+const deriving = vi.hoisted(() => ({ hold: async () => {} }));
+vi.mock('@hushos/drive/trust', async (original) => {
+    const trust = (await original()) as { signersFromPins: typeof signersFromPins };
+    return {
+        ...trust,
+        signersFromPins: async (...pins: Parameters<typeof signersFromPins>) => {
+            await deriving.hold();
+            return trust.signersFromPins(...pins);
+        },
+    };
+});
 
 const contacts = await import('./contacts');
 const {
@@ -1077,6 +1090,28 @@ describe('listing what was shared, and opening it', () => {
         await removeContact(query, ME, MAYA);
         release();
         expect((await judged)[MAYA]).toBeUndefined();
+    });
+
+    test('a removal saved as their signing keys are handed out leaves them out, for everyone who asked', async () => {
+        await world();
+        await addContact(query, ME, MAYA_EMAIL);
+        let release!: () => void;
+        const paused = new Promise<void>((done) => (release = done));
+        let reached = false;
+        deriving.hold = async () => {
+            if (reached) return;
+            reached = true;
+            await paused;
+        };
+        try {
+            const judged = [trustedSigners(ME), trustedSigners(ME)];
+            await vi.waitFor(() => expect(reached).toBe(true));
+            await removeContact(query, ME, MAYA);
+            release();
+            for (const signers of await Promise.all(judged)) expect(signers[MAYA]).toBeUndefined();
+        } finally {
+            deriving.hold = async () => {};
+        }
     });
 
     test('a removed contact is never added back by listing, on any device, until the person opens it', async () => {

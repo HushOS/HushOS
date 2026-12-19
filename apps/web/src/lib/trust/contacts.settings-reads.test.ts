@@ -1,7 +1,7 @@
 // @vitest-environment node
 import 'fake-indexeddb/auto';
 import type { Settings, SettingsEnvelope } from '@hushos/crypto';
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { account } from '@/lib/groups/worker-testkit';
 
@@ -53,6 +53,8 @@ const auth = vi.hoisted(() => ({ rpc: vi.fn(), settings: vi.fn(), saveSettings: 
 const identity = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock('@/lib/auth/auth-client', () => ({ authClient: { ...auth, store } }));
 vi.mock('@/lib/drive/drive-api', () => ({ onStaleIdentity: () => {} }));
+// The catalogues' recheck is another reader of the same set; the listing below stands for both.
+vi.mock('@/lib/drive/drive', () => ({ recheckAllIntegrity: async () => {} }));
 vi.mock('@/lib/trust/own-identity', () => ({ openOwnIdentity: () => identity.open() }));
 
 const {
@@ -64,6 +66,7 @@ const {
     sharingLedger,
     trustedSigners,
 } = await import('./contacts');
+const { retryChecks } = await import('./integrity');
 const { identitySeen, MARKS_UNREADABLE, rememberSettingsSeen } = await import('./rollback-marks');
 
 /* This account, its worker, and the server's settings row with its compare-and-set. */
@@ -337,6 +340,58 @@ describe('the trust set Drive checks writers against', () => {
         expect(named(queries.getQueryData(settingsQueryOptions(USER).queryKey)!)).toEqual([
             'other-device',
         ]);
+    });
+});
+
+/*
+ * Try again on Couldn't check. The settings used to be read for the press, then again for the
+ * checks themselves: where the second failed, the mark stayed though the first had loaded them.
+ */
+describe('Try again, when the people this person trusts couldn’t be loaded', () => {
+    test('checks every listing by the one read the press makes', async () => {
+        const w = await world();
+        const serve = auth.settings.getMockImplementation()!;
+        auth.settings.mockRejectedValue(new Error('Something went wrong.'));
+        const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        bindContactsToQueries(queries);
+        const options = { ...settingsQueryOptions(USER), retry: false };
+        const settings = new QueryObserver(queries, options);
+        const listing = new QueryObserver(queries, {
+            queryKey: ['drive', 'folder', 'root'],
+            queryFn: () =>
+                trustedSigners(USER).then(
+                    () => 'checked',
+                    () => 'unchecked',
+                ),
+        });
+        const stop = [settings.subscribe(() => {}), listing.subscribe(() => {})];
+        await vi.waitFor(() => expect(listing.getCurrentResult().data).toBe('unchecked'));
+        await vi.waitFor(() => expect(settings.getCurrentResult().isFetching).toBe(false));
+
+        await w.elsewhere(withName('now'));
+        auth.settings.mockImplementationOnce(serve);
+        await retryChecks(queries, USER);
+        await vi.waitFor(() => expect(listing.getCurrentResult().isFetching).toBe(false));
+        expect(listing.getCurrentResult().data).toBe('checked');
+        // Whoever else shows the settings has what was read for it.
+        expect(named(settings.getCurrentResult().data!)).toEqual(['now']);
+        for (const each of stop) each();
+    });
+
+    test('a press that can’t load them either leaves the listing unchecked, to be pressed again', async () => {
+        const w = await world();
+        const serve = auth.settings.getMockImplementation()!;
+        auth.settings.mockRejectedValue(new Error('Something went wrong.'));
+        const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        bindContactsToQueries(queries);
+        await retryChecks(queries, USER);
+        await expect(trustedSigners(USER)).rejects.toThrow();
+        auth.settings.mockImplementation(serve);
+        await w.elsewhere(withName('now'));
+        await retryChecks(queries, USER);
+        const reads = fetches();
+        await trustedSigners(USER);
+        expect(fetches()).toBe(reads);
     });
 });
 

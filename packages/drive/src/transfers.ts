@@ -1,4 +1,5 @@
 import type {
+    CryptoRequests,
     CryptoResults,
     NodeAttributes,
     NodeMetadata,
@@ -21,7 +22,7 @@ import type { DriveApi, NodeView, PartUrl } from './api';
 import { isBehind, isUnsent, KEY_CHANGE_GIVE_UP_MS, markUnsent } from './write-gate';
 import type { DriveErrorCode } from './protocol';
 import { DriveApiError, heldCode, LostAccessError } from './api';
-import type { DriveNode, Rpc } from './client';
+import type { DriveNode, Rpc, RpcOptions } from './client';
 import { holdFolder } from './walk-holds';
 import type { UploadFeed } from './upload-feed';
 import type {
@@ -739,23 +740,36 @@ export const FEED_RESTART =
 /* How long sign-out waits for the server to hear of each stopped upload before it forgets them anyway. */
 const FORGET_TIMEOUT_MS = 5_000;
 
-/* What an upload asks the worker that wraps a key or signs: it waits for `writable`. */
-const SEALING: ReadonlySet<string> = new Set([
-    'driveCreateNodes',
-    'driveUploadPrepare',
-    'driveUploadReopen',
-    'driveUploadRewrap',
-]);
+/* What an upload asks the worker that wraps a key, signs, or has it hold the upload's key (`seal`). */
+type Sealing =
+    | 'driveCreateNodes'
+    | 'driveUploadPrepare'
+    | 'driveUploadReopen'
+    | 'driveUploadRewrap';
 
 export function createTransferManager(options: TransferManagerOptions) {
-    // The worker itself, by which a walk's holds are kept (walk-holds.ts): never the wrapper below.
+    // The worker itself, by which a walk's holds are kept (walk-holds.ts).
     const worker = options.rpc;
-    const rpc: Rpc = async (operation, input, rpcOptions) => {
-        const target = (input as { workspaceId?: unknown } | null)?.workspaceId;
-        if (options.writable && SEALING.has(operation) && typeof target === 'string')
-            await options.writable(target);
-        return worker(operation, input, rpcOptions);
-    };
+    const rpc: <K extends Exclude<keyof CryptoRequests, Sealing>>(
+        operation: K,
+        input: CryptoRequests[K],
+        rpcOptions?: RpcOptions,
+    ) => Promise<CryptoResults[K]> = worker;
+    /*
+     * A sealing for an upload waits for its drive to be writable, and is asked only while the upload
+     * is still the run it is for: a cancel during that wait has already had the worker forget it, and
+     * a key made or opened after would be held there until the lock.
+     */
+    async function seal<K extends Sealing>(
+        u: Internal,
+        generation: number,
+        operation: K,
+        input: CryptoRequests[K] & { workspaceId: string },
+    ): Promise<CryptoResults[K]> {
+        await options.writable?.(input.workspaceId);
+        if (u.generation !== generation) throw new Error('Cancelled.');
+        return worker(operation, input);
+    }
     const {
         api,
         journal,
@@ -1769,7 +1783,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                     const from = await takeEpoch(workspaceId);
                     // Never under a key a walk's batch holds pending in the folder (walk-holds.ts).
                     const { nodes } = await holdFolder(worker, workspaceId, parent, () =>
-                        rpc('driveCreateNodes', {
+                        seal(u, generation, 'driveCreateNodes', {
                             workspaceId,
                             nodes: [
                                 {
@@ -1811,7 +1825,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 if (u.generation !== generation) return;
                 // A fresh content key, under the node key just made (or the replaced file's key as
                 // just looked up): the worker forgets any it held for this object first.
-                prepared = await rpc('driveUploadPrepare', {
+                prepared = await seal(u, generation, 'driveUploadPrepare', {
                     workspaceId,
                     nodeId: u.nodeId,
                     versionId: u.versionId,
@@ -2369,7 +2383,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (u.produced && u.replaces && !replaces) throw new StaleVersionError(null);
         u.parent = parent;
         if (!u.prepared) {
-            const reopened = await rpc('driveUploadReopen', reopenInput(entry));
+            const reopened = await seal(u, generation, 'driveUploadReopen', reopenInput(entry));
             set(u, { chunkCount: reopened.chunkCount, total: reopened.ciphertextSize });
             u.prepared = true;
         }
@@ -2381,14 +2395,19 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (u.produced && replaces !== undefined && !versionUnchanged)
             throw new StaleVersionError(replaces.currentVersion?.id ?? null);
         if (versionUnchanged) {
-            const { contentKeyEnvelope, versionSignature } = await rpc('driveUploadRewrap', {
-                workspaceId,
-                objectId: u.objectId,
-                nodeId: replaces.id,
-                versionId: u.versionId,
-                keyEpoch: replaces.keyEpoch,
-                signAs: u.signAs.version,
-            });
+            const { contentKeyEnvelope, versionSignature } = await seal(
+                u,
+                generation,
+                'driveUploadRewrap',
+                {
+                    workspaceId,
+                    objectId: u.objectId,
+                    nodeId: replaces.id,
+                    versionId: u.versionId,
+                    keyEpoch: replaces.keyEpoch,
+                    signAs: u.signAs.version,
+                },
+            );
             // As the sibling attach: a cancel or a lock while it was rewrapped sends nothing, and a
             // produced upload's run is asked first (a stopping run refuses it).
             if (u.generation !== generation) throw new Error('Cancelled.');
@@ -2422,7 +2441,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 ? u.item.name
                 : conflictCopyName(u.item.name);
         const { nodes } = await holdFolder(worker, workspaceId, parent, () =>
-            rpc('driveCreateNodes', {
+            seal(u, generation, 'driveCreateNodes', {
                 workspaceId,
                 nodes: [
                     {
@@ -2446,14 +2465,19 @@ export function createTransferManager(options: TransferManagerOptions) {
                 ],
             }),
         );
-        const { contentKeyEnvelope, versionSignature } = await rpc('driveUploadRewrap', {
-            workspaceId,
-            objectId: u.objectId,
-            nodeId,
-            versionId: u.versionId,
-            keyEpoch: from,
-            signAs: u.signAs.version,
-        });
+        const { contentKeyEnvelope, versionSignature } = await seal(
+            u,
+            generation,
+            'driveUploadRewrap',
+            {
+                workspaceId,
+                objectId: u.objectId,
+                nodeId,
+                versionId: u.versionId,
+                keyEpoch: from,
+                signAs: u.signAs.version,
+            },
+        );
         if (u.generation !== generation) throw new Error('Cancelled.');
         const uploadId = u.uploadId;
         const result = await sendAttach(u, generation, parent, nodeId, () =>
@@ -2732,16 +2756,16 @@ export function createTransferManager(options: TransferManagerOptions) {
      * gone (a key change finished meanwhile): the folder is known, what was sent can't go on.
      */
     async function reopen(u: Internal) {
+        const generation = u.generation;
         const entry = u.entry;
         if (!entry || !openNodes) throw new Error('This upload cannot be resumed on this device.');
         const { parent, replaces, unopened } = await openNodes(entry);
         u.parent = parent;
         u.replaces = replaces;
         if (unopened || (replaces && replaces.keyEpoch !== entry.keyEpoch)) return false;
-        const generation = u.generation;
         for (;;)
             try {
-                const reopened = await rpc('driveUploadReopen', reopenInput(entry));
+                const reopened = await seal(u, generation, 'driveUploadReopen', reopenInput(entry));
                 set(u, { chunkCount: reopened.chunkCount, total: reopened.ciphertextSize });
                 u.prepared = true;
                 return true;
@@ -2946,9 +2970,14 @@ export function createTransferManager(options: TransferManagerOptions) {
             return;
         }
         if (!u.prepared) {
+            // Cancelled meanwhile: what the server says of it revives nothing.
+            const generation = u.generation;
+            const over = () => u.generation !== generation;
             try {
-                if (await settleReconciled(u, await standing(u, await reopen(u)))) return;
+                const state = await standing(u, await reopen(u));
+                if (over() || (await settleReconciled(u, state))) return;
             } catch (error) {
+                if (over()) return;
                 if (isLockError(error)) return locked();
                 letGo(u, error);
                 fail(u, wordsOf(u, error, 'The upload could not resume.'));
@@ -3160,6 +3189,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 void schedule();
                 return;
             } catch {
+                if (u.generation !== generation) return;
                 /* Fall through: start over with a fresh object. */
             }
         }
