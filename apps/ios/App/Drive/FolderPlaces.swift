@@ -8,6 +8,9 @@ import HushOSKit
 extension DriveStore {
     func capabilities(of item: Opened) -> FolderCapabilities { FolderCapabilities(place(of: item)) }
 
+    /* The same, outside the folder it is in: what someone shared has no folder of theirs above it here (`ListCapabilities`). */
+    func listCapabilities(of item: Opened) -> ListCapabilities { ListCapabilities(capabilities(of: item), top: isShareTop(item)) }
+
     /* What a folder on screen takes (upload, new folder, paste, select): its own row's place, or the top folder's before its row is known. */
     func capabilities(ofFolder id: String) -> FolderCapabilities { FolderCapabilities(place(ofFolder: id)) }
 

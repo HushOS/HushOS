@@ -14,8 +14,8 @@ public struct ShareMount: Sendable, Identifiable {
 }
 
 extension Sequence<ShareMount> {
-    /* The drive of a share's top folder. Its row is in no listing (it sits in its owner's folder), so only its mount says. */
-    public func workspace(ofTop id: String) -> String? { first { $0.root?.id == id }?.root?.node.workspaceId }
+    /* Whether `item` is what someone shared, rather than in it: no folder of that share is above it here, to move it to. */
+    public func shares(_ item: Opened) -> Bool { contains { $0.root?.ref == item.ref } }
 
     /*
      * The shared folder `item` is in: the nearest above it that is shared, where a move of it may stay. Never the item itself:

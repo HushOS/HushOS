@@ -13,10 +13,10 @@ import Testing
     @Test func aWithdrawnFolderIsListedAgainEvenWhenNothingChanged() {
         let shown = ["root": ["a", "b"], "a": ["f"]]
         func owed(_ ids: String...) -> OwedListings { ids.reduce(into: OwedListings()) { $0.withdrawn($1) } }
-        #expect(FolderRelist.after([], shown: shown, owed: owed("g", "h")).ids == ["g", "h"])
-        #expect(FolderRelist.after(["f"], shown: shown, owed: owed("g")).ids == ["a", "g"])
-        #expect(FolderRelist.after(["root"], shown: shown, owed: owed()).ids == ["root"])
-        #expect(FolderRelist.after([], shown: shown, owed: owed()).ids.isEmpty)
+        #expect(FolderRelist.after([], shown: shown, owed: owed("g", "h"), drive: { _ in nil }).map(\.id).sorted() == ["g", "h"])
+        #expect(FolderRelist.after(["f"], shown: shown, owed: owed("g"), drive: { _ in nil }).map(\.id).sorted() == ["a", "g"])
+        #expect(FolderRelist.after(["root"], shown: shown, owed: owed(), drive: { _ in nil }).map(\.id) == ["root"])
+        #expect(FolderRelist.after([], shown: shown, owed: owed(), drive: { _ in nil }).map(\.id).isEmpty)
     }
 
     /*
@@ -26,27 +26,21 @@ import Testing
      * say where M stands, until one is shown. A folder on screen whose listing stopped too keeps its rows and is owed nothing.
      * Fails if a first listing the session stopped is owed nothing (the picker spun for good).
      */
-    @Test func aFirstListingTheSessionStoppedIsListedOnceItIsBack() {
+    @Test func aFirstListingTheSessionStoppedIsListedOnceItIsBack() throws {
         var owed = OwedListings()
         var order = ListingOrder()
         owed.interrupted("m", shown: false)
         owed.interrupted("a", shown: true)
         let shown = ["a": ["m"]]
-        #expect(FolderRelist.after([], shown: shown, owed: owed).ids == ["m"])
-        let offline = owed.failed("m", DriveAPIError.transport("offline"), ticket: order.begin(), in: &order)
-        #expect(!offline)
-        let unknown = owed.answered("m", standing: .absent, ticket: order.begin(), in: &order)
-        #expect(unknown == .wait)
-        #expect(FolderRelist.after([], shown: shown, owed: owed).ids == ["m"])
-        let live = owed.answered("m", standing: .live(opened("m", parent: "a")), ticket: order.begin(), in: &order)
-        #expect(live == .show)
+        #expect(FolderRelist.after([], shown: shown, owed: owed, drive: { _ in nil }).map(\.id) == ["m"])
+        let folder = try #require(FolderRelist.after([], shown: shown, owed: owed, drive: { _ in nil }).first)
+        let offline = owed.answered(folder, .wait, ticket: order.begin(), in: &order)
+        #expect(offline == nil)
+        #expect(FolderRelist.after([], shown: shown, owed: owed, drive: { _ in nil }).map(\.id) == ["m"])
+        let live = owed.answered(folder, .listed(FolderContents(items: [opened("x", parent: "m")])), ticket: order.begin(), in: &order)
+        #expect(live?.items.map(\.id) == ["x"])
         owed.listed("m")
-        #expect(FolderRelist.after([], shown: ["a": ["m"], "m": []], owed: owed).ids.isEmpty)
-        // Found trashed or gone instead: nothing is owed for it either.
-        owed.interrupted("n", shown: false)
-        let trashed = owed.failed("n", DriveAPIError.trashed("in the trash"), ticket: order.begin(), in: &order)
-        #expect(trashed)
-        #expect(owed.isEmpty)
+        #expect(FolderRelist.after([], shown: ["a": ["m"], "m": []], owed: owed, drive: { _ in nil }).isEmpty)
     }
 
     /*
@@ -54,19 +48,15 @@ import Testing
      * it. The older listing lands after, and shows nothing. Fails if what it read before the trash is put back, and a trashed
      * folder is offered to move into again.
      */
-    @Test(arguments: [true, false]) func aListingBegunBeforeAFolderWasFoundTrashedShowsNothing(answered: Bool) {
+    @Test func aListingBegunBeforeAFolderWasFoundTrashedShowsNothing() throws {
         var owed = OwedListings()
         var order = ListingOrder()
         owed.withdrawn("m")
         let older = order.begin()
         let pull = order.begin()
-        if answered {
-            let answer = owed.answered("m", standing: .held, ticket: pull, in: &order)
-            #expect(answer == .gone)
-        } else {
-            let gone = owed.failed("m", DriveAPIError.notFound("gone"), ticket: pull, in: &order)
-            #expect(gone)
-        }
+        let folder = try #require(FolderRelist.after([], shown: [:], owed: owed, drive: { _ in nil }).first)
+        let shown = owed.answered(folder, .gone, ticket: pull, in: &order)
+        #expect(shown == nil && owed.isEmpty)
         let shows = order.admits(older, of: "m")
         #expect(!shows)
         // Restored since, and listed again: that one shows.
@@ -76,20 +66,81 @@ import Testing
     }
 
     /*
-     * Two pulls list the owed folder M at once, and M is in the trash. The first lets go of it; the second's listing, which
-     * answers after, is still held to where M stands. Fails if it is taken for an ordinary folder's once nothing is owed, and
-     * what the trashed folder holds is shown.
+     * The drive a folder is in: its rows say, or a family's top folder, its own row, or the share whose top it is, which is in
+     * no listing here. Fails if the top of a share is asked for in one's own drive.
      */
-    @Test func aSecondPullListingAnOwedFolderStillAsksWhereItStands() {
+    @Test func theDriveOfAFolderIsWhatIsDrawnOfItSays() throws {
+        let top = opened("top", parent: "theirs", workspace: "maya")
+        let mounts = [MoveRecoveryTests.mount(top)]
+        func drive(_ id: String, child: Opened? = nil, row: Opened? = nil) -> String? { FolderDrive.of(id, child: child, families: [], row: row, mounts: mounts) }
+        #expect(drive("top") == "maya")
+        #expect(drive("top", child: opened("x", parent: "top", workspace: "maya")) == "maya")
+        #expect(drive("mine", row: opened("mine", workspace: "own")) == "own")
+        #expect(drive("below") == nil)
+    }
+}
+
+extension OnFakeDrive {
+/* `Vault.relist`: what a pull does with each folder it lists again, against the fake drive. */
+@Suite struct RelistTests {
+    /*
+     * Two pulls list the owed folder A at once, and A was trashed on another device. The first lets go of it; the second,
+     * planned while it was still owed, finds it gone too, though nothing is owed by then and the catalogue still lists what A
+     * holds. Fails if that listing is taken for an ordinary folder's, and what is in the trash is shown.
+     */
+    @Test func aSecondPullListingAnOwedFolderStillAsksWhereItStands() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await CatalogueFeedTests().vault(feed)
+        #expect(await vault.buildCatalogue())
         var owed = OwedListings()
         var order = ListingOrder()
-        owed.withdrawn("m")
-        let first = FolderRelist.after([], shown: [:], owed: owed)
-        let second = FolderRelist.after(["f"], shown: ["a": ["f"]], owed: owed)
-        #expect(first.owes("m"))
-        let answer = owed.answered("m", standing: .held, ticket: order.begin(), in: &order)
-        #expect(answer == .gone && owed.isEmpty)
-        #expect(second.owes("m"))
-        #expect(!second.owes("a"))
+        owed.withdrawn(server.a)
+        owed.withdrawn(server.b)
+        feed.trash(server.a, at: 7)
+        _ = try await vault.sync()
+        let first = FolderRelist.after([], shown: [:], owed: owed, drive: { _ in server.workspace })
+        let second = FolderRelist.after([server.f], shown: [server.root: [server.f]], owed: owed, drive: { _ in server.workspace })
+        #expect(try await vault.contents(of: server.a).items.map(\.id) == [server.f])
+        for plan in [first, second] {
+            for folder in plan where folder.id != server.root {
+                let found = await vault.relist(folder)
+                let shown = owed.answered(folder, found, ticket: order.begin(), in: &order)
+                #expect(shown?.items.map(\.id) == (folder.id == server.a ? nil : [server.g]))
+            }
+        }
+        #expect(owed.ids == [server.b])
     }
+
+    /*
+     * A folder inside a share, whose row no screen has, is owed its first listing. The screens can't say its drive; the vault,
+     * which opened it through the share, can: listed there, and shown. Out of reach it stays owed. Fails if it is looked for
+     * in one's own drive, where it never is, and listed at every pull for good.
+     */
+    @Test func aFolderInAShareNoScreenHasIsPutBack() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        FakeDrive.current = server
+        FeedServer.current = feed
+        // Someone else's phone, whose own drive is another.
+        let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session, account: CopyEpoch())
+        let mine = UUID().uuidString.lowercased()
+        await vault.adopt(workspace: WorkspaceView(workspaceId: mine, changeSeq: nil, grant: nil, root: nil), key: try randomBytes(length: 32))
+        let owner = try await CatalogueFeedTests().vault(feed)
+        _ = try await owner.listChildren(of: server.root)
+        let shared = try #require(await owner.openedItem(server.b))
+        _ = try await vault.adopt(shared.node, nodeKey: try #require(await owner.heldKey(server.b)), metadata: shared.metadata, in: server.workspace)
+        var owed = OwedListings()
+        var order = ListingOrder()
+        owed.interrupted(server.b, shown: false)
+        let folder = try #require(FolderRelist.after([], shown: [:], owed: owed, drive: { _ in nil }).first)
+        server.intercept = { _, _, _ in throw URLError(.networkConnectionLost) }
+        let offline = owed.answered(folder, await vault.relist(folder), ticket: order.begin(), in: &order)
+        #expect(offline == nil && owed.ids == [server.b])
+        server.intercept = nil
+        let found = await vault.relist(folder)
+        let shown = owed.answered(folder, found, ticket: order.begin(), in: &order)
+        #expect(shown?.items.map(\.id) == [server.g])
+    }
+}
 }

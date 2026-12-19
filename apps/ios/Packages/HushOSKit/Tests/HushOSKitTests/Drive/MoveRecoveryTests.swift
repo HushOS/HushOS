@@ -44,8 +44,10 @@ import Testing
         #expect(mounts.folder(holding: inside) { parents[$0] } == "s")
         // The shared folder itself isn't in itself.
         #expect(mounts.folder(holding: folder) { parents[$0] } == nil)
-        // Its top folder's drive, which no listing says: without it an owed listing of it is asked of one's own drive for ever.
-        #expect(mounts.workspace(ofTop: "s") == folder.node.workspaceId)
-        #expect(mounts.workspace(ofTop: "sub") == nil)
+        // What was shared, and only that, offers no Move: it would open on a folder that isn't available.
+        #expect(mounts.shares(alone) && mounts.shares(folder) && !mounts.shares(opened("sub", parent: "s")))
+        #expect(!mounts.shares(opened("alone", parent: "root", workspace: "mine")))
+        let editor = FolderCapabilities(.shared(editor: true, toolsBeside: false))
+        #expect(!ListCapabilities(editor, top: mounts.shares(alone)).move && ListCapabilities(editor, top: false).move)
     }
 }

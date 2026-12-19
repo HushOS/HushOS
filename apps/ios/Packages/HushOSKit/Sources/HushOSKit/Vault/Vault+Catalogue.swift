@@ -760,13 +760,13 @@ extension Vault {
      * and what it holds are open, ahead of the rest (`want`). Nil when the catalogue can't list it (not this drive's, a
      * partial tree, or the build stopped first): the caller lists it the usual way.
      */
-    public func contentsFromDevice(of folderId: String) async -> FolderContents? {
+    public func contentsFromDevice(of folderId: String, holding held: [NodeRef] = []) async -> FolderContents? {
         guard catalogueStands() else { return nil }
         want(folderId)
         if catalogueState == .idle { _ = startBuild() }
         let found: FolderContents?? = await whileOpening {
             if !catalogueStands() { return .some(nil) }
-            if let items = catalogueChildren(of: folderId) { return .some(FolderContents(items: items, unreadable: catalogueUnreadable(of: folderId))) }
+            if let items = catalogueChildren(of: folderId) { return .some(FolderContents(items: items, unreadable: catalogueUnreadable(of: folderId), held: standings(of: held))) }
             // Not a folder this drive's tree shows (a share's, or gone): nothing to wait for.
             if feedHasTree, let feed = feedClient, feed.place(id: folderId)?.standing.isShown != true { return .some(nil) }
             return nil

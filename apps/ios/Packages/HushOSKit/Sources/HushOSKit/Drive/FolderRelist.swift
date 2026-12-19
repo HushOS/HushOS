@@ -8,25 +8,66 @@ import Foundation
  */
 public enum FolderRelist {
     /*
-     * What one pull lists again, with what was owed as it was planned: another pull that finds an owed folder trashed lets go
-     * of it (`OwedListings`) while this one's listing is out, and that listing is still one that needs the folder's standing.
+     * One of them, with the drive it is in as far as the screens say, and whether it was owed as the pull planned it: another
+     * pull that finds it trashed lets go of it (`OwedListings`) while this one's listing is out, and that listing is still one
+     * that needs the folder's standing.
      */
-    public struct Plan: Sendable, Equatable {
-        public let ids: Set<String>
-        private let owed: Set<String>
-
-        init(ids: Set<String>, owed: Set<String>) {
-            self.ids = ids
-            self.owed = owed
-        }
-
-        public func owes(_ id: String) -> Bool { owed.contains(id) }
+    public struct Folder: Sendable, Equatable {
+        public let id: String
+        public let drive: String?
+        let owed: Bool
     }
 
-    /* `shown`: each folder on screen with the ids of the rows it lists. */
-    public static func after(_ touched: Set<String>, shown: [String: [String]], owed: OwedListings) -> Plan {
+    /* `shown`: each folder on screen with the ids of the rows it lists. `drive`: the one a folder is in (`FolderDrive`). */
+    public static func after(_ touched: Set<String>, shown: [String: [String]], owed: OwedListings, drive: (String) -> String?) -> [Folder] {
         let changed = shown.filter { id, rows in touched.contains(id) || rows.contains(where: touched.contains) }.keys
-        return Plan(ids: owed.ids.union(changed), owed: owed.ids)
+        return owed.ids.union(changed).map { Folder(id: $0, drive: drive($0), owed: owed.ids.contains($0)) }
+    }
+}
+
+/* The drive a folder is in, as what is drawn says. */
+public enum FolderDrive {
+    /*
+     * `child`: a row it lists. `families`: their top folders, whose rows are in no listing. `row`: its own, where one is drawn.
+     * `mounts`: the shares received, whose top folders sit in their owners' folders, so only the mount says. Nil when nothing does.
+     */
+    public static func of(_ id: String, child: Opened?, families: [FamilyArea], row: Opened?, mounts: [ShareMount]) -> String? {
+        child?.node.workspaceId ?? families.first { $0.root?.id == id }?.workspaceId ?? row?.node.workspaceId
+            ?? mounts.first { $0.root?.id == id }?.root?.node.workspaceId
+    }
+}
+
+/* What listing a folder again found (`Vault.relist`). */
+public enum Relisted: Sendable {
+    case listed(FolderContents)
+    /* An owed folder in the trash (or under one that is), or gone: nothing to put back, and a screen on it leaves. */
+    case gone
+    /* No answer, or no verdict on an owed one (not held here, or under a folder this device hasn't been told of): asked again next pull. */
+    case wait
+}
+
+extension Vault {
+    /*
+     * A folder a pull lists again. The catalogue's tree lists what a trashed folder holds (it keeps the trash), so a listing
+     * that answered is no verdict that an owed folder is live: one trashed on another device while the session was out would be
+     * put back on screen. It stands where the vault holds it, when the screens can't say its drive: asked of one's own, a
+     * folder in someone's share is never there, and would be listed at every pull for good.
+     */
+    public func relist(_ folder: FolderRelist.Folder, holding held: [NodeRef] = []) async -> Relisted {
+        do {
+            let found = try await contents(of: folder.id, in: folder.drive, holding: held)
+            guard folder.owed else { return .listed(found) }
+            let said = folder.drive.map { NodeRef(workspaceId: $0, nodeId: folder.id) } ?? opened.ref(for: folder.id)
+            // Held nowhere: no verdict.
+            guard let ref = said ?? shownWorkspace.map({ NodeRef(workspaceId: $0.workspaceId, nodeId: folder.id) }) else { return .wait }
+            switch standing(of: ref) {
+            case .live: return .listed(found)
+            case .held, .removed: return .gone
+            case .absent: return .wait
+            }
+        } catch DriveAPIError.notFound, DriveAPIError.trashed {
+            return .gone
+        } catch { return .wait }
     }
 }
 
@@ -57,40 +98,18 @@ public struct OwedListings: Sendable, Equatable {
     /* A listing of it was shown. */
     public mutating func listed(_ id: String) { ids.remove(id) }
 
-    /* What an owed folder's listing that answered does, by where the folder stands now (`Vault.standing`). */
-    public enum Answer: Equatable, Sendable {
-        /* Live: shown, and nothing is owed. */
-        case show
-        /* In the trash (or under a folder that is), or gone: nothing to put back, and a screen on it leaves. */
-        case gone
-        /* No verdict (not held here, or under a folder this device hasn't been told of): still owed, asked again next pull. */
-        case wait
-    }
-
     /*
-     * The catalogue's tree lists what a trashed folder holds (it keeps the trash), so a listing that answered is no verdict
-     * that the folder is live: one trashed on another device while the session was out would be put back on screen. Found
-     * gone, it is the folder's newest word (`ticket`, this listing's number): an older listing still out shows nothing.
+     * A pull's listing of `folder`, numbered `ticket`, answered: what to show, if anything. Found gone, nothing is owed for it,
+     * and that is the folder's newest word: an older listing still out shows nothing when it lands.
      */
-    public mutating func answered(_ id: String, standing: RowStanding, ticket: UInt64, in order: inout ListingOrder) -> Answer {
-        switch standing {
-        case .live: return .show
-        case .held, .removed:
-            ids.remove(id)
-            _ = order.admits(ticket, of: id)
-            return .gone
-        case .absent: return .wait
-        }
-    }
-
-    /* An owed folder's listing that failed: true, and no longer owed, when the server says it is gone or in the trash. */
-    public mutating func failed(_ id: String, _ error: Error, ticket: UInt64, in order: inout ListingOrder) -> Bool {
-        switch error {
-        case DriveAPIError.notFound, DriveAPIError.trashed:
-            ids.remove(id)
-            _ = order.admits(ticket, of: id)
-            return true
-        default: return false
+    public mutating func answered(_ folder: FolderRelist.Folder, _ found: Relisted, ticket: UInt64, in order: inout ListingOrder) -> FolderContents? {
+        switch found {
+        case .listed(let contents): return contents
+        case .gone:
+            ids.remove(folder.id)
+            _ = order.admits(ticket, of: folder.id)
+            return nil
+        case .wait: return nil
         }
     }
 }

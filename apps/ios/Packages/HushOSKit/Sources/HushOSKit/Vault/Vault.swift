@@ -1218,12 +1218,13 @@ public actor Vault {
     }
 
     /* The same with the children that don't open here, for a screen to show and for a walk to say it left out. */
-    public func contents(of folderId: String, in workspace: String? = nil) async throws -> FolderContents {
+    /* `held`: folders made here that the caller holds for this listing, each said where it stands, in the same turn as the rows. */
+    public func contents(of folderId: String, in workspace: String? = nil, holding held: [NodeRef] = []) async throws -> FolderContents {
         // The catalogue (the own drive's) answers first when it can, so a folder draws before the server is asked. Not even the
         // workspace is asked for under a session that is out.
         try refuseEndedSession()
         let own = workspace == nil ? true : workspace?.lowercased() == (try await displayWorkspace()).workspaceId.lowercased()
-        if own, let fast = catalogueChildren(of: folderId) { return FolderContents(items: fast, unreadable: catalogueUnreadable(of: folderId)) }
+        if own, let fast = catalogueChildren(of: folderId) { return FolderContents(items: fast, unreadable: catalogueUnreadable(of: folderId), held: standings(of: held)) }
         let found = try await openListing(of: folderId, in: workspace)
         let listing = found.listing
         let folder = listing.folder.id.lowercased()
@@ -1240,7 +1241,7 @@ public actor Vault {
         // Only the folder's own drive's: moved to the Trash by its id, one naming another drive would be taken there.
         let unreadable = found.closed.values.filter { opened[$0.node.ref] == nil && $0.node.trashedAt == nil && $0.node.ref.workspaceId == listing.folder.ref.workspaceId }
             .map { UnreadableItem($0.node) }
-        return FolderContents(items: items, unreadable: unreadable.sorted(by: UnreadableItem.inOrder))
+        return FolderContents(items: items, unreadable: unreadable.sorted(by: UnreadableItem.inOrder), held: standings(of: held))
     }
 
     /* A node this process has not opened yet: listing the folder it was last seen in opens it and everything above. */
