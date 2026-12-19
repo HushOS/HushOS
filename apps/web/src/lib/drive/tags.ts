@@ -148,16 +148,16 @@ function countingClient(workspaceId: string | null) {
     return groupOfSpace(workspaceId) === null ? null : clientFor(workspaceId);
 }
 
-/* Live items per tag in a place on this device, settled ones only (DriveClient.tagCounts); recomputed as its catalogue changes and as its list arrives. */
 /*
- * Whether a place's counts may still grow: its catalogue opening rows, or holding rows not settled
- * yet (checks still out: DriveClient.settling). A count is then no final word.
+ * Whether a place's counts are no final word: its catalogue isn't built, or holds rows not settled
+ * yet (DriveClient.settling), or its family folder isn't open here, so nothing is counted at all.
  */
 export function useTagCountsSettling(workspaceId: string | null = null) {
     const client = countingClient(workspaceId);
     useCatalogueState(client ?? driveClient);
-    return client?.settling() ?? false;
+    return client?.settling() ?? true;
 }
+/* Live items per tag in a place on this device, settled ones only (DriveClient.tagCounts); recomputed as its catalogue changes and as its list arrives. */
 export function useTagCounts(workspaceId: string | null = null) {
     const client = countingClient(workspaceId);
     const state = useCatalogueState(client ?? driveClient);

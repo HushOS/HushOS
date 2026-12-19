@@ -2775,13 +2775,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return answersTags() ? catalogue.byTags(tagIds).filter(tagged) : [];
     }
     /*
-     * Whether search and tags may still grow: a build is pulling or opening rows, or rows the
-     * catalogue holds aren't settled for showing yet (a ready catalogue no pull has settled, or rows
-     * whose checks are still out). An empty answer is then "not yet", never "no matches".
+     * Whether search and tags can't give their last word: the catalogue isn't built (not begun,
+     * pulling or opening rows, or failed: `catalogueState` says which), or holds rows not settled for
+     * showing yet (no pull has settled them, or their checks are still out). An empty answer is then
+     * "not yet", never "no matches".
      */
     function settling() {
-        if (catalogueState.phase === 'pulling' || catalogueState.phase === 'opening') return true;
-        if (catalogueState.phase !== 'ready') return false;
+        if (catalogueState.phase !== 'ready') return true;
         // Rows whose checks are still out (or wait for the drive to be confirmed to run again,
         // `settleStranded`) are left out of both until their verdicts are in.
         return !shownAtHead || plan !== null || catalogue.pendingChecks > 0;
@@ -4867,6 +4867,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             owe(newest);
             if (page.resync) resyncSeq++;
         }
+        // Checks refused while the drive wasn't confirmed: asked again now the server answers, or
+        // search and tags would leave those rows out until something else is pressed.
+        if (mine && stranded) void ready(workspaceId).catch(() => {});
         // The feed answers again after a build that failed before it held anything: built now.
         if (mine && catalogueState.phase === 'failed' && !standing && !building)
             void buildCatalogue(workspaceId).catch(() => {});

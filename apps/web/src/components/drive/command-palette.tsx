@@ -66,6 +66,7 @@ import {
     driveError,
     searchBuilding,
     searchEverywhere,
+    searchFailures,
     useCatalogueState,
     useCataloguesVersion,
 } from '@/lib/drive/drive';
@@ -238,7 +239,11 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
                 />
                 <CommandList>
                     <CommandEmpty>
-                        {typed && indexing ? 'Search is still getting ready.' : 'Nothing matches.'}
+                        {typed && searchFailures().length > 0
+                            ? 'Search couldn’t get ready in this browser.'
+                            : typed && indexing
+                              ? 'Search is still getting ready.'
+                              : 'Nothing matches.'}
                     </CommandEmpty>
                     {chosen && (
                         <CommandGroup>

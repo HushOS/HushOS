@@ -35,6 +35,7 @@ export { putListed } from '@/lib/drive/listing-cache';
 import { createSpaceRegistry } from '@/lib/drive/space-registry';
 import {
     buildingAcross,
+    failedAcross,
     pathOf,
     recentAcrossSpaces,
     recheckAcross,
@@ -647,6 +648,19 @@ export function familyFoldersOpening(groupId: string, opening: boolean) {
 /* Whether search or Recent may still grow: an empty answer is then "not yet", not "no matches". */
 export function searchBuilding() {
     return buildingAcross(driveClient, spaces.entries(), familiesOpening.size > 0);
+}
+/* What search couldn't get ready (`failedAcross`), and another try at it. */
+export function searchFailures() {
+    return failedAcross(driveClient, spaces.entries());
+}
+export function retrySearch(ownWorkspaceId: string) {
+    for (const { workspaceId } of searchFailures()) {
+        const at = workspaceId ?? ownWorkspaceId;
+        // How it went is the catalogue's state to say.
+        void clientFor(at)
+            .buildCatalogue(at)
+            .catch(() => {});
+    }
 }
 /* The family folder a node is in, with its family's name; null for one's own Drive and shares. */
 export function familySpaceOf(node: Pick<DriveNode, 'workspaceId'>) {

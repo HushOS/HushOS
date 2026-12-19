@@ -2,6 +2,7 @@ import { Catalogue, type DriveNode } from '@hushos/drive/client';
 import { describe, expect, test } from 'vitest';
 import {
     buildingAcross,
+    failedAcross,
     nodeTarget,
     recheckAcross,
     recentAcrossSpaces,
@@ -34,10 +35,10 @@ function node(
 }
 
 /* A client as its catalogue answers once built (packages/drive client.ts). */
-function client(catalogue: Catalogue, phase: 'ready' | 'opening' = 'ready'): Searchable {
+function client(catalogue: Catalogue, phase: 'ready' | 'opening' | 'failed' = 'ready'): Searchable {
     return {
         catalogueState: { phase, pulled: 0, opened: 0, error: null },
-        settling: () => phase === 'opening',
+        settling: () => phase !== 'ready',
         search: (query, limit, kindOf, top) => catalogue.search({ query, limit, kindOf, top }),
         recentNodes: (keep, fresher) => catalogue.recentNodes(keep, fresher),
         parentOf: (id) => catalogue.parentOf(id),
@@ -200,6 +201,23 @@ describe('whether search is still getting ready', () => {
         // Ready, but no pull has settled what it holds: an empty answer is "not yet" (settling).
         const unsettled = { ...client(new Catalogue()), settling: () => true };
         expect(buildingAcross(unsettled, [built()], false)).toBe(true);
+    });
+
+    test('not for one that failed: it is named as failed, with what went wrong, for another try', () => {
+        const offline = {
+            ...client(new Catalogue(), 'failed'),
+            catalogueState: { phase: 'failed' as const, pulled: 0, opened: 0, error: 'Offline.' },
+        };
+        const failed = { ...built(), client: offline };
+        expect(buildingAcross(offline, [failed], false)).toBe(false);
+        expect(failedAcross(offline, [built()])).toEqual([
+            { workspaceId: null, error: 'Offline.' },
+        ]);
+        expect(failedAcross(own(), [built(), failed])).toEqual([
+            { workspaceId: failed.workspaceId, error: 'Offline.' },
+        ]);
+        // One this person can't search is neither.
+        expect(failedAcross(own(), [{ ...failed, searchable: false }])).toEqual([]);
     });
 
     test('while a family’s folders are yet to be opened at all', () => {

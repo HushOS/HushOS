@@ -28,8 +28,10 @@ import {
     formatBytes,
     formatWhen,
     nodeSize,
+    retrySearch,
     searchBuilding,
     searchEverywhere,
+    searchFailures,
     useCatalogueState,
     useCataloguesVersion,
 } from '@/lib/drive/drive';
@@ -93,6 +95,8 @@ export function SearchView({ query }: { query: string }) {
 
     // One's own catalogue, a family folder's, or family folders yet to open: a partial answer.
     const building = searchBuilding();
+    // What couldn't be built answers nothing: said with a retry, never as no matches.
+    const failures = searchFailures();
     return (
         // Columns by the list's own width, as in a folder (LIST_COLUMN).
         <div className="@container/list flex flex-col">
@@ -110,25 +114,24 @@ export function SearchView({ query }: { query: string }) {
                     <Spinner />
                 </div>
             )}
-            {query && catalogue.phase === 'failed' && (
+            {query && failures.length > 0 && (
                 <div className="flex flex-col items-start gap-3 px-5 py-12 sm:px-8">
                     <p className="text-sm text-muted-foreground">
-                        Search couldn’t get ready in this browser.
-                        {catalogue.error ? ` ${catalogue.error}` : ''}
+                        {catalogue.phase === 'failed'
+                            ? 'Search couldn’t get ready in this browser.'
+                            : 'Search couldn’t get ready for every family folder.'}
+                        {failures[0]!.error ? ` ${failures[0]!.error}` : ''}
                     </p>
-                    <Button
-                        variant="outline"
-                        onClick={() => void driveClient.buildCatalogue(workspaceId)}
-                    >
+                    <Button variant="outline" onClick={() => retrySearch(workspaceId)}>
                         <RotateCcwIcon />
                         Try again
                     </Button>
                 </div>
             )}
-            {query && catalogue.phase !== 'idle' && hits.length === 0 && (
-                <p className="px-5 py-12 text-sm text-muted-foreground sm:px-8">
+            {query && catalogue.phase !== 'idle' && !failures.length && hits.length === 0 && (
+                <output className="block px-5 py-12 text-sm text-muted-foreground sm:px-8">
                     {building ? 'Nothing yet. Search is still getting ready.' : 'No matches.'}
-                </p>
+                </output>
             )}
             {hits.length > 0 && (
                 // One right-click menu and one ⋯ menu for the whole list, each worked out only
@@ -268,8 +271,12 @@ export function SearchView({ query }: { query: string }) {
                     return hit ? list.entriesFor(hit.node) : null;
                 }}
             />
-            {query && catalogue.phase !== 'idle' && (
-                <p className="px-5 py-3 text-[13px] text-muted-foreground tabular-nums sm:px-8">
+            {query && catalogue.phase !== 'idle' && (!failures.length || hits.length > 0) && (
+                <p
+                    // Over an empty list, the line above it is the one that is read out.
+                    role={hits.length > 0 ? 'status' : undefined}
+                    className="px-5 py-3 text-[13px] text-muted-foreground tabular-nums sm:px-8"
+                >
                     {hits.length === LIMIT
                         ? `First ${LIMIT} matches`
                         : `${hits.length} ${hits.length === 1 ? 'match' : 'matches'}`}

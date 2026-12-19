@@ -949,6 +949,50 @@ describe('readiness coming back, and a refusal heard on the feed', () => {
         await vi.waitFor(() => expect(h.client.rowSettled('notes')).toBe(true));
         expect(h.client.settling()).toBe(false);
     });
+
+    test('checks refused while the drive wasn’t confirmed run again by themselves, at the next poll it can be', async () => {
+        let opens = false;
+        const h = await setup('saved', {
+            api: { workspace: async () => view('saved'), changes: async () => feed() },
+            openIdentity: async () => {
+                if (!opens) throw new Error('The identity didn’t open.');
+            },
+        });
+        await h.client.open(USER);
+        await h.client.buildCatalogue(WS);
+        // Still refused: the poll that asks is no worse for it, and the next asks again.
+        await h.client.changesSince(WS, 2);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(h.client.rowSettled('notes')).toBe(false);
+        opens = true;
+        // Nobody presses anything: the tab only polls, with nothing new on the feed.
+        await h.client.changesSince(WS, 2);
+        await vi.waitFor(() => expect(h.client.rowSettled('notes')).toBe(true));
+        expect(h.client.settling()).toBe(false);
+    });
+
+    test('a catalogue not begun, or that couldn’t be built, has no last word on search or tags', async () => {
+        let offline = true;
+        const h = await setup('saved', {
+            api: {
+                workspace: async () => view('saved'),
+                changes: async () => {
+                    if (offline) throw new Error('Failed to fetch');
+                    return feed();
+                },
+            },
+            openIdentity: async () => {},
+        });
+        await h.client.open(USER);
+        expect(h.client.catalogueState.phase).toBe('idle');
+        expect(h.client.settling()).toBe(true);
+        await h.client.buildCatalogue(WS).catch(() => {});
+        expect(h.client.catalogueState.phase).toBe('failed');
+        expect(h.client.settling()).toBe(true);
+        offline = false;
+        await h.client.buildCatalogue(WS);
+        await vi.waitFor(() => expect(h.client.settling()).toBe(false));
+    });
 });
 
 /*
