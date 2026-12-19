@@ -12,10 +12,11 @@ import Testing
      */
     @Test func aWithdrawnFolderIsListedAgainEvenWhenNothingChanged() {
         let shown = ["root": ["a", "b"], "a": ["f"]]
-        #expect(FolderRelist.after([], shown: shown, withdrawn: ["g", "h"]) == ["g", "h"])
-        #expect(FolderRelist.after(["f"], shown: shown, withdrawn: ["g"]) == ["a", "g"])
-        #expect(FolderRelist.after(["root"], shown: shown, withdrawn: []) == ["root"])
-        #expect(FolderRelist.after([], shown: shown, withdrawn: []).isEmpty)
+        func owed(_ ids: String...) -> OwedListings { ids.reduce(into: OwedListings()) { $0.withdrawn($1) } }
+        #expect(FolderRelist.after([], shown: shown, owed: owed("g", "h")).ids == ["g", "h"])
+        #expect(FolderRelist.after(["f"], shown: shown, owed: owed("g")).ids == ["a", "g"])
+        #expect(FolderRelist.after(["root"], shown: shown, owed: owed()).ids == ["root"])
+        #expect(FolderRelist.after([], shown: shown, owed: owed()).ids.isEmpty)
     }
 
     /*
@@ -27,23 +28,68 @@ import Testing
      */
     @Test func aFirstListingTheSessionStoppedIsListedOnceItIsBack() {
         var owed = OwedListings()
+        var order = ListingOrder()
         owed.interrupted("m", shown: false)
         owed.interrupted("a", shown: true)
         let shown = ["a": ["m"]]
-        #expect(FolderRelist.after([], shown: shown, withdrawn: owed.ids) == ["m"])
-        let offline = owed.failed("m", DriveAPIError.transport("offline"))
+        #expect(FolderRelist.after([], shown: shown, owed: owed).ids == ["m"])
+        let offline = owed.failed("m", DriveAPIError.transport("offline"), ticket: order.begin(), in: &order)
         #expect(!offline)
-        let unknown = owed.answered("m", standing: .absent)
+        let unknown = owed.answered("m", standing: .absent, ticket: order.begin(), in: &order)
         #expect(unknown == .wait)
-        #expect(FolderRelist.after([], shown: shown, withdrawn: owed.ids) == ["m"])
-        let live = owed.answered("m", standing: .live(opened("m", parent: "a")))
+        #expect(FolderRelist.after([], shown: shown, owed: owed).ids == ["m"])
+        let live = owed.answered("m", standing: .live(opened("m", parent: "a")), ticket: order.begin(), in: &order)
         #expect(live == .show)
         owed.listed("m")
-        #expect(FolderRelist.after([], shown: ["a": ["m"], "m": []], withdrawn: owed.ids).isEmpty)
+        #expect(FolderRelist.after([], shown: ["a": ["m"], "m": []], owed: owed).ids.isEmpty)
         // Found trashed or gone instead: nothing is owed for it either.
         owed.interrupted("n", shown: false)
-        let trashed = owed.failed("n", DriveAPIError.trashed("in the trash"))
+        let trashed = owed.failed("n", DriveAPIError.trashed("in the trash"), ticket: order.begin(), in: &order)
         #expect(trashed)
         #expect(owed.isEmpty)
+    }
+
+    /*
+     * The Move picker's own listing of M is still out when a pull finds M trashed (or gone) elsewhere and the picker leaves
+     * it. The older listing lands after, and shows nothing. Fails if what it read before the trash is put back, and a trashed
+     * folder is offered to move into again.
+     */
+    @Test(arguments: [true, false]) func aListingBegunBeforeAFolderWasFoundTrashedShowsNothing(answered: Bool) {
+        var owed = OwedListings()
+        var order = ListingOrder()
+        owed.withdrawn("m")
+        let older = order.begin()
+        let pull = order.begin()
+        if answered {
+            let answer = owed.answered("m", standing: .held, ticket: pull, in: &order)
+            #expect(answer == .gone)
+        } else {
+            let gone = owed.failed("m", DriveAPIError.notFound("gone"), ticket: pull, in: &order)
+            #expect(gone)
+        }
+        let shows = order.admits(older, of: "m")
+        #expect(!shows)
+        // Restored since, and listed again: that one shows.
+        let later = order.begin()
+        let restored = order.admits(later, of: "m")
+        #expect(restored)
+    }
+
+    /*
+     * Two pulls list the owed folder M at once, and M is in the trash. The first lets go of it; the second's listing, which
+     * answers after, is still held to where M stands. Fails if it is taken for an ordinary folder's once nothing is owed, and
+     * what the trashed folder holds is shown.
+     */
+    @Test func aSecondPullListingAnOwedFolderStillAsksWhereItStands() {
+        var owed = OwedListings()
+        var order = ListingOrder()
+        owed.withdrawn("m")
+        let first = FolderRelist.after([], shown: [:], owed: owed)
+        let second = FolderRelist.after(["f"], shown: ["a": ["f"]], owed: owed)
+        #expect(first.owes("m"))
+        let answer = owed.answered("m", standing: .held, ticket: order.begin(), in: &order)
+        #expect(answer == .gone && owed.isEmpty)
+        #expect(second.owes("m"))
+        #expect(!second.owes("a"))
     }
 }

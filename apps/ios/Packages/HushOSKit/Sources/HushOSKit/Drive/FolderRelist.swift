@@ -7,10 +7,26 @@ import Foundation
  * at all.
  */
 public enum FolderRelist {
+    /*
+     * What one pull lists again, with what was owed as it was planned: another pull that finds an owed folder trashed lets go
+     * of it (`OwedListings`) while this one's listing is out, and that listing is still one that needs the folder's standing.
+     */
+    public struct Plan: Sendable, Equatable {
+        public let ids: Set<String>
+        private let owed: Set<String>
+
+        init(ids: Set<String>, owed: Set<String>) {
+            self.ids = ids
+            self.owed = owed
+        }
+
+        public func owes(_ id: String) -> Bool { owed.contains(id) }
+    }
+
     /* `shown`: each folder on screen with the ids of the rows it lists. */
-    public static func after(_ touched: Set<String>, shown: [String: [String]], withdrawn: Set<String>) -> Set<String> {
+    public static func after(_ touched: Set<String>, shown: [String: [String]], owed: OwedListings) -> Plan {
         let changed = shown.filter { id, rows in touched.contains(id) || rows.contains(where: touched.contains) }.keys
-        return withdrawn.union(changed)
+        return Plan(ids: owed.ids.union(changed), owed: owed.ids)
     }
 }
 
@@ -53,23 +69,26 @@ public struct OwedListings: Sendable, Equatable {
 
     /*
      * The catalogue's tree lists what a trashed folder holds (it keeps the trash), so a listing that answered is no verdict
-     * that the folder is live: one trashed on another device while the session was out would be put back on screen.
+     * that the folder is live: one trashed on another device while the session was out would be put back on screen. Found
+     * gone, it is the folder's newest word (`ticket`, this listing's number): an older listing still out shows nothing.
      */
-    public mutating func answered(_ id: String, standing: RowStanding) -> Answer {
+    public mutating func answered(_ id: String, standing: RowStanding, ticket: UInt64, in order: inout ListingOrder) -> Answer {
         switch standing {
         case .live: return .show
         case .held, .removed:
             ids.remove(id)
+            _ = order.admits(ticket, of: id)
             return .gone
         case .absent: return .wait
         }
     }
 
     /* An owed folder's listing that failed: true, and no longer owed, when the server says it is gone or in the trash. */
-    public mutating func failed(_ id: String, _ error: Error) -> Bool {
+    public mutating func failed(_ id: String, _ error: Error, ticket: UInt64, in order: inout ListingOrder) -> Bool {
         switch error {
         case DriveAPIError.notFound, DriveAPIError.trashed:
             ids.remove(id)
+            _ = order.admits(ticket, of: id)
             return true
         default: return false
         }

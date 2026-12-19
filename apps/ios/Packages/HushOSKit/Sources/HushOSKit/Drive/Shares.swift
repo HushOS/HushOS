@@ -13,6 +13,26 @@ public struct ShareMount: Sendable, Identifiable {
     public var id: String { share.id }
 }
 
+extension Sequence<ShareMount> {
+    /* The drive of a share's top folder. Its row is in no listing (it sits in its owner's folder), so only its mount says. */
+    public func workspace(ofTop id: String) -> String? { first { $0.root?.id == id }?.root?.node.workspaceId }
+
+    /*
+     * The shared folder `item` is in: the nearest above it that is shared, where a move of it may stay. Never the item itself:
+     * a file shared by itself is in no shared folder. `parent`: the folder a known folder is in.
+     */
+    public func folder(holding item: Opened, parent: (String) -> String?) -> String? {
+        let tops = Set(compactMap { $0.root?.id })
+        var cursor = item.node.parentId
+        for _ in 0 ..< 256 {
+            guard let id = cursor else { return nil }
+            if tops.contains(id) { return id }
+            cursor = parent(id)
+        }
+        return nil
+    }
+}
+
 /*
  * Where a family share came from, as its recipient reads it (docs/family-sharing-design.md 5):
  * "From Maya in Lindqvist family", and Unverified only when the maker's record doesn't check out

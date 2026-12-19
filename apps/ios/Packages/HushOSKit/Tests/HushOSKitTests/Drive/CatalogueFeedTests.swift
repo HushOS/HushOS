@@ -487,11 +487,39 @@ extension OnFakeDrive {
         #expect(try await vault.contents(of: server.a).items.map(\.id) == [server.f])
         let a = await vault.standing(of: NodeRef(workspaceId: server.workspace, nodeId: server.a))
         let b = await vault.standing(of: NodeRef(workspaceId: server.workspace, nodeId: server.b))
-        let answerA = owed.answered(server.a, standing: a)
-        let answerB = owed.answered(server.b, standing: b)
+        var order = ListingOrder()
+        let answerA = owed.answered(server.a, standing: a, ticket: order.begin(), in: &order)
+        let answerB = owed.answered(server.b, standing: b, ticket: order.begin(), in: &order)
         #expect(answerA == .gone)
         #expect(answerB == .show)
         #expect(owed.ids == [server.b])
+    }
+
+    /*
+     * A folder made in A while A's first listing is out is held and drawn there. It is moved to B before that listing lands,
+     * by a path that says nothing to what is held (the Move picker, another screen); the vault knows where it went, and A's
+     * listing no longer puts it back. Fails if it is drawn in both folders.
+     */
+    @Test func aNewFolderMovedBeforeItsParentWasListedIsDrawnOnlyWhereItWent() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        let made = try await vault.createFolder(in: server.a, name: "Summer")
+        let stays = try await vault.createFolder(in: server.a, name: "Winter")
+        feed.show(made.id, at: 7)
+        feed.show(stays.id, at: 8)
+        _ = try await vault.sync()
+        var held = ConfirmedFolders()
+        held.confirm(made, parentListed: false)
+        held.confirm(stays, parentListed: false)
+        func settle() async { for (ref, standing) in await vault.standings(of: held.awaiting) { held.settle(ref, standing: standing) } }
+        await settle()
+        #expect(Set(held.rows(in: server.a).map(\.id)) == [made.id, stays.id])
+        _ = try await vault.move(made.id, to: server.b)
+        await settle()
+        #expect(held.rows(in: server.a).map(\.id) == [stays.id])
+        #expect(held.merge([], in: server.a).map(\.id) == [stays.id])
     }
 
     /* Files keeps the id of a folder it listed: one inside a folder deleted for good answers nothing from here. */

@@ -918,11 +918,11 @@ final class DriveStore {
         // Those owed a listing (a withdrawal took them away, or the session's going out stopped their first) are listed again
         // whatever changed (FolderRelist). Nothing changed and nothing owed: nothing to look through.
         if touched.isEmpty, owedListings.isEmpty { return touched }
-        let relist = touched.isEmpty ? owedListings.ids
-            : FolderRelist.after(touched, shown: folders.filter { !isFamilyFolder($0.key) }.mapValues { $0.map(\.id) }, withdrawn: owedListings.ids)
+        let relist = FolderRelist.after(touched, shown: touched.isEmpty ? [:] : folders.filter { !isFamilyFolder($0.key) }.mapValues { $0.map(\.id) },
+                                        owed: owedListings)
         // Changes from other devices reach the Files location too, not only this device's own writes.
         if !touched.isEmpty { FilesDomain.signal() }
-        for id in relist {
+        for id in relist.ids {
             let mark = familyListings.mark(familyGroup(ofFolder: id))
             let ticket = listingOrder.begin()
             let within = workspace(ofFolder: id)
@@ -930,18 +930,18 @@ final class DriveStore {
             do { found = try await inSession(session, { try await $0.contents(of: id, in: within) }) } catch {
                 // An owed folder gone or trashed since has nothing to put back: said so (a screen still on it, the Move
                 // picker, leaves it); any other failure is asked again next pull.
-                if owedListings.failed(id, error), folders[id] == nil { folderProblems[id] = .failed }
+                if owedListings.failed(id, error, ticket: ticket, in: &listingOrder), folders[id] == nil { folderProblems[id] = .failed }
                 continue
             }
             guard let listed = found, current(session) else { continue }
             // The catalogue lists what a trashed folder holds: an owed folder is put back only while it is live, so one trashed
             // on another device while the session was out is said to be gone instead (the Move picker leaves it). Not known
             // either way: still owed.
-            if owedListings.ids.contains(id) {
+            if relist.owes(id) {
                 guard let ws = within ?? myWorkspace,
                       let standing = try? await inSession(session, { await $0.standing(of: NodeRef(workspaceId: ws, nodeId: id)) }),
                       current(session) else { continue }
-                switch owedListings.answered(id, standing: standing) {
+                switch owedListings.answered(id, standing: standing, ticket: ticket, in: &listingOrder) {
                 case .show: break
                 case .gone:
                     if folders[id] == nil { folderProblems[id] = .failed }
@@ -1077,7 +1077,7 @@ final class DriveStore {
     func workspace(ofFolder id: String) -> String? {
         if let child = folders[id]?.first { return child.node.workspaceId }
         for view in familyShown.values { if let area = view.areas.first(where: { $0.root?.id == id }) { return area.workspaceId } }
-        return known(id)?.node.workspaceId
+        return known(id)?.node.workspaceId ?? mounts.workspace(ofTop: id)
     }
 
     func known(_ id: String) -> Opened? {
@@ -1415,6 +1415,7 @@ final class DriveStore {
         do {
             // The own drive's folders from this phone's copy first, as soon as the folders above it and what it holds are
             // open (docs/fast-open-design.md, rules 1 and 2): then the server, and what it changed is drawn again below.
+            await settleCreatedFolders()
             let drive = workspace(ofFolder: id)
             if !isFamilyFolder(id), drive == nil || drive?.lowercased() == myWorkspace?.lowercased(),
                let fast = try await inSession(session, { await $0.contentsFromDevice(of: id) }), let fast, current(session),
@@ -1874,11 +1875,21 @@ final class DriveStore {
 
     /* Real rows drawn for new folders before their answer: where the vault says each stands now. Moved, trashed or gone, it goes. */
     private func settlePendingFolders() async {
+        await settleCreatedFolders()
         let drawn = pendingFolders.awaiting()
         guard !drawn.isEmpty else { return }
         let standings = await vault.standings(of: drawn.map(\.ref))
         for (ref, standing) in standings { pendingFolders.settle(ref, standing: standing) }
         dropStalePending()
+    }
+
+    /*
+     * Folders made here and held for their parent's first listing: one that left it since (a move, by any path) is let go of.
+     * Before the parent is listed too, or that listing would put it back beside where it went.
+     */
+    private func settleCreatedFolders() async {
+        guard !createdFolders.isEmpty else { return }
+        for (ref, standing) in await vault.standings(of: createdFolders.awaiting) { createdFolders.settle(ref, standing: standing) }
     }
 
     func rename(_ item: Opened, to name: String) async {

@@ -56,15 +56,7 @@ struct MovePicker: View {
     /* The share the items are in: the mount whose top folder is above them (two shares of one person's drive are two places). */
     private var itemsMount: String? {
         guard inShare, let first = items.first else { return nil }
-        let roots = Set(store.mounts.compactMap { $0.root?.id })
-        var cursor: String? = first.id
-        var steps = 0
-        while let id = cursor, steps < 256 {
-            if roots.contains(id) { return id }
-            cursor = store.known(id)?.node.parentId
-            steps += 1
-        }
-        return nil
+        return store.mounts.folder(holding: first) { store.known($0)?.node.parentId }
     }
 
     /* Shared folders this account may write into, offered only to items already in that share. */
