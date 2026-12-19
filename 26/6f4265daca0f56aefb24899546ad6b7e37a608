@@ -1,0 +1,83 @@
+apps/web/src/components/drive/drive-shell.tsx
+  s_4677cab5ae2f49::t_cf24a6638c2d2a 103-106
+apps/web/src/components/drive/viewers/text-editor.tsx
+  s_4677cab5ae2f49::t_c4180e1aaf4df0 71,73,947-948
+apps/web/src/components/families/family-page.tsx
+  s_4677cab5ae2f49::t_182d9d19370822 617
+apps/web/src/lib/drive/forget-space.ts
+  s_74bad5870d9d78::t_212b0929af58c0 6-11,13-17,21-24,26-27
+apps/web/src/lib/drive/space-registry.test.ts
+  s_4677cab5ae2f49::t_85eb3ab7965dad 31-48
+apps/web/src/lib/drive/space-registry.ts
+  s_4677cab5ae2f49::t_c888926b09d6b2 29,85-89,98-100,240
+apps/web/src/lib/drive/transfers/transfers.ts
+  s_4677cab5ae2f49::t_a388fd96cdf1d0 336,339-351
+apps/web/src/lib/editor/drafts.test.ts
+  s_4677cab5ae2f49::t_895fca77f6b1bf 2-8,69,71,126-155
+apps/web/src/lib/editor/drafts.ts
+  s_4677cab5ae2f49::t_65e57a88b8c583 15-16,33-40,49-54,82-86,118-119,123-125,130,149,195-212,227-228
+apps/web/src/lib/families/families.removed.test.tsx
+  s_4677cab5ae2f49::t_37cd487be5420f 2,4,42-45,59-61,65,75,80-81,90-92,95,97-107,118-133,151-157,161
+apps/web/src/lib/groups/client.ts
+  s_4677cab5ae2f49::t_fbff92ca92e947 12,72-75
+apps/web/src/lib/groups/context.ts
+  s_4677cab5ae2f49::t_b6153fef5c8134 201-207
+apps/web/src/lib/groups/forget-folders.ts
+  s_74bad5870d9d78::t_c3e2d39b4caa9d 1-20
+apps/web/src/lib/groups/join.test.ts
+  s_4677cab5ae2f49::t_0b85187d7c7208 204
+apps/web/src/lib/groups/outbox.test.ts
+  s_4677cab5ae2f49::t_14366d00cdcea2 336-343
+apps/web/src/lib/groups/outbox.ts
+  s_4677cab5ae2f49::t_d5815d34044aa3 22,534-537
+apps/web/src/lib/groups/removal.test.ts
+  s_4677cab5ae2f49::t_09fbf43645c79d 9-10,656-687
+apps/web/src/lib/groups/server-testkit.ts
+  s_4677cab5ae2f49::t_49bb8a6c787652 562,586
+apps/web/src/lib/groups/store.test.ts
+  s_4677cab5ae2f49::t_b8a5651abdb90d 137-157
+apps/web/src/lib/groups/store.ts
+  s_4677cab5ae2f49::t_b1581b9b6de019 25-26,72,179,183,226,293-301
+apps/web/src/lib/groups/sync.test.ts
+  s_4677cab5ae2f49::t_6329528cdbc36c 511,521-531,533-553,610,625-630
+apps/web/src/lib/groups/sync.ts
+  s_74bad5870d9d78::t_ef928a27eeca2e 560-563,565-569,576,580,589-596,651,654-669,674,684-688,691,694-695,697,699,703-705,726
+apps/web/src/lib/groups/test-harness.ts
+  s_4677cab5ae2f49::t_45d85ce7761ff7 374
+apps/web/src/lib/groups/two-tabs.test.ts
+  s_4677cab5ae2f49::t_c9fe82122abc77 135
+apps/web/src/lib/trust/contacts.families.test.ts
+  s_4677cab5ae2f49::t_5addecf358396f 143
+packages/crypto/src/session.drafts.test.ts
+  s_4677cab5ae2f49::t_00d02b571255fb 50,52-54,86-97
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_3f89f956a03b4b 151-158,801-802,1100-1101,1103,3932-3937,3951
+packages/drive/src/transfers.test.ts
+  s_4677cab5ae2f49::t_e9900ee7baf6e8 334-372
+packages/drive/src/transfers.ts
+  s_4677cab5ae2f49::t_4938b619897b5e 3165-3191,3275
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "266f4265daca0f56aefb24899546ad6b7e37a608",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_74bad5870d9d78": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e86d1240-a359-4687-a593-245707f8e561",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
