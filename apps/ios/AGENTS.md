@@ -355,11 +355,15 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     | ------------- | -------------------------------------------------------------------------------------------------------------------------- |
     | `feed_rows`   | each row's shape (parent, kind, change, trashed, key epoch), its body, and the server's plain `updatedAt` (Recent's order) |
     | `feed_states` | per workspace: generation, cursor, whether it is whole, where a refill began                                               |
-    | `thumbnails`  | sealed trailers by version id                                                                                              |
+    | `thumbnails`  | sealed trailers by version id, with whose workspace each is                                                                |
     | `documents`   | sealed workspace documents                                                                                                 |
     - Opening a mirror from before the crate drops `nodes`, `cursors` and `purged`: the next build fetches the whole feed once.
     - `commit` compares the generation and cursor the crate expects inside one `BEGIN IMMEDIATE` and answers `moved` when another writer got there first, so the crate reads the state again. The Files extension writes the same database.
 
+- Nothing fetched is written once the account, or the family it is of, went from the phone. Each write runs under the copies' lock (`TemporaryCopies.forgetLock`), which a sign-out, another account's sign-in and a let-go move under:
+    - a document or a thumbnail through the gate taken before it was asked for (`Vault.copyGate`; `Mirror.putDocument` and `putThumbnail` take one);
+    - the feed's batches, the parents index and what is kept on the phone while the vault's session stands (`CopySession.whileOpen`). The app records a kept folder or a failed keep through the vault (`rememberFolder`, `recordKeepFailure`), never through `Offline`.
+    - A thumbnail says whose workspace it is, so `forgetWorkspaces` drops a family's, an earlier run's included. One kept before the column goes with the first family that goes.
 - The tree is the crate's alone: what is inside what, what is live, trashed or gone, and what is opened. The vault keeps what only it can make, by id: opened rows (`opened`) and rows that didn't open (`catalogueClosed`). Folder lists, Recent, search, the Trash and Info's standing for the own drive ask the crate (`children`, `all`, `place`). Never keep a copy of the tree here: the first move kept one, and every one of the 19 review findings it drew was in keeping the two in step (`docs/client-design.md`, "When to stop").
 - This device's writes tell the crate at once, so lists move before the feed brings the change:
     - `adopt` notes the row a write got back (`noteWrite`, the crate's `note`). An older row of it the feed brings meanwhile doesn't replace it. A late answer for something the feed has deleted since is refused, and the vault lets go of it too. A write owes its item and folders to the next sync, since the feed bringing the same change later says nothing new.

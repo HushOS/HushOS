@@ -11,6 +11,10 @@ import SQLite3
  * columns beside the server's JSON, so building the tree reads no JSON back, and so is the server's plain `updatedAt`, so
  * Recent's rows are found without opening any (`recentIds`). Thumbnail trailers are kept beside the rows, still sealed,
  * so a list draws its pictures without a round trip and nothing readable sits on disk.
+ *
+ * Nothing fetched is written once what it is of went from the phone: a document or a thumbnail is kept through the gate
+ * taken before it was asked for (`Vault.copyGate`), under the lock a sign-out, another account's sign-in and a family's
+ * let-go move under, and the feed's batches the same way (`CopySession.whileOpen`).
  */
 final class Mirror {
     private var db: OpaquePointer?
@@ -48,6 +52,8 @@ final class Mirror {
                 cursor INTEGER NOT NULL, whole INTEGER NOT NULL, filling_from INTEGER)
             """)
         exec("CREATE TABLE IF NOT EXISTS thumbnails (version_id TEXT PRIMARY KEY, bytes BLOB NOT NULL)")
+        // Whose each is, so a family's go with it; one kept before this column says nothing, and goes with any.
+        exec("ALTER TABLE thumbnails ADD COLUMN workspace_id TEXT")
         // Sealed documents the app needs before it can ask the server: the workspace view, the tags registry.
         exec("CREATE TABLE IF NOT EXISTS documents (key TEXT PRIMARY KEY, json BLOB NOT NULL)")
     }
@@ -56,8 +62,9 @@ final class Mirror {
         query("SELECT json FROM documents WHERE key = ?", bind: [key]) { blob($0, 0) }.first
     }
 
-    func putDocument(_ key: String, _ json: Data) {
-        run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, json])
+    /* Refused once the session it was asked for in ended. */
+    func putDocument(_ key: String, _ json: Data, gate: FamilyCopyGate) throws {
+        try gate.perform { _ = run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, json]) }
     }
 
     deinit { sqlite3_close(db) }
@@ -332,7 +339,15 @@ final class Mirror {
         query("SELECT bytes FROM thumbnails WHERE version_id = ?", bind: [versionId]) { blob($0, 0) }.first
     }
 
-    func putThumbnail(_ versionId: String, _ sealed: Data) {
-        run("INSERT OR REPLACE INTO thumbnails (version_id, bytes) VALUES (?, ?)", bind: [versionId, sealed])
+    /* Refused once the session it was asked for in ended, or the family whose folder `workspaceId` is was let go of. */
+    func putThumbnail(_ versionId: String, of workspaceId: String, _ sealed: Data, gate: FamilyCopyGate) throws {
+        try gate.perform {
+            _ = run("INSERT OR REPLACE INTO thumbnails (version_id, bytes, workspace_id) VALUES (?, ?, ?)", bind: [versionId, sealed, workspaceId.lowercased()])
+        }
+    }
+
+    /* Every thumbnail kept of these workspaces, whichever run of the app kept it: a family's folders let go of. */
+    func dropThumbnails(of workspaces: Set<String>) {
+        for id in workspaces { run("DELETE FROM thumbnails WHERE workspace_id = ? OR workspace_id IS NULL", bind: [id.lowercased()]) }
     }
 }

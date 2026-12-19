@@ -892,9 +892,9 @@ final class BackgroundTransfers {
         // file kept on its own, whose folder's feed would ask for its new version again at every look.
         if let record = record(id), let nodeId = record.nodeId {
             let at = record.familyKeep?.keptID ?? Offline.KeptID(id: nodeId, workspaceId: nil)
-            if record.group != nil || (record.family != nil && Offline.isKept(at)) {
+            if record.group != nil || (record.family != nil && Offline.isKept(at)), let vault = currentVault() {
                 Task {
-                    await Offline.apart { _ = Offline.recordKeepFailure(at, folder: record.group ?? "", reason: message) }
+                    await Offline.apart { vault.recordKeepFailure(at, folder: record.group ?? "", reason: message, keep: record.familyKeep) }
                     if record.group != nil { landings.land(.keep) }
                 }
             }

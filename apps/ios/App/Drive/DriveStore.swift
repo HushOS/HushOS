@@ -2013,7 +2013,7 @@ final class DriveStore {
      */
     func keepFolder(_ folder: Opened) async {
         let family = familyPlace(of: folder)?.groupId
-        guard await Offline.apart({ Offline.rememberFolder(folder, family: family) }), let kept = Offline.keptFolder(keptID(folder)) else {
+        guard await Offline.apart({ [vault] in vault.rememberFolder(folder, family: family) }), let kept = Offline.keptFolder(keptID(folder)) else {
             notify(TransferWords.keep)
             return
         }
@@ -2128,7 +2128,7 @@ final class DriveStore {
                 if offline { break }
                 // The rest of the folder stays kept; this file waits and says why.
                 let (failed, reason) = (keptID(file), why)
-                await Offline.apart { _ = Offline.recordKeepFailure(failed, folder: id, reason: reason) }
+                await Offline.apart { [vault] in vault.recordKeepFailure(failed, folder: id, reason: reason) }
                 failures += 1
             }
         }

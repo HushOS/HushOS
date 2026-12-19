@@ -870,12 +870,14 @@ extension Vault {
     func sealedThumbnail(for item: Opened, opened version: OpenedVersion) async throws -> Data? {
         guard let current = item.node.currentVersion else { return nil }
         if let kept = mirror?.thumbnail(current.id) { return kept }
+        // Before anything is asked: what a sign-out, or a let-go of its family, overtakes is neither kept nor shown.
+        let gate = copyGate(familyWorkspace: item.node.workspaceId)
         let urls = try await api.thumbnails(workspaceId: item.node.workspaceId, versionIds: [current.id])
         guard let entry = urls.urls.first, let url = URL(string: entry.url) else { return nil }
         // The range is a fixed tail window (so the store never learns the trailer's length); keep only the trailer at its end.
         let window = try await api.range(url, try thumbnailRange(suite: version.content.suite, plaintextSize: version.content.plaintextSize, thumbnailBytes: version.content.thumbnailBytes))
         let trailer = Data(window.suffix(Int(version.content.thumbnailBytes) + 16))
-        mirror?.putThumbnail(current.id, trailer)
+        try mirror?.putThumbnail(current.id, of: item.node.workspaceId, trailer, gate: gate)
         return trailer
     }
 }

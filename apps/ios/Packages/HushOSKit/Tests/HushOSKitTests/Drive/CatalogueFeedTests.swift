@@ -637,7 +637,8 @@ extension OnFakeDrive {
         let file = Self.newMirror()
         #expect(try await vault(feed, at: file).buildCatalogue())
         let saved = Self.view(feed.drive, try #require(old))
-        try #require(Mirror(url: file)).putDocument("workspace:\(feed.drive.session.userId)", try JSONEncoder().encode(saved))
+        try #require(Mirror(url: file)).putDocument("workspace:\(feed.drive.session.userId)", try JSONEncoder().encode(saved),
+                                                                gate: TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch()))
         return Granted(feed: feed, accountKey: accountKey, saved: saved, current: Self.view(feed.drive, try #require(new)), file: file)
     }
 

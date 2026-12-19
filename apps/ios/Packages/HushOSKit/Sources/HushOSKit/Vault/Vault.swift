@@ -553,8 +553,8 @@ public actor Vault {
 
     /* Kept for the next start, only while this account's session stands, here and in every other process. */
     private func keepWorkspace(_ view: WorkspaceView, as key: String) {
-        guard !SessionVerdicts.isOut(session), let data = try? JSONEncoder().encode(view) else { return }
-        _ = copySession.whileOpen { mirror?.putDocument(key, data) }
+        guard let data = try? JSONEncoder().encode(view) else { return }
+        try? mirror?.putDocument(key, data, gate: copyGate(familyWorkspace: nil))
     }
 
     /*
