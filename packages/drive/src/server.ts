@@ -1872,8 +1872,14 @@ export async function completeUpload(
 ) {
     await requireUploadAccess(userId, workspaceId, uploadId);
     /* Seen as whoever asks stands when it was settled, not when they asked. */
-    const completed = (result: { node: NodeRow | null; shareId: string | null }) => ({
+    const completed = (result: {
+        status: 'published' | 'completed';
+        node: NodeRow | null;
+        shareId: string | null;
+    }) => ({
         status: 'completed' as const,
+        // Not for one that was completed before: what it answers with may be someone else's change.
+        published: result.status === 'published',
         node: result.node ? viewFor(result)(result.node) : null,
     });
     const started = await driveRepository.startCompleting(workspaceId, uploadId, userId);
@@ -2002,6 +2008,7 @@ export async function attachUpload(
         case 'completed':
             return {
                 status: 'completed' as const,
+                published: result.status === 'published',
                 node: result.node ? viewFor(result)(result.node) : null,
             };
         case 'not-found':

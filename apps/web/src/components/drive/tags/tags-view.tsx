@@ -1,4 +1,3 @@
-import { removalCount } from '@/lib/drive/tag-counts';
 import {
     addTag,
     recolourTag,
@@ -46,7 +45,6 @@ import {
     saveTags,
     suggestedColour,
     useTagCounts,
-    useTagCountsSettling,
 } from '@/lib/drive/tags';
 
 /*
@@ -136,7 +134,6 @@ function PlaceTagList({ place }: { place: TagPlace }) {
     const queryClient = useQueryClient();
     const registry = useQuery(placeTagsQueryOptions(workspaceId));
     const counts = useTagCounts(workspaceId);
-    const countsSettling = useTagCountsSettling(workspaceId);
     const id = useId();
     const [draft, setDraft] = useState('');
     const [picked, setPicked] = useState<TagColour | null>(null);
@@ -380,11 +377,8 @@ function PlaceTagList({ place }: { place: TagPlace }) {
                     <AlertDialogHeader>
                         <AlertDialogTitle>Remove “{removing?.name}”?</AlertDialogTitle>
                         <AlertDialogDescription>
-                            The tag comes off{' '}
-                            {removalCount(
-                                removing ? (counts.get(removing.id) ?? 0) : 0,
-                                countsSettling,
-                            )}{' '}
+                            The tag comes off {removing ? (counts.get(removing.id) ?? 0) : 0}{' '}
+                            {removing && (counts.get(removing.id) ?? 0) === 1 ? 'item' : 'items'}{' '}
                             and leaves {family ? 'the family’s list' : 'your list'}.
                         </AlertDialogDescription>
                     </AlertDialogHeader>

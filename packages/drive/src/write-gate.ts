@@ -1,4 +1,4 @@
-import type { DriveApi, MoveOf } from './api';
+import type { DriveApi } from './api';
 
 /*
  * Fast-open rule 9 on the web (docs/fast-open-design.md): rows drawn from the device are for
@@ -11,8 +11,6 @@ import type { DriveApi, MoveOf } from './api';
 /* What a refused write says. Asked again once the feed has caught up, it goes. */
 export const ROW_UNSETTLED = 'This folder changed on another device. Try again in a moment.';
 
-/* What a write says when the client of its place closed (a lock, a family folder let go of) meanwhile. */
-export const SESSION_ENDED = 'Unlock your account first.';
 /*
  * What queued work waiting for the feed says when its place's client closes first: that place's
  * only, never read as a lock of everything (a family folder let go of leaves other uploads alone).
@@ -33,6 +31,10 @@ export class WriteRefused extends Error {
 }
 /* Errors thrown before a request left, at its dispatch boundary (`dispatch`): unsent too. */
 const unsentErrors = new WeakSet<object>();
+/* Kept back for the feed alone: asked again once it has caught up, it goes. */
+export function isBehind(error: unknown) {
+    return error instanceof WriteRefused && error.message !== DRIVE_CLOSED;
+}
 export function isUnsent(error: unknown) {
     return error instanceof WriteRefused || (error instanceof Object && unsentErrors.has(error));
 }
@@ -43,29 +45,33 @@ export function markUnsent<E>(error: E) {
 }
 
 /*
- * Writes whose own news the gate doesn't file before they resolve: no change reaches the feed (an
- * upload begun has no change until it completes, epochs, documents, a rotation started), or the
- * caller files it once its worker state settles (a rotation's batch, `DriveClient` runRotation).
+ * Writes the gate brings no news in for before they resolve: none reaches the feed (an upload begun
+ * changes nothing until it completes; documents, a rotation started, a share or link ended, a
+ * report), or the caller does it once its own work settles (a rotation's batch its keys, a new share
+ * or link its ledger entry: DriveClient `fileOwn`).
  */
 const UNFILED: ReadonlySet<string> = new Set([
     'beginUpload',
-    'allocateEpochs',
     'putDocument',
     'startRotation',
     'rotateNodes',
-    // Shares and links aren't nodes: nothing to file, and a grant's ledger entry follows at once.
     'share',
     'shareVersion',
     'createLink',
     'createVersionLink',
-    'updateLink',
     'revokeShare',
     'revokeLink',
-    'resealShare',
+    'report',
 ]);
 
-/* A place a write touches: its workspace, and the existing items it names (null: none that may be exempt). */
-export type Touch = readonly [workspaceId: string, ids: readonly string[] | null];
+/*
+ * What a write names that may be exempt while behind, because this session made it: items (a removal
+ * of every one of them), or the upload it completes. Null for none: it wraps under, or changes,
+ * something it doesn't name.
+ */
+export type Naming = { items: readonly string[] } | { upload: string } | null;
+/* A place a write touches: its workspace, and what it names there. */
+export type Touch = readonly [workspaceId: string, naming: Naming];
 
 type Args<K extends keyof DriveApi> = Parameters<DriveApi[K]>;
 export type Route<K extends keyof DriveApi> =
@@ -77,9 +83,6 @@ export type Route<K extends keyof DriveApi> =
     | { kind: 'exempt'; why: string };
 
 const read = { kind: 'read' } as const;
-/* The file a move across places takes out of the workspace it leaves. */
-const movedFrom = (moveOf: MoveOf | undefined): Touch[] =>
-    moveOf ? [[moveOf.workspaceId, [moveOf.nodeId]]] : [];
 /* A write in its workspace (the first argument) that names no item it could be exempt for. */
 const whole = {
     kind: 'write',
@@ -90,7 +93,10 @@ function naming<K extends keyof DriveApi>(
 ): Route<K> {
     return {
         kind: 'write',
-        touches: (...args) => [[args[0] as string, ids(...args)]],
+        touches: (...args) => {
+            const items = ids(...args);
+            return [[args[0] as string, items && { items }]];
+        },
     };
 }
 
@@ -126,7 +132,6 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     uploadPartUrls: read,
 
     // Writes.
-    allocateEpochs: whole,
     createRoot: whole,
     // Wraps new keys under its parents: never exempt (the created-ids exemption only removes).
     createFolders: whole,
@@ -164,26 +169,24 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
         kind: 'write',
         touches: (workspaceId, input): readonly Touch[] => [
             [workspaceId, null],
-            // A move across places: the file it moves, in the workspace it leaves.
-            ...movedFrom(input.moveOf),
+            // A move across places: the file it moves, in the workspace it leaves. Its completion (or
+            // attach) deletes that file only if nothing has changed it since: the server keeps the
+            // number of its last change from here (moveStanding).
+            ...(input.moveOf
+                ? [[input.moveOf.workspaceId, { items: [input.moveOf.nodeId] }] as const]
+                : []),
         ],
     },
-    // Ends an upload whose begin went through the gate: exempt when this session began it. A move
-    // across places deletes its source here (settleMove), so the source's place is asked too.
+    // Ends an upload whose begin went through the gate: exempt when this session began it.
     completeUpload: {
         kind: 'write',
-        touches: (workspaceId, uploadId, _parts, moveOf): readonly Touch[] => [
-            [workspaceId, [uploadId]],
-            ...movedFrom(moveOf),
-        ],
+        touches: (workspaceId, upload): readonly Touch[] => [[workspaceId, { upload }]],
     },
-    // Wraps the content key again, under keys the request doesn't name; a move's source as above.
-    attachUpload: {
-        kind: 'write',
-        touches: (workspaceId, _uploadId, _input, moveOf): readonly Touch[] => [
-            [workspaceId, null],
-            ...movedFrom(moveOf),
-        ],
+    // Wraps the content key again, under keys the request doesn't name.
+    attachUpload: whole,
+    allocateEpochs: {
+        kind: 'exempt',
+        why: 'takes unused key numbers and nothing else; what is sealed and sent with them is asked of the gate itself',
     },
     abortUpload: {
         kind: 'exempt',
@@ -192,26 +195,19 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
 };
 
 /*
- * A client that draws rows from the device: says whether a write to `workspaceId` naming `ids` may
- * go now (null) or why not, and hears what this session made there.
+ * A client that draws rows from the device: says whether a write to `workspaceId` naming `naming` may
+ * go now (null) or why not, and hears what this session did there.
  */
 export type WriteGateSource = {
-    writeRefusal(workspaceId: string, ids: readonly string[] | null): string | null;
-    /* `stamp` is what `stamp()` said as the request was made: a reply for another session is dropped. */
-    noteCreated(workspaceId: string, ids: readonly string[], stamp?: unknown): void;
-    /* What this session's own write changed, as its reply says (a created item's later own change). */
-    noteChanged?(
-        workspaceId: string,
-        nodes: readonly { id: string; changeSeq: number }[],
-        stamp?: unknown,
-        newest?: number,
-    ): void;
-    /* Which session of the source a request made now belongs to. */
-    stamp?(): unknown;
-    /* Whether it draws rows for this workspace: the write's place is its, as long as it stays open. */
-    answersFor?(workspaceId: string): boolean;
-    /* Files this workspace's feed now (after a write of this session), so its own news isn't news. */
-    fileOwn?(workspaceId: string): Promise<unknown>;
+    writeRefusal(workspaceId: string, naming: Naming): string | null;
+    /* Which session of the source this is: an answer to a request of another is dropped. */
+    session?(): unknown;
+    /* Items this session made, and the upload it began. */
+    noteMade(workspaceId: string, made: { items: readonly string[]; upload?: string }): void;
+    /* The change numbers a write's reply names; `mine` when they are exactly the changes it made. */
+    noteChanged?(workspaceId: string, seqs: readonly number[], mine: boolean): void;
+    /* Brings in the news of a write that landed, where it can't be told from the reply (`named`). */
+    fileOwn?(workspaceId: string, named: boolean): Promise<unknown>;
 };
 
 export type WriteGate = ReturnType<typeof createWriteGate>;
@@ -224,88 +220,84 @@ export function createWriteGate() {
     }
     /* Why a write touching these places may not go now, or null. */
     function refusal(touches: readonly Touch[]) {
-        for (const [workspaceId, ids] of touches)
+        for (const [workspaceId, naming] of touches)
             for (const source of sources) {
-                const refused = source.writeRefusal(workspaceId, ids);
+                const refused = source.writeRefusal(workspaceId, naming);
                 if (refused) return refused;
             }
         return null;
     }
-    /* Told only to the sources registered as the request was made, each with its stamp then. */
-    type Learners = { source: WriteGateSource; stamp: unknown }[];
-    function created(learners: Learners, workspaceId: string, ids: readonly string[]) {
-        if (!ids.length) return;
-        for (const { source, stamp } of learners)
-            if (sources.has(source)) source.noteCreated(workspaceId, ids, stamp);
-    }
-    /* The nodes a write's reply names, at the change it made: told to the sources asked with it. */
-    function ownChanges(learners: Learners, workspaceId: unknown, result: unknown) {
-        if (typeof workspaceId !== 'string' || !result || typeof result !== 'object') return;
-        const reply = result as {
-            node?: unknown;
-            nodes?: unknown;
-            results?: unknown;
-            changeSeq?: unknown;
-        };
-        const listed = (value: unknown) => (Array.isArray(value) ? value : []);
-        const named = [reply.node, ...listed(reply.nodes), ...listed(reply.results)].flatMap(
-            (node) =>
-                node &&
-                typeof node === 'object' &&
-                typeof (node as { id?: unknown }).id === 'string' &&
-                typeof (node as { changeSeq?: unknown }).changeSeq === 'number'
-                    ? [node as { id: string; changeSeq: number }]
-                    : [],
+    /* The sources as a request is made, each with its session then: only those still in it hear its answer. */
+    type Asked = { source: WriteGateSource; session: unknown }[];
+    const still = (asked: Asked) =>
+        asked.flatMap(({ source, session }) =>
+            sources.has(source) && source.session?.() === session ? [source] : [],
         );
-        const newest = typeof reply.changeSeq === 'number' ? reply.changeSeq : 0;
-        if (!named.length && !newest) return;
-        for (const { source, stamp } of learners)
-            if (sources.has(source)) source.noteChanged?.(workspaceId, named, stamp, newest);
+    /*
+     * The change numbers a write's reply names, told to the sources. The server answers with each row
+     * it changed and its number, and nothing else, except for an upload's completion: one sent again
+     * after its answer was lost answers with the file as it is by then, maybe changed by someone else,
+     * and says so (`published` false). Whether it named any.
+     */
+    function heardReply(asked: Asked, workspaceId: string, result: unknown) {
+        if (!result || typeof result !== 'object') return false;
+        const reply = result as Record<
+            'node' | 'nodes' | 'results' | 'status' | 'published',
+            unknown
+        >;
+        const listed = (value: unknown) => (Array.isArray(value) ? value : []);
+        const seqs = [reply.node, ...listed(reply.nodes), ...listed(reply.results)].flatMap(
+            (row) => {
+                const seq = (row as { changeSeq?: unknown } | null | undefined)?.changeSeq;
+                return typeof seq === 'number' ? [seq] : [];
+            },
+        );
+        if (!seqs.length) return false;
+        const mine = reply.status !== 'completed' || reply.published === true;
+        for (const source of still(asked)) source.noteChanged?.(workspaceId, seqs, mine);
+        return mine;
     }
     /*
-     * Exemption: what this session made itself (new folders, copies, uploads' new files and the
-     * uploads it began) may be written while behind, so a save run's clean-up can remove its own
-     * outputs. Learnt from the server's answers, so nothing a caller forgets can miss it.
+     * Exemption: what this session made itself (new folders, copies, uploads' new files) may be removed
+     * while behind, so a save run's clean-up can remove its own outputs, and an upload it began may be
+     * completed. Learnt from the server's answers, so nothing a caller forgets can miss it.
      */
-    function learn(learners: Learners, method: keyof DriveApi, args: unknown[], result: unknown) {
+    function learn(asked: Asked, method: keyof DriveApi, args: unknown[], result: unknown) {
         const workspaceId = args[0] as string;
-        const note = (ids: readonly string[]) => created(learners, workspaceId, ids);
         // Only ids minted in the request that the reply names back, in the workspace asked: a reply
         // naming anything else is no answer (the caller refuses it) and exempts nothing.
-        const echoed = (
+        const made = (
             minted: readonly string[],
             replied: readonly { id: string; workspaceId?: string }[],
-        ) =>
-            minted.filter((id) =>
+            upload?: string,
+        ) => {
+            const items = minted.filter((id) =>
                 replied.some(
-                    (node) =>
-                        node.id === id &&
-                        (node.workspaceId === undefined || node.workspaceId === workspaceId),
+                    (node) => node.id === id && (node.workspaceId ?? workspaceId) === workspaceId,
                 ),
             );
+            for (const source of still(asked)) source.noteMade(workspaceId, { items, upload });
+        };
         if (method === 'createFolders') {
-            const asked = args[1] as Args<'createFolders'>[1];
+            const folders = args[1] as Args<'createFolders'>[1];
             const { nodes } = result as Awaited<ReturnType<DriveApi['createFolders']>>;
-            note(
-                echoed(
-                    asked.map((folder) => folder.id),
-                    nodes,
-                ),
+            made(
+                folders.map((folder) => folder.id),
+                nodes,
             );
         } else if (method === 'copy') {
             const input = args[2] as Args<'copy'>[2];
             const { node } = result as Awaited<ReturnType<DriveApi['copy']>>;
-            note(echoed([input.node.id], [node]));
+            made([input.node.id], [node]);
         } else if (method === 'beginUpload') {
             const { upload } = result as Awaited<ReturnType<DriveApi['beginUpload']>>;
-            const input = args[1] as Args<'beginUpload'>[1];
-            note([upload.id]);
-            if (!input.node.existing && upload.nodeId === input.node.id) note([input.node.id]);
+            const { node } = args[1] as Args<'beginUpload'>[1];
+            made(node.existing ? [] : [node.id], [{ id: upload.nodeId }], upload.id);
         } else if (method === 'attachUpload') {
             // Published as a new sibling under an id minted here; a same-node attach makes nothing.
             const input = args[2] as Args<'attachUpload'>[2];
             const { node } = result as Awaited<ReturnType<DriveApi['attachUpload']>>;
-            if (input.mode === 'sibling' && node) note(echoed([input.node.id], [node]));
+            if (input.mode === 'sibling' && node) made([input.node.id], [node]);
         }
     }
     /*
@@ -335,54 +327,45 @@ export function createWriteGate() {
                 // Taken as the call is made: it belongs to this request.
                 const beforeSend = atDispatch;
                 atDispatch = null;
-                const learners = [...sources].map((source) => ({
+                const asked: Asked = [...sources].map((source) => ({
                     source,
-                    stamp: source.stamp?.(),
+                    session: source.session?.(),
                 }));
                 const places = touches(...args);
                 // Never a wait for the feed inside an operation: behind, refused at once, unsent,
                 // so the caller's own checks hold up to the send (docs/fast-open-design.md, rule 9).
-                if (refusal(places)) throw new WriteRefused();
-                // The clients answering for the places it touches, and their sessions now.
-                const owners = learners.filter(({ source }) =>
-                    places.some(([workspaceId]) => source.answersFor?.(workspaceId)),
-                );
+                const refuse = () => {
+                    const refused = refusal(places);
+                    if (refused) throw new WriteRefused(refused);
+                };
+                refuse();
                 if (beforeSend) {
-                    // The caller's last checks and local side effects, only now it is admitted. It
-                    // ends with its own throwing checks (a session, a family's write state, a cancel);
-                    // what it throws leaves the request unsent.
+                    // The caller's local side effects, only now it is admitted; then its final throwing
+                    // checks (a cancel, a generation, a session, a family's write state) with the head
+                    // check and the send, synchronously: nothing changes between them and the request
+                    // leaving. What either throws leaves it unsent.
                     try {
                         await beforeSend.run?.();
-                        // The caller's final throwing checks (a cancel, a generation, a session, a
-                        // family's write state), run synchronously with the head check and the send:
-                        // nothing can change between them and the request leaving.
                         beforeSend.check?.();
                     } catch (error) {
                         throw markUnsent(error);
                     }
-                    // Admitted again at once, nothing awaited between this and the send: behind
-                    // again meanwhile, it is refused unsent and the caller undoes what the hook did.
-                    // Unless what the hook did commits the caller to sending (a stop's ledger entry
-                    // taken out): then the request goes, as the person asked.
-                    if (!beforeSend.commits && refusal(places)) throw new WriteRefused();
+                    // Behind again meanwhile, it is refused unsent and the caller undoes what `run` did.
+                    // Unless that commits the caller to sending (a stop's ledger entry taken out): then
+                    // the request goes, as the person asked.
+                    if (!beforeSend.commits) refuse();
                 }
                 const result = await send(...args);
-                learn(learners, method, args, result);
-                ownChanges(learners, args[0], result);
-                // A route that makes no change in the feed has nothing of its own to file; a
-                // rotation's batch is filed by its caller, once the worker's keys have settled.
-                if (UNFILED.has(method)) return result;
-                // Its own news filed before it resolves: the operation's next step finds its client
-                // at the head, and a poll reporting this change later finds it filed (no news).
-                await Promise.all(
-                    owners.map(({ source }) =>
-                        Promise.all(
-                            places.map(([workspaceId]) =>
-                                Promise.resolve(source.fileOwn?.(workspaceId)).catch(() => {}),
+                learn(asked, method, args, result);
+                const named = heardReply(asked, args[0] as string, result);
+                if (!UNFILED.has(method))
+                    await Promise.all(
+                        still(asked).map((source) =>
+                            Promise.resolve(source.fileOwn?.(args[0] as string, named)).catch(
+                                () => {},
                             ),
                         ),
-                    ),
-                );
+                    );
                 return result;
             };
         }
@@ -395,11 +378,10 @@ export function createWriteGate() {
         return wrapped.has(api);
     }
     /*
-     * Sends a write (`send`, which must call one write of a gated api, synchronously) with
-     * `beforeSend` run at its real dispatch boundary, after the gate has admitted it: the caller's
-     * last checks (a stop, a Trash run's session and family) and its local side effects (a stop's
-     * ledger entry taken out), none of them made and then left waiting for the feed. What it throws
-     * leaves the request unsent (`isUnsent`).
+     * Sends a write (`send`, which must call one write of a gated api, synchronously) with the
+     * caller's local side effects (`beforeSend`: a stop's ledger entry taken out) and final checks
+     * (`check`: a stop, a Trash run's session and family) made at its real dispatch boundary, after
+     * the gate has admitted it. What they throw leaves the request unsent (`isUnsent`).
      */
     function dispatch<T>(
         beforeSend: (() => void | Promise<void>) | undefined,
@@ -420,7 +402,5 @@ export function createWriteGate() {
         }
         return sending;
     }
-    /* How many clients answer for the gate now: none a page has let go of stays (`register`). */
-    const registered = () => sources.size;
-    return { register, refusal, wrap, gates, dispatch, registered };
+    return { register, wrap, gates, dispatch };
 }

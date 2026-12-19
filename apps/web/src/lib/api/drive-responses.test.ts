@@ -1039,9 +1039,13 @@ const cases: Record<string, Case> = {
     'POST /drive/uploads/:id/{complete,attach}': {
         schema: completedUploadResponse,
         samples: {
-            published: { status: 'completed', node: nodes.file } satisfies CompletedReply,
+            published: {
+                status: 'completed',
+                published: true,
+                node: nodes.file,
+            } satisfies CompletedReply,
             // A retry after the node it published was purged.
-            gone: { status: 'completed', node: null } satisfies CompletedReply,
+            gone: { status: 'completed', published: false, node: null } satisfies CompletedReply,
         },
         stray: (v) => [v.node, v.node?.currentVersion].filter(Boolean),
         required: ['published', (v) => delete v.status],

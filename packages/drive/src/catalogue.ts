@@ -2,7 +2,6 @@ import type { NodeView } from './api';
 import type { DriveNode } from './client';
 import { ROOT_LABEL } from './protocol';
 import type { TagRegistry } from './tags';
-import { PENDING } from './trust';
 
 /*
  * The catalogue: every opened node of a workspace in memory, indexed by parent
@@ -245,19 +244,9 @@ export class Catalogue {
         return [...this.nodes.values()];
     }
 
-    /*
-     * How many rows held wait for their check (`integrity` PENDING): kept as rows come and go, so
-     * asking whether any does (search's "still getting ready") costs no walk of the tree.
-     */
-    private pending = 0;
-    get pendingChecks() {
-        return this.pending;
-    }
-
     upsert(node: DriveNode) {
         this.remove(node.id);
         this.nodes.set(node.id, node);
-        if (node.integrity === PENDING) this.pending++;
         if (node.parentId) {
             const siblings = this.children.get(node.parentId) ?? new Set<string>();
             siblings.add(node.id);
@@ -291,7 +280,6 @@ export class Catalogue {
         const previous = this.nodes.get(id);
         if (!previous) return false;
         this.nodes.delete(id);
-        if (previous.integrity === PENDING) this.pending--;
         if (previous.parentId) {
             const siblings = this.children.get(previous.parentId);
             siblings?.delete(id);
@@ -329,7 +317,6 @@ export class Catalogue {
     /* The rows alone: a rebuild refiles them, and the registry's word on tags still stands. */
     clearNodes() {
         this.nodes.clear();
-        this.pending = 0;
         this.children.clear();
     }
 
@@ -433,14 +420,14 @@ export class Catalogue {
     }
 
     /* How many live nodes carry each tag, for the sidebar. */
-    tagCounts(keep: (node: DriveNode) => boolean = () => true) {
+    tagCounts() {
         const counts = new Map<string, number>();
         const isLive = this.liveCheck();
         for (const [tagId, ids] of this.byTagId) {
             let count = 0;
             for (const id of ids) {
                 const node = this.nodes.get(id);
-                if (node && isLive(node) && keep(node)) count++;
+                if (node && isLive(node)) count++;
             }
             if (count) counts.set(tagId, count);
         }

@@ -578,10 +578,11 @@ export const uploadStateResponse = t.Object({
 
 /*
  * POST /drive/uploads/:id/complete and /attach: the published node, or null when a retry finds
- * the upload completed and its node gone since.
+ * the upload completed and its node gone since. `published` is false for any such retry.
  */
 export const completedUploadResponse = t.Object({
     status: t.Literal('completed'),
+    published: t.Boolean(),
     node: t.Nullable(node),
 });
 

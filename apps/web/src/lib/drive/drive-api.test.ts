@@ -129,7 +129,7 @@ describe('every Drive request', () => {
     test('that writes is refused while a client is behind, and nothing is sent', async () => {
         unregister = writeGate.register({
             writeRefusal: () => ROW_UNSETTLED,
-            noteCreated: () => {},
+            noteMade: () => {},
         });
         const went: string[] = [];
         for (const method of methods) {
@@ -144,9 +144,10 @@ describe('every Drive request', () => {
             }
         }
         expect(went).toEqual([]);
-        // Every route that changes anything is among them, the exemption aside.
-        expect(methods.filter((method) => DRIVE_ROUTES[method].kind === 'exempt')).toEqual([
+        // Every route that changes anything is among them, the exemptions aside.
+        expect(methods.filter((method) => DRIVE_ROUTES[method].kind === 'exempt').sort()).toEqual([
             'abortUpload',
+            'allocateEpochs',
         ]);
     });
 
@@ -155,7 +156,7 @@ describe('every Drive request', () => {
         // which the HTTP method alone can't tell.
         unregister = writeGate.register({
             writeRefusal: () => ROW_UNSETTLED,
-            noteCreated: () => {},
+            noteMade: () => {},
         });
         await expect(driveApi.rotationWork('w', 'n')).rejects.toThrow(ROW_UNSETTLED);
         expect(sent.methods).toEqual([]);

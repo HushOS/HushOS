@@ -12,13 +12,10 @@ const world = vi.hoisted(() => ({
     caughtUp: [] as string[],
     tags: [] as object[],
     fails: false,
-    /* Whether the folder's catalogue still holds rows not settled yet (DriveClient.settling). */
-    settling: false,
 }));
 const client = (workspaceId: string) => ({
     catalogueState: { phase: 'ready' },
     byTags: () => [],
-    settling: () => world.settling,
     catchUp: async () => void world.caughtUp.push(workspaceId),
 });
 vi.mock('@/lib/drive/drive', () => ({
@@ -106,7 +103,6 @@ beforeEach(() =>
         caughtUp: [],
         tags: [{ id: 'trip', name: 'Trip', colour: '#123456' }],
         fails: false,
-        settling: false,
     }),
 );
 
@@ -131,13 +127,4 @@ test('a tag list that can’t be read is said, with a retry, never as a deleted 
     document.body.replaceChildren();
     show();
     await screen.findByText('No such tag');
-});
-
-test('a tag whose items’ checks are still out says not yet, never that nothing has it', async () => {
-    // Built, but rows wait for their checks (or for the drive to be confirmed to run them again).
-    world.settling = true;
-    show();
-    await screen.findByRole('heading', { name: 'Trip' });
-    expect(await screen.findByText('Nothing yet')).toBeInTheDocument();
-    expect(screen.queryByText('Nothing has this tag')).toBeNull();
 });

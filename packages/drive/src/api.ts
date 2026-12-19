@@ -627,21 +627,20 @@ export interface DriveApi {
         count?: number,
     ): Promise<PartUrls>;
     /*
-     * `moveOf`, never sent: the file a move across places takes out of its workspace when this
-     * publishes, which the write gate asks about too (write-gate.ts). The server knows it from begin.
+     * `published`: this request put the file there. False when it was there already (a completion sent
+     * again after its answer was lost): the node is then as it is by now, maybe changed since by
+     * someone else. Absent from a server older than it.
      */
     completeUpload(
         workspaceId: string,
         uploadId: string,
         parts: { partNumber: number; etag: string }[],
-        moveOf?: MoveOf,
-    ): Promise<{ status: 'completed'; node: NodeView | null }>;
+    ): Promise<{ status: 'completed'; published?: boolean; node: NodeView | null }>;
     attachUpload(
         workspaceId: string,
         uploadId: string,
         input: UploadAttachInput,
-        moveOf?: MoveOf,
-    ): Promise<{ status: 'completed'; node: NodeView | null }>;
+    ): Promise<{ status: 'completed'; published?: boolean; node: NodeView | null }>;
     abortUpload(workspaceId: string, uploadId: string): Promise<{ aborted: boolean }>;
     downloadUrl(
         workspaceId: string,

@@ -255,11 +255,11 @@ export const transfers = createTransferManager({
     writable: async (workspaceId) => {
         const client = clientFor(workspaceId);
         await client.ready(workspaceId);
-        await client.admitWrite(workspaceId, null);
+        await client.admitWrite(workspaceId);
     },
     api: driveApi,
-    // An attach's run record made where it leaves, once the write gate has admitted it.
-    dispatch: (beforeSend, send) => writeGate.dispatch(beforeSend, send),
+    // A run's record, and the cancel and lock checks, made where the request leaves the write gate.
+    dispatch: writeGate.dispatch,
     journal: typeof indexedDB === 'undefined' ? undefined : createIndexedDbJournal(),
     // Nothing is queued from a sign-out until the next sign-in, nor by work begun before one.
     session: deviceSession,

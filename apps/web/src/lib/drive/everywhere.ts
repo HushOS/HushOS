@@ -19,7 +19,7 @@ import { ROOT_LABEL } from '@hushos/drive/protocol';
 
 export type Searchable = Pick<
     DriveClient,
-    'search' | 'recentNodes' | 'parentOf' | 'ancestorsOf' | 'catalogueState' | 'settling'
+    'search' | 'recentNodes' | 'parentOf' | 'ancestorsOf' | 'catalogueState'
 >;
 
 /* A family folder as search and Recent reach it. */
@@ -81,8 +81,8 @@ export function searchAcross(
  * answer then reads as "not yet", never as "no matches".
  */
 export function buildingAcross(own: Searchable, spaces: readonly FamilySpace[], pending: boolean) {
-    // Still opening rows, or holding rows no pull has settled yet (DriveClient.settling).
-    const building = (client: Searchable) => client.settling();
+    const building = ({ catalogueState }: Searchable) =>
+        catalogueState.phase === 'pulling' || catalogueState.phase === 'opening';
     return pending || building(own) || reachable(spaces).some((space) => building(space.client));
 }
 
