@@ -141,6 +141,8 @@ public struct WorkspaceView: Codable, Sendable, Equatable {
     public let changeSeq: Int?
     public let grant: GrantView?
     public let root: NodeView?
+    /* The key change running in it, whichever device began it. */
+    var rotation: RotationView? = nil
 }
 
 public struct Listing: Codable, Sendable {

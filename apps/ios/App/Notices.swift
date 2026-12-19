@@ -1,3 +1,4 @@
+import HushOSKit
 import Observation
 import SwiftUI
 import UIKit
@@ -24,7 +25,8 @@ final class NoticeCenter {
         var untilRead = false
     }
 
-    private(set) var current: Notice?
+    private var stack = NoticeStack<Notice>()
+    var current: Notice? { stack.current }
     /* How far above the bottom edge: clear of the tab bar, and of the transfers bar while it shows. */
     var bottom: CGFloat = 76
     /* Bars a screen adds above the tab bar (Paste, the selection toolbar), by screen: notices sit above them too. */
@@ -35,17 +37,24 @@ final class NoticeCenter {
 
     func show(_ text: String, undo: (() -> Void)? = nil, actionLabel: String = "Undo", important: Bool = false, untilRead: Bool = false) {
         let notice = Notice(text: text, undo: undo, actionLabel: actionLabel, important: important, untilRead: untilRead)
-        withAnimation(.snappy) { current = notice }
+        withAnimation(.snappy) { stack.show(notice, stays: untilRead) }
         if untilRead { return }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(important ? 8 : undo == nil ? 4 : 6))
-            if current?.id == notice.id { withAnimation(.snappy) { current = nil } }
+            withAnimation(.snappy) { stack.end(notice.id) }
         }
     }
 
     func dismiss() {
         frame = nil
-        withAnimation(.snappy) { current = nil }
+        guard let current else { return }
+        withAnimation(.snappy) { stack.end(current.id) }
+    }
+
+    /* The account went from the screens: nothing said of it, or of what is in it, stays on them. */
+    func clear() {
+        frame = nil
+        stack.clear()
     }
 }
 
@@ -91,6 +100,7 @@ private struct NoticeLayer: View {
             Spacer()
             if let notice = center.current {
                 NoticeBar(notice: notice) { center.dismiss() }
+                    .id(notice.id)
                     .padding(.bottom, center.bottom + center.lift)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -105,10 +115,28 @@ struct NoticeBar: View {
     let notice: NoticeCenter.Notice
     let dismiss: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var text: some View { Text(notice.text).font(Theme.Text.callout).foregroundStyle(Alpine.onSnackbar) }
+
+    /* One to be read is shown whole, however long its names: at the largest text it takes the width, its OK below, and scrolls. */
+    @ViewBuilder private var message: some View {
+        if notice.untilRead {
+            ViewThatFits(in: .vertical) {
+                text.fixedSize(horizontal: false, vertical: true)
+                ScrollView { text.frame(maxWidth: .infinity, alignment: .leading) }
+            }
+        } else {
+            text.lineLimit(3)
+        }
+    }
+
     var body: some View {
-        HStack(spacing: 12) {
-            Text(notice.text).font(Theme.Text.callout).foregroundStyle(Alpine.onSnackbar).lineLimit(notice.untilRead ? nil : 3)
-            Spacer(minLength: 8)
+        let below = notice.untilRead && typeSize.isAccessibilitySize
+        let layout = below ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            message
+            if !below { Spacer(minLength: 8) }
             if let undo = notice.undo {
                 Button(notice.actionLabel) { dismiss(); undo() }
                     .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.snackbarAction)
@@ -116,7 +144,7 @@ struct NoticeBar: View {
             } else if notice.important || notice.untilRead {
                 Button("OK") { dismiss() }
                     .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.snackbarAction)
-                    .buttonStyle(.plain).frame(minHeight: 36)
+                    .buttonStyle(.plain).frame(minWidth: 36, minHeight: 36)
             }
         }
         .padding(.leading, 20).padding(.trailing, 14).padding(.vertical, 10)

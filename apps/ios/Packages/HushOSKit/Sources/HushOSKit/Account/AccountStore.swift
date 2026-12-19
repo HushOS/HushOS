@@ -30,6 +30,8 @@ public struct AccountStore: Sendable {
     let copies: CopyEpoch
     /* The file tools' runs, budget and padding drains, ended by every wipe (the process's own in the app, a store's own in a test). */
     let tools: ToolWork
+    /* The key changes owed that the disk didn't take (`RotationsOwed`). */
+    let owedChanges: RotationsOwed.Memory
     /* Whose open archives every wipe closes (`ArchiveSessions.account`: the app's "", a store's own in a test). */
     let archives: String
 
@@ -54,7 +56,7 @@ public struct AccountStore: Sendable {
     func settle() { try? FileManager.default.removeItem(at: owedFile) }
 
     init(root: URL, temporary: URL, marksFloor: MarkFloor = MarkFloor(), guardGeneration: GuardGeneration = GuardGeneration(),
-         copies: CopyEpoch = CopyEpoch(), tools: ToolWork = ToolWork(), archives: String = UUID().uuidString,
+         copies: CopyEpoch = CopyEpoch(), tools: ToolWork = ToolWork(), owedChanges: RotationsOwed.Memory = .init(), archives: String = UUID().uuidString,
          forgetStores: @escaping @Sendable () -> Void = {}, emptyMirror: @escaping @Sendable () -> Bool = { true }) {
         self.root = root
         self.temporary = temporary
@@ -62,6 +64,7 @@ public struct AccountStore: Sendable {
         self.guardGeneration = guardGeneration
         self.copies = copies
         self.tools = tools
+        self.owedChanges = owedChanges
         self.archives = archives
         self.emptyMirror = emptyMirror
         self.forgetStores = forgetStores
@@ -142,6 +145,8 @@ public struct AccountStore: Sendable {
         let files = FileManager.default
         // First: every download of the session, family or personal, stops writing before its folder goes.
         TemporaryCopies.endAccount(copies)
+        // After it, so none is noted for this account any more.
+        owedChanges.clear()
         // The save path's runs stop at once, writing and deleting nothing more; their rows (ids only, in this process's
         // own storage) go, and no run writes one again.
         SaveRuns.abandonAll()
@@ -183,7 +188,7 @@ public struct AccountStore: Sendable {
         let group = AppGroup.container
             ?? AppGroup.temporary.appendingPathComponent("group", isDirectory: true)
         return AccountStore(root: group, temporary: AppGroup.temporary, marksFloor: .process, guardGeneration: .process,
-                            copies: .process, tools: .process, archives: "", forgetStores: {
+                            copies: .process, tools: .process, owedChanges: .shared, archives: "", forgetStores: {
             Offline.forgetAll()
             Places.forget()
             // The remembered device opens this account's key; the next account makes its own.

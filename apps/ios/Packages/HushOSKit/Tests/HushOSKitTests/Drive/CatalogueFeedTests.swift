@@ -1849,7 +1849,12 @@ final class FeedServer: @unchecked Sendable {
     /* Each part an upload sends to the store waits on this, when set, off the loading thread (`Held`). */
     var partHold: Held?
     /* Every feed request refused (403), or answered as a server from before pages said where the feed stands. */
-    var refusing = false
+    var refusing: Bool {
+        get { refusal != nil }
+        set { refusal = newValue ? 403 : nil }
+    }
+    /* The status every feed request is refused with, when set. */
+    var refusal: Int?
     var outdated = false
     /* After this many requests every one fails: a pull that loops ends in an error, not a hung suite. */
     private let cap = 40
@@ -1943,7 +1948,7 @@ final class FeedServerProtocol: URLProtocol {
         let parts = (request.url?.path ?? "").split(separator: "/").map(String.init)
         do {
             if parts.count == 5, parts[2] == "workspaces", parts[4] == "changes", let feed = FeedServer.current {
-                if feed.refusing { return deliver(403, try JSONSerialization.data(withJSONObject: ["error": "forbidden"])) }
+                if let status = feed.refusal { return deliver(status, try JSONSerialization.data(withJSONObject: ["message": "refused \(status)"])) }
                 guard let (page, held) = try feed.page(request.url!) else { throw URLError(.networkConnectionLost) }
                 let data = try JSONSerialization.data(withJSONObject: page)
                 if let held {

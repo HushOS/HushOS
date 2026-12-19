@@ -212,6 +212,13 @@ public actor Vault {
     /* The mirror's turn (`withFeedTurn`): whether a pull or a read of it holds it, and who waits, in order. */
     var feedBusy = false
     var feedWaiting: [CheckedContinuation<Void, Never>] = []
+    /* Shares the last pass couldn't seal again for want of an answer (`finishReseals`), and when the next pass may go. */
+    var resealsOwed = false
+    var resealRetry = OwedRetry()
+    /* Items whose keys are still to change since a share or link of theirs was stopped. */
+    var rotationsOwed: RotationsOwed { owedStore ?? RotationsOwed(session: copySession) }
+    /* A test's own place for them. */
+    var owedStore: RotationsOwed?
     /* What builds over a built catalogue found different, until a sync returns it (Vault+Catalogue `takeOwed`). */
     var catalogueOwed: Set<String> = []
     public var catalogueState: CatalogueState = .idle {

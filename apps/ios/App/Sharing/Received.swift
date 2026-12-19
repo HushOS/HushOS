@@ -335,6 +335,7 @@ struct SharedView: View {
     }
 
     @ViewBuilder private func outgoing(_ row: SharedByMe) -> some View {
+        let ending = (row.share?.id ?? row.link?.id).map(store.keyChanges.ending.contains) ?? false
         Button { if let item = row.item { action = .share(item) } } label: {
             HStack(spacing: Alpine.Space.s3) {
                 if let item = row.item { FileMark(item: item) } else { Image(systemName: "questionmark.folder").frame(width: Theme.mark) }
@@ -343,6 +344,7 @@ struct SharedView: View {
                     AccessText.line(detail(row), link: row.link != nil).font(Theme.Text.footnote).lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                if ending { Underway(row.link != nil ? "Turning off" : "Stopping") }
             }
             .frame(minHeight: Theme.row).contentShape(Rectangle())
         }
@@ -364,7 +366,7 @@ struct SharedView: View {
             if let item = row.item, !item.isFolder { Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(item) } }
             Divider()
             Button(row.link != nil ? "Turn off link" : "Stop sharing", systemImage: row.link != nil ? "minus.circle" : "person.badge.minus", role: .destructive) { stopping = row }
-                .disabled(row.item == nil)
+                .disabled(row.item == nil || ending)
         }
         .itemRow()
     }
@@ -394,8 +396,9 @@ struct SharedView: View {
                     try await store.turnOffLink(link, for: item)
                     store.notify("Link turned off")
                 }
-            } catch let partly as FamilyEndUnlisted {
-                store.notify(partly.localizedDescription, important: true)
+            } catch let partly as any WholeSentence {
+                // Stopped, or it may be: it says what is left and whose that is.
+                store.notify(partly.localizedDescription, untilRead: true)
             } catch {
                 // A refusal in the server's words, as the share sheet says it; the connection only when nothing answered.
                 if let words = ErrorWords.say(error, otherwise: "Try again.") {

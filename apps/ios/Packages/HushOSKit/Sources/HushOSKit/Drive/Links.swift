@@ -292,17 +292,28 @@ extension Vault {
                                                     recordDigest: link.recordDigest, record: link.record))
             return
         }
-        var held = false
-        try await updateSettings {
-            held = $0.ledger.holdsLink(link.id, node: item.id)
-            $0.ledger.removeLink(link.id)
-        }
-        do {
-            try await api.revokeLink(link.id, workspaceId: item.node.workspaceId)
-        } catch {
-            // Refused, so it still opens: back in, as a share is.
-            if held, !Self.endMayHaveLanded(error) { _ = try? await updateSettings { $0.ledger.addLink(link.id, node: item.id) } }
-            throw error
+        // In a write's turn, its key change written down first, as for a share.
+        try await inWriteTurn {
+            var held = false
+            try await updateSettings {
+                held = $0.ledger.holdsLink(link.id, node: item.id)
+                $0.ledger.removeLink(link.id)
+            }
+            let owed = rotationsOwed.add(item.id, in: item.node.workspaceId)
+            do {
+                try await api.revokeLink(link.id, workspaceId: item.node.workspaceId)
+            } catch DriveAPIError.notFound {
+                // Over already, stopped by another device (or a server from before it said so): that one may have left the keys
+                // as they were, so the change is owed all the same.
+            } catch {
+                // Refused, so it still opens: back in, as a share is.
+                if !Self.endMayHaveLanded(error) {
+                    rotationsOwed.remove([owed])
+                    if held { _ = try? await updateSettings { $0.ledger.addLink(link.id, node: item.id) } }
+                }
+                guard Self.endMayHaveLanded(error) else { throw error }
+                throw StopUnanswered(stopped: .link, name: item.name, kept: rotationsOwed.keeps([owed]))
+            }
         }
     }
 }
@@ -493,7 +504,7 @@ extension Vault {
                 return try await changeLink(link, for: item, password: password, expiresAt: expiresAt)
             }
         }
-        return try await changeLink(link, for: item, password: password, expiresAt: expiresAt)
+        return try await inWriteTurn { try await changeLink(link, for: item, password: password, expiresAt: expiresAt) }
     }
 
     private func changeLink(_ link: LinkView, for item: Opened, password: String??, expiresAt: Date??) async throws -> LinkView {
