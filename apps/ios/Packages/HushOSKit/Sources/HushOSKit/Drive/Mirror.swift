@@ -57,11 +57,17 @@ final class Mirror {
                 cursor INTEGER NOT NULL, whole INTEGER NOT NULL, filling_from INTEGER)
             """)
         exec("CREATE TABLE IF NOT EXISTS thumbnails (version_id TEXT PRIMARY KEY, bytes BLOB NOT NULL)")
-        // Whose each is, so a family's go with it; one kept before this column says nothing, and goes with any.
-        exec("ALTER TABLE thumbnails ADD COLUMN workspace_id TEXT")
+        addWhose()
         // Sealed documents the app needs before it can ask the server: the workspace view, the tags registry.
         exec("CREATE TABLE IF NOT EXISTS documents (key TEXT PRIMARY KEY, json BLOB NOT NULL)")
     }
+
+    /*
+     * Whose each thumbnail is, so a family's go with it; one kept before this column says nothing, and goes with any. Asked for
+     * before every write that names it: another process's long write refuses the ALTER, which a start that tried once never made
+     * up for. Where the column is, this fails at once.
+     */
+    private func addWhose() { exec("ALTER TABLE thumbnails ADD COLUMN workspace_id TEXT") }
 
     func document(_ key: String) -> Data? {
         query("SELECT json FROM documents WHERE key = ?", bind: [key]) { blob($0, 0) }.first
@@ -371,6 +377,7 @@ final class Mirror {
         try gate.perform {
             try writing {
                 guard letGoes == asked else { return false }
+                addWhose()
                 return run("INSERT OR REPLACE INTO thumbnails (version_id, bytes, workspace_id) VALUES (?, ?, ?)", bind: [versionId, sealed, workspaceId.lowercased()])
             }
         }
@@ -379,6 +386,7 @@ final class Mirror {
     /* Every thumbnail kept of these workspaces, whichever run of the app kept it: a family's folders let go of. */
     func dropThumbnails(of workspaces: Set<String>) {
         try? writing {
+            addWhose()
             for id in workspaces { run("DELETE FROM thumbnails WHERE workspace_id = ? OR workspace_id IS NULL", bind: [id.lowercased()]) }
             return exec("PRAGMA application_id = \(letGoes + 1)")
         }

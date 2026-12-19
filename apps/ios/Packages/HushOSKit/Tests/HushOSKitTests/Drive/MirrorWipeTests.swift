@@ -1,5 +1,6 @@
 import Foundation
 import HushOSClient
+import SQLite3
 import Testing
 @testable import HushOSKit
 
@@ -40,6 +41,20 @@ import Testing
         #expect(files.thumbnail("v") == nil)
         try files.putThumbnail("v", of: "w", Data([1]), gate: gate, asked: files.letGoes)
         #expect(files.thumbnail("v") != nil)
+    }
+
+    /* A mirror from before the column, opened while another process writes for longer than it waits. Fails if this run then keeps no thumbnail. */
+    @Test func theColumnALongWriteRefusedIsAddedLater() throws {
+        _ = try #require(Mirror(url: file))
+        var other: OpaquePointer?
+        try #require(sqlite3_open(file.path, &other) == SQLITE_OK)
+        defer { sqlite3_close(other) }
+        try #require(sqlite3_exec(other, "ALTER TABLE thumbnails DROP COLUMN workspace_id", nil, nil, nil) == SQLITE_OK)
+        try #require(sqlite3_exec(other, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+        let mirror = try #require(Mirror(url: file))
+        try #require(sqlite3_exec(other, "COMMIT", nil, nil, nil) == SQLITE_OK)
+        try mirror.putThumbnail("v", of: "w", Data([1]), gate: gate, asked: mirror.letGoes)
+        #expect(mirror.thumbnail("v") == Data([1]))
     }
 
     /*

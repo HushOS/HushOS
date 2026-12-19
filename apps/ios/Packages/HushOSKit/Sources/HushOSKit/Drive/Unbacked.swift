@@ -572,16 +572,20 @@ public struct FamilyCopyGate: Sendable {
 
     /* `body` under the copies' lock, while the session and the family stand; refused when either ended since. */
     public func perform<T>(_ body: () throws -> T) throws -> T {
-        try TemporaryCopies.forgetLock.withLock {
-            try checkLocked()
+        let out = isOut
+        return try TemporaryCopies.forgetLock.withLock {
+            try checkLocked(out: out)
             return try body()
         }
     }
 
-    /* `check()` for a caller holding the copies' lock already (ArchiveSessions' registry): NSLock doesn't nest. */
-    func checkLocked() throws {
+    /* Read before the copies' lock is taken: it lists a folder, and every copy on the phone waits for that lock. */
+    var isOut: Bool { session.map(SessionVerdicts.isOut) ?? false }
+
+    /* `check()` for a caller holding the copies' lock already (ArchiveSessions' registry): NSLock doesn't nest. `out`: `isOut`, read before it was taken. */
+    func checkLocked(out: Bool) throws {
         guard account.value == epoch else { throw CancellationError() }
-        if let session, SessionVerdicts.isOut(session) { throw DriveAPIError.notAuthenticated(session: session.tag) }
+        if out, let session { throw DriveAPIError.notAuthenticated(session: session.tag) }
         if let workspace, TemporaryCopies.forgotten[workspace, default: 0] != generation { throw FamilyFailure(message: FamilyWords.openAgain) }
     }
 
