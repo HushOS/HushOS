@@ -498,7 +498,7 @@ internal fun Vault.unlistFamilyShare(workspaceId: String, nodeId: String, grante
 }
 
 /* No definite answer to a request that went out: nothing, a server error, or a reply that isn't the server's. It may have landed. */
-private fun unanswered(error: Exception): Boolean =
+internal fun unanswered(error: Exception): Boolean =
     error is Unreachable || (error is ApiError && error.status >= 500) || error is org.json.JSONException
 
 /*

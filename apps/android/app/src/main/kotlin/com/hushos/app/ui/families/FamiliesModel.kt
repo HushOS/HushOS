@@ -1177,7 +1177,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 if (error is com.hushos.app.data.families.RekeyUnfinished && !error.listed) model.notice(com.hushos.app.data.families.END_UNLISTED, untilRead = true)
                 val name = sharedOutside[ask.groupId]?.firstOrNull { it.first.id == ask.share.id }?.second ?: "the item"
                 model.notice(if (error is com.hushos.app.data.families.RekeyUnfinished)
-                    "Access stopped, but re-securing “$name” didn’t finish. ${FamilyWords.error(error.cause ?: error)}"
+                    "Access to “$name” stopped, but its keys haven’t changed yet. ${com.hushos.app.ui.drive.StopWords.MANAGERS}"
                     else "Couldn’t end it. ${FamilyWords.error(error)}", untilRead = false)
             }
             loadOutside(ask.groupId, s)

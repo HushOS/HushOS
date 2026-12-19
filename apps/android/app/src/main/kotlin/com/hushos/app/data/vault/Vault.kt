@@ -919,21 +919,23 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * The item's key change is owed (PendingRotations) from before the request goes: it may land though no answer comes, or
      * the app may stop right after it, and the row is then gone with nobody left to press Stop. The next Drive open changes
      * the keys, which also ends a share that still stood, since it is off the ledger. Refused outright, nothing is owed for it.
+     * One that went out and got no definite answer throws StopUnanswered.
      */
     private fun endMine(item: Opened, restore: () -> Unit, end: () -> Unit) {
         val pending = PendingRotations.of(context)
         val owed = (item.node.workspaceId to item.id) in pending.all()
         // Kept if the phone can: one too full for it still stops the access.
-        runCatching { pending.add(item.node.workspaceId, item.id) }
+        val entry = runCatching { pending.add(item.node.workspaceId, item.id) }.onFailure { unnotedStops.add(item.node.workspaceId to item.id) }.getOrNull()
         try {
             try { end() } catch (_: AlreadyEnded) {}
             // Again now it has landed: a key change that ran while it was on its way cleared none of what it owes.
-            runCatching { pending.add(item.node.workspaceId, item.id) }
+            runCatching { pending.add(item.node.workspaceId, item.id) }.onFailure { unnotedStops.add(item.node.workspaceId to item.id) }
         } catch (error: Exception) {
             if (error is SharedAgain || (error is ApiError && error.status in 400..499)) {
                 runCatching(restore).onFailure(error::addSuppressed)
-                if (!owed) pending.remove(item.node.workspaceId, item.id)
-            }
+                // Its own only: another stop of the item may have landed meanwhile, and owes it.
+                if (!owed && entry != null) runCatching { pending.remove(item.node.workspaceId, item.id, entry) }
+            } else if (com.hushos.app.data.families.unanswered(error)) throw StopUnanswered(error)
             throw error
         }
     }
@@ -1422,16 +1424,29 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return synchronized(syncLock) {
             synchronized(openTurn) {
                 if (owedOnly && (ws to item.id) !in pending.all()) return null
-                val entry = runCatching { pending.entry(ws, item.id) ?: pending.add(ws, item.id) }.getOrNull()
-                // Asked once the stop has landed, so one the server starts after this is late enough, whoever starts it.
-                val running = if (ws.equals(workspaceId, ignoreCase = true)) api.runningRotation()?.takeIf { it.first.equals(item.id, ignoreCase = true) }?.second else null
-                val before = if (running != null && (entry?.began == null || running < entry.began)) rotateSubtree(item, progress) else null
-                val own = rotateSubtree(item, progress) { target -> if (entry != null) runCatching { pending.began(ws, item.id, entry, target) } }
-                if (entry != null) runCatching { pending.remove(ws, item.id, entry) }
-                if (before == null) own else RotationResult(before.done + own.done, (before.skipped + own.skipped).distinct())
+                val unnoted = unnotedStops.remove(ws to item.id)
+                val entry = if (unnoted) null else runCatching { pending.entry(ws, item.id) ?: pending.add(ws, item.id) }.getOrNull()
+                try {
+                    // Asked once the stop has landed, so one the server starts after this is late enough, whoever starts it.
+                    val running = if (ws.equals(workspaceId, ignoreCase = true)) api.runningRotation()?.takeIf { it.first.equals(item.id, ignoreCase = true) }?.second else null
+                    val before = if (running != null && (entry?.began == null || running < entry.began)) rotateSubtree(item, progress) else null
+                    val own = rotateSubtree(item, progress) { target -> if (entry != null) runCatching { pending.began(ws, item.id, entry, target) } }
+                    if (entry != null) runCatching { pending.remove(ws, item.id, entry) }
+                    if (before == null) own else RotationResult(before.done + own.done, (before.skipped + own.skipped).distinct())
+                } catch (stopped: Exception) {
+                    if (unnoted) unnotedStops.add(ws to item.id)
+                    throw stopped
+                }
             }
         }
     }
+
+    /* Whether a key change of `item` is kept for the next Drive open. */
+    fun keysOwed(item: Opened): Boolean =
+        (item.node.workspaceId to item.id) !in unnotedStops && PendingRotations.of(context).entry(item.node.workspaceId, item.id) != null
+
+    /* Items with a stop this phone had no room to note since their last key change began: no older record's counts for it. */
+    private val unnotedStops: MutableSet<Pair<String, String>> = ConcurrentHashMap.newKeySet()
 
     /* Rotations that stopped before they finished, tried again; one whose item is gone is forgotten. Returns how many finished. */
     fun finishRotations(): Int {

@@ -583,7 +583,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - The key change is owed (`PendingRotations`) from before the stop is sent, so one whose answer is lost still has it at the next Drive open. A refusal owes nothing.
     - Only a rotation started after a stop landed clears what it owes. The server hands back one still running, which may have given that person the new key: `rotateInTurn` ends it, then starts another. The entry names the target of its own (`PendingRotations.began`), so a plain restart resumes it once.
     - An item in a trashed folder, or refused as `rotating`, stays owed and holds up no other.
-    - A stop whose key change doesn't finish is still a stop: the caller goes on to the next person, and what is unfinished is said until read.
+    - Everyone stopped at once is ended first, then the keys change once (`DriveViewModel.revokeShares`). What didn't finish is said until read, in the iPhone's words where they are true here (`StopWords`): an owed change is finished at the next start, not when the connection is back.
     - Test: `StoppedAccessTest`.
 - Never send a node beside its parent in one batch (`deferChildren`).
     - Why: the server judges each node on its own. Another device can win the parent while this one wins the child, sealed under a key nobody kept.

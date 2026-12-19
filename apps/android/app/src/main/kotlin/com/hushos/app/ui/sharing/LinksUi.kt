@@ -130,6 +130,7 @@ import com.hushos.app.data.trust.PeopleFilter
 import com.hushos.app.data.drive.Reports
 import com.hushos.app.data.transfers.ImageClean
 import com.hushos.app.data.transfers.ImageConvertRefused
+import com.hushos.app.ui.drive.StopWords
 import com.hushos.app.ui.AccessText
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.AlpineChip
@@ -812,9 +813,10 @@ private fun PersonSheet(model: DriveViewModel, item: Opened, share: OwnedShare, 
         confirmButton = { TextButton(onClick = {
             stopping = false; busy = true
             scope.launch {
-                if (model.revokeShare(share, item)) model.notify("$name can’t open “${item.name}” any more")
-                // A refusal was said in its own words already (the alert); this is for no answer at all.
-                else if (model.state.value.error == null) model.notify("Couldn’t stop sharing. Check your connection and try again.")
+                val stop = model.revokeShares(listOf(share), item)
+                if (stop == StopWords.Stop.DONE) model.notify("$name can’t open “${item.name}” any more")
+                // A refusal was said in its own words already (the alert); this is for one that couldn't be sent.
+                else if (stop == StopWords.Stop.FAILED && model.state.value.error == null) model.notify("Couldn’t stop sharing. Check your connection and try again.")
                 busy = false; reload()
             }
         }) { Text("Stop sharing", color = alpine.danger) } },
@@ -916,8 +918,9 @@ private fun LinkCard(model: DriveViewModel, item: Opened, link: LinkView, url: S
         confirmButton = { TextButton(onClick = {
             confirmOff = false; busy = true
             scope.launch {
-                if (model.revokeLink(link, model.item(item.id) ?: item)) model.notify("Link turned off. Anyone who has it can’t open “${item.name}” any more.")
-                else model.notify("Couldn’t turn the link off. Check your connection and try again.")
+                val stop = model.revokeLink(link, model.item(item.id) ?: item)
+                if (stop == StopWords.Stop.DONE) model.notify("Link turned off. Anyone who has it can’t open “${item.name}” any more.")
+                else if (stop == StopWords.Stop.FAILED) model.notify("Couldn’t turn the link off. Check your connection and try again.")
                 busy = false; onChanged()
             }
         }) { Text("Turn off link", color = alpine.danger) } },

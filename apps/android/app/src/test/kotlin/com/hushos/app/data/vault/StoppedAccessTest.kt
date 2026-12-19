@@ -67,7 +67,7 @@ class StoppedAccessTest {
         val shared = vault.share(item, vault.contacts().single(), "viewer").share
         val before = server.node(file).keyEpoch
         server.dropReply = { method, path -> method == "DELETE" && path.startsWith("drive/shares/") }
-        try { assertThrows(Unreachable::class.java) { vault.revokeShare(shared, item) } } finally { server.dropReply = null }
+        try { assertThrows(StopUnanswered::class.java) { vault.revokeShare(shared, item) } } finally { server.dropReply = null }
         assertTrue("it landed", server.liveShares.isEmpty())
 
         assertEquals(1, vault().also { it.buildCatalogue() }.finishRotations())
@@ -115,6 +115,24 @@ class StoppedAccessTest {
         assertEquals(1, vault().also { it.buildCatalogue() }.finishRotations())
         assertTrue("new keys again", server.node(file).keyEpoch > first)
         assertEquals(emptyList<Pair<String, String>>(), owed())
+    }
+
+    /*
+     * Grace's stop is refused, and while it was out Henry's of the same file landed. Fails if the refusal takes Henry's record
+     * with its own: the app stopped before his key change, nothing would change the keys he has.
+     */
+    @Test
+    fun aRefusedStopLeavesTheOneThatLandedMeanwhileOwed() {
+        val item = vault.item(file)!!
+        val (grace, henry) = sharedWithBoth(item)
+        var other = false
+        server.beforeAnswer = { method, path -> if (method == "DELETE" && path.endsWith(grace.id) && !other) { other = true; vault.revokeShare(henry, item) } }
+        server.extraRoutes = { method, segments, _, _ ->
+            if (method == "DELETE" && segments.last() == grace.id) 409 to JSONObject().put("code", "conflict").put("message", "Shared again") else null
+        }
+        try { assertThrows(SharedAgain::class.java) { vault.revokeShare(grace, item) } } finally { server.beforeAnswer = null; server.extraRoutes = null }
+        assertTrue(other)
+        assertEquals(listOf(server.workspace to file), owed())
     }
 
     /* A phone with no room to note the key change. Fails if the stop then leaves the file under the keys Grace has. */
@@ -187,7 +205,11 @@ class StoppedAccessTest {
     @Test
     fun aStopAfterAKeyChangeWasCutShortGetsOneOfItsOwnAfterARestart() = stopAfterOneCutShort(restarted = true)
 
-    private fun stopAfterOneCutShort(restarted: Boolean) {
+    /* The same with no room on the phone to note his stop, and the first change's record still there. */
+    @Test
+    fun aStopThatCouldNotBeNotedNeverTakesAnOlderRecordsKeyChange() = stopAfterOneCutShort(restarted = false, full = true)
+
+    private fun stopAfterOneCutShort(restarted: Boolean, full: Boolean = false) {
         val folder = server.folder(server.root, "Folder")
         val inside = server.file(folder, "inside.txt", "inside".toByteArray())
         vault = vault().also { it.buildCatalogue() }
@@ -199,13 +221,15 @@ class StoppedAccessTest {
         val first = server.rotationTarget(folder)!!
         assertEquals("the folder has its new key, what is in it waits", setOf(folder), server.appliedIn(folder))
 
+        if (full) assertTrue(java.io.File(app.filesDir, PendingRotations.FILE + ".next").mkdir())
         vault.revokeShare(henry, item)
+        assertEquals("promised for the next start only if it is kept", !full, vault.keysOwed(item))
         if (restarted) assertEquals(1, vault().also { it.buildCatalogue() }.finishRotations()) else vault.rotate(item)
         assertTrue("a key change of his own", server.node(folder).keyEpoch > first)
         assertEquals(server.node(folder).keyEpoch, server.node(inside).keyEpoch)
         assertEquals("inside.txt", server.record(inside).name)
         assertTrue("finished", !server.running(folder))
-        assertEquals(emptyList<Pair<String, String>>(), owed())
+        if (!full) assertEquals(emptyList<Pair<String, String>>(), owed())
     }
 
     /*

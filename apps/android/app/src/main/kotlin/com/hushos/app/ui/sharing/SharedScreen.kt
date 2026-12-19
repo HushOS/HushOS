@@ -81,6 +81,7 @@ import com.hushos.app.data.trust.GranterTrust
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.trust.SharedByMe
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.ui.drive.StopWords
 import com.hushos.app.ui.AccessText
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar
@@ -368,9 +369,10 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                 stopping = null
                 scope.launch {
                     val current = model.item(item.id) ?: item
-                    val ok = if (row.link != null) model.revokeLink(row.link.link!!, current) else row.shares.all { it.share?.let { share -> model.revokeShare(share, model.item(item.id) ?: current) } ?: true }
-                    // A refusal was said in its own words already (the alert); the notice is for no answer at all.
-                    if (ok || model.state.value.error == null) model.notify(when {
+                    val stop = if (row.link != null) model.revokeLink(row.link.link!!, current) else model.revokeShares(row.shares.mapNotNull { it.share }, current)
+                    val ok = stop == StopWords.Stop.DONE
+                    // A refusal was said in its own words already (the alert); the notice is for one that couldn't be sent.
+                    if (ok || (stop == StopWords.Stop.FAILED && model.state.value.error == null)) model.notify(when {
                         !ok && row.link != null -> "Couldn’t turn the link off. Check your connection and try again."
                         !ok -> "Couldn’t stop sharing. Check your connection and try again."
                         row.link != null -> "Link turned off"

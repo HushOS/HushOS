@@ -54,6 +54,9 @@ data class RotationWork(val targetEpoch: ULong, val nodes: List<RotationWorkNode
 
 private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 
+/* A share or link of My files whose end went out and got no definite answer: it may have landed. Its key change is owed. */
+class StopUnanswered(cause: Exception) : Exception(cause.message, cause)
+
 class RotationStuck : Exception("The rotation could not finish. Try again.")
 
 /* How many nodes a rotation re-sealed, and the people it left out with why, to be said rather than dropped quietly. */

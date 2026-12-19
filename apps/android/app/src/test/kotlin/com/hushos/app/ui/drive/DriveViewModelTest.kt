@@ -15,6 +15,7 @@ import com.hushos.app.data.account.SessionUser
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.sync
+import com.hushos.app.data.trust.addContact
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.ui.freshCompose
@@ -664,26 +665,63 @@ class DriveViewModelTest {
         }
     }
 
+    private fun stopped(shares: List<com.hushos.app.data.trust.OwnedShare>, item: Opened): StopWords.Stop {
+        var stop: StopWords.Stop? = null
+        model.viewModelScope.launch { stop = model.revokeShares(shares, item) }
+        eventually("stopped") { stop != null }
+        return stop!!
+    }
+
+    /* Grace and Henry given Trip.txt. */
+    private fun sharedWithBoth(): Pair<Opened, List<com.hushos.app.data.trust.OwnedShare>> {
+        server.pinGrace()
+        server.another("henry@example.org", "Henry")
+        val vault = model.currentVault!!
+        vault.addContact("henry@example.org", null)
+        val item = vault.item(photo) ?: vault.listChildren(trips).single()
+        return item to listOf("Grace", "Henry").map { name -> vault.share(item, vault.loadSettings().contacts.values.single { it.name == name }, "viewer").share.copy(granteeName = name) }
+    }
+
+    /* What is left to read, in order. */
+    private fun read(): List<String> = generateSequence { model.state.value.notice?.text?.also { model.dismissNotice() } }.take(5).toList()
+
     /*
-     * Access to a file is stopped, but its new keys can't be sent. The stop is said as done (the sheet goes on to the next
-     * person it was asked for), what is unfinished stays to be read under whatever the sheet says next, and the key change is
-     * owed. Fails if the stop is said to have failed, leaving the next person's access, or if the warning is lost.
+     * Both are stopped, but the file's new keys can't be sent. Both stops are done, what is unfinished is said once, for both,
+     * with nothing for the person to try, and the key change is owed. Fails if the second person keeps their access, or if the
+     * sheet is told to say it is all done.
      */
     @Test
     fun aStopWhoseKeyChangeDoesNotFinishIsAStopAllTheSame() {
-        server.pinGrace()
-        val vault = model.currentVault!!
-        val item = vault.item(photo) ?: vault.listChildren(trips).single()
-        val shared = vault.share(item, vault.loadSettings().contacts.values.single(), "viewer").share
+        val (item, shares) = sharedWithBoth()
         server.failRotationSend = true
-        var stopped: Boolean? = null
-        model.viewModelScope.launch { stopped = model.revokeShare(shared, item) }
-        eventually("stopped") { stopped != null }
-        assertEquals(true, stopped)
-        model.notify("Grace can’t open “Trip.txt” any more")
-        model.dismissNotice()
-        assertTrue("${model.state.value.notice?.text}", model.state.value.notice?.text.orEmpty().startsWith("Access stopped, but re-securing “Trip.txt” didn’t finish."))
+        assertEquals("the sheet says no more of it", StopWords.Stop.SAID, stopped(shares, item))
+        assertTrue("nobody has it any more", server.liveShares.isEmpty())
+        assertEquals(listOf("Grace and Henry can’t open “Trip.txt” any more, but its keys haven’t changed yet. HushOS finishes it the next time you open it."), read())
         assertEquals(listOf(server.workspace to photo), com.hushos.app.data.vault.PendingRotations.of(RuntimeEnvironment.getApplication()).all())
+    }
+
+    /*
+     * No answer comes to Grace's stop. Alone, that is what is said. With Henry's landing after it and the keys then changed,
+     * hers is over too and the sheet says it is done; with the keys waiting, each is said for who it is true of. Fails if
+     * she is said to be stopped, or that nothing happened, while neither is known.
+     */
+    @Test
+    fun aStopWithNoAnswerIsNeverSaidToBeDone() {
+        val (item, shares) = sharedWithBoth()
+        server.dropReply = { method, path -> method == "DELETE" && path.endsWith(shares[0].id) }
+        server.failRotationSend = true
+        try {
+            assertEquals(StopWords.Stop.SAID, stopped(shares.take(1), item))
+            val unsure = "No answer came back. Grace may still be able to open “Trip.txt” until the next time you open HushOS."
+            assertEquals(listOf(unsure), read())
+            assertEquals(StopWords.Stop.SAID, stopped(shares, item))
+            assertEquals(listOf("Henry can’t open “Trip.txt” any more, but its keys haven’t changed yet. HushOS finishes it the next time you open it.", unsure), read())
+            server.failRotationSend = false
+            assertEquals(StopWords.Stop.DONE, stopped(shares, item))
+            assertEquals(emptyList<String>(), read())
+        } finally {
+            server.dropReply = null
+        }
     }
 
     /* The folders the app's FileProvider serves, which it reads from a resource these tests run without. */
