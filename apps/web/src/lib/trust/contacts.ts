@@ -2152,6 +2152,8 @@ export async function trustedSigners(userId: string) {
                         previousSigningKeys: entry.previousSigningKeys,
                     };
             }
+            // Worked out before it is judged, and handed out with nothing left to wait for.
+            const set = await signersFromPins(effective);
             // A settings save (a removal among them), another tab's guard move or save, a guard write
             // or a lock since the read began: what was read may be older than what is stored now,
             // and is neither used nor published over it. Worked out again; failing that, nothing is
@@ -2166,7 +2168,6 @@ export async function trustedSigners(userId: string) {
                 if (attempt < SIGNERS_TRIES) continue;
                 throw new Error('HushOS couldn’t load the people you trust. Try again.');
             }
-            const set = signersFromPins(effective);
             signersCache.set(published.settings, {
                 generation,
                 writes,
