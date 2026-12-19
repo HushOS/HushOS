@@ -1,0 +1,33 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SaveRuns.kt
+  s_4677cab5ae2f49::t_61b9ad6e501d3a 416-418,421,424-425,498-501,503,508,574-575,658,731,805,825,861-864,867,871,1519-1520
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunEngineTest.kt
+  s_4677cab5ae2f49::t_d2f5ce8e965358 333
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunFaultTest.kt
+  s_4677cab5ae2f49::t_f60275c9cb1916 367
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunTest.kt
+  s_4677cab5ae2f49::t_bfa756666507e7 607-608,622-626,1118,1349,1511,1691,1751-1752,1755,1774
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveRuns.swift
+  s_4677cab5ae2f49::t_9ebd654aa97042 536-539,542,545-546,658-659,661-663,666-667,727-729,841,1017,1038,1078-1081,1084,1091
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunFaultTests.swift
+  s_4677cab5ae2f49::t_07276ae5af063c 451
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunTests.swift
+  s_4677cab5ae2f49::t_a9bac67de5e314 856-857,871-874,1329,1600,1956
+docs/file-tools-design.md
+  s_4677cab5ae2f49::t_672340cf5aed67 297,310,323
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "83995734c46622bbb8c23592317767c060dcfc4c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
