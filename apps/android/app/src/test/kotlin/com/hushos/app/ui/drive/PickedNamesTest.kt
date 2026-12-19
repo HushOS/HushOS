@@ -1,0 +1,328 @@
+package com.hushos.app.ui.drive
+
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.net.Uri
+import android.os.Looper
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.compose.setContent
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.app.ActivityOptionsCompat
+import androidx.lifecycle.viewModelScope
+import androidx.work.WorkManager
+import androidx.work.testing.WorkManagerTestInitHelper
+import com.hushos.app.data.FakeDrive
+import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.TransferQueue
+import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.freshMirror
+import com.hushos.app.data.transfers.JobNames
+import com.hushos.app.ui.HushOSTheme
+import com.hushos.app.ui.drive.DriveViewModel.Conflict
+import com.hushos.app.ui.drive.DriveViewModel.Outgoing
+import com.hushos.app.ui.drive.DriveViewModel.Pick
+import kotlinx.coroutines.cancel
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/* The names picked files are queued under, chosen on rows another device has changed since (DriveViewModel.upload). */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w412dp-h900dp-mdpi")
+class PickedNamesTest {
+    private val server = FakeDrive()
+    private lateinit var model: DriveViewModel
+    private val trips = server.folder(server.root, "Trips")
+    private val elsewhere = server.folder(server.root, "Elsewhere")
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val notices = ArrayList<String>()
+    private val opened = AtomicInteger()
+
+    @Before
+    fun openTrips() {
+        FamilyFixture.signIn(server, "picked-names-test")
+        freshMirror()
+        WorkManagerTestInitHelper.initializeTestWorkManager(app)
+        server.file(trips, "Menu.txt", "theirs".toByteArray())
+        server.file(elsewhere, "Plan.txt", "theirs".toByteArray())
+        model = DriveViewModel(app)
+        eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+        model.loadRoot()
+        listOf(trips, elsewhere).forEach { model.refresh(it) }
+        eventually("both listed") { model.searchesEverything() && listOf(trips, elsewhere).all { model.state.value.folders[it]?.size == 1 } && model.state.value.loading.isEmpty() }
+    }
+
+    @After
+    fun close() {
+        server.beforeAnswer = null
+        model.viewModelScope.cancel()
+        server.close()
+    }
+
+    /*
+     * Lets the main thread run until `check` holds, noting each notice as it shows. The clock stands still while a pick waits
+     * for its folder, so a slow machine never uses the wait up.
+     */
+    private fun eventually(what: String, check: () -> Boolean) {
+        val until = System.currentTimeMillis() + 20_000
+        while (true) {
+            val waits = ::model.isInitialized && model.state.value.transfers.any { it.waiting }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(if (waits) 0 else 20))
+            if (::model.isInitialized) model.state.value.notice?.text?.let { if (notices.lastOrNull() != it) notices.add(it) }
+            if (check()) return
+            if (System.currentTimeMillis() > until) throw AssertionError("$what: ${model.state.value.gate} ${model.state.value.error} ${queued()} $notices")
+            Thread.sleep(20)
+        }
+    }
+
+    private fun picked(name: String, reading: () -> Unit = {}): Uri = Uri.parse("content://picked/${opened.get()}/${System.nanoTime()}/${Uri.encode(name)}").also { uri ->
+        shadowOf(app.contentResolver).registerInputStreamSupplier(uri) { opened.incrementAndGet(); reading(); ByteArrayInputStream("mine".toByteArray()) }
+    }
+
+    private fun queued(): List<String> =
+        WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get().map { JobNames.of(app).get(it.id.toString()) ?: "?" }.sorted()
+
+    private fun pending(folder: String) = model.state.value.pendingIn(folder).map { it.name }.sorted()
+
+    /*
+     * Another device added a file Notes.txt and a folder Plans to Trips since it was drawn. Picked files of both names: the
+     * first goes up, and is drawn pending, as Notes (2).txt; the second keeps its name; one notice says so. Fails if Trips
+     * ends with two files of one name, a folder's name counts, or the row shows the name that was picked.
+     */
+    @Test
+    fun aNameTakenSinceItWasDrawnGetsTheNextFreeOne() {
+        server.file(trips, "Notes.txt", "theirs".toByteArray())
+        server.folder(trips, "Plans")
+        val upload = model.upload(listOf(Outgoing(picked("Notes.txt"), "Notes.txt"), Outgoing(picked("Plans"), "Plans")), trips)
+        eventually("queued and drawn") { upload.isCompleted && pending(trips).size == 2 }
+        assertEquals(listOf("Notes (2).txt", "Plans"), queued())
+        assertEquals(listOf("Notes (2).txt", "Plans"), pending(trips))
+        assertEquals(listOf("That name was taken, so “Notes.txt” was added as “Notes (2).txt”."), notices)
+    }
+
+    /*
+     * Two picks of one name are copied at the same time and come back to the main thread together. Fails if both are queued
+     * as Notes.txt: neither has a row yet when the other's name is settled.
+     */
+    @Test
+    fun twoPicksAtOnceNeverTakeOneName() {
+        val both = CountDownLatch(2)
+        val reading = { both.countDown(); both.await(20, TimeUnit.SECONDS); Unit }
+        val uploads = List(2) { model.upload(listOf(Outgoing(picked("Notes.txt", reading), "Notes.txt")), trips) }
+        eventually("both queued") { uploads.all { it.isCompleted } }
+        assertEquals(listOf("Notes (2).txt", "Notes.txt"), queued())
+    }
+
+    /* Another account signs in (through a file picker) while the pick waits for the feed. Fails if its file is read or queued. */
+    @Test
+    fun aSessionReplacedWhileTheFolderCatchesUpQueuesNothing() {
+        val (asked, held) = CountDownLatch(1) to CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) { asked.countDown(); held.await(20, TimeUnit.SECONDS) } }
+        val upload = model.upload(listOf(Outgoing(picked("Notes.txt"), "Notes.txt")), trips)
+        eventually("the feed is asked") { asked.count == 0L }
+        replaceSession()
+        held.countDown()
+        eventually("decided") { upload.isCompleted }
+        assertEquals(emptyList<String>() to 0, queued() to opened.get())
+    }
+
+    /* The same while the file is copied. Fails if the copy is queued as the next account's, or left in the cache. */
+    @Test
+    fun aSessionReplacedWhileAFileIsCopiedQueuesNothing() {
+        val upload = model.upload(listOf(Outgoing(picked("Notes.txt", ::replaceSession), "Notes.txt")), trips)
+        eventually("decided") { upload.isCompleted }
+        assertEquals(1, opened.get())
+        assertEquals(emptyList<String>(), queued())
+        assertTrue("no copy left", app.cacheDir.resolve("staged").walkTopDown().none { it.isFile })
+    }
+
+    private fun replaceSession() = Shared.writeSession(app, Shared.session(app)!!.copy(token = "another", userId = "another"))
+
+    /*
+     * A feed that never answers: the file waits on the panel from the start, and is queued under its own name all the same.
+     * Then no network, and then known to be offline, when nothing is asked first. Fails if a pick shows nothing while it
+     * waits, is lost, waits on, or waits for a server known to be out of reach.
+     */
+    @Test
+    fun aPickIsQueuedWhenItsFolderCantCatchUp() {
+        val held = CountDownLatch(1)
+        server.beforeAnswer = { _, _ -> held.await(60, TimeUnit.SECONDS) }
+        try {
+            val slow = model.upload(listOf(Outgoing(picked("Later.txt"), "Later.txt")), trips)
+            assertEquals(listOf("Later.txt" to true), model.state.value.transfers.map { it.name to it.waiting })
+            assertEquals(0, opened.get())
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(CATCH_UP_MS))
+            eventually("queued with the feed still held") { slow.isCompleted }
+            assertEquals(1L, held.count)
+            assertTrue("its wait is over", model.state.value.transfers.isEmpty())
+        } finally {
+            held.countDown()
+        }
+        server.beforeAnswer = { _, _ -> throw IOException("no network") }
+        val offline = model.upload(listOf(Outgoing(picked("Notes.txt"), "Notes.txt")), trips)
+        eventually("queued offline") { offline.isCompleted && model.state.value.unreachable }
+        val asked = AtomicInteger()
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) asked.incrementAndGet() }
+        val known = model.upload(listOf(Outgoing(picked("Route.txt"), "Route.txt")), trips)
+        eventually("queued and drawn") { known.isCompleted && pending(trips).size == 3 }
+        assertEquals(0, asked.get())
+        assertEquals(listOf("Later.txt", "Notes.txt", "Route.txt"), queued())
+        assertEquals(emptyList<String>(), notices)
+    }
+
+    /* A pick into a folder not on screen (Files' top, from Home). Fails if its names go unchecked, or the folder is drawn by it. */
+    @Test
+    fun aFolderNotOnScreenIsCheckedToo() {
+        val undrawn = server.folder(server.root, "Undrawn")
+        server.file(undrawn, "Notes.txt", "theirs".toByteArray())
+        model.refresh(server.root)
+        eventually("known") { model.state.value.folders[server.root]?.any { it.id == undrawn } == true }
+        val upload = model.upload(listOf(Outgoing(picked("Notes.txt"), "Notes.txt")), undrawn)
+        eventually("queued") { upload.isCompleted }
+        assertEquals(listOf("Notes (2).txt") to false, queued() to (undrawn in model.state.value.folders))
+    }
+
+    /* A Replace goes up under the name it replaces, saying nothing. Fails if that name counts as taken, by its own file. */
+    @Test
+    fun aReplacementKeepsItsName() {
+        val upload = model.upload(listOf(Outgoing(picked("Menu.txt"), "Menu.txt", model.state.value.folders.getValue(trips).single())), trips)
+        eventually("queued") { upload.isCompleted }
+        assertEquals(listOf("Menu.txt") to emptyList<String>(), queued() to notices)
+    }
+
+    /*
+     * One pick with a free file and two to ask about, in two folders, each name then taken by another device: nothing is said
+     * while its questions are open, and one notice counts all three once they are answered. A pick whose questions are
+     * cancelled still says what became of its free file. Fails if a pick says a notice per upload or folder, or none.
+     */
+    @Test
+    fun aPickSaysOneNoticeOnceItsQuestionsAreAnswered() {
+        fun pick(free: String): List<DriveViewModel.Clash> {
+            val pick = Pick(model.currentVault)
+            fun sort(folder: String, vararg names: String) =
+                model.sortPicked(names.map { picked(it) to it }, folder, "", model.state.value.folders.getValue(folder), HashSet(), pick)
+            val (sent, menu) = sort(trips, free, "Menu.txt")
+            val clashes = menu + sort(elsewhere, "Plan.txt").second
+            server.file(trips, free, "theirs".toByteArray())
+            pick.hold()
+            val upload = model.upload(sent, trips, pick)
+            eventually("the free file is queued") { upload.isCompleted }
+            return clashes
+        }
+        val clashes = pick("Notes.txt")
+        assertEquals(listOf("Notes (2).txt") to emptyList<String>(), queued() to notices)
+        server.file(trips, "Menu (2).txt", "theirs".toByteArray())
+        server.file(elsewhere, "Plan (2).txt", "theirs".toByteArray())
+        model.uploadAnswered(clashes.zip(listOf("Menu (2).txt", "Plan (2).txt")) { clash, name -> clash to (Conflict.KEEP_BOTH to name) })
+        eventually("said") { notices.isNotEmpty() }
+        assertEquals(listOf("3 files were added under new names: theirs were taken."), notices)
+        assertEquals(listOf("Menu (2) (2).txt", "Notes (2).txt", "Plan (2) (2).txt"), queued())
+
+        val cancelled = pick("Route.txt")
+        model.uploadAnswered(cancelled.map { it to (Conflict.SKIP to it.name) })
+        eventually("said of the free file") { notices.size == 2 }
+        assertEquals("That name was taken, so “Route.txt” was added as “Route (2).txt”.", notices.last())
+    }
+
+    /* The add menu as a screen holds it, its pickers answered by `answer`. */
+    private inner class Menu(folder: String) {
+        private var request = 0
+        private val registry = object : ActivityResultRegistry() {
+            override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) { request = requestCode }
+        }
+        private var shown by mutableStateOf(true)
+        lateinit var adder: Adder
+
+        init {
+            val owner = object : ActivityResultRegistryOwner { override val activityResultRegistry = registry }
+            Robolectric.buildActivity(ComponentActivity::class.java).setup().get().setContent {
+                HushOSTheme {
+                    val state by model.state.collectAsState()
+                    CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) { if (shown) adder = addInto(model, state, folder, "") }
+                }
+            }
+            eventually("composed") { ::adder.isInitialized }
+        }
+
+        fun answer(launch: () -> Unit, result: Any) { launch(); registry.dispatchResult(request, result) }
+
+        fun leave() {
+            shown = false
+            repeat(5) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20)) }
+        }
+    }
+
+    /* The screen is left as its question opens (before a frame draws it). Fails if its pick never says that its free file went up under a new name. */
+    @Test
+    fun leavingWithAQuestionOpenStillSaysTheNotice() {
+        val menu = Menu(trips)
+        server.file(trips, "Notes.txt", "theirs".toByteArray())
+        menu.answer(menu.adder.pickFiles, listOf(picked("Notes.txt"), picked("Menu.txt")))
+        menu.leave()
+        eventually("said") { notices == listOf("That name was taken, so “Notes.txt” was added as “Notes (2).txt”.") }
+    }
+
+    /*
+     * A picked folder's question comes once the screen has gone: Trips, with a Menu.txt to ask about and a Notes.txt whose
+     * name an upload on its way there has. Fails if the question, which nobody can answer, keeps the pick from its notice.
+     */
+    @Test
+    fun aQuestionThatComesAfterTheScreenWentStillSaysTheNotice() {
+        val menu = Menu(server.root)
+        val first = model.upload(listOf(Outgoing(picked("Notes.txt"), "Notes.txt")), trips)
+        eventually("on its way") { first.isCompleted }
+        Robolectric.buildContentProvider(PickedTrips::class.java).create("picked.trips")
+        val tree = DocumentsContract.buildTreeDocumentUri("picked.trips", "Trips")
+        for (name in PickedTrips.FILES) shadowOf(app.contentResolver).registerInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, name), ByteArrayInputStream("mine".toByteArray()))
+        val held = CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) held.await(20, TimeUnit.SECONDS) }
+        menu.answer(menu.adder.pickFolder, tree)
+        menu.leave()
+        held.countDown()
+        eventually("said") { notices == listOf("That name was taken, so “Notes.txt” was added as “Notes (2).txt”.") }
+        assertEquals(listOf("Notes (2).txt", "Notes.txt"), queued())
+    }
+}
+
+/* Another app's folder Trips, with two files in it. */
+class PickedTrips : ContentProvider() {
+    override fun query(uri: Uri, projection: Array<String>?, selection: String?, selectionArgs: Array<String>?, sortOrder: String?): Cursor {
+        val columns = projection ?: arrayOf(Document.COLUMN_DISPLAY_NAME)
+        val names = if (uri.lastPathSegment == "children") FILES else listOf(uri.lastPathSegment!!)
+        return MatrixCursor(columns).apply { for (name in names) addRow(columns.map { if (it == Document.COLUMN_MIME_TYPE) "text/plain" else name }) }
+    }
+
+    override fun onCreate() = true
+    override fun getType(uri: Uri) = "text/plain"
+    override fun insert(uri: Uri, values: ContentValues?) = null
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<String>?) = 0
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<String>?) = 0
+
+    companion object { val FILES = listOf("Notes.txt", "Menu.txt") }
+}

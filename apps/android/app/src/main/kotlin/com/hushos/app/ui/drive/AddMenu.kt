@@ -93,17 +93,26 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
     var namesThere by retain { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
     var claimed by retain { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
     var renames by retain { mutableStateOf<Map<Uri, String>>(emptyMap()) }
+    // The screen left for good (not a rotation): its open question is answered Skip, and one that comes later isn't asked,
+    // so the pick still says what became of its other files.
+    val gone = retain { java.util.concurrent.atomic.AtomicBoolean(false) }
+    androidx.compose.runtime.retain.RetainedEffect(Unit) { onRetire { gone.set(true); model.uploadAnswered(skipped(clashes)) } }
     fun ask(found: List<DriveViewModel.Clash>, names: Map<String, Set<String>>) {
         if (found.isEmpty()) return
+        found.first().pick.hold()
+        if (gone.get()) return model.uploadAnswered(skipped(found))
+        // A question still open gives way to this one, its files skipped.
+        model.uploadAnswered(skipped(clashes))
         clashes = found; answers = emptyMap(); namesThere = names; claimed = names; renames = emptyMap()
     }
     fun startUpload(uris: List<Uri>) {
         if (uris.isEmpty() || folderId == null) return
         val children = state.folders[folderId].orEmpty()
         val names = children.map { it.name.lowercase() }.toMutableSet()
-        val (free, found) = model.sortPicked(uris.map { it to (model.displayName(it) ?: "file") }, folderId, folderName, children, names)
-        if (free.isNotEmpty()) model.upload(free, folderId)
+        val pick = DriveViewModel.Pick(model.currentVault)
+        val (free, found) = model.sortPicked(uris.map { it to (model.displayName(it) ?: "file") }, folderId, folderName, children, names, pick)
         ask(found, mapOf(folderId to names))
+        if (free.isNotEmpty()) model.upload(free, folderId, pick)
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { startUpload(it) }
     // A picked folder comes in whole, as on the web: its folders merge with any of the same name
@@ -177,7 +186,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
     clashes.firstOrNull { it.uri !in answers }?.let { asked ->
         val left = clashes.filter { it.uri !in answers && it != asked }
         ClashDialog(asked, left, asked.folderName, model.freeName(asked.name, claimed[asked.folderId].orEmpty()),
-            cancel = { clashes = emptyList(); answers = emptyMap() },
+            cancel = { model.uploadAnswered(skipped(clashes)); clashes = emptyList(); answers = emptyMap() },
         ) { choice, forAll ->
             // Keep both takes the next free name in that folder, so two copies never get the same one.
             var names = claimed
@@ -280,6 +289,9 @@ fun AddButton(open: Boolean, onOpen: (Boolean) -> Unit, add: Adder, paste: Pair<
         FloatingActionButtonMenuItem(containerColor = alpine.primary, contentColor = alpine.onPrimary, onClick = { onOpen(false); add.pickFiles() }, icon = { Icon(Icons.Outlined.UploadFile, null) }, text = { Text("Upload files") })
     }
 }
+
+/* Every one of `clashes` answered Skip: the questions were cancelled. */
+private fun skipped(clashes: List<DriveViewModel.Clash>) = clashes.map { it to (DriveViewModel.Conflict.SKIP to it.name) }
 
 /* One file to keep both of: its name now and the folder it is going to. */
 private class KeepEntry(val uri: Uri, val original: String, val folderId: String, val folderName: String)
