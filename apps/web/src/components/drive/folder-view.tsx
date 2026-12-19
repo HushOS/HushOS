@@ -105,10 +105,6 @@ import {
     useFolderFirst,
     formatWhen,
     invalidateFolders,
-    refreshFolders,
-    refreshSharing,
-    restoreNodes,
-    trashNodes,
     refuseWrite,
     sharedQueryOptions,
     sortNodesBy,
@@ -123,6 +119,7 @@ import { sharedRoles } from '@/lib/drive/shared-folder';
 import { cue } from '@/lib/platform/sounds';
 import { placeTagsQueryOptions } from '@/lib/drive/tags';
 import { folderColour, tagsOf, type TagRegistry } from '@hushos/drive/client';
+import { trashSelection } from '@/lib/drive/trash-selection';
 import { useThumbnail } from '@/lib/viewers/thumbnails';
 import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
 import {
@@ -774,106 +771,13 @@ export function FolderView({ folderId }: { folderId: string }) {
         const here = listing.data?.folder;
         downloadNodes(nodes, here?.parentId === null ? undefined : here?.name);
     }
-    /*
-     * The toast's Undo: puts back what moved, a few at a time, each row returning as it
-     * lands. The toast itself says it is working, and then how it went.
-     */
-    async function undoTrash(nodes: DriveNode[], toastId: string) {
-        const one = nodes.length === 1;
-        toast.update(toastId, {
-            type: 'loading',
-            title: one ? `Putting “${nodes[0]!.name}” back` : `Putting ${nodes.length} items back`,
-            description: undefined,
-            actionProps: undefined,
-            timeout: 0,
-        });
-        const { back: returned, error } = await restoreNodes(nodes, (landed) => {
-            const ids = new Set(landed.map((node) => node.id));
-            setGone((current) => new Set([...current].filter((id) => !ids.has(id))));
-            setBack(
-                (current) =>
-                    new Map([...current, ...landed.map((node) => [node.id, node] as const)]),
-            );
-        });
-        if (returned.length > 0) void refreshSharing(queryClient);
-        if (returned.length === nodes.length) {
-            cue('success');
-            toast.update(toastId, {
-                type: 'success',
-                title: one ? `“${nodes[0]!.name}” is back` : `${returned.length} items are back`,
-                timeout: 3_500,
-            });
-        } else {
-            cue('error');
-            toast.update(toastId, {
-                type: 'error',
-                title:
-                    returned.length === 0
-                        ? 'Couldn’t bring it back'
-                        : `${returned.length} of ${nodes.length} are back`,
-                description: `${driveError(error)} The rest are still in Trash.`,
-                timeout: 8_000,
-            });
-        }
-        // One refresh for the whole batch, in the background; then the listing holds them itself.
-        const ids = new Set(returned.map((node) => node.id));
-        void refreshFolders(queryClient, folderId).then(() =>
-            setBack((current) => new Map([...current].filter(([id]) => !ids.has(id)))),
-        );
-    }
     async function trash(nodes: DriveNode[]) {
         if (!nodes.length || trashing) return;
         setTrashing(true);
-        let went: string[] = [];
         try {
-            const result = await trashNodes(nodes, (ids) => {
-                setGone((current) => new Set([...current, ...ids]));
-                setBack((current) => new Map([...current].filter(([id]) => !ids.includes(id))));
-            });
-            const { moved, error } = result;
-            went = result.gone;
-            // Everything picked is in the trash, itself or inside a folder that went.
-            if (went.length === nodes.length) {
-                cue('close');
-                const id = toast.add({
-                    type: 'success',
-                    title:
-                        nodes.length === 1
-                            ? `“${nodes[0]!.name}” moved to Trash`
-                            : `${nodes.length} items moved to Trash`,
-                    description:
-                        nodes.length === 1
-                            ? 'It stays in Trash for 30 days.'
-                            : 'They stay in Trash for 30 days.',
-                    timeout: 8_000,
-                    actionProps: { children: 'Undo', onClick: () => void undoTrash(moved, id) },
-                });
-            } else {
-                cue('error');
-                const id = toast.add({
-                    type: 'error',
-                    title:
-                        moved.length === 0
-                            ? 'Couldn’t move to Trash'
-                            : `${went.length} of ${nodes.length} moved to Trash`,
-                    description: driveError(error),
-                    ...(moved.length > 0 && {
-                        timeout: 8_000,
-                        actionProps: {
-                            children: 'Undo',
-                            onClick: () => void undoTrash(moved, id),
-                        },
-                    }),
-                });
-            }
+            await trashSelection(queryClient, nodes, { folders: [folderId], setGone, setBack });
         } finally {
             setTrashing(false);
-            // One refresh for the whole batch, in the background: the rows have already gone,
-            // and once it lands the listing leaves them out itself.
-            const ids = new Set(went);
-            void refreshFolders(queryClient, folderId).then(() =>
-                setGone((current) => new Set([...current].filter((id) => !ids.has(id)))),
-            );
         }
     }
 

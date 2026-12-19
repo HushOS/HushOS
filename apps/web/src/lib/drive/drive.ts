@@ -392,13 +392,21 @@ export const beginTrash = (groupId: string | null) =>
             : { groupId },
         sessionNow(),
     );
-// Each held to the session it began in: a busy request is sent again a second later, by then
-// perhaps after a sign-out or a lock.
-export function trashNodes(nodes: DriveNode[], onMoved?: (ids: string[]) => void) {
-    return trashBatch(nodes, heldToSession(trashParts, sessionNow()), onMoved);
+// Each held to the session it began in (`stands`, sessionNow), an Undo to its trash's: a busy
+// request is sent again a second later, by then perhaps after a sign-out or a lock.
+export function trashNodes(
+    nodes: DriveNode[],
+    stands: () => boolean,
+    onMoved?: (ids: string[]) => void,
+) {
+    return trashBatch(nodes, heldToSession(trashParts, stands), onMoved);
 }
-export function restoreNodes(nodes: DriveNode[], onBack?: (back: DriveNode[]) => void) {
-    return restoreBatch(nodes, heldToSession(trashParts, sessionNow()), onBack);
+export function restoreNodes(
+    nodes: DriveNode[],
+    stands: () => boolean,
+    onBack?: (back: DriveNode[]) => void,
+) {
+    return restoreBatch(nodes, heldToSession(trashParts, stands), onBack);
 }
 
 /* The name a copy takes among `taken`: the original, else "name (copy)", "name (copy 2)", and so on. */
