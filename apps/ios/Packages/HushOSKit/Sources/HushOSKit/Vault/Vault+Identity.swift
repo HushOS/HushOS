@@ -227,6 +227,30 @@ extension Vault {
      */
     @discardableResult
     public func upgradeShares() async throws -> RotationOutcome {
+        do {
+            let (outcome, owed) = try await sealSharesAgain()
+            if owed { resealsOwed = true; resealRetry.failed() } else { resealsOwed = false; resealRetry.done() }
+            return outcome
+        } catch {
+            if Self.triesResealAgain(error) { resealsOwed = true; resealRetry.failed() }
+            throw error
+        }
+    }
+
+    /* The pass again, when the last one couldn't finish and its pause is over: asked after each sync that reached the server. */
+    public func finishReseals(now: Date = Date()) async {
+        guard resealsOwed, resealRetry.due(now) else { return }
+        _ = try? await upgradeShares()
+    }
+
+    /* No answer, a write held back, or an item re-keyed on the way: another pass may get through. Anything else waits for the next open. */
+    private static func triesResealAgain(_ error: Error) -> Bool {
+        if case DriveAPIError.stale = error { return true }
+        return Resumable.retryable(error) || FamilySync.unanswered(error)
+    }
+
+    private func sealSharesAgain() async throws -> (RotationOutcome, owed: Bool) {
+        var owedAgain = false
         var outcome = RotationOutcome()
         // The re-seals asked for so far: only these are acknowledged at the end, never one asked for while this pass ran.
         let requested = ResealTo.requests
@@ -239,7 +263,7 @@ extension Vault {
         // when one is on its way, and the settings a looking reader holds will do: a share missed is found next time.
         let owed = pending || !requested.isEmpty
         let reply = try await sharedByMeAnswer(join: !owed)
-        if reply.shares.isEmpty && requested.isEmpty { ResealPending.clear(for: keys.signingPublicKey); return outcome }
+        if reply.shares.isEmpty && requested.isEmpty { ResealPending.clear(for: keys.signingPublicKey); return (outcome, false) }
         let settings = owed ? try await loadSettings() : try await settingsToLook()
         let ledger = settings.ledger
         var looked: [String: Contact] = [:]
@@ -274,12 +298,15 @@ extension Vault {
                     sealing = try await trustGrantee(contact, follow: false)
                     sealed[contact.trustKey] = sealing
                 }
-                guard let item = await openAnywhere(share.node), let nodeKey = nodeKey(of: item) else {
-                    throw DriveAPIError.notFound("A shared item couldn’t be opened to seal it again.")
+                // A write like any other, each in its own turn: the item and its key are read once the rows are the server's.
+                try await inWriteTurn {
+                    guard let item = await openAnywhere(share.node), let nodeKey = nodeKey(of: item) else {
+                        throw DriveAPIError.notFound("A shared item couldn’t be opened to seal it again.")
+                    }
+                    let ctx = ShareContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, granteeUserId: pin.userId, granterUserId: session.userId)
+                    let envelope = try shareSeal(ctx: ctx, nodeKey: nodeKey, granter: keys, granteePublicKey: sealing.publicKey, granteeKemPublicKey: sealing.kem)
+                    try await api.resealShare(share.id, workspaceId: item.node.workspaceId, keyEpoch: item.node.keyEpoch, envelope: envelope)
                 }
-                let ctx = ShareContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, granteeUserId: pin.userId, granterUserId: session.userId)
-                let envelope = try shareSeal(ctx: ctx, nodeKey: nodeKey, granter: keys, granteePublicKey: sealing.publicKey, granteeKemPublicKey: sealing.kem)
-                try await api.resealShare(share.id, workspaceId: item.node.workspaceId, keyEpoch: item.node.keyEpoch, envelope: envelope)
                 outcome.rotated += 1
                 if followed { resealedTo.insert(grantee) }
             } catch let error as ContactError {
@@ -292,6 +319,7 @@ extension Vault {
                 failedFor.insert(grantee)
             } catch {
                 unfinished = true
+                if Self.triesResealAgain(error) { owedAgain = true }
                 failedFor.insert(grantee)
                 outcome.note(error)
             }
@@ -302,7 +330,7 @@ extension Vault {
         let done = resealedTo.subtracting(failedFor).union(unheld)
         ResealTo.acknowledge(requested.filter { done.contains($0.key) })
         if !unfinished { ResealPending.clear(for: keys.signingPublicKey) }
-        return outcome
+        return (outcome, owedAgain)
     }
 
     /*

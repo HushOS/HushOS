@@ -818,6 +818,9 @@ private struct LinkCard: View {
             do {
                 try await store.turnOffLink(link, for: item)
                 store.notify("Link turned off. Anyone who has it can’t open “\(item.name)” any more.")
+            } catch let partly as KeysStillToChange {
+                // Stopped on the server; what is left is this phone's to finish.
+                store.notify(partly.localizedDescription, important: true)
             } catch let partly as FamilyEndUnlisted {
                 store.notify(partly.localizedDescription, important: true)
             } catch {
@@ -1057,6 +1060,9 @@ private struct PersonAccessSheet: View {
             do {
                 try await store.revokeAndRotate(share, for: item)
                 store.notify("\(share.grantee.name.isEmpty ? share.grantee.email : share.grantee.name) can’t open “\(item.name)” any more")
+            } catch let partly as KeysStillToChange {
+                // Stopped on the server; what is left is this phone's to finish.
+                store.notify(partly.localizedDescription, important: true)
             } catch let partly as FamilyEndUnlisted {
                 store.notify(partly.localizedDescription, important: true)
             } catch {

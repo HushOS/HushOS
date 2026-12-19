@@ -517,6 +517,8 @@ extension OnFakeDrive {
             _ = try await restarted.vault.trustGrantee(try contact(server), follow: false)
             #expect(ResealTo.contains(maya))
             // The upgrade pass seals that share again, to her new keys and nothing else.
+            // The server's word on the workspace, as every write waits for.
+            await restarted.vault.adopt(workspace: WorkspaceView(workspaceId: workspace, changeSeq: nil, grant: nil, root: nil), key: try randomBytes(length: 32))
             let outcome = try await restarted.vault.upgradeShares()
             #expect(outcome.rotated == 1 && outcome.skipped.isEmpty)
             let resealed = try #require(server.resealed["share-1"])
@@ -579,6 +581,8 @@ extension OnFakeDrive {
             let restarted = await self.phone(server, folder: folder)
             _ = try await restarted.vault.hold(node, nodeKey: nodeKey, metadata: NodeMetadata(name: "plan.md", mime: nil, size: 3, modified: nil, attributes: [:]),
                                                 in: workspace)
+            // The server's word on the workspace, as every write waits for.
+            await restarted.vault.adopt(workspace: WorkspaceView(workspaceId: workspace, changeSeq: nil, grant: nil, root: nil), key: try randomBytes(length: 32))
             let outcome = try await restarted.vault.upgradeShares()
             #expect(outcome.rotated == 1)
             let resealed = try #require(server.resealed["share-1"])
@@ -672,6 +676,8 @@ extension OnFakeDrive {
                     "granteeIdentity": served(index == 0 ? identity.envelope : planted),
                 ])
             }
+            // The server's word on the workspace, as every write waits for.
+            await phone.vault.adopt(workspace: WorkspaceView(workspaceId: workspace, changeSeq: nil, grant: nil, root: nil), key: try randomBytes(length: 32))
             let outcome = try await phone.vault.upgradeShares()
             // The first is sealed to the keys she was added with; the second is never sealed on the strength of the first's verdict.
             #expect(server.resealed["share-1"] != nil)
@@ -988,6 +994,8 @@ extension OnFakeDrive {
             _ = try await other.vault.hold(node, nodeKey: try randomBytes(length: 32),
                                             metadata: NodeMetadata(name: "plan.md", mime: nil, size: 3, modified: nil, attributes: [:]), in: workspace)
             await other.vault.adopt(afterGuardCommit: { ResealPending.set(for: "the-next-signing-key") })
+            // The server's word on the workspace, as every write waits for.
+            await other.vault.adopt(workspace: WorkspaceView(workspaceId: workspace, changeSeq: nil, grant: nil, root: nil), key: try randomBytes(length: 32))
             let outcome = try await other.vault.upgradeShares()
             #expect(outcome.rotated == 1)
             // The pass sealed with the keys it read: the replacement begun meanwhile still waits for its own pass.
@@ -1035,6 +1043,8 @@ extension OnFakeDrive {
             defer { ResealPending.clear() }
             let signing = try await phone.vault.ownSigningKey()
             ResealPending.set(for: signing)
+            // The server's word on the workspace, as every write waits for.
+            await phone.vault.adopt(workspace: WorkspaceView(workspaceId: workspace, changeSeq: nil, grant: nil, root: nil), key: try randomBytes(length: 32))
             let outcome = try await phone.vault.upgradeShares()
             #expect(outcome.rotated == 1)
             #expect(server.resealed["share-1"] != nil)
@@ -1159,6 +1169,8 @@ extension OnFakeDrive {
                                             metadata: NodeMetadata(name: "plan.md", mime: nil, size: 3, modified: nil, attributes: [:]), in: workspace)
             let continued = maya
             await other.vault.adopt(afterGuardCommit: { ResealTo.add(continued) })
+            // The server's word on the workspace, as every write waits for.
+            await other.vault.adopt(workspace: WorkspaceView(workspaceId: workspace, changeSeq: nil, grant: nil, root: nil), key: try randomBytes(length: 32))
             let outcome = try await other.vault.upgradeShares()
             #expect(outcome.rotated == 1)
             // The pass acknowledges the request it read; the one made while it ran is still owed.

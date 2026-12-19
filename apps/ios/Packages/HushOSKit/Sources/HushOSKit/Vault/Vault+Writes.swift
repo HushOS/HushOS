@@ -824,10 +824,11 @@ extension Vault {
                 try await writing {
                     _ = try familyTarget(copy.node.workspaceId)
                     try sendingIntoFamily(copy.node.workspaceId)
-                    try await api.removeFile(copy.id, whileOnly: versionId, savedInto: folder, workspaceId: copy.node.workspaceId)
+                    // Not there any more: nothing is left of it. Only this request's answer says so, never one to the pull before it.
+                    do {
+                        try await api.removeFile(copy.id, whileOnly: versionId, savedInto: folder, workspaceId: copy.node.workspaceId)
+                    } catch DriveAPIError.notFound {}
                 }
-            } catch DriveAPIError.notFound {
-                // Not there any more: nothing is left of it.
             } catch DriveAPIError.stale {
                 return .changed
             } catch {
@@ -1237,6 +1238,13 @@ extension Vault {
                     etags[partNumber] = etag
                     progress(FileProgress.fraction(size: begun.plaintextSize, through: index + 1))
                 }
+                }
+                // A sync that broke off meanwhile left the own drive's rows behind the server: brought up to date as patiently as
+                // a part is sent, before the completion, which is refused otherwise with every byte already in the store.
+                if begun.workspaceId.lowercased() == shownWorkspace?.workspaceId.lowercased() {
+                    try await Resumable.run(sleep: { seconds in try await outsideWriteTurn { try await Task.sleep(for: .seconds(seconds)) } }) {
+                        try await catchUpBeforeWriting()
+                    }
                 }
             } catch {
                 await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)

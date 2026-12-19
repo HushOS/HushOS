@@ -540,17 +540,24 @@ extension Vault {
                                                     recordDigest: share.recordDigest, record: share.record))
             return
         }
-        var held = false
-        try await updateSettings {
-            held = $0.ledger.holdsShare(node: item.id, grantee: share.grantee.id)
-            $0.ledger.removeShare(node: item.id, grantee: share.grantee.id)
-        }
-        do {
-            try await api.revokeShare(share.id, workspaceId: item.node.workspaceId)
-        } catch {
-            // Refused, so nothing ended (made again since, 409 `conflict`): back in, or the live share would end at the next key change.
-            if held, !Self.endMayHaveLanded(error) { _ = try? await updateSettings { $0.ledger.addShare(node: item.id, grantee: share.grantee.id) } }
-            throw error
+        // In a write's turn: the drive catches up first, rather than this being refused with the ledger already changed.
+        try await inWriteTurn {
+            var held = false
+            try await updateSettings {
+                held = $0.ledger.holdsShare(node: item.id, grantee: share.grantee.id)
+                $0.ledger.removeShare(node: item.id, grantee: share.grantee.id)
+            }
+            let owed = rotationsOwed.add(item.id, in: item.node.workspaceId)
+            do {
+                try await api.revokeShare(share.id, workspaceId: item.node.workspaceId)
+            } catch {
+                // Refused, so nothing ended (made again since, 409 `conflict`): back in, or the live share would end at the next key change.
+                if !Self.endMayHaveLanded(error) {
+                    rotationsOwed.remove([owed])
+                    if held { _ = try? await updateSettings { $0.ledger.addShare(node: item.id, grantee: share.grantee.id) } }
+                }
+                throw error
+            }
         }
     }
 }

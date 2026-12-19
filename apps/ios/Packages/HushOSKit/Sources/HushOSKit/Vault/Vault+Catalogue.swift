@@ -162,14 +162,16 @@ extension Vault {
      * Before a write prepares anything: the workspace as the server has it (never the copy kept here), and the own drive's
      * rows brought to the server's head. A row opened from this device's copy may carry a key another device replaced
      * meanwhile: a move that wraps that key under its new folder is refused by the epoch it names, but a server from before
-     * that check would write it, and what is inside could never be opened again. The build's pull, or a pull of its own that leaves what it changed owed to the screens' next
-     * sync. One that doesn't get there refuses the write before it is prepared (`CatchingUp`): nothing was sent.
+     * that check would write it, and what is inside could never be opened again. The build's pull, or a pull of its own that
+     * leaves what it changed owed to the screens' next sync, whatever became of the build: one that stopped is no reason to
+     * refuse while the server answers, and a server that refuses says so itself. One that doesn't get there refuses the write
+     * before it is prepared (`CatchingUp`): nothing was sent.
      */
     func catchUpBeforeWriting() async throws {
         _ = try await loadWorkspace()
         // Only the server's answer: a copy kept here (out of reach) may hold a grant the server has replaced.
         guard workspace != nil else { throw CatchingUp() }
-        if rowsAheadOfServer, catalogueState == .ready, mirror != nil, let workspaceId = workspace?.workspaceId,
+        if rowsAheadOfServer, mirror != nil, let workspaceId = workspace?.workspaceId,
            let (report, error, feed) = try await withdrawingIfEnded({ try await runFeed(workspaceId, mark: catalogueMarks.makeSignpostID()) }) {
             catalogueOwed.formUnion(settle(report, in: workspaceId))
             if feedClient === feed {
@@ -289,6 +291,8 @@ extension Vault {
         case DriveAPIError.notAuthenticated: .signedOut
         case DriveAPIError.notFound, DriveAPIError.forbidden: .refused
         case DriveAPIError.server(401, _): .signedOut
+        // Said by the server before it reads anything: trying again won't mend it.
+        case DriveAPIError.server(426, _): .outdated
         case DriveAPIError.server(403, _), DriveAPIError.server(404, _), DriveAPIError.server(410, _): .refused
         case is DecodingError: .malformed
         default: .unreachable
@@ -308,11 +312,14 @@ extension Vault {
      * One session of the crate's feed, step by step, in the mirror's turn: its report, and the error that stopped a request
      * when one did. Nil when there is no mirror, or the crate refused an answer (a fault here, never the server's).
      */
-    private func runFeed(_ workspaceId: String, mark: OSSignpostID) async throws -> (report: SyncReport, error: Error?, feed: HushOSClient.Feed)? {
+    private func runFeed(_ workspaceId: String, mark: OSSignpostID, building: Bool = false) async throws -> (report: SyncReport, error: Error?, feed: HushOSClient.Feed)? {
         guard let mirror else { return nil }
         let feed = clientFeed(workspaceId)
         // What stopped a session is thrown as it is: a 401 between batches is the session's end, never a network's.
         return try await withFeedTurn {
+            // A build reads this device's copy again. From here, in its turn, never from when it was asked for: a write under way
+            // holds the turn, its rows are still the server's, and its next request would be refused.
+            if building { catalogueCaughtUp = false }
             var lastError: Error?
             let decoder = JSONDecoder()
             // The workspace key as the next batch was chosen: one that changed since leaves that batch's failures to retry.
@@ -546,7 +553,6 @@ extension Vault {
         defer { endBuilding() }
         catalogueState = .building
         catalogueBuildError = nil
-        catalogueCaughtUp = false
         let workspaceId: String
         // The copy kept here may answer for the workspace: the catalogue only draws from it (`displayWorkspace`).
         do { workspaceId = try await displayWorkspace().workspaceId } catch {
@@ -576,7 +582,7 @@ extension Vault {
         wantFirst(feed)
         let withdrawals = catalogueWithdrawals
         let ran: (report: SyncReport, error: Error?, feed: HushOSClient.Feed)?
-        do { ran = try await runFeed(workspaceId, mark: mark) } catch {
+        do { ran = try await runFeed(workspaceId, mark: mark, building: true) } catch {
             if Self.ends(error) { withdrawCatalogue(because: error) } else { catalogueState = .failed(ErrorWords.say(error) ?? ErrorWords.generic) }
             return false
         }

@@ -12,7 +12,7 @@ import HushOSCore
  * holds a node beside its parent (`deferChildren`): the children go once the
  * parent's key is the server's.
  */
-struct RotationView: Codable, Sendable {
+struct RotationView: Codable, Sendable, Equatable {
     let nodeId: String
     let targetEpoch: UInt64
 }
@@ -179,6 +179,9 @@ public enum RotationError: Error, LocalizedError {
     }
 }
 
+/* The item a rotation was asked for is deleted for good. */
+private struct RotationItemGone: Error {}
+
 /* What a rotation did: how many nodes it re-sealed, and why any person's share was not sealed again (each once). */
 public struct RotationOutcome: Sendable {
     public var rotated = 0
@@ -273,11 +276,66 @@ extension Vault {
      * Rotates the subtree under `item`. Shares the pins no longer vouch for are left out and
      * named in the outcome, so the person sees who lost access, rather than sealing to X25519
      * alone or to a key nobody checked.
+     *
+     * Owed until it is done (`RotationsOwed`): one that stops, or that the server couldn't be reached for, is made again by
+     * `rotationsToFinish`.
      */
     public func rotate(_ item: Opened, progress: @Sendable (Int) -> Void = { _ in }) async throws -> RotationOutcome {
-        // In the feed's turn, as every write: a batch of the catalogue's rows opening away from the actor never meets a key
-        // this walk stages or commits, and files nothing over it (Vault+Batch).
-        try await withFeedTurn { try await rotateInTurn(item, progress: progress) }
+        // In a write's turn, the drive caught up with the server: a batch of the catalogue's rows opening away from the actor
+        // never meets a key this walk stages or commits, and files nothing over it (Vault+Batch).
+        try await inWriteTurn {
+            // The stops this change answers for: one that comes while it runs is answered by the next.
+            let owed = Set(rotationsOwed.entries(in: item.node.workspaceId).filter { $0.nodeId == item.id.lowercased() }.map(\.token))
+            let outcome: RotationOutcome
+            do { outcome = try await rotateInTurn(opened[item.ref] ?? item, progress: progress) } catch is RotationItemGone {
+                // Deleted for good: there is nothing left to open with the keys it had.
+                rotationsOwed.remove(owed)
+                return RotationOutcome()
+            }
+            rotationsOwed.remove(owed)
+            return outcome
+        }
+    }
+
+    /*
+     * What is still to be re-keyed since its share or link was stopped, oldest first, for the app to walk after a sync. What
+     * the server deleted is let go of; what can't be looked up now (in the Trash, no network) stays owed.
+     */
+    public func rotationsToFinish() async throws -> [Opened] {
+        let workspaceId = try await loadWorkspace().workspaceId
+        var items: [Opened] = []
+        for entry in rotationsOwed.entries(in: workspaceId) where !items.contains(where: { $0.id.lowercased() == entry.nodeId }) {
+            if let feed = catalogueFeed, catalogueWhole, !rowsAheadOfServer, feed.place(id: entry.nodeId) == nil {
+                rotationsOwed.remove([entry.token])
+                continue
+            }
+            if let item = try? await resolve(entry.nodeId) { items.append(item) }
+        }
+        return items
+    }
+
+    /* Whether any item's keys are still to change. */
+    public func hasRotationsToFinish() -> Bool {
+        shownWorkspace.map { !rotationsOwed.entries(in: $0.workspaceId).isEmpty } ?? false
+    }
+
+    /*
+     * The server's rotation of `rootId`, begun or under way. One key change runs at a time in a drive: another item's that a
+     * device began and left (the app ended, a tab closed) is walked to its end here first, as any device may, rather than
+     * keeping this one waiting for a device that may never come back.
+     */
+    private func startedRotation(of rootId: String, in ws: String, progress: @Sendable (Int) -> Void) async throws -> (RotationView, skipped: [String]) {
+        func start() async throws -> RotationView {
+            do { return try await api.startRotation(workspaceId: ws, nodeId: rootId) } catch DriveAPIError.notFound { throw RotationItemGone() }
+        }
+        do { return (try await start(), []) } catch DriveAPIError.rotating(let why) {
+            guard let other = try await api.workspace().rotation, other.nodeId.lowercased() != rootId.lowercased() else { throw DriveAPIError.rotating(why) }
+            let skipped: [String]
+            do { skipped = try await rotateInTurn(try await resolve(other.nodeId), progress: progress).skipped } catch is RotationItemGone {
+                throw DriveAPIError.rotating(why)
+            }
+            return (try await start(), skipped)
+        }
     }
 
     private func rotateInTurn(_ item: Opened, progress: @Sendable (Int) -> Void) async throws -> RotationOutcome {
@@ -288,7 +346,7 @@ extension Vault {
         // Every record is checked as it was before it is signed again: without whom to trust, nothing starts.
         let trusted: TrustedSigners
         do { trusted = try await signers() } catch { throw RotationError.untrusted }
-        let started = try await api.startRotation(workspaceId: ws, nodeId: rootId)
+        let (started, skippedBefore) = try await startedRotation(of: rootId, in: ws, progress: progress)
         let target = started.targetEpoch
         // The root's chain must be open: its parent key is what the new root key wraps under.
         // That chain and nothing beside it: an item that doesn't open in the same folder has no part in this.
@@ -306,7 +364,7 @@ extension Vault {
             epochs[id] = kept.epoch
             previous[id] = (kept.previousEpoch, kept.previousKey)
         }
-        var outcome = RotationOutcome()
+        var outcome = RotationOutcome(skipped: skippedBefore)
         var cursor = WorkCursor()
         var touched: Set<String> = [rootId]
         func ref(_ id: String) -> NodeRef { NodeRef(workspaceId: ws, nodeId: id) }
