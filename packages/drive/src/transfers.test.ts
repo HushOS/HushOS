@@ -411,6 +411,65 @@ describe('transfer manager', () => {
         expect(h.server.completed).toHaveLength(1);
     });
 
+    test.each(
+        (['begin', 'completion', 'attach'] as const).flatMap((stage) => [
+            [stage, 'its client closes', true] as const,
+            [stage, 'its feed catches up', false] as const,
+        ]),
+    )(
+        'an upload whose %s waits for a feed behind ends with its workspace’s wipe, and nothing is sent once %s',
+        async (stage, _how, closes) => {
+            let release!: () => void;
+            const waited = new Promise<void>((resolve, reject) => {
+                release = closes ? () => reject(new WriteRefused(DRIVE_CLOSED)) : resolve;
+            });
+            waited.catch(() => {});
+            let waiting = false;
+            const holders = new Set<string>();
+            const h = harness({
+                conflict: stage === 'attach',
+                claim: (id) => {
+                    holders.add(id);
+                    return { held: Promise.resolve(true), release: () => void holders.delete(id) };
+                },
+                writable: async () => {
+                    if (!waiting) return;
+                    await waited;
+                },
+            });
+            // The write gate keeps the request back, and the upload waits in `writable` from then on.
+            const api = h.api as DriveApi;
+            const asked: string[] = [];
+            const keepBack = (what: string) => async () => {
+                asked.push(what);
+                waiting = true;
+                throw new WriteRefused();
+            };
+            if (stage === 'begin') api.beginUpload = keepBack('begin');
+            if (stage === 'completion') api.completeUpload = keepBack('completion');
+            if (stage === 'attach') api.attachUpload = keepBack('attach');
+            h.manager.enqueue([{ file: fakeFile(CHUNK), parent: node('root', null) }]);
+            await settle(2_000);
+            expect(asked).toEqual([stage]);
+            expect(holders.size).toBe(1);
+
+            await h.manager.forgetWorkspace('ws');
+            // At once, though what it waited for hasn't answered.
+            expect(h.manager.getState().uploads).toEqual([]);
+            expect(holders.size).toBe(0);
+            const calls = h.calls.length;
+            release();
+            await settle(2_000);
+            expect(asked).toEqual([stage]);
+            expect(h.server.completed).toEqual([]);
+            expect(h.server.attached).toEqual([]);
+            // Nothing sealed for it either, nor written back to the device.
+            expect(h.calls.slice(calls).filter((call) => call !== 'driveUploadForget')).toEqual([]);
+            expect(h.journal.entries.size + h.journal.queued.size).toBe(0);
+            expect(h.manager.getState().uploads).toEqual([]);
+        },
+    );
+
     test('a stalled server abort never keeps the worker from forgetting the cancelled upload', async () => {
         const h = harness();
         const [id] = h.manager.enqueue([{ file: fakeFile(6 * CHUNK), parent: node('root', null) }]);

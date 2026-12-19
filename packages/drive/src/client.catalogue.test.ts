@@ -2081,11 +2081,13 @@ describe('the write gate', () => {
             })),
         );
         const status = () => ids.map((id) => h.item(id!).error ?? h.item(id!).status);
+        let renames = 0;
         // Meanwhile another device changes things now and then, and the app polls.
         while (
             status().some((one) => ['queued', 'preparing', 'uploading', 'completing'].includes(one))
         ) {
-            if (landed % 10 === 9) s.rename('notes.md', `notes-${landed}.md`);
+            // Once for every ten files that land, however long they take to.
+            if (landed >= 10 * (renames + 1)) s.rename('notes.md', `notes-${++renames}.md`);
             await client.changesSince(WS, await head(s));
             await late(3);
         }
