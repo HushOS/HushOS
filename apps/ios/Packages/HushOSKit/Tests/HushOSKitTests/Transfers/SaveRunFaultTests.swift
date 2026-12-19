@@ -13,15 +13,15 @@ import Testing
  * - everything the drive published is named by a row that survived (itself or a folder above it), or counted in what
  *   the run said it kept, or said to be what may remain;
  * - nothing the journal offers at the next launch is a save that finished;
- * - the next launch, from the journal alone, removes everything of a run that did not finish, and aborts every
- *   reservation the journal knew of.
+ * - the next launch, from the journal alone, removes everything of a run that did not finish, or leaves a folder whose
+ *   contents no row names in the Trash and says so, and aborts every reservation the journal knew of.
  *
  * A new wait is covered by adding it to `Point`. Process death is everything failing from that point: nothing more
  * reaches the drive or the disk.
  */
 
 enum Point: String, CaseIterable, Sendable {
-    case listing, folder, begin, part, read, complete, journal, abort, trash, purge
+    case listing, folder, begin, part, read, complete, journal, abort, trash, look, purge
 }
 
 /*
@@ -38,6 +38,7 @@ extension Point {
         let people: [Fault] = [.cancel, .signout, .lock]
         switch self {
         case .listing: return [.network, .refused, .death, .outage] + people
+        case .look: return [.network, .refused, .death, .outage] + people
         case .part: return [.network, .death, .outage] + people
         // A streamed file's read, after its reservation is recorded: the entry found damaged (refused), the process
         // dying or the network going while it is read, or the person cancelling, signing out or locking then.
@@ -172,6 +173,13 @@ final class FaultWorld: @unchecked Sendable {
             return fates
         }
     }
+    var changed: ChangedItems {
+        lock.withLock {
+            ChangedItems(parents: nodes.filter { $0.value.state != "purged" }.mapValues(\.parent), gone: Set(nodes.filter { $0.value.state == "purged" }.keys))
+        }
+    }
+    /* In the Trash, itself or with a folder above it. */
+    func inTrash(_ id: String) -> Bool { lineage(id).contains { above in lock.withLock { nodes[above]?.state } == "trash" } }
     /* A folder deleted forever takes everything inside it. */
     private func gone(_ id: String) -> Bool {
         guard let node = nodes[id] else { return true }
@@ -290,6 +298,11 @@ struct FaultyDrive: SaveRunWriter {
         return try await call(.purge, { world.purge(ids) }, refused: { Dictionary(uniqueKeysWithValues: ids.map { ($0, .refused) }) })
     }
     func mayPurge(_ workspaceId: String) async -> Bool? { true }
+    func feedReached(_ workspaceId: String) async -> Int { 0 }
+    func changedSince(_ since: Int, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> ChangedItems {
+        guard stillOn() else { throw CancellationError() }
+        return try await call(.look, { world.changed }, refused: refuse)
+    }
 }
 
 /* The run a fault's act reaches (a cancel), set once it starts. */
@@ -430,13 +443,17 @@ final class RunBox: @unchecked Sendable {
         let dead = world.dead
         let signedOut = world.signedOut
         var excused = false
+        // What a stop left in the Trash, and said so, has no row: the person puts it back or empties the Trash.
+        var inTrashSaid = false
+        func said(_ id: String) -> Bool { excused || (inTrashSaid && world.inTrash(id)) }
         if case .stopped(let stopped) = played.outcome, !dead {
             let message = stopped.message
             // "You'll be asked about it next time" promises a row; only "can no longer remove it", and a sign-out's
             // "may still be there", excuse an unnamed node.
             excused = message.contains("can no longer remove it") || (signedOut && message.contains("may still be there"))
-            let said = stopped.keptVersions + stopped.uncertainVersions
-            if world.versions > said { found.append("\(world.versions) versions published, \(said) said") }
+            inTrashSaid = message.contains("is in the Trash")
+            let counted = stopped.keptVersions + stopped.uncertainVersions
+            if world.versions > counted { found.append("\(world.versions) versions published, \(counted) said") }
             // Never claiming more than is so.
             if message.contains("Nothing was saved"), !world.published.isEmpty || world.versions > 0 {
                 found.append("says nothing was saved: \(world.published.count) there, \(world.versions) versions")
@@ -450,14 +467,17 @@ final class RunBox: @unchecked Sendable {
             if world.versions < made.versions { found.append("a saved version isn't there") }
         } else if signedOut {
             // The journal went with the account: only what it said may remain may be there.
-            if !dead, !excused { for id in world.published { found.append("\(id) is there after a sign-out that didn't say so") } }
+            if !dead { for id in world.published where !said(id) { found.append("\(id) is there after a sign-out that didn't say so") } }
         } else {
-            for id in world.published where !world.lineage(id).contains(where: named.contains) && !excused {
+            for id in world.published where !world.lineage(id).contains(where: named.contains) && !said(id) {
                 found.append("\(id) is published, named by no row")
             }
             let healthy = FaultyDrive(world: world, healthy: true)
-            for row in offered { _ = await SaveRuns.cleanUp(row, writer: healthy, journal: disk) }
-            if !excused { for id in world.published { found.append("\(id) is still there after the next launch's clean-up") } }
+            var keptInTrash = false
+            for row in offered where await SaveRuns.cleanUp(row, writer: healthy, journal: disk) == .keptInTrash { keptInTrash = true }
+            for id in world.published where !said(id) && !(keptInTrash && world.inTrash(id)) {
+                found.append("\(id) is still there after the next launch's clean-up")
+            }
             // Only a folder whose creation may still land keeps its row past that launch; once the creation window
             // has passed, the launch after settles it.
             for row in disk.list() where row.done != true && (!row.uploadIds.isEmpty || !row.nodeIds.allSatisfy({ row.uncertain?[$0] != nil })) {
@@ -482,7 +502,7 @@ final class RunBox: @unchecked Sendable {
         guard case .finished = clean.outcome else { Issue.record("\(name): a clean run didn't finish"); return }
         var counts = clean.world.reached
         // The clean-up's waits are only reached once something fails: tried a few times each.
-        for point in [Point.abort, .trash, .purge] { counts[point] = max(counts[point] ?? 0, 3) }
+        for point in [Point.abort, .trash, .look, .purge] { counts[point] = max(counts[point] ?? 0, 3) }
         counts[.journal] = (counts[.journal] ?? 0) + 2
         var failures: [String] = []
         var tried = 0

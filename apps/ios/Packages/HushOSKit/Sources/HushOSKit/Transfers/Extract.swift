@@ -390,7 +390,7 @@ public enum Extract {
             if let stopped, cancelled { throw stopped }
             if let saved = kept.saved { throw saved }
             // What could not be removed is said with the failure.
-            if let stopped, stopped.cleanup == .left { throw ExtractRefused("\(message(of: kept.refused ?? error)) \(stopped.message)") }
+            if let stopped, stopped.cleanup.leavesSome { throw ExtractRefused("\(message(of: kept.refused ?? error)) \(stopped.message)") }
             throw thrown(error, kept)
         }
     }

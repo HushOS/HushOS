@@ -16,7 +16,7 @@ import Testing
  * there and none of it is offered for deletion, and `stale` means a real race. (The room check reads the account's
  * storage outside FakeDrive, so it is not one of these waits here; the web's harness fails it.)
  */
-enum EnginePoint: String, CaseIterable, Sendable { case listing, allocate, folder, begin, part, complete, abort, trash, purge, journal }
+enum EnginePoint: String, CaseIterable, Sendable { case listing, allocate, folder, begin, part, complete, abort, trash, look, purge, journal }
 /*
  * `revoked`: from that wait on, the share has ended and the server answers 404 for it. `signout`: the person signs out
  * (runs abandoned, the journal gone). `slow`: a journal write takes its time and the process dies before it lands.
@@ -47,6 +47,7 @@ extension EnginePoint {
         case ("POST", 3, "uploads", "complete"): return .complete
         case ("POST", 3, "uploads", "abort"): return .abort
         case ("POST", 3, "workspaces", "trash-batch"): return .trash
+        case ("GET", 3, "workspaces", "changes"): return .look
         case ("DELETE", 2, "nodes", _): return .purge
         default: return nil
         }
@@ -155,6 +156,12 @@ extension OnFakeDrive {
                             return ["id": id, "status": "trashed"]
                         }
                     }])
+                }
+                // The feed, whole: every node as the server has it now.
+                if point == .look {
+                    return (200, ["changes": try server.locked { server.nodes.values.map { $0 } }.map { node in
+                        ["kind": "node", "changeSeq": 1, "node": try JSONSerialization.jsonObject(with: JSONEncoder().encode(node))]
+                    }, "nextCursor": 1, "hasMore": false, "resync": false])
                 }
                 if point == .purge {
                     let id = parts.last ?? ""
@@ -333,8 +340,13 @@ extension OnFakeDrive {
             let named = Set(rows.flatMap(\.nodeIds))
             let out = published(s)
             var excused = false
+            // What a stop left in the Trash, and said so, has no row: the person puts it back or empties the Trash.
+            var inTrashSaid = false
+            func inTrash(_ id: String) -> Bool { lineage(s, id).contains { s.world.trashed.contains($0) } }
+            func said(_ id: String) -> Bool { excused || (inTrashSaid && inTrash(id)) }
             if case .stopped(let stopped) = outcome, !dead {
                 excused = stopped.message.contains("can no longer remove it") || (signedOut && stopped.message.contains("may still be there"))
+                inTrashSaid = stopped.message.contains("is in the Trash")
                 if stopped.message.contains("Nothing was saved"), !out.isEmpty || versions(s) > 0 {
                     found.append("says nothing was saved: \(out.count) there, \(versions(s)) versions")
                 }
@@ -346,16 +358,19 @@ extension OnFakeDrive {
             let offered = rows.filter { $0.done != true }
             if signedOut, !(outcome.isFinished && offered.isEmpty) {
                 // The journal went with the account: what is there must have been said to remain.
-                if !dead, !excused { for id in out { found.append("\(id) is there after a sign-out that didn't say so") } }
+                if !dead { for id in out where !said(id) { found.append("\(id) is there after a sign-out that didn't say so") } }
             } else if case .finished(let made) = outcome, offered.isEmpty {
                 for id in made.nodes where !out.contains(id) { found.append("a saved result \(id) isn't there") }
                 if versions(s) < made.saved { found.append("a saved version isn't there") }
                 for current in made.stale where versions(s) == 0 { found.append("said stale (naming \(current ?? "none")), but nobody else saved") }
             } else {
-                for id in out where !lineage(s, id).contains(where: named.contains) && !excused { found.append("\(id) is published, named by no row") }
+                for id in out where !lineage(s, id).contains(where: named.contains) && !said(id) { found.append("\(id) is published, named by no row") }
                 // The next launch, from the journal alone, on a working network.
-                for row in offered { _ = await SaveRuns.cleanUp(row, writer: s.vault, journal: disk) }
-                if !excused { for id in published(s) { found.append("\(id) is still there after the next launch's clean-up") } }
+                var keptInTrash = false
+                for row in offered where await SaveRuns.cleanUp(row, writer: s.vault, journal: disk) == .keptInTrash { keptInTrash = true }
+                for id in published(s) where !said(id) && !(keptInTrash && inTrash(id)) {
+                    found.append("\(id) is still there after the next launch's clean-up")
+                }
                 // Only a folder whose creation may still land keeps its row past that launch; once the creation window
                 // has passed, the launch after settles it.
                 for row in disk.list() where row.done != true && (!row.uploadIds.isEmpty || !row.nodeIds.allSatisfy({ row.uncertain?[$0] != nil })) {
@@ -384,7 +399,7 @@ extension OnFakeDrive {
                 // sets up a whole FakeDrive and vault, so the full product would take many minutes.
                 var plans: [EnginePlan] = []
                 for point in EnginePoint.allCases {
-                    let reached = max(1, counts[point] ?? 0, [.abort, .trash, .purge].contains(point) ? 3 : 0)
+                    let reached = max(1, counts[point] ?? 0, [.abort, .trash, .look, .purge].contains(point) ? 3 : 0)
                     let ks = Array(Set([1] + (reached > 1 ? [2 + Int(random.next() % UInt64(reached - 1))] : []))).sorted()
                     for k in ks { for fault in point.faults { plans.append(EnginePlan(point: point, k: k, fault: fault)) } }
                 }

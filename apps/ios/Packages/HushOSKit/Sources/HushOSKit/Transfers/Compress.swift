@@ -176,7 +176,7 @@ public enum Compress {
         if let upload, upload is SaveRefused || upload is SaveRunStopped || endsSession(upload) { return upload }
         if let core {
             let words = words(core)
-            return CompressRefused(stopped.cleanup == .left ? "\(words) \(stopped.message)" : words)
+            return CompressRefused(stopped.cleanup.leavesSome ? "\(words) \(stopped.message)" : words)
         }
         return error
     }

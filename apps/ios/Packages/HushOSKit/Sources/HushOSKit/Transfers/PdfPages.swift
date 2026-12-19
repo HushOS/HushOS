@@ -301,7 +301,7 @@ public enum PdfPages {
     static func stopped(_ error: Error, _ stopped: SaveRunStopped) -> Error {
         if error is ToolCancelled || error is CancellationError { return stopped }
         if stopped.refusedSession != nil { return stopped }
-        guard stopped.cleanup == .left else { return error }
+        guard stopped.cleanup.leavesSome else { return error }
         let reason = (error as? ImagesPdfRefused)?.message ?? (error as? ToolFailed)?.message ?? ErrorWords.say(error) ?? toolFailedMessage()
         return ImagesPdfRefused("\(reason) \(stopped.message)")
     }

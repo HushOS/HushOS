@@ -367,6 +367,10 @@ actor TextBench: SaveRunWriter {
     func trash(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] { [:] }
     func purge(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] { [:] }
     func mayPurge(_ workspaceId: String) async -> Bool? { true }
+    func feedReached(_ workspaceId: String) async -> Int { 0 }
+    func changedSince(_ since: Int, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> ChangedItems {
+        throw DriveAPIError.server(400, "not asked")
+    }
 }
 
 @Suite(.serialized) struct TextSaveTests {

@@ -72,7 +72,9 @@ extension OnFakeDrive {
          * A save run into the family's top folder, end to end through the real vault: a folder, a file in it, and a new
          * version of the family's file, each through the family's write gate. Then a cancel: the folder and the file go
          * to the Trash and are deleted forever, through the gate too; the version is kept. Fails if the clean-up's trash
-         * or purge is sent outside a write the gate knows (refused before it leaves, the results left behind).
+         * or purge is sent outside a write the gate knows (refused before it leaves, the results left behind). The same
+         * cancel after another member put the family's file in that folder leaves it in the family's Trash with the file:
+         * fails if it is deleted for everyone.
          */
         @Test func aSaveRunIntoAFamilyFolderSavesThroughTheGateAndACancelRemovesWhatItMade() async throws {
             let family = try FamilyFixture()
@@ -98,6 +100,13 @@ extension OnFakeDrive {
             #expect(server.node(out.id) == nil)
             #expect(server.node(made.id) == nil)
             #expect(server.node(family.fileId) != nil)
+            #expect(rows.list().isEmpty)
+            let again = try await SaveRun.start(writer: vault, targets: [top], results: [], journal: rows, pause: { _ in })
+            let filled = try await again.folder("Out", in: top, sources: .ownWriting)
+            server.lock.withLock { server.tree[family.fileId] = server.tree[family.fileId]!.with(parentId: filled.id) }
+            #expect(await again.cancel().cleanup == .keptInTrash)
+            #expect(server.node(filled.id)?.trashedAt != nil)
+            #expect(server.node(family.fileId)?.parentId == filled.id)
             #expect(rows.list().isEmpty)
         }
 

@@ -111,6 +111,7 @@ actor FakeWriter: SaveRunWriter {
             throw DriveAPIError.transport("The network connection was lost.")
         }
         live.insert("made-\(name)")
+        places["made-\(name)"] = folder.id
         if loseAnswer { throw DriveAPIError.transport("The network connection was lost.") }
         return opened("made-\(name)", parent: folder.id)
     }
@@ -169,7 +170,10 @@ actor FakeWriter: SaveRunWriter {
         }
         await landing?()
         finish("up-\(n)")
-        if replacing == nil { live.insert(nodeId) }
+        if replacing == nil {
+            live.insert(nodeId)
+            places[nodeId] = folder.id
+        }
         return opened(landedAs ?? nodeId, parent: landsIn ?? folder.id, name: name)
     }
     /* What each streamed upload read, in full, once it landed. */
@@ -297,6 +301,25 @@ actor FakeWriter: SaveRunWriter {
     func mayPurge(_ workspaceId: String) async -> Bool? {
         sent.append("may-purge")
         return member
+    }
+    /* The folder each item is in, whoever put it there; what the feed was asked from, and a hook that runs before it answers. */
+    var places: [String: String] = [:]
+    var lookedSince: [Int] = []
+    var feeding: (@Sendable () throws -> Void)?
+    var unspoken = Set<String>()
+    func put(_ id: String, in folder: String) { places[id] = folder }
+    func set(feeding: @escaping @Sendable () throws -> Void) { self.feeding = feeding }
+    func leaveOut(_ id: String) { unspoken.insert(id) }
+    func feedReached(_ workspaceId: String) async -> Int { 41 }
+    func changedSince(_ since: Int, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> ChangedItems {
+        guard stillOn() else { throw CancellationError() }
+        lookedSince.append(since)
+        try feeding?()
+        if offline { throw DriveAPIError.transport("offline") }
+        // An item a test only says is there (a row's) sits in the run's folder.
+        var parents = Dictionary(uniqueKeysWithValues: live.union(trashed).map { ($0, "f") }).merging(places) { _, at in at }
+        for id in unspoken { parents[id] = nil }
+        return ChangedItems(parents: parents, gone: purged)
     }
 }
 
@@ -818,6 +841,89 @@ let own = SaveSources.ownWriting
         #expect(rows.list().first?.nodeIds == [made.id])
         _ = await run.cancel()
         #expect(await writer.purged == [made.id])
+    }
+
+    /*
+     * Deleting a folder forever takes everything in it: one that holds anything the run didn't put there, at any depth, or
+     * that the server didn't answer about, is left in the Trash, whole, and said so; the run's other results still go. Fails
+     * if a file someone moved into the run's folder is deleted for good by a Cancel.
+     */
+    @Test func aCancelLeavesAFolderHoldingSomeoneElsesFileInTheTrash() async throws {
+        let cases: [(String, SaveCleanup, (FakeWriter) async -> Void)] = [
+            ("only the run's own", .deleted, { _ in }),
+            ("theirs in it", .keptInTrash, { await $0.put("theirs", in: "made-Archive") }),
+            ("theirs in a folder inside it", .keptInTrash, { await $0.put("theirs", in: "made-Photos") }),
+            ("no answer", .keptInTrash, { await $0.set(feeding: { throw DriveAPIError.transport("The network connection was lost.") }) }),
+            ("the server doesn't speak of it", .keptInTrash, { await $0.leaveOut("made-Archive") }),
+        ]
+        for (what, cleanup, meanwhile) in cases {
+            let writer = FakeWriter()
+            let rows = journal()
+            let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: rows)
+            let made = try await run.folder("Archive", sources: own)
+            let inner = try await run.folder("Photos", in: made, sources: own)
+            _ = try await run.file(Data([1]), name: "inside.txt", mime: nil, sources: own, in: inner)
+            _ = try await run.file(Data([1]), name: "beside.txt", mime: nil, sources: own)
+            await meanwhile(writer)
+            let stopped = await run.cancel()
+            #expect(stopped.cleanup == cleanup, "\(what)")
+            #expect(await writer.purged == (cleanup == .deleted ? ["made-Archive", "node-2"] : ["node-2"]), "\(what)")
+            #expect(stopped.message == (cleanup == .deleted ? SaveRuns.cancelled
+                                        : "Cancelled. What was made is in the Trash, not deleted, since something else may be in it."), "\(what)")
+            #expect(rows.list().isEmpty, "\(what)")
+            // Asked from where this device had read the feed to as the run started, not from its beginning.
+            #expect(await writer.lookedSince == [41], "\(what)")
+        }
+    }
+
+    /* A file of the run's someone moved into the kept folder stays with it: no delete it would be refused, and no row left for it. */
+    @Test func aResultMovedIntoAKeptFolderStaysWithIt() async throws {
+        let writer = FakeWriter()
+        let rows = journal()
+        let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: rows)
+        _ = try await run.folder("Archive", sources: own)
+        _ = try await run.file(Data([1]), name: "beside.txt", mime: nil, sources: own)
+        await writer.put("node-1", in: "made-Archive")
+        await writer.put("theirs", in: "made-Archive")
+        // Inside a folder in the Trash, not in it on its own: the server refuses to delete it forever.
+        await writer.busy("node-1")
+        #expect(await run.cancel().cleanup == .keptInTrash)
+        #expect(await writer.purged.isEmpty)
+        #expect(rows.list().isEmpty)
+    }
+
+    /*
+     * An interrupted run's row names the folder it made, not what went into it: one that holds anything is left in the
+     * Trash, one that holds nothing is deleted, and one offered again with how many items it holds goes with them, as the
+     * person was told. Fails if a Delete at the next open takes what someone put there since.
+     */
+    @Test func anInterruptedRunsFolderIsDeletedForeverOnlyWhenEmptyOrToldOf() async throws {
+        for (holds, inside, cleanup) in [(nil, true, SaveCleanup.keptInTrash), (nil, false, .deleted), (1, true, .deleted)] as [(Int?, Bool, SaveCleanup)] {
+            let writer = FakeWriter()
+            await writer.seed(live: ["made"])
+            if inside { await writer.put("unknown", in: "made") }
+            let rows = journal()
+            try rows.put(SaveRunRow(id: "r", workspaceId: "ws", nodeIds: ["made"], uploadIds: [], at: Date(), launch: "an-earlier-launch", holds: holds, since: 7))
+            let row = try #require(await SaveRuns.interrupted(writer: writer, journal: rows).first)
+            #expect(await SaveRuns.cleanUp(row, writer: writer, journal: rows) == cleanup)
+            #expect(await writer.purged == (cleanup == .deleted ? ["made"] : []))
+            #expect(rows.list().isEmpty)
+            #expect(await writer.lookedSince == (holds == nil ? [7] : []))
+        }
+    }
+
+    /* A sign-out while the server is asked what a folder holds: nothing is deleted under whoever is in next. */
+    @Test func aSignOutWhileAFolderIsLookedIntoDeletesNothing() async throws {
+        let epoch = SaveRunJournal.Epoch()
+        let writer = FakeWriter()
+        await writer.seed(live: ["made"])
+        await writer.set(feeding: { epoch.end() })
+        let rows = journal(epoch)
+        let row = SaveRunRow(id: "r", workspaceId: "ws", nodeIds: ["made"], uploadIds: [], at: Date(), launch: "an-earlier-launch")
+        try rows.put(row)
+        #expect(await SaveRuns.cleanUp(row, writer: writer, journal: rows) == .left)
+        #expect(await writer.purged.isEmpty)
+        #expect(await !writer.sent.contains("purge"))
     }
 
     @Test func aKeyChangeStillWalkingTheFolderIsWaitedOutNotFailed() async throws {
@@ -2512,6 +2618,69 @@ extension OnFakeDrive {
             await #expect(throws: CancellationError.self) {
                 _ = try await vault.lookFolder(server.root, in: server.workspace, while: { on.value })
             }
+            #expect(pages.value == 1)
+            server.intercept = nil
+        }
+
+        /*
+         * The real vault against the server: another device moves a file into the folder a run made, which this phone never
+         * hears of, and the run is cancelled. The folder is in the Trash with their file in it, and nothing was deleted
+         * forever; without their file the same cancel deletes the folder. The feed is read two changes at a time, from where
+         * this phone had read it to. Fails if the clean-up goes by this phone's own copy, or stops at a page.
+         */
+        @Test(arguments: [false, true]) func aFileMovedIntoTheRunsFolderByAnotherDeviceSurvivesACancel(_ moved: Bool) async throws {
+            let feed = try FeedServer()
+            let server = feed.drive
+            let vault = try await CatalogueFeedTests().vault(feed)
+            #expect(await vault.buildCatalogue())
+            let reached = await vault.feedReached(server.workspace)
+            #expect(reached == 6)
+            server.madeAt = 10
+            let deletes = Locked<[String]>([])
+            server.intercept = { method, parts, body in
+                if method == "POST", parts.last == "trash-batch" {
+                    let ids = body["nodeIds"] as? [String] ?? []
+                    for id in ids { feed.trash(id, at: 20) }
+                    return (200, ["results": ids.map { ["id": $0, "status": "trashed", "trashedAt": "2026-12-01T00:00:00.000Z", "changeSeq": 20] }])
+                }
+                guard method == "DELETE", parts.count == 4, parts[2] == "nodes" else { return nil }
+                deletes.value.append(parts[3])
+                return (200, ["purged": true])
+            }
+            defer { server.intercept = nil }
+            let target = try #require(try await vault.children(of: server.root).first { $0.id == server.b })
+            let run = try await SaveRun.start(writer: vault, targets: [target], results: [], journal: journal())
+            let out = try await run.folder("Out", in: target, sources: own)
+            let inner = try await run.folder("Inner", in: out, sources: own)
+            let deeper = try await run.folder("Deeper", in: inner, sources: own)
+            feed.show(out.id, at: 10)
+            feed.show(inner.id, at: 11)
+            feed.show(deeper.id, at: 12)
+            if moved {
+                server.locked { server.nodes[server.f] = server.nodes[server.f]!.with(parentId: deeper.id) }
+                feed.show(server.f, at: 13)
+            }
+            feed.asked = []
+            let stopped = await run.cancel()
+            #expect(stopped.cleanup == (moved ? .keptInTrash : .deleted))
+            #expect(deletes.value == (moved ? [] : [out.id]))
+            #expect(feed.asked.first == reached)
+            #expect(feed.asked.count > 1)
+        }
+
+        /* A look at the feed asks for no next page after a sign-out: it ends unanswered, never judged from what it saw. */
+        @Test func aFeedLookAsksForNoPageAfterASignOut() async throws {
+            let server = try FakeDrive()
+            let vault = try await vault(server)
+            let on = Locked(true)
+            let pages = Locked(0)
+            server.intercept = { method, parts, _ in
+                guard method == "GET", parts.last == "changes" else { return nil }
+                pages.value += 1
+                on.value = false
+                return (200, ["changes": [Any](), "nextCursor": pages.value, "hasMore": pages.value == 1, "resync": false])
+            }
+            await #expect(throws: CancellationError.self) { _ = try await vault.changedSince(0, in: server.workspace, while: { on.value }) }
             #expect(pages.value == 1)
             server.intercept = nil
         }
