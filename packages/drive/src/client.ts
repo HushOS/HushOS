@@ -2557,6 +2557,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
 
     /*
+     * Of `ids`, items in the Trash now, those that are files or hold nothing below them but `ours`:
+     * what a save run's clean-up may delete forever, since that takes everything inside. Asked of the
+     * feed as it stands now, pulled for this. Nothing is put into a folder in the Trash, so what isn't
+     * there now never will be. None when this device can't answer (no catalogue, no connection).
+     */
+    async function holdingOnly(workspaceId: string, ids: string[], ours: ReadonlySet<string>) {
+        if (workspaceId !== catalogueWorkspace || (await ingest(workspaceId)) !== 'filed')
+            return [];
+        return ids.filter(
+            (id) => catalogue.has(id) && catalogue.below(id).every((held) => ours.has(held)),
+        );
+    }
+
+    /*
      * The catalogue's answers: instant, or null while it can't give them. A folder's listing
      * answers during the build once the folder, those above it and its children are open
      * (`answers`); the rest wait for the whole tree.
@@ -5095,6 +5109,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         /* Rule 9's write gate for this client's workspace (write-gate.ts); `admitWrite` waits for it to open. */
         writeRefusal,
         admitWrite,
+        holdingOnly,
         recentNodes,
         parentOf,
         recheckIntegrity,

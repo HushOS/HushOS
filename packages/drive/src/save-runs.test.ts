@@ -462,6 +462,8 @@ function world(
         denied: false,
         /* A family manager paused this person's changes: every write refused `held` (403). */
         held: false,
+        /* What each folder holds, whoever put it there. */
+        inside: new Map<string, string[]>(),
         /* Items in a folder, for lookFolder. */
         items: new Map<string, number>(),
         /* There, but out of this person's reach (a share that ended): answered not found. */
@@ -555,6 +557,8 @@ function world(
             }
             return fates;
         },
+        holdingOnly: async (_ws, ids, ours) =>
+            ids.filter((id) => (server.inside.get(id) ?? []).every((held) => ours.has(held))),
         mayPurge: async () => options.member ?? true,
         findChild: async (_parent, id) => (server.live.has(id) ? folder(id) : null),
         lookFolder: async (_ws, id) => {
@@ -1157,6 +1161,64 @@ describe('a save run', () => {
         expect(w.runs.rows.size).toBe(0);
         await expect(open).rejects.toMatchObject({ reason: 'cancelled', cleanup: 'deleted' });
         expect(resultsWaiting()).toBe(false);
+    });
+
+    test('a cancel deletes a folder the run made only while nothing but the run’s own is in it', async () => {
+        for (const [also, purged, cleanup] of [
+            [[], ['made-1', 'node-b'], 'deleted'],
+            // Someone moved their own file in meanwhile: deleting the folder forever would take it.
+            [['theirs'], ['node-b'], 'kept-in-trash'],
+        ] as const) {
+            const w = world();
+            const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
+            const made = await run.folder('Extracted', { sources: OWN_WRITING });
+            void run
+                .file({ name: 'a', bytes: bytes(), mime: null, into: made, ...own })
+                .catch(() => {});
+            void run.file({ name: 'b', bytes: bytes(), mime: null, ...own }).catch(() => {});
+            await tick();
+            const [a, b] = w.ids();
+            w.begin(a!, 'up-a', 'node-a');
+            w.land(a!, 'node-a', 'up-a');
+            w.begin(b!, 'up-b', 'node-b');
+            w.land(b!, 'node-b', 'up-b');
+            await tick();
+            w.server.inside.set('made-1', ['node-a', ...also]);
+            const stopped = await run.cancel();
+            expect([...w.server.purged].sort()).toEqual(purged);
+            expect(w.server.trash.has('made-1')).toBe(cleanup === 'kept-in-trash');
+            expect(stopped.cleanup).toBe(cleanup);
+            expect(stopped.message).toBe(
+                cleanup === 'deleted'
+                    ? RUN_CANCELLED
+                    : 'Cancelled. What was made is in the Trash, not deleted, since something else may be in it.',
+            );
+            expect(w.runs.rows.size).toBe(0);
+        }
+    });
+
+    test('what an interrupted run made is left in the Trash when a folder holds what its row never named', async () => {
+        const w = world();
+        const left: RunRow = {
+            id: 'r',
+            account: 'me',
+            workspaceId: 'ws-own',
+            nodeIds: ['made', 'node-a'],
+            uploadIds: [],
+            at: 1,
+        };
+        await w.runs.put(left);
+        w.server.live.add('made').add('node-a');
+        w.server.inside.set('made', ['unknown']);
+        expect(await cleanUpInterrupted(w.deps, left)).toBe('kept-in-trash');
+        expect([...w.server.purged]).toEqual(['node-a']);
+        expect(w.server.trash.has('made')).toBe(true);
+        expect(w.runs.rows.size).toBe(0);
+        // Told how many items a folder found later holds, the person deletes them all.
+        const told: RunRow = { ...left, nodeIds: ['made'], holds: 1 };
+        await w.runs.put(told);
+        expect(await cleanUpInterrupted(w.deps, told)).toBe('deleted');
+        expect(w.server.purged.has('made')).toBe(true);
     });
 
     test('a result handed in while the run is stopping is refused and never reaches the queue; finish fails too', async () => {

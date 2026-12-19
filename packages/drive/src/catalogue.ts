@@ -288,6 +288,14 @@ export class Catalogue {
         return true;
     }
 
+    /* Every node held below `id`, at any depth, in the Trash or not. */
+    below(id: string) {
+        const ids = [id];
+        for (let index = 0; index < ids.length; index++)
+            for (const child of this.children.get(ids[index]!) ?? []) ids.push(child);
+        return ids.slice(1);
+    }
+
     /*
      * A purged node and everything below it. The server tombstones what was inside a purged
      * folder only when its background fan-out reaches it, minutes later, and until then
@@ -295,11 +303,8 @@ export class Catalogue {
      * Returns how many nodes it removed.
      */
     removeTree(id: string) {
-        const ids = [id];
-        for (let index = 0; index < ids.length; index++)
-            for (const child of this.children.get(ids[index]!) ?? []) ids.push(child);
         let removed = 0;
-        for (const each of ids) {
+        for (const each of [id, ...this.below(id)]) {
             if (this.remove(each)) removed++;
             this.children.delete(each);
         }
