@@ -2469,6 +2469,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun thumbnail(id: String, workspaceId: String? = null): ByteArray? {
         // The workspace's own row of the id, never another's (resolve alone prefers this account's own).
         val item = if (workspaceId == null) resolve(id) else nodes.row(workspaceId, id) ?: return null
+        // The folder's invalidation count before anything is asked: a picture a removal overtook is not kept.
+        val epoch = familyEpoch(item.node.workspaceId)
         if (isFamilyWorkspace(item.node.workspaceId) && !nodes.viaLedger(item.node.workspaceId, item.id)) return null
         if (!item.hasThumbnail) return null
         val v = openVersion(item)
@@ -2477,7 +2479,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
             val url = api.thumbnailUrl(v.versionId, item.node.workspaceId) ?: return null
             // The range is a fixed tail window (so the store never learns the trailer's length); keep only the trailer at its end.
             val window = api.range(url, thumbnailRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes))
-            window.copyOfRange(maxOf(0, window.size - v.content.thumbnailBytes.toInt() - 16), window.size).also { mirror.putThumbnail(v.versionId, it) }
+            window.copyOfRange(maxOf(0, window.size - v.content.thumbnailBytes.toInt() - 16), window.size).also {
+                synchronized(familyCopiesLock) {
+                    requireFamilyEpoch(item.node.workspaceId, epoch)
+                    mirror.putThumbnail(v.versionId, item.node.workspaceId, it)
+                }
+            }
         }
         return thumbnailDecrypt(v.content, ciphertext)
     }

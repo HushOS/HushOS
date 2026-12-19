@@ -42,6 +42,9 @@ class Mirror private constructor(private val store: Store, val accountGeneration
             // Folders deleted for good whose contents may still be here (`purged`).
             db.execSQL("CREATE TABLE IF NOT EXISTS purged (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL)")
             db.execSQL("CREATE TABLE IF NOT EXISTS resets (workspace_id TEXT PRIMARY KEY, generation INTEGER NOT NULL, refilling INTEGER NOT NULL)")
+            // Whose each thumbnail is, so a family's go with it; one kept before this column says nothing, and goes with any.
+            val placed = db.rawQuery("PRAGMA table_info(thumbnails)", null).use { columns -> generateSequence { if (columns.moveToNext()) columns.getString(1) else null }.any { it == "workspace_id" } }
+            if (!placed) db.execSQL("ALTER TABLE thumbnails ADD COLUMN workspace_id TEXT")
         }
     }
 
@@ -258,13 +261,18 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         if (it.moveToFirst()) it.getBlob(0) else null
     }
 
-    fun putThumbnail(versionId: String, sealed: ByteArray) {
-        write { db -> db.insertWithOnConflict("thumbnails", null, ContentValues().apply { put("version_id", versionId); put("bytes", sealed) }, SQLiteDatabase.CONFLICT_REPLACE) }
+    /* A family's only under the copies lock, its invalidation count asked first (Vault.thumbnail): a removal drops them under it. */
+    fun putThumbnail(versionId: String, workspaceId: String, sealed: ByteArray) {
+        write { db ->
+            db.insertWithOnConflict("thumbnails", null, ContentValues().apply {
+                put("version_id", versionId); put("workspace_id", workspaceId.lowercase()); put("bytes", sealed)
+            }, SQLiteDatabase.CONFLICT_REPLACE)
+        }
     }
 
-    /* The thumbnails kept for these versions, gone (a family folder let go of: what was opened of it keeps nothing here). */
-    fun dropThumbnails(versionIds: Collection<String>) {
-        if (versionIds.isEmpty()) return
-        write { db -> for (id in versionIds) db.delete("thumbnails", "version_id = ?", arrayOf(id)) }
+    /* Every thumbnail kept of these workspaces, whichever run of the app kept it, gone (a family's folders let go of). */
+    fun dropThumbnails(workspaceIds: Collection<String>) {
+        if (workspaceIds.isEmpty()) return
+        write { db -> for (id in workspaceIds) db.delete("thumbnails", "workspace_id = ? OR workspace_id IS NULL", arrayOf(id.lowercase())) }
     }
 }
