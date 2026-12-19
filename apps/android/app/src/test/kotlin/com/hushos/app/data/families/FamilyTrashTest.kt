@@ -18,6 +18,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -124,6 +125,9 @@ class FamilyTrashTest {
         assertEquals(family.rootId, node.parentId)
         assertArrayEquals(key, nodeOpen(NodeKeyContext(family.workspaceId, beach, family.rootId, node.parentKeyEpoch.toULong(), node.keyEpoch.toULong()),
             server.keyOf(family.rootId), base64urlDecode(node.keyEnvelope)))
+        // The file's own epoch, not the top folder's: what the server checks the wrapped key by.
+        assertNotEquals(node.parentKeyEpoch, node.keyEpoch)
+        assertEquals(listOf<Long?>(node.keyEpoch), server.wrapsNamed.toList())
     }
 
     /* Without the folder it would go to, nothing is guessed and nothing sent. */

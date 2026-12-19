@@ -1,4 +1,4 @@
-import type { DriveNode } from '@hushos/drive/client';
+import { sameAsShown, type DriveNode } from '@hushos/drive/client';
 import type { QueryClient } from '@tanstack/react-query';
 import { toast } from '@/components/ui/toast';
 import { authClient } from '@/lib/auth/auth-client';
@@ -100,6 +100,9 @@ export function rotateAfterRevoke(queryClient: QueryClient, node: DriveNode) {
     return enqueue(() => quietly(queryClient, node.name, () => driveClient.rotate(node)));
 }
 
+export const CHANGED_SINCE_SHOWN =
+    'This item changed since you opened this. Close it, look at the item again, then share it.';
+
 /* Settles when any rotation this tab started has finished; at once when none has. */
 export function rotationSettled(): Promise<unknown> {
     return running ?? Promise.resolve();
@@ -110,7 +113,9 @@ export function rotationSettled(): Promise<unknown> {
  * node it was opened with, and stopping a share or link from that same dialog
  * rotates the key beneath it; a seal under the epoch it remembers would be
  * refused by the worker and the server alike. So: let the rotation finish, then
- * read the node back from the listing the rotation refreshed.
+ * read the node back from the listing the rotation refreshed. One renamed, or
+ * given new contents, since the dialog showed it is refused: what a person
+ * shares is what they saw.
  */
 export async function currentNode(queryClient: QueryClient, node: DriveNode): Promise<DriveNode> {
     await rotationSettled();
@@ -119,7 +124,9 @@ export async function currentNode(queryClient: QueryClient, node: DriveNode): Pr
     const listing = await queryClient.fetchQuery(
         folderQueryOptions(node.parentId, node.workspaceId),
     );
-    return listing.children.find((child) => child.id === node.id) ?? node;
+    const now = listing.children.find((child) => child.id === node.id) ?? node;
+    if (!sameAsShown(node, now)) throw new Error(CHANGED_SINCE_SHOWN);
+    return now;
 }
 
 /* On opening Drive: a rotation left unfinished, by this tab or another device. */

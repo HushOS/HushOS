@@ -10,6 +10,16 @@ import Testing
  * cached folder left Files on its loading skeleton for good. Runs the real rotation
  * against a small in-memory Drive server.
  */
+extension Vault {
+    /* A row whose envelopes are placeholders nothing opens, held with a key as if it had opened: `adopt` files no key its row doesn't open under. */
+    @discardableResult
+    func hold(_ node: NodeView, nodeKey key: Data, metadata: NodeMetadata, in _: String) throws -> Opened {
+        let row = Opened(node: node, metadata: metadata, nodeKey: key)
+        holdUnchecked(row, key: key)
+        return row
+    }
+}
+
 /* Suites that talk to the one FakeDrive (`FakeDrive.current`) run one at a time. */
 @Suite(.serialized) enum OnFakeDrive {}
 
@@ -467,7 +477,7 @@ final class FakeDrive: @unchecked Sendable {
         let sealed = try metadataSeal(ctx: ctx, nodeKey: fresh, metadata: try metadataOpen(ctx: ctx, nodeKey: key, envelope: try base64urlDecode(value: old.metadataEnvelope)))
         var updated = NodeView(id: old.id, workspaceId: old.workspaceId, parentId: old.parentId, kind: old.kind, keyEpoch: target, parentKeyEpoch: old.parentKeyEpoch,
                                keyEnvelope: base64urlEncode(bytes: envelope), metadataVersion: old.metadataVersion, metadataEnvelope: base64urlEncode(bytes: sealed),
-                               currentVersion: old.currentVersion, trashedAt: nil, changeSeq: (old.changeSeq ?? 0) + 1, createdAt: nil, updatedAt: nil)
+                               currentVersion: old.currentVersion, trashedAt: old.trashedAt, changeSeq: (old.changeSeq ?? 0) + 1, createdAt: nil, updatedAt: nil)
         updated.metadataSigner = writer
         updated.metadataSignature = base64urlEncode(bytes: try metadataSign(
             signingSeed: identity.signingSeed, statement: MetadataStatement(workspaceId: workspace, nodeId: id, kind: old.isFolder ? .folder : .file, metadataVersion: old.metadataVersion),
@@ -566,6 +576,26 @@ final class FakeDrive: @unchecked Sendable {
     }
 
     private static var notMade: (Int, Any) { (400, ["code": "invalid", "message": "This id was not made for this workspace"]) }
+
+    /* The item's epoch each move and restore to the top folder named, in order: nil for one that named none. */
+    var wrapsNamed: [UInt64?] = []
+    private static var stale: (Int, Any) { (409, ["code": "stale", "message": "This item changed since you last saw it. Refresh and try again."]) }
+
+    /*
+     * `old` under `parent` by the envelope sent, as packages/db's moveNode and restoreNode write it: nil (stale) when an epoch
+     * named isn't the current one. An item's epoch left out is taken, as from the apps before 1.16.
+     */
+    private func rewrapped(_ old: NodeView, under parent: String, _ sent: [String: Any]) -> NodeView? {
+        let named = (sent["keyEpoch"] as? NSNumber)?.uint64Value
+        wrapsNamed.append(named)
+        guard named == nil || named == old.keyEpoch, let parentEpoch = (sent["parentKeyEpoch"] as? NSNumber)?.uint64Value,
+              parentEpoch == nodes[parent]?.keyEpoch, let envelope = sent["keyEnvelope"] as? String else { return nil }
+        return NodeView(
+            id: old.id, workspaceId: old.workspaceId, parentId: parent, kind: old.kind, keyEpoch: old.keyEpoch, parentKeyEpoch: parentEpoch,
+            keyEnvelope: envelope, metadataVersion: old.metadataVersion, metadataEnvelope: old.metadataEnvelope, currentVersion: nil, trashedAt: nil,
+            changeSeq: (old.changeSeq ?? 0) + 1, createdAt: nil, updatedAt: nil
+        )
+    }
 
     /* A new node as the server stores it from a create, signed by the owner. */
     private func store(_ wire: [String: Any], id: String, kind: String, version: VersionView?) -> NodeView {
@@ -777,7 +807,12 @@ final class FakeDrive: @unchecked Sendable {
                           "nextCursor": page.count < left.count ? page.last!.id as Any : NSNull()])
         case ("POST", ["trash"]), ("POST", ["restore"]):
             let goes = parts.last == "trash"
-            guard let old = nodes[id] else { return (404, ["message": "Not here"]) }
+            guard var old = nodes[id] else { return (404, ["message": "Not here"]) }
+            let sent = try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any] ?? [:]
+            if !goes, let toRoot = sent["toRoot"] as? [String: Any] {
+                guard let rewrapped = rewrapped(old, under: root, toRoot) else { return Self.stale }
+                old = rewrapped
+            }
             if goes { trashed.insert(id) } else { trashed.remove(id) }
             nodes[id] = old.with(trashedAt: .some(goes ? "2026-12-01T00:00:00.000Z" : nil))
             return (200, ["node": try json(nodes[id]!)])
@@ -789,13 +824,7 @@ final class FakeDrive: @unchecked Sendable {
             if failMoves { return (409, ["message": "Not now"]) }
             let sent = try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any] ?? [:]
             guard let old = nodes[id], let parent = sent["parentId"] as? String else { return (404, ["message": "Not here"]) }
-            let moved = NodeView(
-                id: old.id, workspaceId: old.workspaceId, parentId: parent, kind: old.kind, keyEpoch: old.keyEpoch,
-                parentKeyEpoch: (sent["parentKeyEpoch"] as? NSNumber)?.uint64Value ?? old.parentKeyEpoch,
-                keyEnvelope: sent["keyEnvelope"] as? String ?? old.keyEnvelope, metadataVersion: old.metadataVersion,
-                metadataEnvelope: old.metadataEnvelope, currentVersion: nil, trashedAt: nil,
-                changeSeq: (old.changeSeq ?? 0) + 1, createdAt: nil, updatedAt: nil
-            )
+            guard let moved = rewrapped(old, under: parent, sent) else { return Self.stale }
             nodes[id] = moved
             return (200, ["node": try json(moved)])
         case ("POST", ["copy"]):

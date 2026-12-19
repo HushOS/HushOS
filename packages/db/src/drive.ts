@@ -1186,8 +1186,8 @@ export async function moveNode(input: {
     /*
      * The node key epoch `keyEnvelope` wraps. A key from before a rotation, wrapped under the new
      * parent, would replace the envelope of the node's current key, and the node and everything
-     * below it would never open again: refused as stale, naming the node as it is. Older clients
-     * send none.
+     * below it would never open again: refused as stale, naming the node as it is. The phone apps
+     * up to 1.15.0 send none; required once the released apps all send it.
      */
     keyEpoch?: number;
 }) {
@@ -1532,7 +1532,12 @@ export async function restoreNode(input: {
     /* The account writing: in a group area, checked again under the lock. */
     writer?: string;
     nodeId: string;
-    toRoot?: { parentKeyEpoch: number; keyEnvelope: Buffer };
+    /*
+     * `keyEpoch` as moveNode's: the node key epoch `keyEnvelope` wraps, refused as stale when the
+     * node has another by now. The phone apps up to 1.15.0 send none; required once the released
+     * apps all send it.
+     */
+    toRoot?: { parentKeyEpoch: number; keyEnvelope: Buffer; keyEpoch?: number };
 }) {
     return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
@@ -1549,13 +1554,24 @@ export async function restoreNode(input: {
         };
         if (parentTrashed) {
             if (!input.toRoot) return { status: 'parent-trashed' as const };
+            // Under the workspace's lock, as a rotation's batch takes it: nothing re-keys the node
+            // between this and the envelope's write.
+            if (
+                input.toRoot.keyEpoch !== undefined &&
+                input.toRoot.keyEpoch !== chain.node.key_epoch
+            ) {
+                const [current] = await selectNodes(tx, [input.nodeId]);
+                return { status: 'stale' as const, node: current! };
+            }
             const root = await walk(tx, chain.rootId);
             if (!root) return { status: 'not-found' as const };
             // A new parent, as a move gives: what a move may not take out of a rotation stays here too.
             if (await heldByRotation(tx, input.workspaceId, chain, root))
                 return { status: 'rotating' as const };
-            if (input.toRoot.parentKeyEpoch !== root.node.key_epoch)
-                return { status: 'stale' as const };
+            if (input.toRoot.parentKeyEpoch !== root.node.key_epoch) {
+                const [current] = await selectNodes(tx, [chain.rootId]);
+                return { status: 'stale' as const, node: current! };
+            }
             if (1 + chain.node.height_bound > MAX_DEPTH) return { status: 'too-deep' as const };
             set.parentId = chain.rootId;
             set.parentKeyEpoch = input.toRoot.parentKeyEpoch;
@@ -4511,6 +4527,8 @@ export type CreateShare = {
     role: 'viewer' | 'editor';
     keyEpoch: number;
     shareEnvelope: Buffer;
+    /* The item as the person making the grant saw it (asSeen). */
+    changeSeq?: number;
     /* Only while this is the node's current version (a cleaned photo's share); null for any. */
     expectedVersionId?: string | null;
     /* In a family folder, the record its maker signed (docs/family-sharing-design.md 2). */
@@ -4543,6 +4561,19 @@ const familySharingRefused = { status: 'family-sharing' as const };
  */
 async function sealedOnNode(tx: Tx, nodeId: string, changeSeq: number) {
     await tx.update(driveNodes).set({ changeSeq }).where(eq(driveNodes.id, nodeId));
+}
+
+/*
+ * Whether a share or link is of the item its maker saw. A new name, or new contents, under the same
+ * key passes the check of the key epoch: the change number the request names says it is the row they
+ * looked at. Asked under the workspace's lock, which every change takes. Every grant moves the
+ * number itself (sealedOnNode) and answers with the new one, for the next from the same sheet. A
+ * client whose copy is behind reads the item again, and sends again only while what it showed
+ * still stands. The phone apps up to 1.15.0 name none; required
+ * once the released apps all do.
+ */
+function asSeen(chain: Walk, changeSeq: number | undefined) {
+    return changeSeq === undefined || Number(chain.node.change_seq) === changeSeq;
 }
 
 /*
@@ -4594,7 +4625,8 @@ export async function createShare(input: CreateShare) {
         const chain = await walk(tx, input.nodeId);
         if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
         if (chain.trashed) return { status: 'trashed' as const };
-        if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
+        if (chain.node.key_epoch !== input.keyEpoch || !asSeen(chain, input.changeSeq))
+            return { status: 'stale' as const };
         if (input.granteeUserId === input.granterUserId) return { status: 'self' as const };
         // Someone in the family opens its folder by being in it: a share would only outlive their
         // membership, and a key change walked by them could not seal it to themselves.
@@ -5048,6 +5080,8 @@ export type CreateLink = {
     secretEnvelope: Buffer | null;
     hasPassword: boolean;
     expiresAt: Date | null;
+    /* The item as the person making the grant saw it (asSeen). */
+    changeSeq?: number;
     /* Only while this is the node's current version (a cleaned photo's link); null for any. */
     expectedVersionId?: string | null;
     /* In a family folder, the record its maker signed (docs/family-sharing-design.md 2). */
@@ -5056,7 +5090,7 @@ export type CreateLink = {
 
 /* A new link on a live node, sealed under the node's current key epoch. Several links per node are fine. */
 export async function createLink(input: CreateLink) {
-    const { record, expectedVersionId: _expected, ...link } = input;
+    const { record, expectedVersionId: _expected, changeSeq: _seen, ...link } = input;
     return transactionKeeping(['ok'], async (tx) => {
         const family = await familySharing(tx, input.workspaceId, input.granterUserId);
         if (family.kind === 'refused') return familySharingRefused;
@@ -5081,7 +5115,8 @@ export async function createLink(input: CreateLink) {
         const chain = await walk(tx, input.nodeId);
         if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
         if (chain.trashed) return { status: 'trashed' as const };
-        if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
+        if (chain.node.key_epoch !== input.keyEpoch || !asSeen(chain, input.changeSeq))
+            return { status: 'stale' as const };
         const moved = await versionMoved(tx, input.nodeId, input.expectedVersionId);
         if (moved) return moved;
         // Counted under the workspace's lock (nextChangeSeq above): every link not stopped, one past

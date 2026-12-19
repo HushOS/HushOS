@@ -207,7 +207,7 @@ extension OfflineStore {
         let id = UUID().uuidString.lowercased()
         let mine = file(id, UUID().uuidString.lowercased(), drive: UUID().uuidString.lowercased(), name: "Tax.pdf")
         let theirs = file(id, UUID().uuidString.lowercased(), drive: UUID().uuidString.lowercased(), name: "Trip.pdf")
-        for item in [mine, theirs] { _ = try await vault.adopt(item.node, nodeKey: try randomBytes(length: 32), metadata: item.metadata, in: item.node.workspaceId) }
+        for item in [mine, theirs] { _ = try await vault.hold(item.node, nodeKey: try randomBytes(length: 32), metadata: item.metadata, in: item.node.workspaceId) }
         let (first, second) = (Offline.KeptID(mine, family: nil), Offline.KeptID(theirs, family: nil))
         #expect(first != second)
         #expect(await vault.row(of: first)?.name == "Tax.pdf")

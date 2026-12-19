@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import {
+    behindRow,
     closeDatabase,
     createTestAccount,
     createTestIdentity,
@@ -10,7 +11,14 @@ import {
 import * as signed from '../test/signed';
 import { db } from './client';
 import * as drive from './drive';
-import { accountIdentities, driveLinks, driveShares, users, workspaceKeys } from './schema';
+import {
+    accountIdentities,
+    driveLinks,
+    driveNodes,
+    driveShares,
+    users,
+    workspaceKeys,
+} from './schema';
 
 /*
  * Authorization is the walk. A member owns everything; a grantee holds the
@@ -356,6 +364,84 @@ describe('a share for one version (a cleaned photo)', () => {
         expect(await drive.listSharesForGrantee(guest.userId)).toEqual([]);
         // An ordinary share, naming no version, is not held to this.
         expect((await share(node, guest.userId)).status).toBe('ok');
+    });
+});
+
+/*
+ * A rename or a new version under the same key passes the check of the key epoch: the change number a
+ * share or link names is what says it is of the item its maker looked at. Without it, someone in the
+ * drive could swap what is behind a name while its owner reads the share sheet, and the owner's share
+ * would hand out the swapped one.
+ */
+describe.each(['share', 'link'] as const)('a %s of the item as its maker saw it', (kind) => {
+    const grant = (
+        node: { id: string; keyEpoch: number },
+        changeSeq?: number,
+    ): Promise<{ status: string }> =>
+        kind === 'share'
+            ? share(node, guest.userId, 'viewer', { changeSeq })
+            : drive.createLink({
+                  id: randomUUID(),
+                  workspaceId: owner.workspaceId,
+                  nodeId: node.id,
+                  granterUserId: owner.userId,
+                  tokenHash: randomBytes(32),
+                  keyEpoch: node.keyEpoch,
+                  linkEnvelope: randomBytes(72),
+                  linkSalt: randomBytes(16),
+                  secretEnvelope: randomBytes(104),
+                  hasPassword: false,
+                  expiresAt: null,
+                  changeSeq,
+              });
+    const granted = async (nodeId: string) =>
+        (await db.$count(driveShares, eq(driveShares.nodeId, nodeId))) +
+        (await db.$count(driveLinks, eq(driveLinks.nodeId, nodeId)));
+    const numberOf = async (nodeId: string) => {
+        const [row] = await db.select().from(driveNodes).where(eq(driveNodes.id, nodeId));
+        return row!.changeSeq!;
+    };
+
+    test('is refused once it was renamed under the same key, and made when it names it as it is', async () => {
+        const seen = await folder(rootId, rootEpoch);
+        const renamed = await signed.renameNode({
+            workspaceId: owner.workspaceId,
+            userId: owner.userId,
+            nodeId: seen.id,
+            metadataVersion: seen.metadataVersion,
+            keyEpoch: seen.keyEpoch,
+            metadataEnvelope: randomBytes(100),
+        });
+        if (renamed.status !== 'ok') throw new Error(renamed.status);
+        expect(await grant(seen, seen.changeSeq!)).toEqual({ status: 'stale' });
+        expect(await granted(seen.id)).toBe(0);
+        const made = await grant(seen, renamed.node.changeSeq!);
+        // The grant moved the number itself (a key change that read the item before it is refused),
+        // and answers with it: what the next from the same sheet names.
+        const moved = await numberOf(seen.id);
+        expect(moved).toBeGreaterThan(renamed.node.changeSeq!);
+        expect(made).toMatchObject({ status: 'ok', changeSeq: moved });
+        expect((await grant(seen, moved)).status).toBe('ok');
+        // A phone app from before this names none, and is still answered.
+        expect((await grant(seen)).status).toBe('ok');
+    });
+
+    test('sees a change that lands while it waits', async () => {
+        const seen = await folder(rootId, rootEpoch);
+        const refused = await behindRow(
+            {
+                text: 'select 1 from workspaces where id = $1 for update',
+                values: [owner.workspaceId],
+            },
+            () => grant(seen, seen.changeSeq!),
+            (held) =>
+                held.query(
+                    'update drive_nodes set change_seq = change_seq + 1, metadata_version = metadata_version + 1 where id = $1',
+                    [seen.id],
+                ),
+        );
+        expect(refused).toEqual({ status: 'stale' });
+        expect(await granted(seen.id)).toBe(0);
     });
 });
 

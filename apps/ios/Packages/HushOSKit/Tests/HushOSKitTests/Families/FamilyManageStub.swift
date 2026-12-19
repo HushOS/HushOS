@@ -60,6 +60,8 @@ final class ManageStub: @unchecked Sendable {
     var failDocumentPuts = 0
     /* Document reads answered 503, counted down. */
     var failDocumentGets = 0
+    /* The item's change number each share and link named, in order: nil for one that named none. */
+    var grantsNamed: [Int?] = []
     /* Grants made for one version alone, "<node>/<version>/shares" or "links"; and a refusal answered instead. */
     var versionGrants: [String] = []
     var versionGrantRefusal: (Int, Any)?
@@ -344,6 +346,18 @@ extension FamilyServer {
             }
             return refusal ?? sharingRoute(method: method, path: "/api/drive/nodes/\(parts[3])/\(parts[6])", sent: sent)
         }
+        // A share or a link names the item's change number as its maker saw it, and moves it (packages/db createShare, createLink).
+        if method == "POST", parts.count == 5, parts[0] == "api", parts[2] == "nodes", ["shares", "links"].contains(parts[4]) {
+            let stale = lock.withLock { () -> Bool in
+                let named = (sent["changeSeq"] as? NSNumber)?.intValue
+                manage.grantsNamed.append(named)
+                guard let node = tree[parts[3]], manage.shareAnswer == nil else { return false }
+                if let named, named != node.changeSeq { return true }
+                tree[parts[3]] = node.with()
+                return false
+            }
+            if stale { return (409, ["code": "stale", "message": "This item changed since you last saw it."]) }
+        }
         // /api/drive/nodes/:id/links
         if method == "GET", parts.count == 5, parts[0] == "api", parts[2] == "nodes", parts[4] == "links" { return (200, ["links": [Any]()]) }
         if method == "POST", parts.count == 5, parts[0] == "api", parts[2] == "nodes", parts[4] == "links" {
@@ -352,7 +366,8 @@ extension FamilyServer {
                 manage.linkedNodes.insert(parts[3])
                 return (201, ["link": ["id": sent["linkId"] as? String ?? "", "keyEpoch": sent["keyEpoch"] ?? 1, "secretEnvelope": sent["secretEnvelope"] ?? NSNull(),
                                        "hasPassword": sent["hasPassword"] ?? false, "expiresAt": sent["expiresAt"] ?? NSNull(), "useCount": 0,
-                                       "lastUsedAt": NSNull(), "createdAt": "2026-12-01T10:00:00.000Z", "kdfVersion": Int(linkKdfVersion())]])
+                                       "lastUsedAt": NSNull(), "createdAt": "2026-12-01T10:00:00.000Z", "kdfVersion": Int(linkKdfVersion())],
+                              "changeSeq": tree[parts[3]]?.changeSeq ?? NSNull()] as [String: Any])
             }
         }
         // GET /api/drive/workspaces/:id/rekeys: what is due and has no finished key change.
@@ -394,7 +409,7 @@ extension FamilyServer {
                 manage.nodeShares[nodeId, default: []].removeAll { ($0["grantee"] as? [String: Any])?["id"] as? String == grantee.lowercased() }
                 manage.nodeShares[nodeId, default: []].append(share)
                 if let record = sent["record"] as? [String: Any] { manage.recordHistory["\(nodeId)/\(grantee.lowercased())", default: []].append(record) }
-                return (201, ["share": share])
+                return (201, ["share": share, "changeSeq": tree[nodeId]?.changeSeq ?? NSNull()] as [String: Any])
             }
         }
         // GET /api/groups/:id/areas/:ws/root (route 29) and POST .../rotations (route 24, Replace keys).

@@ -515,8 +515,9 @@ extension OnFakeDrive {
             let vault = phone.vault
             // What the mount leaves: the file's row and a key the share handed over, in a workspace nothing names a family's yet.
             try await vault.admitShare(share(into: family.workspaceId, family.file))
-            let mounted = try await vault.adopt(family.file, nodeKey: try randomBytes(length: 32),
-                                      metadata: NodeMetadata(name: "Recipes.txt", mime: "text/plain", size: nil, modified: nil, attributes: [:]), in: family.workspaceId)
+            let key = try randomBytes(length: 32)
+            let mounted = Opened(node: family.file, metadata: NodeMetadata(name: "Recipes.txt", mime: "text/plain", size: nil, modified: nil, attributes: [:]), nodeKey: key)
+            await vault.holdUnchecked(mounted, key: key)
             #expect(await vault.item(family.file.ref) != nil)
             guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
             #expect(await vault.item(family.file.ref) == nil, "the share's row outlived the folder becoming a family's")
@@ -1558,6 +1559,25 @@ extension OnFakeDrive {
         }
 
         /*
+         * Another member changes the folder's keys, and the photo and the folder it goes to are re-keyed, before a move: the
+         * family is checked and both listed again, and the move goes under both new keys. Fails if they are listed under a
+         * member list that never heard of the folder's new key.
+         */
+        @Test func aMoveAfterAnotherMembersKeyChangeGoesUnderTheNewKeys() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            server.put(family.photo, family.docs)
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            try server.replaceKeys()
+            for id in [family.docs.id, family.photo.id] { server.rekeyedElsewhere(family.rootId, id) }
+            let moved = try await phone.vault.move(family.photo.id, to: family.docs.id)
+            #expect(moved.node.parentId == family.docs.id && moved.node.keyEpoch == 100 && moved.node.parentKeyEpoch == 100)
+        }
+
+        /*
          * Within the family folder a move is one server move, the key re-wrapped by the ledger under
          * the destination's key. Into the member's own files it is uploaded again under their own
          * keys (the bytes open there to the photo), naming the photo at the version read (`moveOf`),
@@ -1583,6 +1603,8 @@ extension OnFakeDrive {
             let rewrapped = try nodeOpen(ctx: NodeKeyContext(workspaceId: family.workspaceId, nodeId: family.photo.id, parentId: family.docs.id, parentKeyEpoch: 2, keyEpoch: 3),
                                          parentKey: family.docsKey, keyEnvelope: try base64urlDecode(value: try #require(moved["keyEnvelope"] as? String)))
             #expect(rewrapped == family.photoKey)
+            // Named by the photo's own epoch, not the folder's: what the server checks the wrapped key by.
+            #expect((moved["keyEpoch"] as? NSNumber)?.uint64Value == 3)
 
             server.clearRequests()
             let across = try await vault.relocate(family.photo.id, to: family.personalRoot.id)

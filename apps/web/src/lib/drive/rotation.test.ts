@@ -54,13 +54,34 @@ vi.mock('@/lib/auth/auth-client', () => ({
     authClient: { store: { getState: () => ({ unlockedUserId: 'me' }) } },
 }));
 
-const { currentNode, resumePendingRotation, rotateAfterRevoke, rotationSettled } =
-    await import('./rotation');
+const {
+    CHANGED_SINCE_SHOWN,
+    currentNode,
+    resumePendingRotation,
+    rotateAfterRevoke,
+    rotationSettled,
+} = await import('./rotation');
 
 describe('the item as it is now', () => {
     test('is read from its own family folder’s listing, at its current key', async () => {
         const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
         expect(await currentNode(queryClient, stale)).toMatchObject({ id: 'item', keyEpoch: 7 });
+    });
+
+    /*
+     * The sheet still shows the old name, or stands over the old contents. Fails if the share or link
+     * it makes quietly goes to what someone put there since.
+     */
+    test.each([
+        ['a new name', { name: 'Everything.zip' }],
+        ['new contents', { currentVersion: { id: 'v-2' } }],
+    ])('is refused when it has %s since the sheet showed it', async (_what, changed) => {
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const listed = vi
+            .spyOn(clients.family, 'listFolder')
+            .mockResolvedValue({ children: [{ ...stale, keyEpoch: 7, ...changed }] });
+        await expect(currentNode(queryClient, stale)).rejects.toThrow(CHANGED_SINCE_SHOWN);
+        listed.mockRestore();
     });
 });
 

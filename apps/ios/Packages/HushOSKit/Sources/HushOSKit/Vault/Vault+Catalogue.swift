@@ -161,8 +161,8 @@ extension Vault {
     /*
      * Before a write prepares anything: the workspace as the server has it (never the copy kept here), and the own drive's
      * rows brought to the server's head. A row opened from this device's copy may carry a key another device replaced
-     * meanwhile: a move wraps that key under its new folder, the server checks only the folder's epoch, and what is inside
-     * can never be opened again. The build's pull, or a pull of its own that leaves what it changed owed to the screens' next
+     * meanwhile: a move that wraps that key under its new folder is refused by the epoch it names, but a server from before
+     * that check would write it, and what is inside could never be opened again. The build's pull, or a pull of its own that leaves what it changed owed to the screens' next
      * sync. One that doesn't get there refuses the write before it is prepared (`CatchingUp`): nothing was sent.
      */
     func catchUpBeforeWriting() async throws {

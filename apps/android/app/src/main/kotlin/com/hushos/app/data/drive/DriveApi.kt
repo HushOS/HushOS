@@ -451,8 +451,13 @@ class DriveApi(val session: Shared.Session) : RootApi {
      * plain route, whose body that server would take without the version. `onSend` runs last, past every gate, right before
      * the request goes out: a throw there sends nothing, and after it only the answer says what was made.
      */
-    fun createLink(nodeId: String, body: JSONObject, versionId: String? = null, onSend: () -> Unit = {}): LinkView =
-        LinkView.from(write(if (versionId != null) "/nodes/$nodeId/versions/$versionId/links" else "/nodes/$nodeId/links", body, onSend = onSend).getJSONObject("link"))
+    fun createLink(nodeId: String, body: JSONObject, versionId: String? = null, onSend: () -> Unit = {}): Granted<LinkView> =
+        write(if (versionId != null) "/nodes/$nodeId/versions/$versionId/links" else "/nodes/$nodeId/links", body, onSend = onSend)
+            .let { Granted(LinkView.from(it.getJSONObject("link")), it.changeSeq()) }
+
+    /* A share or link made, and the item's change number since: the grant moved it (OwnGrants). A server from before says none. */
+    class Granted<T>(val made: T, val changeSeq: Int?)
+    private fun JSONObject.changeSeq(): Int? = if (isNull("changeSeq")) null else getInt("changeSeq")
 
     /* A new password (sealed again on this device) and or end date for a link; its address stays the same. */
     fun updateLink(linkId: String, body: JSONObject): LinkView = LinkView.from(write("/links/$linkId", body, "PATCH").getJSONObject("link"))
@@ -515,8 +520,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
         get("/nodes/$nodeId/shares" + q("workspaceId" to workspaceId)).getJSONArray("shares").objects().map(OwnedShare::from)
 
     /* With `versionId`, for that version alone on its own route, as createLink. */
-    fun createShare(nodeId: String, body: JSONObject, versionId: String? = null, onSend: () -> Unit = {}): OwnedShare =
-        OwnedShare.from(write(if (versionId != null) "/nodes/$nodeId/versions/$versionId/shares" else "/nodes/$nodeId/shares", body, onSend = onSend).getJSONObject("share"))
+    fun createShare(nodeId: String, body: JSONObject, versionId: String? = null, onSend: () -> Unit = {}): Granted<OwnedShare> =
+        write(if (versionId != null) "/nodes/$nodeId/versions/$versionId/shares" else "/nodes/$nodeId/shares", body, onSend = onSend)
+            .let { Granted(OwnedShare.from(it.getJSONObject("share")), it.changeSeq()) }
 
     /*
      * Removes a file only while it is as it was made (a cleaned copy nobody was given): `versionId` its one version, current,
@@ -674,9 +680,19 @@ class DriveApi(val session: Shared.Session) : RootApi {
         NodeView.from(write(workspaceId, "/nodes/$nodeId/metadata", JSONObject().put("workspaceId", workspaceId).put("metadataVersion", metadataVersion.toLong())
             .put("keyEpoch", keyEpoch.toLong()).put("metadataEnvelope", metadataEnvelope).put("metadataSignature", metadataSignature)).getJSONObject("node"))
 
-    fun move(nodeId: String, workspaceId: String, parentId: String, parentKeyEpoch: ULong, keyEnvelope: String): NodeView =
-        NodeView.from(write(workspaceId, "/nodes/$nodeId/parent", JSONObject().put("workspaceId", workspaceId).put("parentId", parentId)
-            .put("parentKeyEpoch", parentKeyEpoch.toLong()).put("keyEnvelope", keyEnvelope)).getJSONObject("node"))
+    /*
+     * A node's key wrapped under a new parent's, and the epochs of both keys: the server refuses either that isn't current
+     * (409 `stale`). `keyEpoch` is the one of the key in `keyEnvelope`: without it the server can't tell an envelope of a key
+     * from before a key change.
+     */
+    class Rewrapped(val parentKeyEpoch: ULong, val keyEnvelope: String, val keyEpoch: ULong) {
+        fun into(body: JSONObject): JSONObject =
+            body.put("parentKeyEpoch", parentKeyEpoch.toLong()).put("keyEnvelope", keyEnvelope).put("keyEpoch", keyEpoch.toLong())
+    }
+
+    fun move(nodeId: String, workspaceId: String, parentId: String, wrapped: Rewrapped): NodeView =
+        NodeView.from(write(workspaceId, "/nodes/$nodeId/parent", wrapped.into(JSONObject().put("workspaceId", workspaceId).put("parentId", parentId)))
+            .getJSONObject("node"))
 
     fun copy(sourceNodeId: String, workspaceId: String, body: JSONObject): NodeView =
         NodeView.from(write(workspaceId, "/nodes/$sourceNodeId/copy", body.put("workspaceId", workspaceId)).getJSONObject("node"))
@@ -710,9 +726,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
         write(workspaceId, "/nodes/$nodeId/trash", JSONObject().put("workspaceId", workspaceId))
     }
 
-    fun restore(nodeId: String, workspaceId: String, toRoot: Pair<ULong, String>?, onSend: () -> Unit = {}): NodeView {
+    fun restore(nodeId: String, workspaceId: String, toRoot: Rewrapped?, onSend: () -> Unit = {}): NodeView {
         val body = JSONObject().put("workspaceId", workspaceId)
-        if (toRoot != null) body.put("toRoot", JSONObject().put("parentKeyEpoch", toRoot.first.toLong()).put("keyEnvelope", toRoot.second))
+        if (toRoot != null) body.put("toRoot", toRoot.into(JSONObject()))
         return NodeView.from(write(workspaceId, "/nodes/$nodeId/restore", body, onSend = onSend).getJSONObject("node"))
     }
 

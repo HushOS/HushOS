@@ -18,13 +18,14 @@ vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
 vi.mock('@/lib/viewers/thumbnails', () => ({ useThumbnail: () => null }));
 vi.mock('@/lib/drive/open-node', () => ({ useOpenNode: () => ({ folderLink: () => ({}) }) }));
 vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => true }));
+const refetch = vi.hoisted(() => ({ now: async (_client: unknown) => {} }));
 vi.mock('@/lib/drive/drive', () => ({
     driveKeys: { trash: ['trash'] },
     driveError: (error: Error) => error.message,
     formatBytes: String,
     formatWhen: String,
     nodeSize: () => 1,
-    invalidateFolders: async () => {},
+    invalidateFolders: (client: unknown) => refetch.now(client),
     refreshSharing: async () => {},
 }));
 vi.mock('@tanstack/react-router', () => ({
@@ -53,10 +54,12 @@ const row = (id: string, workspaceId: string, name: string): TrashItem => {
 let sent: string[];
 let spaces: ReturnType<typeof createSpaceRegistry<never>>;
 let after: () => void;
+let restoreTo: (node: DriveNode) => void;
 beforeEach(() => {
     toasts.length = 0;
     sent = [];
     after = () => {};
+    restoreTo = () => {};
     spaces = createSpaceRegistry<never>(() => {
         throw new Error('never this account’s own client');
     });
@@ -67,6 +70,8 @@ beforeEach(() => {
             client: {
                 close() {},
                 knows: () => false,
+                listFolder: async (id: string) => ({ folder: { id, workspaceId, keyEpoch: 1 } }),
+                restore: async (node: DriveNode) => restoreTo(node),
                 purgeMany: async (at: string, ids: string[]) => {
                     sent.push(`${at} ${ids.join(',')}`);
                     after();
@@ -131,4 +136,37 @@ test('Empty Trash stopped by a family check with no answer says so, not only how
         title: 'The Trash couldn’t be emptied',
         description: `1 of 2 items couldn’t be deleted. ${FAMILY_NOT_ACCEPTED}`,
     });
+});
+
+/*
+ * Refused because another device changed the item's key: the list is read again behind the banner, and
+ * Try again sends the row as it is now. Fails if it sends the row it kept, which is refused for ever.
+ */
+test('Try again restores a row as the list has it since the refusal, not as it was picked', async () => {
+    const trashed = (id: string, name: string, keyEpoch: number): TrashItem => {
+        const item = row(id, 'house', name);
+        return {
+            ...item,
+            node: { ...item.node, keyEpoch },
+            parentTrashed: true,
+            ancestors: [{ ...item.ancestors[0]!, id: 'gone', trashedAt: '2026-12-01T00:00:00Z' }],
+        };
+    };
+    const items = [trashed('a', 'Lease.pdf', 3), trashed('b', 'Deed.pdf', 3)];
+    const user = await show(items);
+    refetch.now = async (client) => {
+        items[0] = trashed('a', 'Lease.pdf', 9);
+        await (client as QueryClient).refetchQueries({ queryKey: ['trash'] });
+    };
+    const sentAt: number[] = [];
+    restoreTo = (node) => {
+        if (node.id !== 'a') return;
+        sentAt.push(node.keyEpoch);
+        if (node.keyEpoch !== 9) throw new Error('This item changed since you last saw it.');
+    };
+    await user.click(screen.getByRole('checkbox', { name: /Lease\.pdf/ }));
+    await user.click(screen.getByRole('checkbox', { name: /Deed\.pdf/ }));
+    await user.keyboard('{Enter}');
+    await user.click(await screen.findByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(sentAt).toEqual([3, 9]));
 });

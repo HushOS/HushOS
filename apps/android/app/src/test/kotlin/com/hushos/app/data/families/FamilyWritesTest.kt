@@ -201,6 +201,9 @@ class FamilyWritesTest {
         assertTrue(vault.nodes.viaLedger(family.workspaceId, notes.id))
         val moved = vault.move(notes.id, trips.id)
         assertEquals(trips.id, moved.node.parentId)
+        // The file's own epoch, not its new folder's: what the server checks the wrapped key by.
+        assertEquals(listOf<Long?>(notes.node.keyEpoch.toLong()), server.wrapsNamed.toList())
+        assertTrue(notes.node.keyEpoch != trips.node.keyEpoch)
         val renamed = vault.rename(notes.id, "Packing.txt")
         assertTrue(vault.nodes.viaLedger(family.workspaceId, renamed.id))
         val recipes = vault.listChildren(family.rootId, family.workspaceId).single { it.id == family.fileId }
@@ -260,6 +263,22 @@ class FamilyWritesTest {
         val fresh = writer.refreshFolder(top)
         assertEquals(100L, fresh.node.keyEpoch.toLong())
         assertTrue(phone.vault.nodes.viaLedger(family.workspaceId, fresh.id))
+    }
+
+    /*
+     * The same for a move: the file and the folder it goes to were re-keyed elsewhere, and the move goes under both new keys.
+     * Fails if the folder is listed again under a member list that never heard of its new key.
+     */
+    @Test
+    fun aMoveAfterAnotherMembersKeyChangeGoesUnderTheNewKeys() {
+        val phone = opened()
+        val trips = phone.vault.createFolder(family.rootId, "Trips")
+        family.replaceKeys()
+        for (id in listOf(trips.id, family.fileId)) server.rekeyedElsewhere(family.rootId, id)
+        phone.vault.move(family.fileId, trips.id)
+        val moved = server.node(family.fileId)
+        assertEquals(listOf(trips.id, 100L, 100L), listOf(moved.parentId, moved.parentKeyEpoch, moved.keyEpoch))
+        assertEquals("Recipes.txt", server.record(family.fileId).name)
     }
 
     /*

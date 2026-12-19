@@ -128,8 +128,14 @@ async function noticeShare(
     } else log.set({ share: { notify: 'limited' } });
 }
 
+/*
+ * The item's change number as the person sharing it saw it. Required once the released phone apps
+ * send it: up to 1.15.0 they send none.
+ */
+const seenSchema = t.Optional(t.Integer({ minimum: 1 }));
 const shareBody = {
     workspaceId: uuidSchema,
+    changeSeq: seenSchema,
     granteeUserId: uuidSchema,
     role: t.Union([t.Literal('viewer'), t.Literal('editor')]),
     keyEpoch: epochSchema,
@@ -139,6 +145,7 @@ const shareBody = {
 };
 const linkBody = {
     workspaceId: uuidSchema,
+    changeSeq: seenSchema,
     linkId: uuidSchema,
     linkIdSeed: idSeedSchema,
     token: linkTokenSchema,
@@ -388,7 +395,8 @@ export const driveApi = new Elysia()
                         parentId: uuidSchema,
                         parentKeyEpoch: epochSchema,
                         keyEnvelope: keyEnvelopeSchema,
-                        // The node key epoch the envelope wraps; older clients send none.
+                        // The node key epoch the envelope wraps. Required once the released phone
+                        // apps send it: up to 1.15.0 they send none.
                         keyEpoch: t.Optional(epochSchema),
                     }),
                     response: { 200: nodeResponse },
@@ -416,6 +424,8 @@ export const driveApi = new Elysia()
                             t.Object({
                                 parentKeyEpoch: epochSchema,
                                 keyEnvelope: keyEnvelopeSchema,
+                                // As the move's, and required when the move's is.
+                                keyEpoch: t.Optional(epochSchema),
                             }),
                         ),
                     }),

@@ -971,7 +971,7 @@ export async function restoreNode(
     userId: string,
     workspaceId: string,
     nodeId: string,
-    toRoot?: { parentKeyEpoch: number; keyEnvelope: string },
+    toRoot?: { parentKeyEpoch: number; keyEnvelope: string; keyEpoch?: number },
 ) {
     await requireMember(userId, workspaceId);
     const result = await driveRepository.restoreNode({
@@ -982,6 +982,7 @@ export async function restoreNode(
             ? {
                   parentKeyEpoch: toRoot.parentKeyEpoch,
                   keyEnvelope: keyEnvelope(toRoot.keyEnvelope),
+                  keyEpoch: toRoot.keyEpoch,
               }
             : undefined,
     });
@@ -1000,7 +1001,7 @@ export async function restoreNode(
         case 'too-deep':
             throw tooDeep();
         case 'stale':
-            throw stale();
+            throw stale({ node: nodeView(result.node) });
         case 'removed':
             throw removedByOperator();
     }
@@ -1268,6 +1269,8 @@ export async function shareNode(
         role: 'viewer' | 'editor';
         keyEpoch: number;
         shareEnvelope: string;
+        /* The item's change number as its maker saw it: refused (stale) once it has another. */
+        changeSeq?: number;
         /* The version the share is for: refused (stale, naming the current one) once it isn't current. */
         expectedVersionId?: string;
         /* In a family folder, the record its maker signed (docs/family-sharing-design.md 2). */
@@ -1284,6 +1287,7 @@ export async function shareNode(
         role: input.role,
         keyEpoch: input.keyEpoch,
         shareEnvelope: shareEnvelope(input.shareEnvelope),
+        changeSeq: input.changeSeq,
         record: recordInput(input.record),
     });
     switch (result.status) {
@@ -1325,7 +1329,8 @@ export async function shareNode(
             const shares = await driveRepository.listNodeShares(workspaceId, nodeId);
             const share = shares.find((row) => row.id === result.share.id);
             if (!share) throw notFound();
-            // Sharing changes the item (sealedOnNode): the number its change took, for its maker.
+            // The item's change number since: sharing changes the item (sealedOnNode). For its maker, whose
+            // next share or link of it names this.
             return { share: shareView(share), changeSeq: result.changeSeq };
         }
     }
@@ -2225,6 +2230,8 @@ export async function createLink(
         secretEnvelope: string;
         hasPassword: boolean;
         expiresAt: string | null;
+        /* The item's change number as its maker saw it: refused (stale) once it has another. */
+        changeSeq?: number;
         /* The version the link is for: refused (stale, naming the current one) once it isn't current. */
         expectedVersionId?: string;
         /* In a family folder, the record its maker signed (docs/family-sharing-design.md 2). */
@@ -2246,6 +2253,7 @@ export async function createLink(
         secretEnvelope: linkSecretEnvelope(input.secretEnvelope),
         hasPassword: input.hasPassword,
         expiresAt: linkExpiry(input.expiresAt) ?? null,
+        changeSeq: input.changeSeq,
         expectedVersionId: input.expectedVersionId ?? null,
         record: recordInput(input.record),
     });

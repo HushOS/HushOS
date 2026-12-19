@@ -620,6 +620,39 @@ class FakeDrive : AutoCloseable {
         rotation.applied.add(id)
     }
 
+    /* The item's change number each share and link named, in order: null for one that named none; and the links made, as sent. */
+    val grantsNamed: MutableList<Int?> = java.util.Collections.synchronizedList(ArrayList())
+    val linksMade = ArrayList<JSONObject>()
+
+    /*
+     * Whether a share or link is of the item as it is now, as packages/db's createShare and createLink ask; one taken moves
+     * the item's change number itself. A number left out is taken, as from the apps up to 1.15.0.
+     */
+    private fun seen(node: Node, sent: JSONObject): Boolean {
+        val named = if (sent.has("changeSeq")) sent.getInt("changeSeq") else null
+        grantsNamed.add(named)
+        if ((named != null && named != node.changeSeq) || sent.getLong("keyEpoch") != node.keyEpoch) return false
+        bump(node)
+        return true
+    }
+
+    /* The item's epoch each move and restore to the top folder named, in order: null for one that named none. */
+    val wrapsNamed: MutableList<Long?> = java.util.Collections.synchronizedList(ArrayList())
+
+    /*
+     * `node` under `parent` by the envelope sent, as packages/db's moveNode and restoreNode write it; false (`stale`) when an
+     * epoch named isn't the current one. An item's epoch left out is taken, as from the apps up to 1.15.0.
+     */
+    private fun rewrap(node: Node, parent: Node, sent: JSONObject): Boolean {
+        val named = if (sent.has("keyEpoch")) sent.getLong("keyEpoch") else null
+        wrapsNamed.add(named)
+        if ((named != null && named != node.keyEpoch) || sent.getLong("parentKeyEpoch") != parent.keyEpoch) return false
+        node.parentId = parent.id
+        node.parentKeyEpoch = parent.keyEpoch
+        node.keyEnvelope = sent.getString("keyEnvelope")
+        return true
+    }
+
     /* Runs as a rotation send arrives, before anything of it is applied (another device's batch landing first). */
     @Volatile var beforeRotationSend: ((ids: List<String>) -> Unit)? = null
 
@@ -772,6 +805,7 @@ class FakeDrive : AutoCloseable {
             post && (at("drive", "nodes", "*", "shares") || at("drive", "nodes", "*", "versions", "*", "shares")) -> {
                 if (segments.size == 6 && node(segments[2]).version?.id != segments[4])
                     return 409 to JSONObject().put("code", "stale").put("message", "This file changed.").put("data", JSONObject().put("versionMoved", true))
+                if (!seen(node(segments[2]), body)) return 409 to JSONObject().put("code", "stale").put("message", "This item changed since you last saw it.")
                 // One live share per person and item, as the server keeps them: a new role replaces it under the same id.
                 val before = liveShares.firstOrNull { it.first == segments[2] && it.second.getJSONObject("grantee").getString("id").equals(body.getString("granteeUserId"), ignoreCase = true) }
                 val share = JSONObject().put("id", before?.second?.getString("id") ?: UUID.randomUUID().toString()).put("role", body.getString("role")).put("keyEpoch", body.getLong("keyEpoch"))
@@ -780,7 +814,13 @@ class FakeDrive : AutoCloseable {
                 sharesMade.add(share)
                 before?.let { liveShares.remove(it) }
                 liveShares.add(segments[2] to JSONObject(share.toString()).put("record", body.optJSONObject("record") ?: JSONObject.NULL))
-                ok(JSONObject().put("share", share))
+                ok(JSONObject().put("share", share).put("changeSeq", node(segments[2]).changeSeq))
+            }
+            post && at("drive", "nodes", "*", "links") -> {
+                if (!seen(node(segments[2]), body)) return 409 to JSONObject().put("code", "stale").put("message", "This item changed since you last saw it.")
+                linksMade.add(body)
+                ok(JSONObject().put("link", JSONObject().put("id", body.getString("linkId")).put("keyEpoch", body.getLong("keyEpoch")).put("secretEnvelope", body.getString("secretEnvelope"))
+                    .put("hasPassword", body.getBoolean("hasPassword")).put("expiresAt", JSONObject.NULL).put("useCount", 0).put("createdAt", "2026-12-01T10:00:00Z").put("kdfVersion", 1)).put("changeSeq", node(segments[2]).changeSeq))
             }
             get && at("drive", "nodes", "*", "shares") -> ok(JSONObject().put("shares", JSONArray(liveShares.filter { it.first == segments[2] }.map { it.second })))
             // A cleaned copy nobody was given (docs/editing-design.md): only while that version is its one version, it is where and as it was made, and nobody has it.
@@ -822,9 +862,7 @@ class FakeDrive : AutoCloseable {
             }
             post && at("drive", "nodes", "*", "parent") -> {
                 val node = node(segments[2])
-                node.parentId = body.getString("parentId")
-                node.parentKeyEpoch = body.getLong("parentKeyEpoch")
-                node.keyEnvelope = body.getString("keyEnvelope")
+                if (!rewrap(node, node(body.getString("parentId")), body)) return 409 to JSONObject().put("code", "stale").put("message", "This item changed.")
                 bump(node)
                 // As packages/db moveNode answers: the node's own columns, no current version joined.
                 ok(JSONObject().put("node", node.json().put("currentVersion", JSONObject.NULL)))
@@ -860,11 +898,7 @@ class FakeDrive : AutoCloseable {
                 }
                 if (above(node).any { it.trashedAt != null }) {
                     val to = body.optJSONObject("toRoot") ?: return 409 to JSONObject().put("code", "parent-trashed").put("message", "Its folder is in the trash.")
-                    val top = above(node).last()
-                    if (to.getLong("parentKeyEpoch") != top.keyEpoch) return 409 to JSONObject().put("code", "stale").put("message", "This item changed.")
-                    node.parentId = top.id
-                    node.parentKeyEpoch = top.keyEpoch
-                    node.keyEnvelope = to.getString("keyEnvelope")
+                    if (!rewrap(node, above(node).last(), to)) return 409 to JSONObject().put("code", "stale").put("message", "This item changed.")
                 }
                 node.trashedAt = null
                 bump(node)

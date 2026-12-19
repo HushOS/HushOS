@@ -36,7 +36,11 @@ public enum LinkKdf {
 }
 
 struct LinksResponse: Codable, Sendable { let links: [LinkView] }
-struct LinkResponse: Codable, Sendable { let link: LinkView }
+struct LinkResponse: Codable, Sendable {
+    let link: LinkView
+    /* A new link's: the item's change number since (`OwnGrants`). A server from before says none. */
+    let changeSeq: Int?
+}
 
 /* What the server hands a visitor for a token: enough to open the root with the fragment secret. */
 public struct OpenedLink: Codable, Sendable {
@@ -60,9 +64,11 @@ extension DriveAPI {
     }
 
     /* With `versionId`, for that version alone on its own route, as createShare: a server from before answers 404. */
-    func createLink(nodeId: String, versionId: String? = nil, body: [String: Any], kept: Dispatch) async throws -> LinkView {
+    func createLink(nodeId: String, versionId: String? = nil, changeSeq: Int? = nil, body: sending [String: Any], kept: Dispatch) async throws -> LinkResponse {
+        var body = body
+        body["changeSeq"] = changeSeq
         let path = versionId.map { "/nodes/\(nodeId)/versions/\($0)/links" } ?? "/nodes/\(nodeId)/links"
-        return try await performPublic(try mutationPublic(path, body: body), as: LinkResponse.self, kept: kept).link
+        return try await performPublic(try mutationPublic(path, body: body), as: LinkResponse.self, kept: kept)
     }
 
     public func revokeLink(_ linkId: String, workspaceId: String) async throws {
@@ -179,11 +185,13 @@ extension Vault {
      * FamilySharesUnlisted (docs/family-sharing-design.md 2).
      */
     public func createLink(for item: Opened, password: String?, expiresAt: Date?, expectedVersionId: String? = nil) async throws -> (link: LinkView, url: URL) {
-        if isFamilyWorkspace(item.node.workspaceId) {
-            return try await createFamilyLink(for: item, password: password, expiresAt: expiresAt, expectedVersionId: expectedVersionId)
+        try await asShown(item) { item in
+            if isFamilyWorkspace(item.node.workspaceId) {
+                return try await createFamilyLink(for: item, password: password, expiresAt: expiresAt, expectedVersionId: expectedVersionId)
+            }
+            // The own drive's key, taken in the write's turn: never from rows half opened, or from this device's copy alone.
+            return try await inWriteTurn { try await createOwnLink(for: item, password: password, expiresAt: expiresAt, expectedVersionId: expectedVersionId) }
         }
-        // The own drive's key, taken in the write's turn: never from rows half opened, or from this device's copy alone.
-        return try await inWriteTurn { try await createOwnLink(for: item, password: password, expiresAt: expiresAt, expectedVersionId: expectedVersionId) }
     }
 
     private func createOwnLink(for item: Opened, password: String?, expiresAt: Date?, expectedVersionId: String? = nil) async throws -> (link: LinkView, url: URL) {
@@ -200,7 +208,7 @@ extension Vault {
         let kept = DriveAPI.Dispatch()
         let link: LinkView
         do {
-            link = try await api.createLink(nodeId: item.id, versionId: expectedVersionId, body: body, kept: kept)
+            link = try await sendLink(of: item, versionId: expectedVersionId, body: body, kept: kept)
         } catch {
             throw Self.unmade(error, kept, heldTo: expectedVersionId)
         }
@@ -252,7 +260,7 @@ extension Vault {
             let kept = DriveAPI.Dispatch()
             let link: LinkView
             do {
-                link = try await api.createLink(nodeId: item.id, versionId: expectedVersionId, body: body, kept: kept)
+                link = try await sendLink(of: item, versionId: expectedVersionId, body: body, kept: kept)
             } catch {
                 throw Self.unmade(error, kept, heldTo: expectedVersionId)
             }

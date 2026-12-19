@@ -95,6 +95,8 @@ extension OnFakeDrive {
             let key = try nodeOpen(ctx: NodeKeyContext(workspaceId: b.family.workspaceId, nodeId: b.tax.id, parentId: b.family.rootId, parentKeyEpoch: 1, keyEpoch: 4),
                                    parentKey: b.family.rootKey, keyEnvelope: try base64urlDecode(value: try #require(to["keyEnvelope"] as? String)))
             #expect(key == b.taxKey)
+            // Named by the file's own epoch, not the top folder's: what the server checks the wrapped key by.
+            #expect((to["keyEpoch"] as? NSNumber)?.uint64Value == 4)
             // Without the folder it would go to, nothing is guessed.
             b.server.clearRequests()
             await #expect(throws: FamilyWriteError.unavailable) { _ = try await b.vault.restore(row.item, parentTrashed: true) }

@@ -136,6 +136,45 @@ class FamilySharingTest {
     }
 
     /*
+     * Sam changes the folder's keys, and his phone re-keys the file, while Maya's share sheet is open: refused by the number
+     * the sheet named, and made under the file's new key once her phone has checked the family and listed the folder again.
+     * Fails if the folder is listed under a member list that never heard of its new key: nothing in it opens then.
+     */
+    @Test
+    fun aShareAfterAnotherMembersKeyChangeIsMadeUnderTheNewKey() {
+        val (phone, grace) = mayShare()
+        val file = phone.vault.listChildren(family.rootId, family.workspaceId).single { it.id == family.fileId }
+        family.replaceKeys()
+        server.rekeyedElsewhere(family.rootId, family.fileId)
+        phone.vault.share(file, grace, "viewer")
+        assertEquals(100L, server.sharesMade.single().getLong("keyEpoch"))
+        assertEquals(listOf<Int?>(file.node.changeSeq, server.node(family.fileId).changeSeq - 1), server.grantsNamed.toList())
+    }
+
+    /* The top folder is in no folder to list: its own listing brings its number. Fails if the row held stays, and Try again never goes. */
+    @Test
+    fun aTopFolderSharedByAnotherMemberMeanwhileIsStillShared() {
+        val (phone, grace) = mayShare()
+        phone.vault.listChildren(family.rootId, family.workspaceId)
+        val top = phone.vault.nodes.row(family.workspaceId, family.rootId)!!
+        server.touch(family.rootId)
+        val now = server.node(family.rootId).changeSeq
+        phone.vault.share(top, grace, "viewer")
+        assertEquals(listOf<Int?>(top.node.changeSeq, now), server.grantsNamed.toList())
+        assertEquals(1, server.sharesMade.size)
+    }
+
+    /* Maya's phone, in a family whose setting lets everyone share, and Grace as a contact on it. */
+    private fun mayShare(): Pair<FamilyFixture.Phone, com.hushos.app.data.trust.ContactPin> {
+        family.storePin(family.pin(family.mayaManages()))
+        val phone = family.phone()
+        accepted(phone)
+        assertEquals(PolicyEnd.Landed, phone.sync.setSharing(family.summary, SharingPolicy.EVERYONE))
+        accepted(phone)
+        return phone to (phone.vault.addContact("grace@example.org") as com.hushos.app.data.trust.Added.New).pin
+    }
+
+    /*
      * A share made in a family folder once the family allows it: refused while sharing is off (nothing sent), then sent
      * with a record the core signed, and the record's digest put on the folder's `family-shares` document, sealed under
      * the folder's key at the next version, where the core's own check of it (as a fresh read) finds it. Ended, the digest

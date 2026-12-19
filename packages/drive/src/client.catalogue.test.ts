@@ -2802,6 +2802,60 @@ describe('the write gate', () => {
         expect(client.writeRefusal(WS, null)).toBeNull();
     });
 
+    /*
+     * A share or link sends the item's change number as it was shown, and its reply names the one it
+     * left. Only the reply's says whether the grant's own change is accounted for here: one that names
+     * none is brought in from the feed before the grant resolves. Fails if the number sent is taken
+     * for it: the tab then reads as caught up over a change it never filed.
+     */
+    test.each(['share', 'link'] as const)(
+        'a %s whose reply names no change is filed from the feed, whatever number it sent',
+        async (kind) => {
+            for (const named of [true, false]) {
+                const s = shelves();
+                const { client, base } = await builtTab(s, {
+                    worker: (async (operation: string, input: never) => {
+                        if (operation === 'driveSealShare') return { shareEnvelope: 'sealed' };
+                        if (operation === 'driveSealLink') return { token: 't', secret: 's' };
+                        if (operation === 'driveOpenWorkspace') return {};
+                        return rpc(operation as never, input);
+                    }) as unknown as Rpc,
+                });
+                base.workspace = async () => ({
+                    workspaceId: WS,
+                    changeSeq: await head(s),
+                    grant: { workspaceKeyVersion: 1 } as never,
+                    root: s.rows.get('root')!.node,
+                    rotation: null,
+                });
+                await client.open('user');
+                const sent: unknown[] = [];
+                const grant = async (_ws: string, id: string, input: { changeSeq?: number }) => {
+                    sent.push(input.changeSeq);
+                    s.rename(id, id);
+                    const { changeSeq } = s.rows.get(id)!.node;
+                    return {
+                        share: { id: 'made' },
+                        link: { id: 'made' },
+                        ...(named ? { changeSeq } : {}),
+                    };
+                };
+                Object.assign(base, { share: grant, createLink: grant });
+                const shown = client.localListing('docs')!.children.find((n) => n.id === 'a.md')!;
+                const pulls = recordPulls(base);
+                if (kind === 'share')
+                    await client.share(
+                        shown,
+                        { userId: 'sam', encryptionPublicKey: 'x', kemPublicKey: 'k' },
+                        'viewer',
+                    );
+                else await client.createLink(shown, { password: null, expiresAt: null });
+                expect(sent).toEqual([shown.changeSeq]);
+                expect(pulls).toHaveLength(named ? 0 : 1);
+            }
+        },
+    );
+
     test('a resync said partway through a pull starts it over, so what went unnamed leaves', async () => {
         const s = shelves();
         const { client, base } = await builtTab(s);

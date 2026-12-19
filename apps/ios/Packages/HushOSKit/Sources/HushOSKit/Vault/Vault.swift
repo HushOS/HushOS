@@ -106,6 +106,7 @@ public actor Vault {
     var shownWorkspace: WorkspaceView? { workspace ?? savedWorkspace }
     /* By workspace and node (see NodeTable): a received share's key never answers for one of the account's own nodes. */
     var nodeKeys = NodeTable<Data>()
+    var ownGrants = OwnGrants()
     var opened = NodeTable<Opened>()
     /*
      * Nodes a rotation on this device re-keyed whose subtree it hasn't finished: the epoch the server
@@ -1073,6 +1074,10 @@ public actor Vault {
             ledgerOpened.insert(node.ref)
         } else {
             ledgerOpened.remove(node.ref)
+            // The answer is the row as the server has it now, which another device may have re-keyed since this write read its
+            // key. That key is never filed as the new row's: the next write would seal under it and name it as the new one.
+            // What is held stays, until a listing or the feed brings the row and its key.
+            guard node.opens(under: key) else { return Opened(node: node, metadata: metadata, nodeKey: nil) }
         }
         nodeKeys[node.ref] = key
         let result = Opened(node: node, metadata: metadata, nodeKey: key)

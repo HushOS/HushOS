@@ -219,6 +219,9 @@ export function TrashView({
     const picked = plan.going.filter((item) => selected.has(trashKey(item.node)));
     const allPicked = picked.length > 0 && picked.length === plan.going.length;
     const working = batch !== null || active !== null || emptying !== null;
+    /* A row as the list has it now: the one a refusal kept may hold the key of before a key change. */
+    const listed = (item: TrashItem) =>
+        rows.find((row) => trashKey(row.node) === trashKey(item.node)) ?? item;
     const failedKeys = useMemo(
         () => new Set(partial?.failed.map((entry) => trashKey(entry.item.node))),
         [partial],
@@ -516,7 +519,7 @@ export function TrashView({
                     partial={partial}
                     place={place}
                     busy={working}
-                    onRetry={() => void restoreMany(partial.failed.map((entry) => entry.item))}
+                    onRetry={() => void restoreMany(partial.failed.map(({ item }) => listed(item)))}
                     onDismiss={() => setPartial(null)}
                 />
             )}

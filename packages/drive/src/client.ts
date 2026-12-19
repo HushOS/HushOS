@@ -629,6 +629,10 @@ function keyMoved(error: unknown) {
         (error.message === ITEM_CHANGED || error.message === KEY_CHANGE_PENDING)
     );
 }
+/* Whether `now` is still what a person was shown as `seen`: the same name, over the same contents. */
+export function sameAsShown(seen: DriveNode, now: DriveNode) {
+    return now.name === seen.name && now.currentVersion?.id === seen.currentVersion?.id;
+}
 /*
  * Whether a share or link whose request went out was definitely not made: the server answered that it
  * refused it. Anything else (no answer, a server error, a timeout, an answer that can't be read) may
@@ -3392,11 +3396,58 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * grantees mount what was shared with them as roots of their own, opening
      * each envelope with the granter's key the app has decided to trust.
      */
-    async function share(
+    function share(
         node: DriveNode,
         contact: { userId: string; encryptionPublicKey: string; kemPublicKey: string | null },
         role: ShareRole,
         bound: GrantOptions = {},
+    ) {
+        return grantSeen(node, (now) => shareOnce(now, contact, role, bound));
+    }
+    /*
+     * A share or a link of `node` as it was shown. The server refuses one that names a row it has
+     * moved past. The item is then looked up, and sealed and sent again only while its name and
+     * contents are still the ones shown: someone else sharing it, or a key change, moves the number
+     * too. A refusal that looking again doesn't explain is the answer.
+     */
+    async function grantSeen<T>(node: DriveNode, send: (node: DriveNode) => Promise<T>) {
+        let now = node;
+        for (let again = 3; ; again--) {
+            try {
+                return await send(now);
+            } catch (error) {
+                if (!keyMoved(error) || again === 0) throw error;
+                const found = await lookAgain(now).catch(() => undefined);
+                if (!found || !sameAsShown(node, found)) throw error;
+                if (found.changeSeq === now.changeSeq && found.keyEpoch === now.keyEpoch)
+                    throw error;
+                now = found;
+            }
+        }
+    }
+    /*
+     * The change numbers this client's own shares and links took an item through: `to` is the item
+     * as it was at `from`, shared. A sheet keeps the row it was opened on, so its next grant names
+     * `to` (seenSeq). Anything else that changes the item gives it a number outside these.
+     */
+    const ownGrants = new Map<string, { from: number; to: number }>();
+    const grantKey = (node: DriveNode) => `${node.workspaceId}/${node.id}`;
+    function seenSeq(node: DriveNode) {
+        const own = ownGrants.get(grantKey(node));
+        const seq = node.changeSeq;
+        if (!seq) return undefined;
+        return own && own.from <= seq && seq < own.to ? own.to : seq;
+    }
+    function grantMoved(node: DriveNode, named: number | undefined, to: number | null | undefined) {
+        if (!named || !to) return;
+        const own = ownGrants.get(grantKey(node));
+        ownGrants.set(grantKey(node), { from: own?.to === named ? own.from : named, to });
+    }
+    async function shareOnce(
+        node: DriveNode,
+        contact: Parameters<typeof share>[1],
+        role: ShareRole,
+        bound: GrantOptions,
     ) {
         if (!currentUserId) throw new Error('Open Drive first.');
         // Share suite 4 seals to the KEM key too; there is no sealing to X25519 alone any more.
@@ -3415,10 +3466,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             granteeKemPublicKey: contact.kemPublicKey,
             role,
         });
+        const changeSeq = seenSeq(node);
         const input = {
             granteeUserId: contact.userId,
             role,
             keyEpoch: node.keyEpoch,
+            ...(changeSeq ? { changeSeq } : {}),
             shareEnvelope,
             ...(record ? { record } : {}),
         };
@@ -3426,18 +3479,19 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // straight before the request goes, with nothing to wait for between. Once sent, what the
         // server did is what this resolves with.
         await ready(ws);
-        const { share, changeSeq } = await atDispatch(ws, bound, () =>
+        const { share, changeSeq: moved } = await atDispatch(ws, bound, () =>
             bound.versionId
                 ? server.shareVersion(ws, node.id, bound.versionId, input)
                 : server.share(ws, node.id, input),
         );
+        grantMoved(node, changeSeq, moved);
         // A family share goes on the folder's list, which every key change carries it by, in place
         // of whatever the list held for this item and person (the share it replaces, a new role).
         // The grant changed its item: its news, where the reply doesn't explain it all, is brought in
         // before the list is written, which the write gate would otherwise refuse as behind, and
         // after the ledger, which nothing delays.
         if (record) {
-            await fileOwn(ws, changeSeq !== undefined).catch(() => {});
+            await fileOwn(ws, moved !== undefined).catch(() => {});
             const digest = await recordDigest(record.statement);
             return {
                 share,
@@ -3446,7 +3500,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         const made = { share, listed: true };
         await recorded(made, () => options.ledger?.addShare(node.id, contact.userId));
-        await fileOwn(ws, changeSeq !== undefined).catch(() => {});
+        await fileOwn(ws, moved !== undefined).catch(() => {});
         return made;
     }
     async function nodeShares(node: DriveNode) {
@@ -3909,13 +3963,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * secret and, when set, the password, with no account at all. The linked
      * node becomes this client's root of that workspace.
      */
-    async function createLink(
+    function createLink(
         node: DriveNode,
         input: {
             password: string | null;
             expiresAt: string | null;
         },
         bound: GrantOptions = {},
+    ) {
+        return grantSeen(node, (now) => createLinkOnce(now, input, bound));
+    }
+    async function createLinkOnce(
+        node: DriveNode,
+        input: Parameters<typeof createLink>[1],
+        bound: GrantOptions,
     ) {
         const { id: linkId, seed: linkIdSeed } = await newId('link', node.workspaceId);
         const sealed = await rpc('driveSealLink', {
@@ -3925,6 +3986,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             linkId,
             password: input.password,
         });
+        const changeSeq = seenSeq(node);
         // The id, secret and token are sealed on this device; the server stores the
         // token only as a hash and the sealed copy it cannot open.
         const body = {
@@ -3932,6 +3994,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             linkIdSeed,
             token: sealed.token,
             keyEpoch: node.keyEpoch,
+            ...(changeSeq ? { changeSeq } : {}),
             linkEnvelope: sealed.linkEnvelope,
             linkSalt: sealed.salt,
             secretEnvelope: sealed.secretEnvelope,
@@ -3941,14 +4004,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         };
         // As for a share: the stop checked after the drive is confirmed, straight before sending.
         await ready(node.workspaceId);
-        const { link, changeSeq } = await atDispatch(node.workspaceId, bound, () =>
+        const { link, changeSeq: moved } = await atDispatch(node.workspaceId, bound, () =>
             bound.versionId
                 ? server.createVersionLink(node.workspaceId, node.id, bound.versionId, body)
                 : server.createLink(node.workspaceId, node.id, body),
         );
+        grantMoved(node, changeSeq, moved);
         const made = { link, token: sealed.token, secret: sealed.secret };
         // As for a share: filed before a family list is written, after the ledger otherwise.
-        if (sealed.record) await fileOwn(node.workspaceId, changeSeq !== undefined).catch(() => {});
+        if (sealed.record) await fileOwn(node.workspaceId, moved !== undefined).catch(() => {});
         if (sealed.record)
             return {
                 ...made,
@@ -3960,7 +4024,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             };
         const granted = { ...made, listed: true };
         await recorded(granted, () => options.ledger?.addLink(linkId, node.id));
-        await fileOwn(node.workspaceId, changeSeq !== undefined).catch(() => {});
+        await fileOwn(node.workspaceId, moved !== undefined).catch(() => {});
         return granted;
     }
     /* The full URL of a link the owner made, from the sealed copy; null for links made before it existed. */
@@ -4933,7 +4997,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const result = await sendAdmitted(
             ws,
             undefined,
-            () => server.restore(ws, node.id, { parentKeyEpoch: toRoot.keyEpoch, keyEnvelope }),
+            () =>
+                server.restore(ws, node.id, {
+                    parentKeyEpoch: toRoot.keyEpoch,
+                    keyEnvelope,
+                    keyEpoch: node.keyEpoch,
+                }),
             { check: beforeSend },
         );
         return (await decorate([result.node]))[0]!;

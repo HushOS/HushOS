@@ -80,6 +80,37 @@ describe('creating and re-sealing', () => {
         expect(made.share.suite).toBe(4);
     });
 
+    /*
+     * The number the request names reaches the transaction that checks it. Lost on the way, the check
+     * is skipped without a word and an item renamed or replaced since is shared as what was seen.
+     */
+    test('a share and a link naming a change number the item no longer has are refused, 409 stale', async () => {
+        const { userId, workspaceId } = owner;
+        const changeSeq = project.changeSeq! - 1;
+        const sharing = server.shareNode(userId, workspaceId, project.id, {
+            granteeUserId: guest.userId,
+            role: 'viewer',
+            keyEpoch: project.keyEpoch,
+            changeSeq,
+            shareEnvelope: b64(randomBytes(4565)),
+        });
+        expect(await refusal(sharing)).toEqual({ status: 409, code: 'stale' });
+        const link = minted('link', workspaceId);
+        const linking = server.createLink(userId, workspaceId, project.id, {
+            linkId: link.id,
+            linkIdSeed: link.seed,
+            token: b64(randomBytes(32)),
+            keyEpoch: project.keyEpoch,
+            changeSeq,
+            linkEnvelope: b64(randomBytes(72)),
+            linkSalt: b64(randomBytes(16)),
+            secretEnvelope: b64(randomBytes(136)),
+            hasPassword: false,
+            expiresAt: null,
+        });
+        expect(await refusal(linking)).toEqual({ status: 409, code: 'stale' });
+    });
+
     test('a re-seal takes suite 4 only and leaves the stored envelope alone otherwise', async () => {
         const shareId = await share(owner, project, guest, 'viewer');
         const before = (await server.listSharedWithMe(guest.userId)).shares[0]!.shareEnvelope;

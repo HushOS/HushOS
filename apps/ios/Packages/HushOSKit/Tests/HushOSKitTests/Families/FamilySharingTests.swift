@@ -545,6 +545,7 @@ extension OnFakeDrive {
             #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .everyone) } == .landed)
             _ = try await Self.view(m)
             let made = try await m.phone.vault.createLink(for: file, password: nil, expiresAt: nil)
+            #expect(m.server.lock.withLock { m.server.manage.grantsNamed } == [file.node.changeSeq])
             let sent = try #require(m.server.lock.withLock { m.server.manage.linkPosts }.first)
             let wire = try #require(sent["record"] as? [String: Any])
             let record = SignedShareRecord(statement: try #require(wire["statement"] as? String), signature: try #require(wire["signature"] as? String),
@@ -797,6 +798,46 @@ extension OnFakeDrive {
             return try #require(try await m.phone.vault.contacts().first { $0.userId.lowercased() == m.grace.userId.lowercased() })
         }
 
+        /* A phone that may share from the family folder, and Grace as a contact on it. */
+        private static func sharing() async throws -> (m: Managed, grace: ContactPin) {
+            let m = try await FamilyManageTests.managed()
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .everyone) } == .landed)
+            _ = try await Self.view(m)
+            return (m, try await Self.grace(m))
+        }
+
+        /*
+         * Sam changes the folder's keys, and his phone re-keys the file, while the share sheet is open: refused by the number
+         * the sheet named, and made under the file's new key once this phone has checked the family and listed the folder
+         * again. Fails if the folder is listed under a member list that never heard of its new key: nothing in it opens then.
+         */
+        @Test func aShareAfterAnotherMembersKeyChangeIsMadeUnderTheNewKey() async throws {
+            let (m, grace) = try await Self.sharing()
+            defer { m.phone.done() }
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            try m.server.replaceKeys()
+            m.server.rekeyedElsewhere(m.family.rootId, m.family.fileId)
+            _ = try await m.phone.vault.share(file, with: grace, role: "viewer")
+            let sent = m.server.sent("/api/drive/nodes/\(file.id)/shares")
+            #expect((sent.last?["keyEpoch"] as? NSNumber)?.intValue == 100)
+            #expect(m.server.lock.withLock { m.server.manage.grantsNamed.count } == sent.count)
+        }
+
+        /* The top folder is in no folder to list: its own listing brings its number. Fails if the row held stays, and Try again never goes. */
+        @Test func aTopFolderSharedByAnotherMemberMeanwhileIsStillShared() async throws {
+            let (m, grace) = try await Self.sharing()
+            defer { m.phone.done() }
+            _ = try await m.phone.vault.children(of: m.family.rootId)
+            let top = try #require(await m.phone.vault.item(m.family.rootId))
+            let now = m.server.lock.withLock { () -> Int? in
+                m.server.change(m.family.rootId) { _ in }
+                return m.server.tree[m.family.rootId]?.changeSeq
+            }
+            #expect(now != top.node.changeSeq)
+            _ = try await m.phone.vault.share(top, with: grace, role: "viewer")
+            #expect(m.server.lock.withLock { m.server.manage.grantsNamed } == [top.node.changeSeq, now])
+        }
+
         /*
          * A role change replaces the pair's entry in the same edit, and an end then leaves nothing of it, even when the
          * server serves the statement from before the role change. Fails if the old record stays listed, or a stale
@@ -816,6 +857,9 @@ extension OnFakeDrive {
             }
             _ = try await m.phone.vault.share(file, with: grace, role: "viewer")
             _ = try await m.phone.vault.share(file, with: grace, role: "editor")
+            // Each named the file as it was shown, the second by the number the first one's answer gave.
+            let seq = try #require(file.node.changeSeq)
+            #expect(m.server.lock.withLock { m.server.manage.grantsNamed } == [seq, seq + 1])
             let history = m.server.lock.withLock { m.server.manage.recordHistory[key] ?? [] }
             #expect(history.count == 2)
             #expect(try await Self.listed(m) == [try shareRecordDigest(record: record(history[1]).signed)], "the old record stayed listed")

@@ -130,7 +130,30 @@ public struct CheckedGrantee: Sendable {
     let kem: Data
     public let trustChanged: Bool
 }
-struct ShareCreated: Codable, Sendable { let share: ShareView }
+struct ShareCreated: Codable, Sendable {
+    let share: ShareView
+    /* The item's change number since: the share moved it (`OwnGrants`). A server from before says none. */
+    let changeSeq: Int?
+}
+
+/*
+ * The change numbers this account's own shares and links took an item through here: `to` is the item as it was at `from`,
+ * shared. A sheet keeps the row it was opened on, so its next share or link names `to`. Anything else that changes the item
+ * gives it a number outside these.
+ */
+struct OwnGrants {
+    private var moved: [NodeRef: (from: Int, to: Int)] = [:]
+
+    func seq(of node: NodeView) -> Int? {
+        guard let seq = node.changeSeq, let own = moved[node.ref], own.from <= seq, seq < own.to else { return node.changeSeq }
+        return own.to
+    }
+
+    mutating func note(_ node: NodeView, named: Int?, to: Int?) {
+        guard let named, let to else { return }
+        moved[node.ref] = (from: moved[node.ref].flatMap { $0.to == named ? $0.from : nil } ?? named, to: to)
+    }
+}
 
 /* Where this phone stands with someone looked up by email: for Check it's Maya and the changed-account notice. */
 public struct Lookup: Sendable {
@@ -274,9 +297,11 @@ extension DriveAPI {
      * is the file's current and only readable version, and answered 404 by a server from before, which grants nothing.
      * Never sent on the plain route, whose body that server would take without the version.
      */
-    func createShare(nodeId: String, versionId: String? = nil, body: [String: Any], kept: Dispatch) async throws -> ShareView {
+    func createShare(nodeId: String, versionId: String? = nil, changeSeq: Int? = nil, body: sending [String: Any], kept: Dispatch) async throws -> ShareCreated {
+        var body = body
+        body["changeSeq"] = changeSeq
         let path = versionId.map { "/nodes/\(nodeId)/versions/\($0)/shares" } ?? "/nodes/\(nodeId)/shares"
-        return try await performPublic(try mutationPublic(path, body: body), as: ShareCreated.self, kept: kept).share
+        return try await performPublic(try mutationPublic(path, body: body), as: ShareCreated.self, kept: kept)
     }
 
     public func revokeShare(_ shareId: String, workspaceId: String) async throws {
@@ -370,9 +395,46 @@ extension Vault {
      */
     @discardableResult
     public func share(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String? = nil) async throws -> SharedWith {
-        if isFamilyWorkspace(item.node.workspaceId) { return try await shareInFamily(item, to: grantee, role: role, expectedVersionId: expectedVersionId) }
-        // The own drive's key, taken in the write's turn: never from rows half opened, or from this device's copy alone.
-        return try await inWriteTurn { try await shareOwn(item, to: grantee, role: role, expectedVersionId: expectedVersionId) }
+        try await asShown(item) { item in
+            if isFamilyWorkspace(item.node.workspaceId) { return try await shareInFamily(item, to: grantee, role: role, expectedVersionId: expectedVersionId) }
+            // The own drive's key, taken in the write's turn: never from rows half opened, or from this device's copy alone.
+            return try await inWriteTurn { try await shareOwn(item, to: grantee, role: role, expectedVersionId: expectedVersionId) }
+        }
+    }
+
+    /*
+     * A share or a link of `item` as it was shown. The server refuses one that names a row it has moved past (`changeSeq`).
+     * The item is then listed again, and sent again only while its name and contents are still the ones shown: someone else
+     * sharing it, or a key change, moves the number too. A refusal that listing it again doesn't explain is the answer.
+     */
+    func asShown<T>(_ item: Opened, _ send: (Opened) async throws -> T) async throws -> T {
+        var now = item
+        var again = 3
+        while true {
+            do { return try await send(now) } catch let refused as DriveAPIError {
+                guard case .stale = refused, again > 0 else { throw refused }
+                again -= 1
+                try await lookAgain([item.node.parentId ?? item.id], changedIn: item.node.workspaceId)
+                guard let found = trustedRow(item.ref), found.name == item.name, found.node.currentVersion?.id == item.node.currentVersion?.id,
+                      found.node.changeSeq != now.node.changeSeq || found.node.keyEpoch != now.node.keyEpoch else { throw refused }
+                now = found
+            }
+        }
+    }
+
+    /* A share and a link sent naming the item's change number, as shown or as this account's own last one left it. */
+    func sendShare(of item: Opened, versionId: String?, body: sending [String: Any], kept: DriveAPI.Dispatch) async throws -> ShareView {
+        let seq = ownGrants.seq(of: item.node)
+        let made = try await api.createShare(nodeId: item.id, versionId: versionId, changeSeq: seq, body: body, kept: kept)
+        ownGrants.note(item.node, named: seq, to: made.changeSeq)
+        return made.share
+    }
+
+    func sendLink(of item: Opened, versionId: String?, body: sending [String: Any], kept: DriveAPI.Dispatch) async throws -> LinkView {
+        let seq = ownGrants.seq(of: item.node)
+        let made = try await api.createLink(nodeId: item.id, versionId: versionId, changeSeq: seq, body: body, kept: kept)
+        ownGrants.note(item.node, named: seq, to: made.changeSeq)
+        return made.link
     }
 
     private func shareOwn(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String? = nil) async throws -> SharedWith {
@@ -391,7 +453,7 @@ extension Vault {
         let kept = DriveAPI.Dispatch()
         let share: ShareView
         do {
-            share = try await api.createShare(nodeId: item.id, versionId: expectedVersionId, body: body, kept: kept)
+            share = try await sendShare(of: item, versionId: expectedVersionId, body: body, kept: kept)
         } catch {
             throw Self.unmade(error, kept, heldTo: expectedVersionId)
         }
@@ -436,7 +498,7 @@ extension Vault {
             let kept = DriveAPI.Dispatch()
             let share: ShareView
             do {
-                share = try await api.createShare(nodeId: item.id, versionId: expectedVersionId, body: body, kept: kept)
+                share = try await sendShare(of: item, versionId: expectedVersionId, body: body, kept: kept)
             } catch {
                 throw Self.unmade(error, kept, heldTo: expectedVersionId)
             }

@@ -406,10 +406,19 @@ public final class DriveAPI: Sendable {
         ]), as: NodeResponse.self).node
     }
 
-    public func move(nodeId: String, workspaceId: String, parentId: String, parentKeyEpoch: UInt64, keyEnvelope: String) async throws -> NodeView {
-        try await perform(try mutation("/nodes/\(nodeId)/parent", body: [
-            "workspaceId": workspaceId, "parentId": parentId, "parentKeyEpoch": parentKeyEpoch, "keyEnvelope": keyEnvelope,
-        ]), as: NodeResponse.self).node
+    /* A node's key wrapped under a new parent's, and the epochs of both keys: the server refuses either that isn't current (409 `stale`). */
+    public struct Rewrapped: Sendable, Equatable {
+        public let parentKeyEpoch: UInt64
+        public let keyEnvelope: String
+        /* Of the key in `keyEnvelope`: without it the server can't tell an envelope of a key from before a key change. */
+        public let keyEpoch: UInt64
+
+        var wire: [String: Any] { ["parentKeyEpoch": parentKeyEpoch, "keyEnvelope": keyEnvelope, "keyEpoch": keyEpoch] }
+    }
+
+    public func move(nodeId: String, workspaceId: String, parentId: String, wrapped: Rewrapped) async throws -> NodeView {
+        let body = wrapped.wire.merging(["workspaceId": workspaceId, "parentId": parentId]) { _, place in place }
+        return try await perform(try mutation("/nodes/\(nodeId)/parent", body: body), as: NodeResponse.self).node
     }
 
     public func copy(sourceNodeId: String, workspaceId: String, body: [String: Any]) async throws -> NodeView {
@@ -434,9 +443,9 @@ public final class DriveAPI: Sendable {
     }
 
     /* Back in place, or under the root with a fresh envelope when the old parent is gone. */
-    public func restore(nodeId: String, workspaceId: String, toRoot: (parentKeyEpoch: UInt64, keyEnvelope: String)?) async throws -> NodeView {
+    public func restore(nodeId: String, workspaceId: String, toRoot: Rewrapped?) async throws -> NodeView {
         var body: [String: Any] = ["workspaceId": workspaceId]
-        if let toRoot { body["toRoot"] = ["parentKeyEpoch": toRoot.parentKeyEpoch, "keyEnvelope": toRoot.keyEnvelope] }
+        if let toRoot { body["toRoot"] = toRoot.wire }
         return try await perform(try mutation("/nodes/\(nodeId)/restore", body: body), as: NodeResponse.self).node
     }
 

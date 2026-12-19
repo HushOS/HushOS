@@ -682,14 +682,15 @@ export interface DriveApi {
             parentKeyEpoch: number;
             keyEnvelope: string;
             /* The node key epoch the envelope wraps: refused as stale when the node is at another. */
-            keyEpoch?: number;
+            keyEpoch: number;
         },
     ): Promise<{ node: NodeView }>;
     trash(workspaceId: string, nodeId: string): Promise<{ node: NodeView }>;
     restore(
         workspaceId: string,
         nodeId: string,
-        toRoot?: { parentKeyEpoch: number; keyEnvelope: string },
+        /* `keyEpoch` as move's: the node key epoch the envelope wraps. */
+        toRoot?: { parentKeyEpoch: number; keyEnvelope: string; keyEpoch: number },
     ): Promise<{ node: NodeView }>;
     trashBatch(workspaceId: string, nodeIds: string[]): Promise<{ results: TrashBatchItem[] }>;
     restoreBatch(workspaceId: string, nodeIds: string[]): Promise<{ results: RestoreBatchItem[] }>;
@@ -731,6 +732,8 @@ export interface DriveApi {
             granteeUserId: string;
             role: ShareRole;
             keyEpoch: number;
+            /* The item as its maker saw it: refused (409 stale) once it has another change number. */
+            changeSeq?: number;
             shareEnvelope: string;
             /* In a family folder, the record its maker signed. */
             record?: ShareRecordView;
@@ -749,6 +752,8 @@ export interface DriveApi {
             granteeUserId: string;
             role: ShareRole;
             keyEpoch: number;
+            /* The item as its maker saw it: refused (409 stale) once it has another change number. */
+            changeSeq?: number;
             shareEnvelope: string;
             /* In a family folder, the record its maker signed. */
             record?: ShareRecordView;
@@ -771,6 +776,8 @@ export interface DriveApi {
             linkIdSeed: string;
             token: string;
             keyEpoch: number;
+            /* As a share's. */
+            changeSeq?: number;
             linkEnvelope: string;
             linkSalt: string;
             secretEnvelope: string;
@@ -789,6 +796,8 @@ export interface DriveApi {
             linkIdSeed: string;
             token: string;
             keyEpoch: number;
+            /* As a share's. */
+            changeSeq?: number;
             linkEnvelope: string;
             linkSalt: string;
             secretEnvelope: string;
