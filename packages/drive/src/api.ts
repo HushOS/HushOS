@@ -735,7 +735,7 @@ export interface DriveApi {
             /* In a family folder, the record its maker signed. */
             record?: ShareRecordView;
         },
-    ): Promise<{ share: ShareView }>;
+    ): Promise<{ share: ShareView; changeSeq?: number }>;
     /*
      * The same share, for one version of a file (a cleaned photo): refused (409 stale) unless that
      * version is the file's current and only readable one. Its own route, so a server from before
@@ -753,14 +753,14 @@ export interface DriveApi {
             /* In a family folder, the record its maker signed. */
             record?: ShareRecordView;
         },
-    ): Promise<{ share: ShareView }>;
+    ): Promise<{ share: ShareView; changeSeq?: number }>;
     nodeShares(workspaceId: string, nodeId: string): Promise<{ shares: ShareView[] }>;
     /* Replaces a live share's envelope at the current epoch with a suite 4 one; 409 for any other suite. */
     resealShare(
         workspaceId: string,
         shareId: string,
         input: { keyEpoch: number; shareEnvelope: string },
-    ): Promise<{ resealed: true }>;
+    ): Promise<{ resealed: true; changeSeq?: number }>;
     revokeShare(workspaceId: string, shareId: string): Promise<{ revoked: boolean }>;
     sharedWithMe(): Promise<{ shares: SharedWithMeView[] }>;
     createLink(
@@ -778,7 +778,7 @@ export interface DriveApi {
             expiresAt: string | null;
             record?: ShareRecordView;
         },
-    ): Promise<{ link: LinkView }>;
+    ): Promise<{ link: LinkView; changeSeq?: number | null }>;
     /* The same link, for one version of a file, as shareVersion. */
     createVersionLink(
         workspaceId: string,
@@ -796,7 +796,7 @@ export interface DriveApi {
             expiresAt: string | null;
             record?: ShareRecordView;
         },
-    ): Promise<{ link: LinkView }>;
+    ): Promise<{ link: LinkView; changeSeq?: number | null }>;
     updateLink(
         workspaceId: string,
         linkId: string,
@@ -810,7 +810,7 @@ export interface DriveApi {
             };
             expiresAt?: string | null;
         },
-    ): Promise<{ link: LinkView }>;
+    ): Promise<{ link: LinkView; changeSeq?: number | null }>;
     /* Change feeds: the caller's workspace, and each share received (410 once it is revoked). */
     changes(workspaceId: string, since: number, limit?: number): Promise<ChangeFeed>;
     /* Sealed workspace documents, replaced whole; a write names the version it saw (0 for none) and is refused stale. */

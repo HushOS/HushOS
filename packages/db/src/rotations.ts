@@ -6,6 +6,7 @@ import {
     activeRotation,
     changeable,
     currentSigningKey,
+    lockWorkspace,
     nextChangeSeq,
     selectNodes,
     signerOf,
@@ -72,7 +73,7 @@ export async function startRotation(input: StartRotationInput) {
 }
 
 export async function startRotationIn(tx: Tx, input: StartRotationInput) {
-    await nextChangeSeq(tx, input.workspaceId, input.startedBy ?? undefined, {
+    await lockWorkspace(tx, input.workspaceId, input.startedBy ?? undefined, {
         roster: input.byRoster,
     });
     const chain = await walk(tx, input.nodeId);
@@ -701,7 +702,7 @@ export async function rotateNodeIn(
     },
     item: RotatedNodeInput,
 ): Promise<RotateOutcome> {
-    const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.userId, {
+    await lockWorkspace(tx, input.workspaceId, input.userId, {
         roster: input.byRoster,
     });
     const rotation = await activeRotation(tx, input.workspaceId);
@@ -751,6 +752,7 @@ export async function rotateNodeIn(
     if (rewrap && node.parentKeyEpoch >= input.targetEpoch) return 'already';
     const now = new Date();
     if (rewrap) {
+        const changeSeq = await nextChangeSeq(tx, input.workspaceId);
         await tx
             .update(driveNodes)
             .set({
@@ -883,6 +885,7 @@ export async function rotateNodeIn(
                 eq(familyRekeysDue.nodeId, item.id),
             ),
         );
+    const changeSeq = await nextChangeSeq(tx, input.workspaceId);
     await tx
         .update(driveNodes)
         .set({
@@ -1113,7 +1116,7 @@ export async function finishRotation(input: {
     const remaining = await listRotationWork({ ...input, limit: 1 });
     if (remaining.nodes.length) return false;
     return db.transaction(async (tx) => {
-        await nextChangeSeq(tx, input.workspaceId);
+        await lockWorkspace(tx, input.workspaceId);
         const rotation = await activeRotation(tx, input.workspaceId);
         if (!rotation || rotation.nodeId !== input.rootId) return false;
         // Again under the workspace's lock, which every rotation batch takes: a batch from a page

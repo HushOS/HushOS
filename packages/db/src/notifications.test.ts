@@ -414,12 +414,15 @@ describe('a Mac’s folder', () => {
         expect(await put(letter)).toBe(true);
         return { ...account, deviceId, tokenHash, put };
     }
-    /* What every write to a drive does, whatever wrote it. */
+    /* What every write to a drive does to its counter, whatever it changed there. */
     async function change(workspaceId: string, by = 1) {
-        await db
-            .update(workspaces)
-            .set({ changeSeq: sql`${workspaces.changeSeq} + ${by}` })
-            .where(eq(workspaces.id, workspaceId));
+        await db.transaction(async (tx) => {
+            await tx.execute(sql`set local hushos.numbers_by_hand = 'on'`);
+            await tx
+                .update(workspaces)
+                .set({ changeSeq: sql`${workspaces.changeSeq} + ${by}` })
+                .where(eq(workspaces.id, workspaceId));
+        });
     }
     /* A worker's round with a relay that takes everything. */
     async function told(now: Date) {

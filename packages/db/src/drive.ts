@@ -59,9 +59,12 @@ import {
 
 /*
  * The Drive tree, as docs/drive-design.md fixes it. Every write is one
- * transaction that first takes the workspace's next `change_seq`, which locks the
- * workspace row and serialises writes within a workspace; that lock is what makes
- * the cycle and depth checks sound. Every operation reads a fixed number of rows
+ * transaction that first locks the workspace row, which serialises writes within a
+ * workspace; that lock is what makes the cycle and depth checks sound. It takes one
+ * `change_seq` for each node it changes, and none when it changes none (an upload
+ * begun or aborted, an earlier version discarded, a write refused): a client tells
+ * its own changes from other devices' by the numbers its replies name, so a number
+ * no node carries would read as a change it was never told of. Every operation reads a fixed number of rows
  * whatever the size of the tree: the ancestor walk is capped, listings are paged,
  * and nothing here fans out over a subtree.
  *
@@ -313,11 +316,12 @@ export async function underUnrotatedParent(tx: Tx, workspaceId: string, parent: 
 }
 
 /*
- * Locks the workspace row and takes the next change sequence number. With the
- * writer named, a group area also checks, under that lock, that they may
- * still write there (requireStillWriter).
+ * Locks the workspace row until the transaction ends, as taking a change number does, without taking
+ * one: for a write that may change no node, or finds out only later. With the writer named, a group
+ * area also checks, under that lock, that they may still write there (requireStillWriter). Returns
+ * the last number taken.
  */
-export async function nextChangeSeq(
+export async function lockWorkspace(
     tx: Tx,
     workspaceId: string,
     writer?: string,
@@ -325,13 +329,30 @@ export async function nextChangeSeq(
     options: { roster?: boolean } = {},
 ) {
     const [row] = await tx
+        .select({ changeSeq: workspaces.changeSeq, groupId: workspaces.groupId })
+        .from(workspaces)
+        .where(eq(workspaces.id, workspaceId))
+        // The lock an update of the counter takes, so the two always queue on each other.
+        .for('no key update');
+    if (!row) throw new Error('Workspace not found.');
+    // A personal workspace (no group) needs nothing more.
+    if (writer) await requireStillWriter(tx, workspaceId, writer, row.groupId, options);
+    return row.changeSeq;
+}
+
+/*
+ * Locks the workspace row (lockWorkspace) and takes the next change number, for the one node this
+ * transaction then changes. A transaction that may still refuse must undo it (transactionKeeping),
+ * or take it only once it no longer can.
+ */
+export async function nextChangeSeq(tx: Tx, workspaceId: string, writer?: string) {
+    const [row] = await tx
         .update(workspaces)
         .set({ changeSeq: sql`${workspaces.changeSeq} + 1` })
         .where(eq(workspaces.id, workspaceId))
         .returning({ changeSeq: workspaces.changeSeq, groupId: workspaces.groupId });
     if (!row) throw new Error('Workspace not found.');
-    // The row is locked by the update: a personal workspace (no group) needs nothing more.
-    if (writer) await requireStillWriter(tx, workspaceId, writer, row.groupId, options);
+    if (writer) await requireStillWriter(tx, workspaceId, writer, row.groupId);
     return row.changeSeq;
 }
 
@@ -871,7 +892,7 @@ export async function createRoot(input: CreateRootInput) {
 
 /* createRoot inside a caller's transaction: a group area's root lands with the area itself. */
 export async function createRootIn(tx: Tx, input: CreateRootInput) {
-    const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.userId);
+    await lockWorkspace(tx, input.workspaceId, input.userId);
     const [existing] = await tx
         .select({ id: driveNodes.id })
         .from(driveNodes)
@@ -886,6 +907,7 @@ export async function createRootIn(tx: Tx, input: CreateRootInput) {
         ]))
     )
         return { status: 'bad-signature' as const };
+    const changeSeq = await nextChangeSeq(tx, input.workspaceId);
     await tx.insert(driveNodes).values({
         id: input.id,
         workspaceId: input.workspaceId,
@@ -973,11 +995,8 @@ export async function createFolders(input: {
 }) {
     return transactionKeeping(['created'], async (tx) => {
         // One number per folder: a feed page may end between any two of them (see listChanges).
-        const firstSeq = await nextChangeSeq(tx, input.workspaceId, input.userId);
-        const changeSeq =
-            input.folders.length > 1
-                ? await moreChangeSeqs(tx, input.workspaceId, input.folders.length - 1)
-                : firstSeq;
+        const firstSeq = (await lockWorkspace(tx, input.workspaceId, input.userId)) + 1;
+        const changeSeq = await moreChangeSeqs(tx, input.workspaceId, input.folders.length);
         // Every folder's signature first: a batch lands whole or not at all.
         if (
             !(await signedBy(
@@ -1077,7 +1096,7 @@ export async function renameNode(input: {
     /* Signed over the version the envelope will have: the one seen, plus one. */
     metadataSignature: Buffer;
 }) {
-    return db.transaction(async (tx) => {
+    return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.userId);
         const chain = await walk(tx, input.nodeId);
         if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
@@ -1148,7 +1167,7 @@ export async function moveNode(input: {
      */
     keyEpoch?: number;
 }) {
-    return db.transaction(async (tx) => {
+    return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
         const chain = await walk(tx, input.nodeId);
         if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
@@ -1309,8 +1328,8 @@ async function markTrashed(tx: Tx, ids: string[], firstSeq: number, at: Date | n
 }
 
 /*
- * `count` change numbers after the one nextChangeSeq took, under the lock it
- * holds: one write for a batch, never one per node. Returns the last.
+ * `count` change numbers at once, under the lock already held: one write for a batch, never one per
+ * node. Returns the last.
  */
 async function moreChangeSeqs(tx: Tx, workspaceId: string, count: number) {
     const [row] = await tx
@@ -1322,7 +1341,7 @@ async function moreChangeSeqs(tx: Tx, workspaceId: string, count: number) {
 }
 
 export async function trashNode(input: { workspaceId: string; nodeId: string; writer?: string }) {
-    return db.transaction(async (tx) => {
+    return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
         switch (trashRefusal(await walk(tx, input.nodeId), input.workspaceId)) {
             case 'not-found':
@@ -1363,8 +1382,7 @@ export type TrashOutcome =
  * Undo of its folder would leave it behind. One inside a refused node of the
  * request (the top folder, say) is judged on its own. Each that moves takes
  * its own change number, in the order given, so a feed read a page at a time
- * never splits a batch on a shared number; refusals take none, beyond the one
- * the lock takes.
+ * never splits a batch on a shared number; refusals take none.
  */
 export async function trashNodes(input: {
     workspaceId: string;
@@ -1398,7 +1416,7 @@ export async function trashNodes(input: {
             }));
     }
     return inBatch(async (tx, holding) => {
-        const firstSeq = await nextChangeSeq(tx, workspaceId, writer);
+        const firstSeq = (await lockWorkspace(tx, workspaceId, writer)) + 1;
         const inTime = holding();
         // Everything here is theirs, or each node is theirs to trash by the share above it.
         const member = await holdsWorkspace(tx, writer, workspaceId);
@@ -1425,7 +1443,7 @@ export async function trashNodes(input: {
             },
         );
         const going = outcomes.filter((entry) => entry.status === 'going').map(({ id }) => id);
-        if (going.length > 1) await moreChangeSeqs(tx, workspaceId, going.length - 1);
+        if (going.length) await moreChangeSeqs(tx, workspaceId, going.length);
         const moved = going.length
             ? new Map(
                   (await markTrashed(tx, going, firstSeq, new Date())).map((node) => [
@@ -1463,10 +1481,11 @@ export async function removeNode(input: { workspaceId: string; nodeId: string })
 }
 /* The same inside a caller's transaction: resolving a report removes and closes at once. */
 export async function removeNodeIn(tx: Tx, input: { workspaceId: string; nodeId: string }) {
-    const changeSeq = await nextChangeSeq(tx, input.workspaceId);
+    await lockWorkspace(tx, input.workspaceId);
     const chain = await walk(tx, input.nodeId);
     if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
     if (chain.node.parent_id === null) return { status: 'root' as const };
+    const changeSeq = await nextChangeSeq(tx, input.workspaceId);
     const now = new Date();
     await tx
         .update(driveNodes)
@@ -1505,7 +1524,7 @@ export async function restoreNode(input: {
     nodeId: string;
     toRoot?: { parentKeyEpoch: number; keyEnvelope: Buffer };
 }) {
-    return db.transaction(async (tx) => {
+    return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
         const found = await walk(tx, input.nodeId);
         const refusal = restoreRefusal(found, input.workspaceId);
@@ -1577,7 +1596,7 @@ export async function restoreNodes(input: {
         throw new RangeError(`Restore between 1 and ${MAX_NODE_BATCH} items at a time.`);
     if (new Set(nodeIds).size !== nodeIds.length) throw new RangeError('An item is named twice.');
     return inBatch(async (tx, holding) => {
-        const firstSeq = await nextChangeSeq(tx, workspaceId, writer);
+        const firstSeq = (await lockWorkspace(tx, workspaceId, writer)) + 1;
         const inTime = holding();
         const outcomes = new Map<string, RestoreOutcome>();
         // What may come back, with the folders above each that must come back first.
@@ -1604,7 +1623,7 @@ export async function restoreNodes(input: {
         }
         for (const id of waiting.keys())
             outcomes.set(id, { id, status: 'refused', reason: 'parent-trashed' });
-        if (back.length > 1) await moreChangeSeqs(tx, workspaceId, back.length - 1);
+        if (back.length) await moreChangeSeqs(tx, workspaceId, back.length);
         if (back.length)
             for (const node of await markTrashed(tx, back, firstSeq, null))
                 outcomes.set(node.id, {
@@ -2005,7 +2024,7 @@ async function beginUploadOnce(input: UploadBegin) {
     return transactionKeeping(['ok'], async (tx) => {
         // Whether they may write there is asked below, of the very folder or file (`standing`), and
         // answered, not thrown: the caller has an upload open at the store to let go of.
-        await nextChangeSeq(tx, input.workspaceId);
+        await lockWorkspace(tx, input.workspaceId);
         let keyEpoch: number;
         let expectedVersionId: string | null = null;
         if (input.node.existing) {
@@ -2440,9 +2459,10 @@ async function moveOfUpload(workspaceId: string, uploadId: string): Promise<Move
  * lockAreas takes them, then a personal workspace, as account deletion does
  * (departAllForDeletion's lockAreas, then the account's own workspace). Two moves
  * in opposite directions queue on the area; a move racing its mover's account
- * deletion queues too, instead of deadlocking. Returns each one's next change
- * sequence; the source's is null when its workspace is gone (an account deleted,
- * a family folder purged), which makes the move stale.
+ * deletion queues too, instead of deadlocking. Each one's change number is taken
+ * only as the copy is published and its source purged (nextChangeSeq). Returns
+ * whether the source's workspace is there: gone (an account deleted, a family
+ * folder purged), the move is stale.
  */
 async function lockForCompletion(
     tx: Tx,
@@ -2450,9 +2470,11 @@ async function lockForCompletion(
     writer: string | undefined,
     move: MoveRecord | null,
 ) {
-    if (!move) return { changeSeq: await nextChangeSeq(tx, workspaceId, writer), sourceSeq: null };
-    let changeSeq = 0;
-    let sourceSeq: number | null = null;
+    if (!move) {
+        await lockWorkspace(tx, workspaceId, writer);
+        return false;
+    }
+    let sourceThere = false;
     // Read before any lock: who owns a workspace never changes.
     const kinds = await tx
         .select({ id: workspaces.id, ownerKind: workspaces.ownerKind })
@@ -2465,17 +2487,17 @@ async function lockForCompletion(
     );
     for (const id of ids) {
         if (id === workspaceId) {
-            changeSeq = await nextChangeSeq(tx, workspaceId, writer);
+            await lockWorkspace(tx, workspaceId, writer);
             continue;
         }
         const [row] = await tx
-            .update(workspaces)
-            .set({ changeSeq: sql`${workspaces.changeSeq} + 1` })
+            .select({ id: workspaces.id })
+            .from(workspaces)
             .where(eq(workspaces.id, id))
-            .returning({ changeSeq: workspaces.changeSeq });
-        sourceSeq = row?.changeSeq ?? null;
+            .for('no key update');
+        sourceThere = row !== undefined;
     }
-    return { changeSeq, sourceSeq };
+    return sourceThere;
 }
 
 /*
@@ -2496,9 +2518,9 @@ async function moveStanding(
     tx: Tx,
     row: UploadRow,
     move: MoveRecord,
-    sourceSeq: number | null,
+    sourceThere: boolean,
 ): Promise<'holds' | 'move-stale' | 'move-busy' | 'held'> {
-    if (!(await sourceAsBegun(tx, row, move, sourceSeq))) return 'move-stale';
+    if (!(await sourceAsBegun(tx, row, move, sourceThere))) return 'move-stale';
     for (const workspaceId of [move.workspaceId, row.workspaceId])
         if (await isHeld(tx, move.by, workspaceId)) return 'held';
     const [pending] = await tx
@@ -2514,8 +2536,8 @@ async function moveStanding(
     return pending ? 'move-busy' : 'holds';
 }
 
-async function sourceAsBegun(tx: Tx, row: UploadRow, move: MoveRecord, sourceSeq: number | null) {
-    if (sourceSeq === null) return false;
+async function sourceAsBegun(tx: Tx, row: UploadRow, move: MoveRecord, sourceThere: boolean) {
+    if (!sourceThere) return false;
     const [space] = await tx
         .select({ deletedAt: workspaces.deletedAt })
         .from(workspaces)
@@ -2552,7 +2574,8 @@ async function sourceAsBegun(tx: Tx, row: UploadRow, move: MoveRecord, sourceSeq
  * A move's copy is published: its source is purged in the same transaction, and
  * the upload forgets where it came from, so no row links the two once it is done.
  */
-async function settleMove(tx: Tx, uploadId: string, move: MoveRecord, sourceSeq: number) {
+async function settleMove(tx: Tx, uploadId: string, move: MoveRecord) {
+    const sourceSeq = await nextChangeSeq(tx, move.workspaceId);
     await purgeOne(tx, move.workspaceId, move.nodeId, sourceSeq);
     await tx
         .update(driveUploads)
@@ -2606,7 +2629,7 @@ async function finishCompletingOnce(
     asker?: string,
 ) {
     return db.transaction(async (tx) => {
-        const { changeSeq, sourceSeq } = await lockForCompletion(tx, workspaceId, undefined, move);
+        const sourceThere = await lockForCompletion(tx, workspaceId, undefined, move);
         const [upload] = await tx
             .select(uploadColumns)
             .from(driveUploads)
@@ -2617,10 +2640,7 @@ async function finishCompletingOnce(
         const row = upload as UploadRow;
         const chain = await walk(tx, row.nodeId);
         const asks = asker ? await standing(tx, asker, chain) : null;
-        const outcome = await settleCompletion(tx, row, chain, storedSize, move, {
-            changeSeq,
-            sourceSeq,
-        });
+        const outcome = await settleCompletion(tx, row, chain, storedSize, move, sourceThere);
         if (asks?.refused) return { status: asks.refused };
         return 'node' in outcome ? { ...outcome, shareId: asks?.shareId ?? null } : outcome;
     });
@@ -2633,7 +2653,7 @@ async function settleCompletion(
     chain: Walk | null,
     storedSize: bigint | null,
     move: MoveRecord | null,
-    { changeSeq, sourceSeq }: { changeSeq: number; sourceSeq: number | null },
+    sourceThere: boolean,
 ) {
     const { workspaceId, id: uploadId } = row;
     const released = async <T extends { status: string }>(answer: T) => {
@@ -2658,7 +2678,7 @@ async function settleCompletion(
     const { refused } = await standing(tx, await uploaderOf(tx, row.versionId), chain);
     if (refused) return released({ status: refused });
     if (move) {
-        const held = await moveStanding(tx, row, move, sourceSeq);
+        const held = await moveStanding(tx, row, move, sourceThere);
         if (held !== 'holds') return released({ status: held });
     }
     // A new file whose folder (or a folder above it) went to the trash after begin: trashing
@@ -2704,14 +2724,8 @@ async function settleCompletion(
         };
     }
 
-    const published = await publishUpload(
-        tx,
-        row,
-        chain.ancestors,
-        node.currentVersionId,
-        changeSeq,
-    );
-    if (move) await settleMove(tx, uploadId, move, sourceSeq!);
+    const published = await publishUpload(tx, row, chain.ancestors, node.currentVersionId);
+    if (move) await settleMove(tx, uploadId, move);
     return published;
 }
 
@@ -2748,8 +2762,8 @@ async function publishUpload(
     row: UploadRow,
     ancestors: Ancestor[],
     displacedId: string | null,
-    changeSeq: number,
 ) {
+    const changeSeq = await nextChangeSeq(tx, row.workspaceId);
     const now = new Date();
     await adjustStorage(tx, row.workspaceId, row.ciphertextSize!, -row.reservedBytes);
     await tx
@@ -2877,7 +2891,7 @@ async function attachUploadOnce(
     writer?: string,
 ) {
     return db.transaction(async (tx) => {
-        const { changeSeq, sourceSeq } = await lockForCompletion(tx, workspaceId, writer, move);
+        const sourceThere = await lockForCompletion(tx, workspaceId, writer, move);
         const [upload] = await tx
             .select(uploadColumns)
             .from(driveUploads)
@@ -2892,7 +2906,7 @@ async function attachUploadOnce(
         if (refused) return { status: refused };
         // A move's source goes with the copy's publish, in this transaction (finishCompleting).
         const settled = async <T extends object>(published: T) => {
-            if (move) await settleMove(tx, uploadId, move, sourceSeq!);
+            if (move) await settleMove(tx, uploadId, move);
             return { ...published, shareId };
         };
         if (row.status === 'completed')
@@ -2911,7 +2925,7 @@ async function attachUploadOnce(
             .where(eq(driveObjects.id, row.objectId));
         if (!object) return { status: 'not-conflicted' as const, uploadStatus: row.status };
         if (move) {
-            const held = await moveStanding(tx, row, move, sourceSeq);
+            const held = await moveStanding(tx, row, move, sourceThere);
             if (held !== 'holds') {
                 await releaseUpload(tx, row, 'aborted');
                 return { status: held };
@@ -2990,7 +3004,6 @@ async function attachUploadOnce(
                     { ...row, keyEpoch: input.keyEpoch },
                     chain.ancestors,
                     node.currentVersionId,
-                    changeSeq,
                 ),
             );
         }
@@ -3076,7 +3089,6 @@ async function attachUploadOnce(
                 },
                 ancestors,
                 null,
-                changeSeq,
             ),
         );
     });
@@ -3116,14 +3128,14 @@ export async function abortUpload(
                 );
         const { by } = options;
         if (by) {
-            // Before the lock as well: nobody moves the change count of a workspace they have no
-            // business in by naming an id.
+            // Before the lock as well: nobody holds up a workspace they have no business in by naming
+            // an id.
             const [seen] = await read();
             if (!seen) return { status: 'not-found' as const };
             const refused = await abortRefusal(tx, seen as UploadRow, by);
             if (refused) return { status: refused };
         }
-        await nextChangeSeq(tx, workspaceId);
+        await lockWorkspace(tx, workspaceId);
         const [upload] = await read().for('update', { of: driveUploads });
         if (!upload) return { status: 'not-found' as const };
         const row = upload as UploadRow;
@@ -3426,7 +3438,7 @@ export async function listVersions(workspaceId: string, nodeId: string) {
  * version that is not the file's superseded one, and for a file in the trash.
  */
 export async function restoreVersion(workspaceId: string, versionId: string, writer?: string) {
-    return db.transaction(async (tx) => {
+    return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, workspaceId, writer);
         const [row] = await tx
             .select({
@@ -3494,7 +3506,7 @@ export async function discardVersion(
     whileCurrent?: string,
 ) {
     return db.transaction(async (tx) => {
-        await nextChangeSeq(tx, workspaceId, writer);
+        await lockWorkspace(tx, workspaceId, writer);
         const [version] = (await tx
             .select({
                 id: fileVersions.id,
@@ -3647,7 +3659,7 @@ async function purgeOne(
  * merely inside a trashed folder goes with that folder.
  */
 export async function purgeNode(input: { workspaceId: string; nodeId: string; writer?: string }) {
-    return db.transaction(async (tx) => {
+    return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
         switch (purgeRefusal(await walk(tx, input.nodeId), input.workspaceId)) {
             case 'not-found':
@@ -3713,7 +3725,7 @@ export async function purgeNodes(input: {
     if (!(await holdsWorkspace(db, writer, workspaceId)))
         return nodeIds.map((id): PurgeOutcome => ({ id, status: 'refused', reason: 'not-found' }));
     return inBatch(async (tx, holding) => {
-        const firstSeq = await nextChangeSeq(tx, workspaceId, writer);
+        const firstSeq = (await lockWorkspace(tx, workspaceId, writer)) + 1;
         const inTime = holding();
         // The budget counts from the lock; the walks are one statement, so they spend little of it.
         const since = performance.now();
@@ -3752,7 +3764,7 @@ export async function purgeNodes(input: {
             inTime();
         }
         // The counter catches up once, past the last number a tombstone took.
-        if (purged > 1) await moreChangeSeqs(tx, workspaceId, purged - 1);
+        if (purged) await moreChangeSeqs(tx, workspaceId, purged);
         for (const [id, outcome] of outcomes)
             if (outcome.status === 'covered' && left.has(outcome.by)) left.add(id);
         for (const id of left) outcomes.set(id, { id, status: 'refused', reason: 'busy' });
@@ -3781,7 +3793,7 @@ export async function removeUnsharedCopy(input: {
     writer: string;
 }) {
     return db.transaction(async (tx) => {
-        const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
+        await lockWorkspace(tx, input.workspaceId, input.writer);
         const chain = await walk(tx, input.nodeId);
         if (!chain || chain.node.workspace_id !== input.workspaceId || chain.purged)
             return { status: 'not-found' as const };
@@ -3821,11 +3833,14 @@ export async function removeUnsharedCopy(input: {
         if (moved || node.currentVersionId !== input.versionId || others || shares || links)
             return { status: 'changed' as const };
         if (access.role === 'owner') {
+            const changeSeq = await nextChangeSeq(tx, input.workspaceId);
             await purgeOne(tx, input.workspaceId, input.nodeId, changeSeq);
             return { status: 'deleted' as const };
         }
-        if (chain.node.trashed_at === null)
+        if (chain.node.trashed_at === null) {
+            const changeSeq = await nextChangeSeq(tx, input.workspaceId);
             await markTrashed(tx, [input.nodeId], changeSeq, new Date());
+        }
         return { status: 'trashed' as const };
     });
 }
@@ -3891,11 +3906,15 @@ export async function purgeDescendants(limit = 1000) {
     `);
     let purged = 0;
     for (const row of rows.rows) {
-        const done = await db.transaction(async (tx) => {
+        const { status } = await transactionKeeping(['purged'], async (tx) => {
             const changeSeq = await nextChangeSeq(tx, row.workspace_id);
-            return purgeOne(tx, row.workspace_id, row.id, changeSeq);
+            return {
+                status: (await purgeOne(tx, row.workspace_id, row.id, changeSeq))
+                    ? 'purged'
+                    : 'gone',
+            };
         });
-        if (done) purged++;
+        if (status === 'purged') purged++;
     }
     return purged;
 }
@@ -3945,7 +3964,7 @@ export async function purgeExpiredSupersededVersions(
     let purged = 0;
     for (const row of rows.rows) {
         await db.transaction(async (tx) => {
-            await nextChangeSeq(tx, row.workspace_id);
+            await lockWorkspace(tx, row.workspace_id);
             const [version] = (await tx
                 .select({
                     id: fileVersions.id,
@@ -4556,7 +4575,7 @@ async function versionMoved(tx: Tx, nodeId: string, expected: string | null | un
 export async function createShare(input: CreateShare) {
     if (input.shareEnvelope.length !== SHARE_ENVELOPE_BYTES)
         return { status: 'unsupported' as const };
-    return db.transaction(async (tx) => {
+    return transactionKeeping(['ok'], async (tx) => {
         const family = await familySharing(tx, input.workspaceId, input.granterUserId);
         if (family.kind === 'refused') return familySharingRefused;
         if (family.kind === 'personal' && input.record) return { status: 'invalid' as const };
@@ -4650,7 +4669,7 @@ export async function createShare(input: CreateShare) {
                   .where(eq(driveShares.id, existing.id))
                   .returning()
             : await tx.insert(driveShares).values(values).returning();
-        return { status: 'ok' as const, share: row!, replaced: Boolean(existing) };
+        return { status: 'ok' as const, share: row!, replaced: Boolean(existing), changeSeq };
     });
 }
 
@@ -4875,7 +4894,7 @@ export async function resealShare(input: {
 }) {
     if (input.shareEnvelope.length !== SHARE_ENVELOPE_BYTES)
         return { status: 'unsupported' as const };
-    return db.transaction(async (tx) => {
+    return transactionKeeping(['ok'], async (tx) => {
         // A family share is sealed again only by a key change, which checks its record.
         if (await inGroupArea(tx, input.workspaceId)) return familySharingRefused;
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.granterUserId);
@@ -4908,7 +4927,7 @@ export async function resealShare(input: {
                 updatedAt: new Date(),
             })
             .where(eq(driveShares.id, share.id));
-        return { status: 'ok' as const };
+        return { status: 'ok' as const, changeSeq };
     });
 }
 
@@ -5027,7 +5046,7 @@ export type CreateLink = {
 /* A new link on a live node, sealed under the node's current key epoch. Several links per node are fine. */
 export async function createLink(input: CreateLink) {
     const { record, expectedVersionId: _expected, ...link } = input;
-    return db.transaction(async (tx) => {
+    return transactionKeeping(['ok'], async (tx) => {
         const family = await familySharing(tx, input.workspaceId, input.granterUserId);
         if (family.kind === 'refused') return familySharingRefused;
         if (family.kind === 'personal' && record) return { status: 'invalid' as const };
@@ -5083,7 +5102,7 @@ export async function createLink(input: CreateLink) {
             .returning();
         if (!row) return { status: 'conflict' as const };
         await sealedOnNode(tx, input.nodeId, changeSeq);
-        return { status: 'ok' as const, link: row };
+        return { status: 'ok' as const, link: row, changeSeq };
     });
 }
 
@@ -5174,8 +5193,7 @@ export async function updateLink(input: {
          * who left changes neither a link's password nor its expiry. Ending one stays theirs
          * (revokeLink).
          */
-        const drawn = await nextChangeSeq(tx, input.workspaceId, input.userId);
-        const changeSeq = input.seal ? drawn : null;
+        await lockWorkspace(tx, input.workspaceId, input.userId);
         const [link] = await tx
             .select({
                 id: driveLinks.id,
@@ -5203,6 +5221,7 @@ export async function updateLink(input: {
         const chain = await walk(tx, link.nodeId);
         if (!chain || chain.purged) return { status: 'not-found' as const };
         if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
+        const changeSeq = input.seal ? await nextChangeSeq(tx, input.workspaceId) : null;
         if (changeSeq !== null) await sealedOnNode(tx, link.nodeId, changeSeq);
         const [row] = await tx
             .update(driveLinks)
@@ -5214,7 +5233,7 @@ export async function updateLink(input: {
             })
             .where(eq(driveLinks.id, link.id))
             .returning(linkColumns);
-        return { status: 'ok' as const, link: row! };
+        return { status: 'ok' as const, link: row!, changeSeq };
     });
 }
 

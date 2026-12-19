@@ -1118,13 +1118,15 @@ const cases: Record<string, Case> = {
     },
     'POST /drive/nodes/:id/shares': {
         schema: shareResponse,
-        samples: { share: { share } satisfies Reply<typeof drive.shareNode> },
+        samples: { share: { share, changeSeq: 41 } satisfies Reply<typeof drive.shareNode> },
         stray: (v) => [v.share, v.share.grantee],
         required: ['share', (v) => delete v.share.grantee.name],
     },
     'PUT /drive/shares/:id/envelope': {
         schema: resealedResponse,
-        samples: { resealed: { resealed: true } satisfies Reply<typeof drive.resealShare> },
+        samples: {
+            resealed: { resealed: true, changeSeq: 41 } satisfies Reply<typeof drive.resealShare>,
+        },
         stray: () => [],
         required: ['resealed', (v) => delete v.resealed],
     },
@@ -1137,8 +1139,9 @@ const cases: Record<string, Case> = {
     'POST /drive/nodes/:id/links and PATCH /drive/links/:id': {
         schema: linkResponse,
         samples: {
-            link: { link } satisfies LinkReply,
-            legacy: { link: legacyLink } satisfies LinkReply,
+            link: { link, changeSeq: 41 } satisfies LinkReply,
+            // Only its end date changed.
+            legacy: { link: legacyLink, changeSeq: null } satisfies Reply<typeof drive.updateLink>,
         },
         stray: (v) => [v.link],
         required: ['link', (v) => delete v.link.kdfVersion],

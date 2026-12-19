@@ -1325,7 +1325,8 @@ export async function shareNode(
             const shares = await driveRepository.listNodeShares(workspaceId, nodeId);
             const share = shares.find((row) => row.id === result.share.id);
             if (!share) throw notFound();
-            return { share: shareView(share) };
+            // Sharing changes the item (sealedOnNode): the number its change took, for its maker.
+            return { share: shareView(share), changeSeq: result.changeSeq };
         }
     }
 }
@@ -1356,7 +1357,7 @@ export async function resealShare(
     if (result.status === 'unsupported')
         throw new DriveError('unsupported', 'Update HushOS to share.', 409);
     if (result.status === 'family-sharing') throw familySharing();
-    return { resealed: true as const };
+    return { resealed: true as const, changeSeq: result.changeSeq };
 }
 
 export async function revokeShare(userId: string, workspaceId: string, shareId: string) {
@@ -2270,7 +2271,7 @@ export async function createLink(
         case 'family-sharing':
             throw familySharing();
         case 'ok':
-            return { link: linkView(result.link) };
+            return { link: linkView(result.link), changeSeq: result.changeSeq };
     }
 }
 
@@ -2330,7 +2331,7 @@ export async function updateLink(
         case 'forbidden':
             throw notYours();
         case 'ok':
-            return { link: linkView(result.link) };
+            return { link: linkView(result.link), changeSeq: result.changeSeq };
     }
 }
 

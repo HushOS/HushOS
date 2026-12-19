@@ -22,11 +22,14 @@ beforeAll(async () => {
     edge = await loadEdge({ NOTIFICATIONS_ENABLED: 'true', PUSH_RELAY_URL: RELAY });
     // After loadEdge: the settings are read as these are loaded.
     ({ pingChangedFolders } = await import('@hushos/auth/folder-pings'));
-    // What every write to a drive does, whatever wrote it.
+    // What every write to a drive does to its counter, whatever it changed there.
     bump = (userId) =>
         edge.db.execute(
-            `update workspaces set change_seq = change_seq + 1
-             where id = (select workspace_id from personal_workspaces where user_id = '${userId}')`,
+            `do $$ begin
+                perform set_config('hushos.numbers_by_hand', 'on', true);
+                update workspaces set change_seq = change_seq + 1
+                where id = (select workspace_id from personal_workspaces where user_id = '${userId}');
+            end $$`,
         );
 });
 beforeEach(async () => {
