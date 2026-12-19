@@ -115,39 +115,39 @@ export function createDraftStore(
             try {
                 const at = `${place.userId}:${place.workspaceId}`.toLowerCase();
                 const began = forgets.get(at);
-                const opening = open();
-                opening.catch(() => {});
+                const write = open.writing();
                 // Asked for before anything is awaited: a lock clears the key right after.
                 const { slot, record, workspace } = await sealer.seal(place, draft);
                 const key = rowKey(place.userId, slot);
-                const db = await opening;
-                // A lock or a sign-out while it was sealed: its database may be on its way out.
-                if (!current()) return false;
-                if (forgets.get(at) !== began) return false;
-                const transaction = db.transaction(['drafts', 'meta'], 'readwrite');
-                const metas = transaction.objectStore('meta');
-                const records = transaction.objectStore('drafts');
-                const rows = await metas.index('userId').getAll(place.userId.toLowerCase());
-                const drop = draftsToDrop(
-                    rows.map((row) => ({ slot: row.key, savedAt: row.savedAt })),
-                    now(),
-                    key,
-                );
-                // Every request awaited with the transaction: a refused one (quota) fails here, once.
-                await Promise.all([
-                    ...drop.flatMap((gone) => [metas.delete(gone), records.delete(gone)]),
-                    records.put({ key, record }),
-                    metas.put({
+                return await write(async (db) => {
+                    // A lock or a sign-out while it was sealed: its database may be on its way out.
+                    if (!current()) return false;
+                    if (forgets.get(at) !== began) return false;
+                    const transaction = db.transaction(['drafts', 'meta'], 'readwrite');
+                    const metas = transaction.objectStore('meta');
+                    const records = transaction.objectStore('drafts');
+                    const rows = await metas.index('userId').getAll(place.userId.toLowerCase());
+                    const drop = draftsToDrop(
+                        rows.map((row) => ({ slot: row.key, savedAt: row.savedAt })),
+                        now(),
                         key,
-                        userId: place.userId.toLowerCase(),
-                        savedAt: draft.frame.savedAt,
-                        size: record.length,
-                        workspace,
-                        ...owner,
-                    }),
-                    transaction.done,
-                ]);
-                return true;
+                    );
+                    // Every request awaited with the transaction: a refused one (quota) fails here, once.
+                    await Promise.all([
+                        ...drop.flatMap((gone) => [metas.delete(gone), records.delete(gone)]),
+                        records.put({ key, record }),
+                        metas.put({
+                            key,
+                            userId: place.userId.toLowerCase(),
+                            savedAt: draft.frame.savedAt,
+                            size: record.length,
+                            workspace,
+                            ...owner,
+                        }),
+                        transaction.done,
+                    ]);
+                    return true;
+                });
             } catch {
                 // Quota, a store that won't open, text past the limit: editing goes on regardless.
                 return false;

@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { openDB } from 'idb';
-import { beforeEach, describe, expect, test } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { createDraftStore } from '@/lib/editor/drafts';
 import { createIndexedDbGroupStore } from '@/lib/groups/store';
@@ -23,7 +23,16 @@ let session: ReturnType<typeof createDeviceSession>;
 /* Holds the next seal in the worker: `reached` once it is asked for, until `release`. */
 let sealing: { reached: Promise<void>; release: () => void; held: Promise<void>; hit: () => void };
 let holding = false;
+/* Every connection opened, as the browser hands it over. */
+let connections: IDBDatabase[] = [];
+const openAny = indexedDB.open.bind(indexedDB);
+indexedDB.open = (name: string, version?: number) => {
+    const request = openAny(name, version);
+    request.addEventListener('success', () => connections.push(request.result));
+    return request;
+};
 beforeEach(() => {
+    connections = [];
     account = createStore(() => ({ unlockedUserId: ME as string | null }));
     session = createDeviceSession(account);
     holding = false;
@@ -156,6 +165,25 @@ describe.each(stores.slice(0, 3))('%s, once someone else has signed in', (_, mak
         expect(await databases()).not.toContain(name);
     });
 });
+
+describe.each(stores.slice(0, 3))(
+    '%s, when the browser closes the connection by itself',
+    (_, make) => {
+        test('a write it caught waiting for the worker is kept all the same', async () => {
+            const name = `account-${Math.random()}`;
+            const { reached, release } = holdSeal();
+            const writing = make(name)();
+            await reached;
+            await vi.waitFor(() => expect(connections).not.toEqual([]));
+            // As WebKit does, and says nothing of it. A draft sealed as the account locks is written once.
+            for (const connection of connections) connection.close();
+            account.setState({ unlockedUserId: null });
+            release();
+            await writing;
+            expect(await rowsIn(name)).not.toEqual([]);
+        });
+    },
+);
 
 test('nothing is opened in a tab that heard the sign-out first', async () => {
     const name = `account-${Math.random()}`;
