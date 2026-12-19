@@ -171,6 +171,21 @@ describe('the tree mirror', () => {
         expect((await factory.databases()).map((db) => db.name)).toEqual([]);
     });
 
+    it('is not made again by the next pull in a tab that heard of a sign-out only as the deletion', async () => {
+        const name = `mirror:${Math.random()}`;
+        const tab = { signedIn: true };
+        const mirror = createIndexedDbMirror(name, {
+            mayMake: () => tab.signedIn,
+            deleted: () => void (tab.signedIn = false),
+        });
+        await mirror.apply('ws-1', 0, [], 7, await mirror.database());
+        expect(await deleteFromAnotherTab(name)).toBe('deleted');
+        await expect(mirror.database()).rejects.toThrow(MirrorWiped);
+        expect((await factory.databases()).map((db) => db.name)).toEqual([]);
+        tab.signedIn = true;
+        expect(await mirror.database()).not.toBeNull();
+    });
+
     it('opens a new connection after the browser closed its connection', async () => {
         const mirror = createIndexedDbMirror(`mirror-${Math.random()}`);
         await mirror.apply('ws-1', 0, [], 7);

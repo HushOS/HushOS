@@ -233,7 +233,12 @@ export type CatalogueState = {
 
 export { checkName };
 /* The catalogue's parts, reachable from the client entry the app already imports. */
-export { createIndexedDbMirror, createMemoryMirror, type TreeMirror } from './mirror';
+export {
+    createIndexedDbMirror,
+    createMemoryMirror,
+    type MirrorKeeper,
+    type TreeMirror,
+} from './mirror';
 export {
     Catalogue,
     compareHits,

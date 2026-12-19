@@ -46,6 +46,9 @@ const { readPending } = await import('./family-sharing');
 const { useThumbnail } = await import('@/lib/viewers/thumbnails');
 const { areaClient } = await import('./spaces');
 const { syncFamilies } = await import('./families');
+const { familySynced } = await import('./families-keys');
+const { driveApi } = await import('@/lib/drive/drive-api');
+const { deleteDatabase } = await import('@/lib/account/device-data');
 
 const photo = (workspaceId: string, id: string) =>
     ({
@@ -169,6 +172,28 @@ test('its clients, mirrors, listings, tags, thumbnails, uploads and drafts go, a
     await syncFamilies(USER, { onGone });
     expect(onGone).toHaveBeenCalledTimes(1);
 }, 20_000);
+
+test('a folder’s mirror another tab deleted is not made again by this tab’s next pull, until the family is found here again', async () => {
+    const workspaceId = 'c4c4c4c4-0000-4000-8000-000000000004';
+    const state = {
+        workspaceId,
+        name: 'Photos',
+        view: { root: null, rotation: null, changeSeq: 1, workspaceKeyVersion: 1 },
+    } as never;
+    const page = { changes: [], nextCursor: 1, hasMore: false, resync: false, head: 1 };
+    vi.spyOn(driveApi, 'changes').mockResolvedValue(page as never);
+    const name = AREA_MIRROR_PREFIX + workspaceId;
+    const there = async () => (await indexedDB.databases()).some((db) => db.name === name);
+    const client = areaClient(USER, GROUP, state);
+    await client.buildCatalogue(workspaceId);
+    expect(await there()).toBe(true);
+    await deleteDatabase(name);
+    await client.catchUp().catch(() => {});
+    expect(await there()).toBe(false);
+    familySynced(GROUP, { status: 'accepted', areas: [state] } as never);
+    await client.catchUp();
+    expect(await there()).toBe(true);
+});
 
 test('a family the list still names is no reason to read the list again, which would start the pass over', async () => {
     const h = harness();

@@ -155,13 +155,31 @@ async function clearWorkspace(
     await cursors.delete(workspaceId);
 }
 
-export function createIndexedDbMirror(name = 'hushos-drive-mirror'): TreeMirror {
+/*
+ * Whose mirror it is, for one deleted from under this tab (a sign-out, or the family's removal, in
+ * another): `deleted` is told, and while `mayMake` says no, no pull makes it again (`database`
+ * refuses), so a tab that missed the announcement doesn't put the tree back.
+ */
+export type MirrorKeeper = { mayMake(): boolean; deleted(): void };
+
+export function createIndexedDbMirror(
+    name = 'hushos-drive-mirror',
+    keeper?: MirrorKeeper,
+): TreeMirror {
     // Another tab, or this one, deleting the database (a family wiped from this device, sign-out)
     // makes it let go at once rather than block that; the next read opens it again.
-    const open = cachedConnection<Schema>(name, 1, (db) => {
-        db.createObjectStore('nodes', { keyPath: 'id' }).createIndex('workspace', 'workspaceId');
-        void db.createObjectStore('cursors', { keyPath: 'workspaceId' }).put(made());
-    });
+    const open = cachedConnection<Schema>(
+        name,
+        1,
+        (db) => {
+            db.createObjectStore('nodes', { keyPath: 'id' }).createIndex(
+                'workspace',
+                'workspaceId',
+            );
+            void db.createObjectStore('cursors', { keyPath: 'workspaceId' }).put(made());
+        },
+        () => keeper?.deleted(),
+    );
     type Cursors = { get(key: string): Promise<CursorRecord | undefined> };
     const idOf = async (cursors: Cursors) => (await cursors.get(MADE))?.made ?? null;
     /* The database to write into what was fetched for `database`; null when that one is gone. */
@@ -172,6 +190,7 @@ export function createIndexedDbMirror(name = 'hushos-drive-mirror'): TreeMirror 
         database !== undefined && database !== (await idOf(cursors));
     return {
         async database() {
+            if (keeper && !keeper.mayMake()) throw new MirrorWiped();
             return idOf((await open()).transaction('cursors').store);
         },
         async cursor(workspaceId) {

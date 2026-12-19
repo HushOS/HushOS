@@ -4,6 +4,7 @@ import { createDriveClient, createIndexedDbMirror, type DriveClient } from '@hus
 import type { Pin } from '@hushos/drive/trust';
 import { useQueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { deviceSession } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
 import { isLeaving } from '@/lib/auth/auth-view';
 import {
@@ -67,7 +68,17 @@ import { groupWriters } from '@/lib/groups/writers';
  * pages only.
  */
 
-type Area = { userId: string; groupId: string; state: AreaState; client: DriveClient };
+type Area = {
+    userId: string;
+    groupId: string;
+    state: AreaState;
+    client: DriveClient;
+    /*
+     * Whether another tab deleted the folder's mirror (the family wiped, or a sign-out): not made
+     * again here until a sync says this account is still in the family.
+     */
+    gone: { mirror: boolean };
+};
 const areas = new Map<string, Area>();
 
 /* Route 25's area view as the Drive client opens a workspace. */
@@ -118,13 +129,17 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
         return held.client;
     }
     if (held) forgetSpace(workspaceId);
+    const gone = { mirror: false };
     const client = createDriveClient(authClient.rpc, driveApi, {
         writeGate,
         onWait: sayWaiting,
         mirror:
             typeof indexedDB === 'undefined'
                 ? undefined
-                : createIndexedDbMirror(AREA_MIRROR_PREFIX + workspaceId),
+                : createIndexedDbMirror(AREA_MIRROR_PREFIX + workspaceId, {
+                      mayMake: () => deviceSession.open() && !gone.mirror,
+                      deleted: () => void (gone.mirror = true),
+                  }),
         view: async () => {
             const current = areas.get(workspaceId);
             if (!current) throw new Error('Open the family again, then try again.');
@@ -157,7 +172,7 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
         familyShares: familySharing(userId, groupId, () => refreshFamily(userId, groupId)),
         openIdentity: (id) => openIdentity(id),
     });
-    const area = { userId, groupId, state, client };
+    const area = { userId, groupId, state, client, gone };
     areas.set(workspaceId, area);
     register(area);
     return client;
@@ -367,7 +382,9 @@ onFamilySynced((groupId, result) => {
     if (result.status !== 'accepted') return familyFoldersChanged();
     for (const state of result.areas) {
         const held = areas.get(state.workspaceId);
-        if (held?.groupId === groupId) held.state = state;
+        if (held?.groupId !== groupId) continue;
+        held.state = state;
+        held.gone.mirror = false;
     }
     pruneAreas(
         groupId,
