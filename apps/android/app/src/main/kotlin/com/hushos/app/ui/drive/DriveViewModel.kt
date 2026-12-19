@@ -2788,6 +2788,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun revokeLink(link: LinkView, item: Opened): Boolean = viewModelScope.async { revokeLinkNow(link, item) }.await()
 
     private suspend fun revokeLinkNow(link: LinkView, item: Opened): Boolean {
+        val from = vault
         val listed = io { it.revokeLink(link, item) } ?: return false
         if (!listed) notifyUntilRead(com.hushos.app.data.families.END_UNLISTED)
         // In a family folder: the item's new keys, carrying its other listed shares (docs/family-sharing-design.md 4, as built).
@@ -2796,7 +2797,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Re-securing what was shared happens quietly (it isn't a transfer); only a failure, or someone left out, is said.
         var reason: String? = null
         val result = io({ reason = it }) { vault -> vault.rotate(item) }
-        if (result == null) notify("Access stopped, but re-securing “${item.name}” didn’t finish. ${reason ?: "Check your connection."}")
+        if (result == null) sayUnfinished(item, reason, from)
         else sayLeftOut(item, result)
         // The lists keep showing what they had while keys change underneath; then every folder on show is
         // read again from the feed. (Clearing them left a folder with nobody to reload it: an endless skeleton.)
@@ -2922,25 +2923,28 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
         }) { onSend -> send(opening ?: throw NotAuthenticated(), onSend) }
     }
-    /* Revokes a share and, as the web does, rotates the subtree so the old key opens nothing new. */
+    /*
+     * Revokes a share and, as the web does, rotates the subtree so the old key opens nothing new. True once access stopped,
+     * the keys changed or not (said, and owed until they are): the caller then goes on to the next person, and never says
+     * that sharing couldn't be stopped.
+     */
     suspend fun revokeShare(share: OwnedShare, item: Opened): Boolean = viewModelScope.async { revokeShareNow(share, item) }.await()
 
     private suspend fun revokeShareNow(share: OwnedShare, item: Opened): Boolean {
+        val from = vault
         val listed = io { it.revokeShare(share, item) } ?: return false
         if (!listed) notifyUntilRead(com.hushos.app.data.families.END_UNLISTED)
-        val revoked = true
         // In a family folder: the item's new keys, carrying its other listed shares (docs/family-sharing-design.md 4, as built).
-        if (families.isFamilyItem(item)) { rekeyFamily(item); return revoked }
+        if (families.isFamilyItem(item)) { rekeyFamily(item); return true }
         // Re-securing what was shared happens quietly (it isn't a transfer); only a failure, or someone left out, is said.
         var reason: String? = null
         val result = io({ reason = it }) { vault -> vault.rotate(item) }
-        val ok = result != null
-        if (result == null) notify("Access stopped, but re-securing “${item.name}” didn’t finish. ${reason ?: "Check your connection."}")
+        if (result == null) sayUnfinished(item, reason, from)
         else sayLeftOut(item, result)
         // The lists keep showing what they had while keys change underneath; then every folder on show is
         // read again from the feed. (Clearing them left a folder with nobody to reload it: an endless skeleton.)
         afterRotation()
-        return revoked && ok
+        return true
     }
 
     /*
@@ -2948,10 +2952,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * change running, stays due for a manager's device and says nothing; a re-key that didn't finish is said.
      */
     private suspend fun rekeyFamily(item: Opened) {
+        val from = vault
         var reason: String? = null
         val result = io({ reason = it }) { vault -> vault.rekeyFamilyItem(item.node.workspaceId, item.id) }
-        if (result == null) notify("Access stopped, but re-securing “${item.name}” didn’t finish. ${reason ?: "Check your connection."}")
+        if (result == null) sayUnfinished(item, reason, from)
         else if (result == com.hushos.app.data.families.Rekey.REKEYED) afterRotation()
+    }
+
+    /* Access stopped, its key change didn't finish: until read, since what the sheet says next would take its place. */
+    private fun sayUnfinished(item: Opened, reason: String?, from: Vault?) {
+        // Never to whoever is signed in next.
+        if (vault === from) notifyUntilRead("Access stopped, but re-securing “${item.name}” didn’t finish. ${reason ?: "Check your connection."}")
     }
 
     /* People a rotation could not seal to again (an unchecked pin, a missing or changed post-quantum key): said, never dropped quietly. */

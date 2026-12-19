@@ -662,6 +662,28 @@ class DriveViewModelTest {
         }
     }
 
+    /*
+     * Access to a file is stopped, but its new keys can't be sent. The stop is said as done (the sheet goes on to the next
+     * person it was asked for), what is unfinished stays to be read under whatever the sheet says next, and the key change is
+     * owed. Fails if the stop is said to have failed, leaving the next person's access, or if the warning is lost.
+     */
+    @Test
+    fun aStopWhoseKeyChangeDoesNotFinishIsAStopAllTheSame() {
+        server.pinGrace()
+        val vault = model.currentVault!!
+        val item = vault.item(photo) ?: vault.listChildren(trips).single()
+        val shared = vault.share(item, vault.loadSettings().contacts.values.single(), "viewer").share
+        server.failRotationSend = true
+        var stopped: Boolean? = null
+        model.viewModelScope.launch { stopped = model.revokeShare(shared, item) }
+        eventually("stopped") { stopped != null }
+        assertEquals(true, stopped)
+        model.notify("Grace can’t open “Trip.txt” any more")
+        model.dismissNotice()
+        assertTrue("${model.state.value.notice?.text}", model.state.value.notice?.text.orEmpty().startsWith("Access stopped, but re-securing “Trip.txt” didn’t finish."))
+        assertEquals(listOf(server.workspace to photo), com.hushos.app.data.vault.PendingRotations.of(RuntimeEnvironment.getApplication()).all())
+    }
+
     /* The folders the app's FileProvider serves, which it reads from a resource these tests run without. */
     private fun servesFiles() {
         val app = RuntimeEnvironment.getApplication()
