@@ -1117,19 +1117,27 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         currentUserId = userId;
         // Back on the write gate after a lock let it go.
         joinGate();
-        opening ??= (async (): Promise<OpenedDrive> => {
+        if (opening) return opening;
+        const startedIn = session;
+        // Locked meanwhile: what this one read is the last session's, and the next has an open of its own.
+        const ended = () => {
+            if (session !== startedIn) throw new Error('Unlock your account first.');
+        };
+        const attempt = (async (): Promise<OpenedDrive> => {
             if (options.view) {
                 // Opened elsewhere (a family folder's sync): its key is in the worker already, and
                 // its root is made with the folder itself, never here.
                 const view = await options.view();
+                ended();
                 if (!view.root) throw new Error('This folder isn’t ready yet. Try again later.');
                 workspace = view;
                 await openIdentity();
+                ended();
                 return opened(view, view.root);
             }
             ownDrive = true;
             void openIdentity().catch(() => {});
-            const saved = await savedWorkspace(userId);
+            const saved = await savedWorkspace(userId, ended);
             if (saved) {
                 kept = saved;
                 void confirm().catch(() => {});
@@ -1138,10 +1146,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const view = await confirm();
             return opened(view, view.root!);
         })().catch((error: unknown) => {
-            opening = undefined;
+            if (opening === attempt) opening = undefined;
             throw error;
         });
-        return opening;
+        opening = attempt;
+        return attempt;
     }
     function opened(view: WorkspaceView, root: NodeView): OpenedDrive {
         return { workspaceId: view.workspaceId, root, changeSeq: view.changeSeq };
@@ -1158,9 +1167,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         return identity;
     }
-    /* The copy this device kept, its grant opened in the worker; null without one, or when it won't open. */
-    async function savedWorkspace(userId: string) {
+    /*
+     * The copy this device kept, its grant opened in the worker; null without one, or when it won't
+     * open. `ended` throws once the session it is opened for is over.
+     */
+    async function savedWorkspace(userId: string, ended: () => void) {
         const saved = await options.mirror?.savedWorkspace?.(userId).catch(() => null);
+        ended();
         if (!saved?.grant || !saved.root) return null;
         try {
             await worker('driveOpenWorkspace', {
@@ -1169,9 +1182,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 grant: saved.grant,
             });
         } catch {
+            ended();
             // Sealed under an account key this account has since replaced: the server's opens.
             return null;
         }
+        ended();
         return saved;
     }
     /*
@@ -1292,8 +1307,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const drawn = kept;
         kept = undefined;
         if (drawn) retired.add(drawn.workspaceId);
+        const startedIn = session;
         await options.mirror?.forgetWorkspace?.(userId).catch(() => {});
-        if (!drawn) return;
+        // Locked meanwhile: the drive open now, if any, is the next session's, and this is not its refusal.
+        if (!drawn || session !== startedIn) return;
         opening = undefined;
         await withdraw(drawn.workspaceId, error);
         tellWorkspace({ error });
