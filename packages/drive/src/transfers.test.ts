@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { UploadPartResult } from '@hushos/crypto';
 import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { generateKey, openMetadata, sealMetadata } from '@hushos/crypto/drive';
-import { createWriteGate, DRIVE_CLOSED, ROW_UNSETTLED, WriteRefused } from './write-gate';
+import {
+    createWriteGate,
+    DRIVE_CLOSED,
+    NOT_CAUGHT_UP,
+    ROW_UNSETTLED,
+    WriteRefused,
+} from './write-gate';
 import { DriveApiError, type DriveApi } from './api';
 import type { DriveNode } from './client';
 import { scopedId } from '../../db/src/ids';
@@ -2307,6 +2313,30 @@ describe('queued rows and stashed copies', () => {
         await settle(2_000);
         expect(h.item(id!).status).toBe('done');
         expect(h.server.attached).toHaveLength(1);
+    });
+
+    test('an attach whose place can’t catch up within the wait fails, and frees its slot for the next file', async () => {
+        let outOfReach = false;
+        const h = harness({
+            conflict: true,
+            slots: 1,
+            writable: async () => {
+                if (outOfReach) throw new WriteRefused(NOT_CAUGHT_UP);
+            },
+        });
+        const complete = h.api.completeUpload.bind(h.api);
+        h.api.completeUpload = async (ws, id, parts) => {
+            outOfReach = true;
+            return complete(ws, id, parts);
+        };
+        const [first, next] = h.manager.enqueue([
+            { file: fakeFile(CHUNK, 'a.bin'), parent: node('root', null) },
+            { file: fakeFile(CHUNK, 'b.bin'), parent: node('root', null) },
+        ]);
+        await settle(2_000);
+        expect(h.item(first!)).toMatchObject({ status: 'failed', error: NOT_CAUGHT_UP });
+        expect(h.item(next!).status).not.toBe('queued');
+        expect(h.server.attached).toEqual([]);
     });
 
     test('a Retry whose status answer comes after a Cancel stays cancelled, its completion never sent', async () => {

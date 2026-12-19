@@ -1133,17 +1133,19 @@ describe('sharing through the write gate', () => {
         await vi.waitFor(() => expect(h.client.writeRefusal(WS, null)).toBeNull());
     });
 
-    test('a share’s own change of its item is filed before it resolves: a poll reporting it later is no news', async () => {
+    test('a share’s own change of its item is this session’s: a poll reporting it, not filed yet, holds nothing back', async () => {
         let h!: Awaited<ReturnType<typeof behindable>>;
         h = await behindable({
             api: {
                 // Granting changes the item on the server, as sealedOnNode does.
                 share: async () => {
                     h.net.head = 3;
-                    return { share: { id: 's2' } };
+                    return { share: { id: 's2' }, changeSeq: 3 };
                 },
             },
         });
+        // Its news can't be pulled.
+        h.net.held = deferred();
         await h.client.share(
             notes,
             { userId: 'sam', encryptionPublicKey: 'x', kemPublicKey: 'k' },

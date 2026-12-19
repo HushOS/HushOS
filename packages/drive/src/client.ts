@@ -760,7 +760,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (SEALS.has(operation)) {
             const target = targetOf(input);
             // Refused at once while behind: nothing waits between the caller's checks and the seal.
-            const refused = target === undefined ? null : writeRefusal(target);
+            const refused = target === undefined ? null : refuseWrite(target);
             if (refused) throw new WriteRefused(refused);
         }
         return worker(operation, input, rpcOptions);
@@ -1781,7 +1781,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         throughPull: boolean,
     ): Promise<number | null> {
         if (!arrived.length && !refile) {
-            catalogueCursor = Math.max(catalogueCursor, cursor);
+            filedThrough(Math.max(catalogueCursor, cursor));
             return null;
         }
         const snapshot = await options.mirror!.snapshot(workspaceId);
@@ -1810,7 +1810,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         pruneReopening(plan.todo);
         waitForStaleKeys(plan);
         heardRows(workspaceId, ordered);
-        catalogueCursor = snapshot.cursor;
+        filedThrough(snapshot.cursor);
         holdBack([...hidden, ...orphans]);
         orphaned = orphans.length;
         if (removed) setCatalogueState({});
@@ -1944,24 +1944,49 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * What this session did itself, per workspace, as the gate learns it from the server's answers;
      * forgotten at a lock.
      *
-     * `seqs`: the numbers of its own changes. The server takes one per changed row, under the
-     * workspace's lock, and an answer names every row it changed with its number, so a run of them
-     * from what is filed here holds nothing anyone else did (a hole is another's, or an answer not in
-     * yet). So this session's own writes, however many at once, never leave it behind.
+     * `seqs`: the numbers of its own changes past what is filed. The server takes one for each item a
+     * write changes, under the workspace's lock, and none for a write that changes none, and a reply
+     * names those it took. So a run of them from what is filed here holds nothing anyone else did (a
+     * hole is another's change, or an answer not in yet), and this session's own writes, however many
+     * at once, never leave it behind.
      *
-     * `made`: the items it made (new folders, copies, uploads' new files), each with the numbers the
-     * feed named its changes by. No copy on the device ever drew them, so a save run's clean-up may
-     * remove them while behind, as long as every one of those changes was its own.
+     * `made`: the items it made (new folders, copies, uploads' new files), each with how many of the
+     * changes the feed named of it are none of its own (`others`, by number, until a late answer
+     * explains one). No copy on the device ever drew them, so a save run's clean-up may remove them
+     * while behind, as long as there are none.
      *
      * `uploads`: the uploads it began, which it may complete while behind.
      */
-    type Own = { seqs: Set<number>; made: Map<string, number[]>; uploads: Set<string> };
+    type Own = {
+        seqs: Set<number>;
+        made: Map<string, number>;
+        others: Map<number, string>;
+        uploads: Set<string>;
+        /* Filed here: numbers up to it were heard, and are judged no more. */
+        filed: number;
+    };
     const own = new Map<string, Own>();
     function ownIn(workspaceId: string) {
         let here = own.get(workspaceId);
-        if (!here)
-            own.set(workspaceId, (here = { seqs: new Set(), made: new Map(), uploads: new Set() }));
+        if (!here) {
+            here = {
+                seqs: new Set(),
+                made: new Map(),
+                others: new Map(),
+                uploads: new Set(),
+                filed: 0,
+            };
+            own.set(workspaceId, here);
+        }
         return here;
+    }
+    /* Everything up to `cursor` is filed: this session's own numbers up to it are done with. */
+    function filedThrough(cursor: number) {
+        catalogueCursor = cursor;
+        const here = own.get(catalogueWorkspace ?? '');
+        if (!here) return;
+        here.filed = Math.max(here.filed, cursor);
+        for (const seq of here.seqs) if (seq <= here.filed) here.seqs.delete(seq);
     }
     /* The last change number up to which everything is filed here or is this session's own. */
     function knownThrough() {
@@ -2023,17 +2048,24 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (atHeadNow() || sendingRotation) return null;
         const here = own.get(workspaceId);
         if (here && naming && 'upload' in naming && here.uploads.has(naming.upload)) return null;
-        if (here && naming && 'items' in naming && naming.items.length) {
-            const ours = (id: string) => here.made.get(id)?.every((seq) => here.seqs.has(seq));
-            if (naming.items.every(ours)) return null;
-        }
+        if (here && naming && 'items' in naming && naming.items.length)
+            if (naming.items.every((id) => here.made.get(id) === 0)) return null;
         // Another device is blamed only for what was heard of it, never for a feed out of reach.
         const unheard = buildPending || clearedFail < failSeq || keyChanges > 0;
         return unheard ? NOT_CAUGHT_UP : ROW_UNSETTLED;
     }
+    /*
+     * `writeRefusal` for a write about to be sealed or sent: one refused for being behind brings the
+     * feed in at once, so trying it again works, rather than after the app's next poll.
+     */
+    function refuseWrite(workspaceId: string, naming: Naming = null) {
+        const refused = writeRefusal(workspaceId, naming);
+        if (refused && standing && !settledNow()) void ingest(workspaceId).catch(() => {});
+        return refused;
+    }
     function noteMade(workspaceId: string, made: { items: readonly string[]; upload?: string }) {
         const here = ownIn(workspaceId);
-        for (const id of made.items) if (!here.made.has(id)) here.made.set(id, []);
+        for (const id of made.items) if (!here.made.has(id)) here.made.set(id, 0);
         if (made.upload) here.uploads.add(made.upload);
     }
     /*
@@ -2041,19 +2073,33 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * write changed, so they are this session's own.
      */
     function noteChanged(workspaceId: string, seqs: readonly number[], mine: boolean) {
-        if (mine) for (const seq of seqs) ownIn(workspaceId).seqs.add(seq);
+        if (mine) {
+            const here = ownIn(workspaceId);
+            for (const seq of seqs) {
+                if (seq > here.filed) here.seqs.add(seq);
+                // The feed named it first: this session's own after all.
+                const id = here.others.get(seq);
+                if (id === undefined) continue;
+                here.others.delete(seq);
+                here.made.set(id, here.made.get(id)! - 1);
+            }
+        }
         if (workspaceId !== catalogueWorkspace) return;
         owe(Math.max(...seqs));
         wakeAtHead();
     }
     /* What the feed names of items made here (`Own.made`). */
     function heardChanges(workspaceId: string, changes: readonly NodeChange[]) {
-        const made = own.get(workspaceId)?.made;
-        if (!made?.size) return;
-        for (const change of changes)
-            made.get(change.kind === 'node' ? change.node.id : change.nodeId)?.push(
-                change.changeSeq,
-            );
+        const here = own.get(workspaceId);
+        if (!here?.made.size) return;
+        for (const change of changes) {
+            const id = change.kind === 'node' ? change.node.id : change.nodeId;
+            const { changeSeq } = change;
+            if (!here.made.has(id) || changeSeq <= here.filed) continue;
+            if (here.seqs.has(changeSeq) || here.others.has(changeSeq)) continue;
+            here.others.set(changeSeq, id);
+            here.made.set(id, here.made.get(id)! + 1);
+        }
     }
     /* Queued work waiting for the head (`admitWrite`): woken once it is reached, refused at a lock. */
     const headWaiters = new Set<{ resolve: () => void; reject: (error: unknown) => void }>();
@@ -2094,21 +2140,27 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
         }
     }
-    /* One for everything that waits, so six uploads don't each ask the server again. */
-    let bringing = false;
+    /*
+     * One loop for everything that waits, so six uploads don't each ask the server again; a lock ends
+     * it, and what waits in the next session asks at once (`bringing`: the session it runs for).
+     */
+    let bringing: number | null = null;
     async function bringIn(workspaceId: string) {
-        if (bringing) return;
-        bringing = true;
-        for (let pause = 1_000; headWaiters.size; pause = Math.min(2 * pause, 4_000)) {
+        const startedIn = session;
+        if (bringing === startedIn) return;
+        bringing = startedIn;
+        for (let pause = 1_000; ; pause = Math.min(2 * pause, 4_000)) {
             // Not while a build runs, which catches up itself, nor for a key change alone.
             if (!building && !settledNow())
                 await (
                     standing || withdrawn ? ingest(workspaceId) : buildCatalogue(workspaceId)
                 ).catch(() => {});
-            if (settledNow()) break;
-            await new Promise((resolve) => setTimeout(resolve, pause));
+            if (session === startedIn && !settledNow())
+                await new Promise((resolve) => setTimeout(resolve, pause));
+            if (session !== startedIn) return;
+            if (settledNow() || !headWaiters.size) break;
         }
-        bringing = false;
+        bringing = null;
     }
     /*
      * Rows of the device's copy as a build or refile files them: each one's key epoch is the
@@ -2157,10 +2209,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      */
     let leaveGate: (() => void) | null = null;
     /*
-     * A write of this session landed. `named`: its reply named every row it changed (`Own.seqs`), so
+     * A write of this session landed. `named`: its reply named every change it made (`Own.seqs`), so
      * when nothing else lies between those and what is filed here, it leaves this client at the head
      * and there is nothing to wait for. Otherwise (another device's change came first, or a reply that
-     * names nothing: a delete forever, a share) the feed is filed before the write resolves, so the
+     * names none: the Trash emptied) the feed is filed before the write resolves, so the
      * operation's next step isn't refused for it. Never during a build, which takes it in itself.
      */
     async function fileOwn(workspaceId: string, named = false) {
@@ -2171,7 +2223,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     function joinGate() {
         leaveGate ??=
             options.writeGate?.register({
-                writeRefusal,
+                writeRefusal: refuseWrite,
                 noteMade,
                 noteChanged,
                 session: () => session,
@@ -2514,7 +2566,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 startedIn,
             );
             if (generation !== startedIn) return ended('none');
-            catalogueCursor = snapshot.cursor;
+            filedThrough(snapshot.cursor);
             holdBack([...hidden, ...orphans]);
             // Every row the mirror holds is filed as it now is: none waits to reopen.
             pruneReopening(null);
@@ -2541,7 +2593,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // After the changes are filed, so a child changed before its folder went goes too.
         let removed = 0;
         for (const id of purged) removed += catalogue.removeTree(id);
-        catalogueCursor = Math.max(catalogueCursor, cursor);
+        filedThrough(Math.max(catalogueCursor, cursor));
         // What was filed was heard as it opened; a removal alone is heard here.
         if (removed) setCatalogueState({});
     }
@@ -3344,17 +3396,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // straight before the request goes, with nothing to wait for between. Once sent, what the
         // server did is what this resolves with.
         await ready(ws);
-        const { share } = await atDispatch(ws, bound, () =>
+        const { share, changeSeq } = await atDispatch(ws, bound, () =>
             bound.versionId
                 ? server.shareVersion(ws, node.id, bound.versionId, input)
                 : server.share(ws, node.id, input),
         );
         // A family share goes on the folder's list, which every key change carries it by, in place
         // of whatever the list held for this item and person (the share it replaces, a new role).
-        // The grant changed its item (the feed names it): filed before the list is written, which
-        // the write gate would otherwise refuse as behind; after the ledger, which nothing delays.
+        // The grant changed its item: its news, where the reply doesn't explain it all, is brought in
+        // before the list is written, which the write gate would otherwise refuse as behind, and
+        // after the ledger, which nothing delays.
         if (record) {
-            await fileOwn(ws).catch(() => {});
+            await fileOwn(ws, changeSeq !== undefined).catch(() => {});
             const digest = await recordDigest(record.statement);
             return {
                 share,
@@ -3363,7 +3416,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         const made = { share, listed: true };
         await recorded(made, () => options.ledger?.addShare(node.id, contact.userId));
-        await fileOwn(ws).catch(() => {});
+        await fileOwn(ws, changeSeq !== undefined).catch(() => {});
         return made;
     }
     async function nodeShares(node: DriveNode) {
@@ -3858,14 +3911,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         };
         // As for a share: the stop checked after the drive is confirmed, straight before sending.
         await ready(node.workspaceId);
-        const { link } = await atDispatch(node.workspaceId, bound, () =>
+        const { link, changeSeq } = await atDispatch(node.workspaceId, bound, () =>
             bound.versionId
                 ? server.createVersionLink(node.workspaceId, node.id, bound.versionId, body)
                 : server.createLink(node.workspaceId, node.id, body),
         );
         const made = { link, token: sealed.token, secret: sealed.secret };
         // As for a share: filed before a family list is written, after the ledger otherwise.
-        if (sealed.record) await fileOwn(node.workspaceId).catch(() => {});
+        if (sealed.record) await fileOwn(node.workspaceId, changeSeq !== undefined).catch(() => {});
         if (sealed.record)
             return {
                 ...made,
@@ -3877,7 +3930,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             };
         const granted = { ...made, listed: true };
         await recorded(granted, () => options.ledger?.addLink(linkId, node.id));
-        await fileOwn(node.workspaceId).catch(() => {});
+        await fileOwn(node.workspaceId, changeSeq !== undefined).catch(() => {});
         return granted;
     }
     /* The full URL of a link the owner made, from the sealed copy; null for links made before it existed. */

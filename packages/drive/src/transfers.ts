@@ -686,6 +686,9 @@ function isLockError(error: unknown) {
     return error instanceof Error && /locked/i.test(error.message);
 }
 
+/* An attach the write gate kept back, unsent, while the feed was behind: made again once it caught up. */
+class AttachKeptBack extends Error {}
+
 /* What an upload another tab took up says here. */
 const HELD_ELSEWHERE = 'Another tab is already sending this file.';
 
@@ -2242,7 +2245,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             return await dispatch(record, send, { check });
         } catch (error) {
             if (recorded && isUnsent(error)) u.produced?.onAttachUnsent?.(ids);
-            throw error;
+            throw isBehind(error) ? new AttachKeptBack() : error;
         }
     }
     async function attach(u: Internal, generation: number) {
@@ -2254,8 +2257,8 @@ export function createTransferManager(options: TransferManagerOptions) {
             } catch (error) {
                 if (u.generation !== generation || error instanceof StaleVersionError) throw error;
                 // Kept back while the feed was behind: waited for in `writable` (attachOnce asks it
-                // first), then looked at and rewrapped afresh.
-                if (isBehind(error) && u.item.status !== 'cancelled') continue;
+                // first), then looked at and rewrapped afresh. That wait running out fails it.
+                if (error instanceof AttachKeptBack) continue;
                 // A late `stale` after a pause is the walk reaching the folder or the file between
                 // the look and the attach, as for a begin; the worker refusing a key the change
                 // has not reached yet is the same wait.

@@ -1849,53 +1849,70 @@ function gatedTab(
 ) {
     const gate = options.gate ?? createWriteGate();
     const sent: string[] = [];
+    const begun = new Map<string, { id: string; parentId: string }>();
     const base = {
         ...s.api,
+        // Numbered as the real server numbers (packages/db nextChangeSeq): one for each item a write
+        // changes, named in its reply, and none for a write that changes none (an upload begun).
         trash: async (_ws: string, nodeId: string) => {
             sent.push(`trash ${nodeId}`);
-            if (s.rows.has(nodeId)) s.trash(nodeId);
-            return { node: s.rows.get(nodeId)?.node };
+            s.trash(nodeId);
+            return { node: s.rows.get(nodeId)!.node };
         },
         trashBatch: async (_ws: string, nodeIds: string[]) => {
             sent.push(`trashBatch ${nodeIds.join(' ')}`);
-            return { results: [] };
+            return {
+                results: nodeIds.map((id) => {
+                    if (!s.rows.has(id)) return { id, status: 'refused', reason: 'not-found' };
+                    s.trash(id);
+                    const { changeSeq } = s.rows.get(id)!.node;
+                    return { id, status: 'trashed', trashedAt: 'now', changeSeq };
+                }),
+            };
         },
-        createFolders: async (_ws: string, folders: { id: string }[]) => {
+        purgeBatch: async (_ws: string, nodeIds: string[]) => {
+            sent.push(`purgeBatch ${nodeIds.join(' ')}`);
+            return {
+                results: nodeIds.map((id) => {
+                    if (!s.rows.has(id)) return { id, status: 'refused', reason: 'not-found' };
+                    s.purge(id);
+                    return { id, status: 'purged', changeSeq: s.rows.get(id)!.node.changeSeq };
+                }),
+            };
+        },
+        createFolders: async (_ws: string, folders: { id: string; parentId: string }[]) => {
             sent.push(`createFolders ${folders.map((folder) => folder.id).join(' ')}`);
-            // As the server answers: its own row, when it has one (with the change it made).
-            return {
-                nodes: folders.map((folder) => s.rows.get(folder.id)?.node ?? { id: folder.id }),
-                changeSeq: null,
-            };
+            for (const { id, parentId } of folders) s.folder(id, parentId);
+            const nodes = folders.map((folder) => s.rows.get(folder.id)!.node);
+            return { nodes, changeSeq: nodes.at(-1)!.changeSeq };
         },
-        beginUpload: async (_ws: string, input: { node: { id: string } }) => {
+        beginUpload: async (_ws: string, input: { node: { id: string; parentId: string } }) => {
             sent.push(`beginUpload ${input.node.id}`);
-            return {
-                upload: { id: `upload-${input.node.id}`, nodeId: input.node.id },
-                parts: [],
-                urlExpiresAt: '',
-            };
+            const upload = { id: `upload-${input.node.id}`, nodeId: input.node.id };
+            begun.set(upload.id, input.node);
+            return { upload, parts: [], urlExpiresAt: '' };
         },
         completeUpload: async (_ws: string, uploadId: string) => {
             sent.push(`completeUpload ${uploadId}`);
-            return { status: 'completed', node: null };
+            const { id, parentId } = begun.get(uploadId)!;
+            s.file(id, parentId);
+            return { status: 'completed', published: true, node: s.rows.get(id)!.node };
         },
         abortUpload: async (_ws: string, uploadId: string) => {
             sent.push(`abortUpload ${uploadId}`);
             return { aborted: true };
         },
-        purgeBatch: async (_ws: string, nodeIds: string[]) => {
-            sent.push(`purgeBatch ${nodeIds.join(' ')}`);
-            return { results: [] };
-        },
         attachUpload: async (
             _ws: string,
             uploadId: string,
-            input: { mode: string; node?: { id: string } },
+            input: { mode: string; node?: { id: string; parentId: string } },
         ) => {
             sent.push(`attachUpload ${uploadId}`);
-            // A sibling's reply names the node it published.
-            return { status: 'completed', node: input.node ? { id: input.node.id } : null };
+            // A sibling's reply names the node it published; a same-node attach, the file it replaced.
+            if (input.node) s.file(input.node.id, input.node.parentId);
+            else s.rename('a.md', 'a.md');
+            const { node } = s.rows.get(input.node?.id ?? 'a.md')!;
+            return { status: 'completed', published: true, node };
         },
     } as unknown as DriveApi;
     const api = gate.wrap(base);
@@ -2463,6 +2480,92 @@ describe('the write gate', () => {
             throw new Error('Failed to fetch');
         };
         await expect(client.holdingOnly(WS, ['made'], ours)).rejects.toThrow('Failed to fetch');
+    });
+
+    test('queued work in a new session asks for the feed at once, though the last one’s wait is still between two tries', async () => {
+        const s = shelves();
+        const { client, base } = await builtTab(s, { graceMs: 60_000 });
+        const changes = base.changes.bind(base);
+        const offline = async () => {
+            throw new Error('Failed to fetch');
+        };
+        vi.useFakeTimers();
+        try {
+            base.changes = offline;
+            await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+            const before = client.admitWrite(WS).catch((error: Error) => error.message);
+            await vi.advanceTimersByTimeAsync(10);
+            // Locked and unlocked again within that pause.
+            client.close();
+            expect(await before).toBe(DRIVE_CLOSED);
+            void client.open('user').catch(() => {});
+            base.changes = changes;
+            await client.buildCatalogue(WS);
+            base.changes = offline;
+            await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+            base.changes = changes;
+            // No timer moves on: only an ask at once lets it through.
+            await client.admitWrite(WS);
+            expect(client.writeRefusal(WS)).toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    test('a write refused as behind brings the feed in, so trying it again works with no poll between', async () => {
+        const s = shelves();
+        const { client, api, base } = await builtTab(s);
+        s.rename('notes.md', 'renamed.md');
+        // A listing shows it, the app's next poll is seconds away.
+        (base as { children?: unknown }).children = async () => ({
+            folder: s.rows.get('root')!.node,
+            ancestors: [],
+            children: ['docs', 'photos', 'notes.md'].map((id) => s.rows.get(id)!.node),
+            nextCursor: null,
+        });
+        await client.listFolder('root');
+        await expect(api.trash(WS, 'a.md')).rejects.toThrow(ROW_UNSETTLED);
+        await expect.poll(() => client.writeRefusal(WS)).toBeNull();
+        await api.trash(WS, 'a.md');
+    });
+
+    test('another device’s change a rotation’s work lists is news, never taken for this session’s own', async () => {
+        const s = shelves();
+        const { client, api, base } = await builtTab(s);
+        // No pull gets through: only the listing says where the server stands.
+        base.changes = () => new Promise(() => {});
+        s.rename('a.md', 'renamed-elsewhere.md');
+        base.rotationWork = (async () => ({
+            rotation: { nodeId: 'docs', targetEpoch: 5 },
+            nodes: [s.rows.get('a.md')!.node],
+            nextCursor: null,
+            done: false,
+        })) as never;
+        void api.rotationWork(WS, 'docs');
+        await expect.poll(() => client.writeRefusal(WS)).toBe(ROW_UNSETTLED);
+    });
+
+    test('a made item’s own change the feed names before its answer comes keeps its exemption', async () => {
+        const s = shelves();
+        const { client, api, base } = await builtTab(s);
+        await api.createFolders(WS, [{ id: 'made', parentId: 'root' }] as never);
+        const answer = gated<void>();
+        const trash = base.trash.bind(base);
+        base.trash = async (ws, id) => {
+            const reply = await trash(ws, id);
+            await answer.held;
+            return reply;
+        };
+        const trashing = api.trash(WS, 'made');
+        await client.changesSince(WS, 0);
+        await expect.poll(() => client.parentOf('made')).toBe('root');
+        answer.release();
+        await trashing;
+        base.changes = async () => {
+            throw new Error('Failed to fetch');
+        };
+        await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+        expect(client.writeRefusal(WS, { items: ['made'] })).toBeNull();
     });
 
     test('queued work waiting for the feed when its client closes is refused as that place’s, never let through', async () => {

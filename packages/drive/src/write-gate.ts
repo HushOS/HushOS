@@ -48,16 +48,18 @@ export function markUnsent<E>(error: E) {
 }
 
 /*
- * Writes the gate brings no news in for before they resolve: none reaches the feed (an upload begun
- * changes nothing until it completes; documents, a rotation started, a share or link ended, a
- * report), or the caller does it once its own work settles (a rotation's batch its keys, a new share
- * or link its ledger entry: DriveClient `fileOwn`).
+ * Writes the gate brings no news in for before they resolve: none changes an item (an upload begun
+ * changes nothing until it completes; documents, a rotation started, an earlier version discarded, a
+ * share or link ended, a report), or the caller does it once its own work settles (a rotation's batch
+ * its keys, a new share or link its ledger entry: DriveClient `fileOwn`).
  */
-const UNFILED: ReadonlySet<string> = new Set([
+const UNFILED: ReadonlySet<string> = new Set<keyof DriveApi>([
     'beginUpload',
     'putDocument',
     'startRotation',
     'rotateNodes',
+    'discardVersion',
+    'discardSupersededVersions',
     'share',
     'shareVersion',
     'createLink',
@@ -65,6 +67,33 @@ const UNFILED: ReadonlySet<string> = new Set([
     'revokeShare',
     'revokeLink',
     'report',
+]);
+
+/*
+ * Writes whose reply names every change they made, by its number, and nothing else: the server takes
+ * one number for each item a write changes, and none when it changes none (packages/db nextChangeSeq).
+ * Any other reply says only where the server stands at least: a listing of items as they are
+ * (`rotationWork`), or one that counts what went without naming it (`emptyTrash`).
+ */
+const NAMES_ITS_CHANGES: ReadonlySet<string> = new Set<keyof DriveApi>([
+    'createFolders',
+    'rename',
+    'move',
+    'trash',
+    'restore',
+    'trashBatch',
+    'restoreBatch',
+    'purgeBatch',
+    'copy',
+    'restoreVersion',
+    'completeUpload',
+    'attachUpload',
+    'share',
+    'shareVersion',
+    'resealShare',
+    'createLink',
+    'createVersionLink',
+    'updateLink',
 ]);
 
 /*
@@ -237,28 +266,34 @@ export function createWriteGate() {
             sources.has(source) && source.session?.() === session ? [source] : [],
         );
     /*
-     * The change numbers a write's reply names, told to the sources. The server answers with each row
-     * it changed and its number, and nothing else, except for an upload's completion: one sent again
-     * after its answer was lost answers with the file as it is by then, maybe changed by someone else,
-     * and says so (`published` false). Whether it named any.
+     * The change numbers a write's reply names, told to the sources: this session's own when they are
+     * exactly what it changed (NAMES_ITS_CHANGES). An upload's completion sent again after its answer
+     * was lost is not: it answers with the file as it is by then, maybe changed by someone else, and
+     * says so (`published` false). Whether the reply said all it changed.
      */
-    function heardReply(asked: Asked, workspaceId: string, result: unknown) {
+    function heardReply(
+        asked: Asked,
+        method: keyof DriveApi,
+        workspaceId: string,
+        result: unknown,
+    ) {
         if (!result || typeof result !== 'object') return false;
-        const reply = result as Record<
-            'node' | 'nodes' | 'results' | 'status' | 'published',
-            unknown
+        const reply = result as Partial<
+            Record<'node' | 'nodes' | 'results' | 'changeSeq' | 'status' | 'published', unknown>
         >;
         const listed = (value: unknown) => (Array.isArray(value) ? value : []);
-        const seqs = [reply.node, ...listed(reply.nodes), ...listed(reply.results)].flatMap(
-            (row) => {
-                const seq = (row as { changeSeq?: unknown } | null | undefined)?.changeSeq;
-                return typeof seq === 'number' ? [seq] : [];
-            },
-        );
-        if (!seqs.length) return false;
-        const mine = reply.status !== 'completed' || reply.published === true;
-        for (const source of still(asked)) source.noteChanged?.(workspaceId, seqs, mine);
-        return mine;
+        const rows = [reply, reply.node, ...listed(reply.nodes), ...listed(reply.results)];
+        const seqs = rows.flatMap((row) => {
+            const seq = (row as { changeSeq?: unknown } | null | undefined)?.changeSeq;
+            return typeof seq === 'number' ? [seq] : [];
+        });
+        const mine =
+            NAMES_ITS_CHANGES.has(method) &&
+            (reply.status !== 'completed' || reply.published === true);
+        if (seqs.length)
+            for (const source of still(asked)) source.noteChanged?.(workspaceId, seqs, mine);
+        // Nothing changed is said too (`changeSeq` null: a link's end date).
+        return mine && (seqs.length > 0 || reply.changeSeq === null);
     }
     /*
      * Exemption: what this session made itself (new folders, copies, uploads' new files) may be removed
@@ -360,7 +395,7 @@ export function createWriteGate() {
                 }
                 const result = await send(...args);
                 learn(asked, method, args, result);
-                const named = heardReply(asked, args[0] as string, result);
+                const named = heardReply(asked, method, args[0] as string, result);
                 if (!UNFILED.has(method))
                     await Promise.all(
                         still(asked).map((source) =>
