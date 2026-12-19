@@ -361,11 +361,22 @@ export function onTransferEvent(listener: (event: TransferEvent) => void) {
 }
 
 /* Once per workspace open: bring back what this device was uploading before. */
-const restored = new Set<string>();
+const restored = new Map<string, Promise<unknown>>();
 export async function restoreTransfers(workspaceId: string) {
     if (restored.has(workspaceId)) return;
-    restored.add(workspaceId);
-    await transfers.restore(workspaceId).catch(() => restored.delete(workspaceId));
+    const restoring = transfers.restore(workspaceId).catch(() => restored.delete(workspaceId));
+    restored.set(workspaceId, restoring);
+    await restoring;
+}
+
+/*
+ * A family folder let go of on this device: its uploads stop, and their rows (file names and all)
+ * and stashes go. After a restore of them still under way, which would take up rows it had read.
+ */
+export async function forgetTransfers(workspaceId: string) {
+    await restored.get(workspaceId);
+    restored.delete(workspaceId);
+    await transfers.forgetWorkspace(workspaceId);
 }
 
 /*

@@ -614,10 +614,7 @@ function LeaveDialog({
             // This device forgets the family (chain, keys, records, outbox, folder mirrors); the
             // settings pin stays as a mark (D7). Its folders' clients go with it.
             const ctx = familyContext(userId);
-            const wiped = await ctx
-                .lock(groupId, () => wipeGroup(ctx, groupId))
-                .then(() => true)
-                .catch(() => false);
+            const wiped = await ctx.lock(groupId, () => wipeGroup(ctx, groupId)).catch(() => false);
             familySynced(groupId, { status: 'wiped' });
             cue('close');
             // The leave landed either way; a wipe that failed is said, not hidden behind it.

@@ -47,7 +47,11 @@ async function restored(root: Uint8Array<ArrayBuffer>) {
             (await call('driveDraftSeal', { ...where(userId), draft })) as {
                 slot: string;
                 record: string;
+                workspace: string;
             },
+        tag: async (userId: string, workspaceId: string) =>
+            ((await call('driveDraftWorkspaceTag', { userId, workspaceId })) as { tag: string })
+                .tag,
         open: async (userId: string, record: string) =>
             (
                 (await call('driveDraftOpen', { ...where(userId), record })) as {
@@ -77,6 +81,18 @@ describe('driveDraftSeal, driveDraftOpen and driveDraftSlot', () => {
         const { slot, record } = await mine.seal(USER);
         expect(await theirs.open(USER, record)).toBeNull();
         expect(await theirs.slot(USER)).not.toBe(slot);
+    });
+
+    test('a workspace’s drafts are found by a tag only the unlocked account works out', async () => {
+        const mine = await restored(crypto.getRandomValues(new Uint8Array(32)));
+        const theirs = await restored(crypto.getRandomValues(new Uint8Array(32)));
+        const { workspace } = await mine.seal(USER);
+        expect(await mine.tag(USER, WORKSPACE)).toBe(workspace);
+        expect(await mine.tag(USER, NODE)).not.toBe(workspace);
+        expect(await theirs.tag(USER, WORKSPACE)).not.toBe(workspace);
+        await expect(mine.tag(OTHER, WORKSPACE)).rejects.toThrow('Unlock your account first.');
+        mine.session.reset();
+        await expect(mine.tag(USER, WORKSPACE)).rejects.toThrow('Unlock your account first.');
     });
 
     test('is refused for another user id, and while locked', async () => {

@@ -508,7 +508,7 @@ describe('a family the server’s list leaves out, or shows as not joined yet', 
         await h.store.putJoin({ userId: USER, groupId: GROUP, envelope: 'join' });
         const order: string[] = [];
         h.ctx.rotations!.wiped = (groupId) => void order.push(`closed ${groupId}`);
-        h.ctx.deleteMirrors = async (ids) => void order.push(...[...ids].sort());
+        h.ctx.forgetFolders = async (ids) => void order.push(...[...ids].sort());
         const asked = answering(h, notMember);
         expect(await syncAll(h.ctx, [])).toEqual(new Map([[GROUP, { status: 'wiped' }]]));
         expect(asked).toEqual([`${GROUP}:5`]);
@@ -518,9 +518,39 @@ describe('a family the server’s list leaves out, or shows as not joined yet', 
         expect(await h.store.groups(USER)).toEqual([]);
         expect(h.settings.doc.groups?.[GROUP]).toEqual(pin);
         expect(await h.ctx.guard.read(GROUP)).toEqual(pin);
-        // The pin stays for good, and isn't asked about at every pass.
+    });
+
+    test('a pin alone, of a family left long ago, is never asked about; a folder’s mirror it names is, and goes', async () => {
+        const h = harness();
+        h.settings.doc = {
+            version: 2,
+            contacts: {},
+            groups: { [GROUP]: pinAt(5, { areas: { [AREA]: 1 } }) },
+        };
+        const asked = answering(h, notMember);
+        h.ctx.mirrored = async () => [AREA_2];
         expect(await syncAll(h.ctx, [])).toEqual(new Map());
-        expect(asked).toHaveLength(1);
+        expect(asked).toEqual([]);
+        h.ctx.mirrored = async () => [AREA, AREA_2];
+        expect((await syncAll(h.ctx, [])).get(GROUP)).toEqual({ status: 'wiped' });
+        expect(h.mirrorsDeleted).toEqual([[AREA]]);
+    });
+
+    test('a family the worker won’t let go of yet is a failed check, never a wiped one, however it is met', async () => {
+        for (const listed of [[], [{ id: GROUP, state: 'active' }]]) {
+            const h = harness();
+            await knownFamily(h);
+            answering(h, notMember);
+            // An acceptance commits in between, every time.
+            h.results.groupForget = () => ({
+                forgotten: false,
+                guard: pinAt(7),
+                unreadable: false,
+            });
+            expect((await syncAll(h.ctx, listed as never)).get(GROUP)?.status).toBe('failed');
+            expect(h.mirrorsDeleted).toEqual([]);
+            expect(await h.store.chain(USER, GROUP)).not.toBeNull();
+        }
     });
 
     test('no answer, a failing server and a 404 that isn’t not-member wipe nothing', async () => {
@@ -577,7 +607,7 @@ describe('a family the server’s list leaves out, or shows as not joined yet', 
         await knownFamily(h);
         answering(h, notMember);
         let busy = true;
-        h.ctx.deleteMirrors = async (ids) => {
+        h.ctx.forgetFolders = async (ids) => {
             if (busy) throw new Error('Device storage is busy in another tab.');
             h.mirrorsDeleted.push([...ids]);
         };
@@ -592,6 +622,12 @@ describe('a family the server’s list leaves out, or shows as not joined yet', 
         const listed = [{ id: GROUP, state: 'accepted' }] as never;
         const h = harness({ head: 6 });
         await knownFamily(h);
+        const accept = h.results.groupAccept!;
+        h.results.groupAccept = (input) => {
+            const result = accept(input) as { view: object };
+            const members = [{ userId: USER, status: 'active' }];
+            return { ...result, view: { ...result.view, members } };
+        };
         expect((await syncAll(h.ctx, listed)).get(GROUP)?.status).toBe('accepted');
         answering(h, notMember);
         expect((await syncAll(h.ctx, listed)).get(GROUP)).toEqual({ status: 'wiped' });

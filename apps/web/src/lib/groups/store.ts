@@ -22,9 +22,8 @@ import { deleteDatabase } from '@/lib/account/device-data';
  * - `joins`: the code a newcomer compared and matched, sealed by the worker
  *   only, kept between "They match" and the join's end (join.ts).
  * - `holds`: a newcomer's join escalation (the held positions and the
- *   family's wrong pair), sealed by the worker, so a reload or a lock keeps
- *   them. Deleted only when the worker hands back none or says it does not
- *   open; a family wipe leaves it, so a join on screen keeps its alarm.
+ *   family's wrong pair), sealed by the worker, from when a join compared
+ *   words here. Nothing writes or reads one now; a wipe takes what is left.
  *
  * Group ids sit in the keys, so the database says which families this device
  * holds; the account's own server knows that anyway, and sign-out deletes it.
@@ -70,7 +69,7 @@ export interface GroupStore {
     holds(userId: string, groupId: string): Promise<HoldsRow | null>;
     putHolds(row: HoldsRow): Promise<void>;
     deleteHolds(userId: string, groupId: string): Promise<void>;
-    /* Everything kept of one group: its record, outbox and pending join (never its join escalation). */
+    /* Everything kept of one group: its record, outbox, pending join and join escalation. */
     forgetGroup(userId: string, groupId: string): Promise<void>;
 }
 
@@ -177,10 +176,11 @@ export function createIndexedDbGroupStore(name = GROUPS_DATABASE): GroupStore {
         },
         async forgetGroup(userId, groupId) {
             const db = await open();
-            const tx = db.transaction(['chains', 'outbox', 'joins'], 'readwrite');
+            const tx = db.transaction(['chains', 'outbox', 'joins', 'holds'], 'readwrite');
             const key = keyOf(userId, groupId);
             await tx.objectStore('chains').delete(key);
             await tx.objectStore('joins').delete(key);
+            await tx.objectStore('holds').delete(key);
             const index = tx.objectStore('outbox').index('group');
             let cursor = await index.openKeyCursor(key);
             while (cursor) {
@@ -223,6 +223,7 @@ export function createMemoryGroupStore(): GroupStore {
         forgetGroup: async (userId, groupId) => {
             chains.delete(keyOf(userId, groupId));
             joins.delete(keyOf(userId, groupId));
+            holds.delete(keyOf(userId, groupId));
             for (const [id, row] of outbox)
                 if (row.userId === userId && row.groupId === groupId) outbox.delete(id);
         },
@@ -289,7 +290,15 @@ async function knownAreas() {
     }
 }
 
-/* One family folder's mirror, when a wipe forgets the family (outbox.ts). */
+/* The family folders with a mirror on this device, where the browser lists its databases; else none. */
+export async function areaMirrors() {
+    if (typeof indexedDB === 'undefined' || typeof indexedDB.databases !== 'function') return [];
+    return (await indexedDB.databases()).flatMap(({ name }) =>
+        name?.startsWith(AREA_MIRROR_PREFIX) ? [name.slice(AREA_MIRROR_PREFIX.length)] : [],
+    );
+}
+
+/* One family folder's mirror, when a wipe forgets the family (forget-folders.ts). */
 export async function deleteAreaMirrors(workspaceIds: readonly string[]) {
     if (typeof indexedDB === 'undefined') return;
     await Promise.all(workspaceIds.map((id) => deleteDatabase(AREA_MIRROR_PREFIX + id)));

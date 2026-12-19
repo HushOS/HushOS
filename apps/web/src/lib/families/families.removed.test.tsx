@@ -1,5 +1,7 @@
 import 'fake-indexeddb/auto';
+import type { Draft } from '@hushos/crypto/drafts';
 import { createIndexedDbMirror, type DriveNode } from '@hushos/drive/client';
+import { createIndexedDbJournal, type QueuedEntry } from '@hushos/drive/journal';
 import { QueryClient } from '@tanstack/react-query';
 import { renderHook, waitFor } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
@@ -37,7 +39,10 @@ const { clientFor, driveKeys, onSpaceForgotten, spaceEntries } = await import('@
 const { FOLDER_GONE } = await import('@/lib/drive/space-registry');
 const { forgetSpaceReads } = await import('@/lib/drive/forget-space');
 const { tagKeys } = await import('@/lib/drive/tags');
-const { AREA_MIRROR_PREFIX, deleteAreaMirrors } = await import('@/lib/groups/store');
+const { AREA_MIRROR_PREFIX } = await import('@/lib/groups/store');
+const { forgetFolders } = await import('@/lib/groups/forget-folders');
+const { drafts } = await import('@/lib/editor/drafts');
+const { readPending } = await import('./family-sharing');
 const { useThumbnail } = await import('@/lib/viewers/thumbnails');
 const { areaClient } = await import('./spaces');
 const { syncFamilies } = await import('./families');
@@ -51,11 +56,13 @@ const photo = (workspaceId: string, id: string) =>
         currentVersion: { id: `${id}-v1`, contentNonce: 'n' },
     }) as unknown as DriveNode;
 
-test('its clients, mirrors, listings, tags and thumbnails go, and one’s own stay', async () => {
+const PENDING = JSON.stringify([{ nodeId: 'their-file', grantee: 'someone' }]);
+
+test('its clients, mirrors, listings, tags, thumbnails, uploads and drafts go, and one’s own stay', async () => {
     const h = harness();
     world.ctx = Object.assign(h.ctx, {
         rotations: world.rotations,
-        deleteMirrors: deleteAreaMirrors,
+        forgetFolders: (ids: readonly string[]) => forgetFolders(USER, ids),
     });
     h.settings.doc = { version: 2, contacts: {}, groups: { [GROUP]: pinAt(5) } };
     await h.store.putChain({
@@ -65,11 +72,13 @@ test('its clients, mirrors, listings, tags and thumbnails go, and one’s own st
         rosterVersion: 5,
         areas: [AREA],
     });
-    areaClient(USER, GROUP, {
+    const client = areaClient(USER, GROUP, {
         workspaceId: AREA,
         name: 'Photos',
         view: { root: null, rotation: null, changeSeq: 1, workspaceKeyVersion: 1 },
     } as never);
+    // What the folder's client has listed: the folder, and a file in it.
+    client.knows = (id) => ['theirs', 'their-file'].includes(id);
     const mirrors = async () => (await indexedDB.databases()).map(({ name }) => name);
     await createIndexedDbMirror(AREA_MIRROR_PREFIX + AREA).apply(AREA, 0, [], 4);
     expect(await mirrors()).toContain(AREA_MIRROR_PREFIX + AREA);
@@ -78,11 +87,24 @@ test('its clients, mirrors, listings, tags and thumbnails go, and one’s own st
     const listing = (workspaceId: string) => ({ folder: { workspaceId }, children: [] });
     queries.setQueryData(driveKeys.folder('theirs'), listing(AREA));
     queries.setQueryData(driveKeys.folder('mine'), listing('own'));
+    queries.setQueryData(driveKeys.versions('their-file'), []);
+    queries.setQueryData([...driveKeys.all, 'extract-name', 'theirs', 'their-file'], 'Taxes');
+    queries.setQueryData(driveKeys.versions('my-file'), []);
     queries.setQueryData(tagKeys.registry(AREA), []);
     queries.setQueryData(tagKeys.registry(null), []);
-    onSpaceForgotten((workspaceId) => forgetSpaceReads(queries, workspaceId));
+    onSpaceForgotten((workspaceId, knows) => forgetSpaceReads(queries, workspaceId, knows));
 
-    vi.spyOn(authClient, 'rpc').mockResolvedValue({ plaintext: new Uint8Array([1]) } as never);
+    vi.spyOn(authClient, 'rpc').mockImplementation(async (operation, input) => {
+        const at = input as { workspaceId: string; nodeId: string };
+        const record = { slot: at.nodeId, record: 'sealed', workspace: at.workspaceId };
+        return {
+            driveThumbnailFetch: { plaintext: new Uint8Array([1]) },
+            driveDraftSeal: record,
+            driveDraftSlot: record,
+            driveDraftWorkspaceTag: { tag: at.workspaceId },
+            driveDraftOpen: { draft: { frame: { savedAt: Date.now() } } },
+        }[operation as string] as never;
+    });
     let made = 0;
     URL.createObjectURL = () => `blob:${++made}`;
     const revoked: string[] = [];
@@ -92,6 +114,22 @@ test('its clients, mirrors, listings, tags and thumbnails go, and one’s own st
     await waitFor(() => expect([theirs, mine].every((at) => at.result.current)).toBe(true));
     const shown = { theirs: theirs.result.current, mine: mine.result.current };
     theirs.unmount();
+
+    // An upload waiting for its file, from before this page; text typed and not saved; a share
+    // ended here that the folder's list still holds; and the mark of that list.
+    const journal = createIndexedDbJournal();
+    const queued = (id: string, workspaceId: string) =>
+        ({ id, workspaceId, parentName: 'Photos', name: `${id}.jpg`, stash: null }) as QueuedEntry;
+    await journal.putQueued(queued('waiting', AREA));
+    await journal.putQueued(queued('own', 'own'));
+    const draftAt = (workspaceId: string) => ({ userId: USER, workspaceId, nodeId: workspaceId });
+    const typed = { frame: { savedAt: Date.now() } } as Draft;
+    for (const at of [AREA, 'own'])
+        await drafts().write(draftAt(at), typed, { session: 's', revision: 1 });
+    localStorage.setItem(`hushos.family-shares-pending:${USER}:${AREA}`, PENDING);
+    localStorage.setItem(`hushos.family-shares-mark:${USER}:${AREA}`, '{"seen":[]}');
+    expect(readPending(USER, AREA)).toHaveLength(1);
+    expect(await drafts().read(draftAt(AREA))).not.toBeNull();
 
     Object.assign(h.ctx.api, {
         rosters: async () => {
@@ -110,11 +148,17 @@ test('its clients, mirrors, listings, tags and thumbnails go, and one’s own st
             .getQueryCache()
             .getAll()
             .map(({ queryKey }) => queryKey),
-    ).toEqual([driveKeys.folder('mine'), tagKeys.registry(null)]);
+    ).toEqual([driveKeys.folder('mine'), driveKeys.versions('my-file'), tagKeys.registry(null)]);
+    expect((await journal.listQueued()).map(({ id }) => id)).toEqual(['own']);
+    expect(await drafts().read(draftAt(AREA))).toBeNull();
+    expect(await drafts().read(draftAt('own'))).not.toBeNull();
+    expect(readPending(USER, AREA)).toEqual([]);
+    // What refuses an older list of shares, should the family come back, is never the server's to clear.
+    expect(localStorage.getItem(`hushos.family-shares-mark:${USER}:${AREA}`)).not.toBeNull();
     expect(revoked).toEqual([shown.theirs]);
     expect(mine.result.current).toBe(shown.mine);
     expect(onGone).toHaveBeenCalledTimes(1);
-    // Nothing is left to find: the list isn't read again at every pass from now on.
+    // Nothing is left to find but the pin: no pass from now on reads the list again for it.
     await syncFamilies(USER, { onGone });
     expect(onGone).toHaveBeenCalledTimes(1);
 }, 20_000);

@@ -332,6 +332,45 @@ describe('transfer manager', () => {
         await settle(1_000);
     });
 
+    test('a workspace let go of takes its uploads, rows and stashes, and a part still landing writes nothing back', async () => {
+        let land!: () => void;
+        const landing = new Promise<void>((resolve) => (land = resolve));
+        const stash = fakeStash();
+        const h = harness({
+            stash,
+            send: async (_objectId, index) => {
+                await landing;
+                return { ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 };
+            },
+        });
+        const own = { ...node('mine', null), workspaceId: 'own' };
+        const [running, mine] = h.manager.enqueue([
+            { file: fakeFile(2 * CHUNK, 'running.bin'), parent: node('root', null) },
+            { file: fakeFile(CHUNK, 'mine.bin'), parent: own },
+        ]);
+        await settle(150);
+        expect(h.item(running!).status).toBe('uploading');
+        const begun = structuredClone(h.journal.entries.get(running!)!);
+        const waiting = structuredClone(h.journal.queued.get(running!)!);
+        // Left by an earlier page, and taken up by none.
+        h.journal.entries.set('left', { ...begun, id: 'left', stash: 'left-bytes' });
+        h.journal.queued.set('asked', { ...waiting, id: 'asked', stash: 'asked-bytes' });
+        for (const name of ['left-bytes', 'asked-bytes', 'mine-bytes'])
+            stash.files.set(name, fakeFile(1));
+        await h.manager.forgetWorkspace('ws');
+        land();
+        await settle(1_000);
+        const left = () => [...h.journal.entries.values(), ...h.journal.queued.values()];
+        expect(left().filter((row) => row.workspaceId === 'ws')).toEqual([]);
+        expect([...stash.files.keys()]).toEqual(['mine-bytes']);
+        // Nothing of it is listed or finished, and what it had reserved on the server is released.
+        expect(h.manager.getState().uploads.map((item) => [item.id, item.status])).toEqual([
+            [mine, 'done'],
+        ]);
+        expect(h.server.aborted).toEqual([begun.uploadId]);
+        expect(h.server.completed).toHaveLength(1);
+    });
+
     test('a stalled server abort never keeps the worker from forgetting the cancelled upload', async () => {
         const h = harness();
         const [id] = h.manager.enqueue([{ file: fakeFile(6 * CHUNK), parent: node('root', null) }]);

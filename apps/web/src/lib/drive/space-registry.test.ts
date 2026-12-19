@@ -28,6 +28,24 @@ const fake = (name: string, seen: string[] = []): Fake => ({
 const GROUP = 'g1';
 
 describe('space registry', () => {
+    test('whoever keeps what was read of a folder hears it go while its client can still say what was its', () => {
+        const spaces = createSpaceRegistry<Fake>(() => fake('personal'));
+        const family = fake('family', ['photo']);
+        // As the real one: closing forgets what it listed.
+        family.close = () => family.seen.clear();
+        spaces.register('ws-a', { groupId: GROUP, client: family, refuseWrite: () => null });
+        const heard: unknown[] = [];
+        const stop = spaces.onForget((workspaceId, knows) =>
+            heard.push([workspaceId, knows('photo'), knows('mine')]),
+        );
+        spaces.prune(GROUP, []);
+        expect(heard).toEqual([['ws-a', true, false]]);
+        // Already gone: nothing more to hear.
+        spaces.forget('ws-a');
+        stop();
+        expect(heard).toHaveLength(1);
+    });
+
     test('whether a family folder may be changed: its own answer, a forgotten one never, and unknown for the rest', () => {
         const spaces = createSpaceRegistry<Fake>(() => fake('personal'));
         let refusal: string | null = null;

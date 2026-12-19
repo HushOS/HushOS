@@ -6,7 +6,8 @@ import type { GroupContext } from './context';
 import { createFamily, stageChange } from './outbox';
 import { foldIn, removeMember, repairPreviousRoots, replaceKeys, runDue } from './removal';
 import { ALICE, BOB, CAROL, familyServer } from './server-testkit';
-import { syncGroup } from './sync';
+import { joinStatus } from './join';
+import { syncAll, syncGroup } from './sync';
 import { bytes } from './worker-testkit';
 import { refusal } from './test-harness';
 
@@ -650,5 +651,37 @@ describe('a device’s own record', () => {
         const result = await syncGroup(reloaded, groupId).catch((error: unknown) => error);
         expect(result).toBeInstanceOf(Error);
         expect(await reloaded.store.chain(ALICE, groupId)).toEqual(record);
+    });
+});
+
+describe('someone removed, then invited again before their device heard of it', () => {
+    test('what it kept of the family goes and it waits to be let in; the pin and the guard move on to the removal', async () => {
+        const { server, ctx, groupId, workspaceId } = await family();
+        const bob = await server.deviceOf(BOB);
+        server.as(BOB);
+        expect(await joinStatus(bob, groupId)).toMatchObject({ status: 'joined' });
+        server.as(ALICE);
+        expect(await removeMember(ctx, groupId, BOB, { family: 'Lindqvist' })).toEqual({
+            status: 'removed',
+        });
+        // Accepted again: route 2 and route 5 answer him, route 25 lists no folders.
+        server.as(BOB);
+        const forgotten: string[] = [];
+        const again = {
+            ...bob,
+            api: { ...server.api, spaces: async () => ({ spaces: [] }) },
+            forgetFolders: async (ids: readonly string[]) => void forgotten.push(...ids),
+        } as GroupContext;
+        const listed = [{ id: groupId, state: 'accepted' }] as never;
+        expect((await syncAll(again, listed)).get(groupId)).toEqual({ status: 'waiting' });
+        expect(forgotten).toEqual([workspaceId]);
+        expect(await bob.store.groups(BOB)).toEqual([]);
+        const head = (await server.api.rosters(groupId, 0)).rosters.length;
+        const { settings } = await bob.settings.read();
+        expect(settings.groups?.[groupId]).toMatchObject({ rosterVersion: head });
+        expect(await bob.guard.read(groupId)).toMatchObject({ rosterVersion: head });
+        // And every pass after it: still waiting, with nothing left to clear.
+        expect((await syncAll(again, listed)).get(groupId)).toEqual({ status: 'waiting' });
+        expect(forgotten).toHaveLength(1);
     });
 });

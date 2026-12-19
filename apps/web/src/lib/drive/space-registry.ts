@@ -26,6 +26,7 @@ export const FOLDER_GONE = 'This family folder isn’t open here any more. Open 
 export const FAMILY_NOT_ACCEPTED =
     'HushOS couldn’t check this family on this device, so nothing in its folders can be changed. Open the family again.';
 
+type Forgetter = (workspaceId: string, knows: (nodeId: string) => boolean) => void;
 type Entry<C> = {
     groupId: string;
     client: C;
@@ -81,19 +82,23 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
      * and Recent follow (lib/drive/everywhere.ts), and whatever else shows what it read (`hold`).
      */
     const watchers = new Set<() => void>();
-    /* Told which folder's client went, for what was read through it and kept elsewhere in memory. */
-    const forgetters = new Set<(workspaceId: string) => void>();
+    /*
+     * Told which folder's client is going, and which nodes it knows while it still does, for what
+     * was read through it and kept elsewhere in memory.
+     */
+    const forgetters = new Set<Forgetter>();
     const changed = () => {
         for (const watcher of watchers) watcher();
     };
     function forget(workspaceId: string) {
         const entry = entries.get(workspaceId);
         if (!entry) return;
-        entry.client.close();
         entries.delete(workspaceId);
         gone.add(workspaceId);
+        for (const forgetter of forgetters)
+            forgetter(workspaceId, (nodeId) => entry.client.knows(nodeId));
+        entry.client.close();
         turn(entry.groupId);
-        for (const forgetter of forgetters) forgetter(workspaceId);
         changed();
     }
     const refuseChange = (workspaceId: string): string | null | undefined => {
@@ -232,7 +237,7 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
             };
         },
         forget,
-        onForget: (forgetter: (workspaceId: string) => void) => {
+        onForget: (forgetter: Forgetter) => {
             forgetters.add(forgetter);
             return () => {
                 forgetters.delete(forgetter);

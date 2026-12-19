@@ -134,6 +134,27 @@ describe('the device record', () => {
         },
     );
 
+    test.each([
+        ['in IndexedDB', () => createIndexedDbGroupStore(`hushos-groups-test-${Math.random()}`)],
+        ['in memory', () => createMemoryGroupStore()],
+    ])('a forgotten family leaves no row in any store (%s)', async (_, make) => {
+        const store = make();
+        const at = { userId: 'u', groupId: 'g', envelope: 'x' };
+        await store.putChain({ ...at, rosterVersion: 1, areas: [] });
+        await store.putJoin(at);
+        await store.putHolds(at);
+        await store.putOutbox({ ...at, id: 'o' });
+        await store.putHolds({ ...at, groupId: 'other' });
+        await store.forgetGroup('u', 'g');
+        expect([
+            await store.chain('u', 'g'),
+            await store.join('u', 'g'),
+            await store.holds('u', 'g'),
+            ...(await store.outbox('u', 'g')),
+        ]).toEqual([null, null, null]);
+        expect(await store.holds('u', 'other')).not.toBeNull();
+    });
+
     /* The families a pass asks about when the server's list leaves them out (sync.ts heldFamilies). */
     test('the families held are this account’s records and joins, never another’s nor a creation not yet landed', async () => {
         for (const store of [createIndexedDbGroupStore(), createMemoryGroupStore()]) {

@@ -68,7 +68,9 @@ import {
     folderQueryOptions,
     invalidateFolders,
     nodeSize,
+    refuseChange,
 } from '@/lib/drive/drive';
+import { FOLDER_GONE } from '@/lib/drive/space-registry';
 import { authClient } from '@/lib/auth/auth-client';
 import { flushBeforeLock } from '@/lib/editor/draft-flush';
 import {
@@ -942,6 +944,8 @@ export function TextEditor({
             !editableNow.current ||
             offerNow.current ||
             draftPending.current === slotKey(place) ||
+            // Its family folder was let go of here: its drafts went with it, and none is written again.
+            refuseChange(place.workspaceId) === FOLDER_GONE ||
             endedNow.current ||
             reloadingNow.current
         )

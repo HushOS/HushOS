@@ -3319,6 +3319,33 @@ export function createTransferManager(options: TransferManagerOptions) {
     }
 
     /*
+     * A workspace this account is no longer in (its family wiped from this device): every upload
+     * into it stops, and its rows and stashes go, those no tab here has taken up included. The
+     * cancels move each upload's generation on before anything is awaited, so no step of one still
+     * running writes its row back; what they tell the server and the worker finishes on its own. A
+     * journal that can't be read or written rejects, so the caller asks again.
+     */
+    async function forgetWorkspace(workspaceId: string) {
+        for (const u of uploads.values()) {
+            // One already settled for good names no folder any more.
+            if ((u.parent ?? u.replaces ?? u.entry ?? u.queued)?.workspaceId !== workspaceId)
+                continue;
+            void cancel(u.item.id).catch(() => {});
+            // A save run settles its own results by the cancel it just heard of.
+            if (!u.produced) remove(u.item.id);
+        }
+        if (!journal) return;
+        for (const row of await journal.list(workspaceId)) {
+            if (row.stash) await options.stash?.remove(row.stash);
+            await journal.remove(row.id);
+        }
+        for (const row of await journal.listQueued(workspaceId)) {
+            if (row.stash) await options.stash?.remove(row.stash);
+            await journal.removeQueued(row.id);
+        }
+    }
+
+    /*
      * Sign-out: every upload stopped and forgotten, and nothing of them left in
      * this browser, neither the journal's names and chunk digests nor the
      * stash's decrypted bytes.
@@ -3409,6 +3436,7 @@ export function createTransferManager(options: TransferManagerOptions) {
 
     return {
         enqueue,
+        forgetWorkspace,
         forgetAll,
         invalidate,
         releaseAll,

@@ -559,7 +559,7 @@ export async function familyServer() {
             sleep: async () => {},
             now: () => new Date('2026-10-17T12:00:00.000Z'),
             identities: async () => ({ identity: alice.identity, history: [] }),
-            deleteMirrors: async () => {},
+            forgetFolders: async () => {},
             rotations,
         };
     }
@@ -583,7 +583,7 @@ export async function familyServer() {
             sleep: async () => {},
             now: () => new Date('2026-10-17T12:00:00.000Z'),
             identities: async () => ({ identity: who.identity, history: [] }),
-            deleteMirrors: async () => {},
+            forgetFolders: async () => {},
             rotations: null,
         };
     }

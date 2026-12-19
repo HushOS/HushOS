@@ -557,22 +557,27 @@ export async function forgetInWorker(ctx: GroupContext, groupId: string): Promis
  * So do this device's family guard and its marks of the folders' lists of shares.
  *
  * The folders are those the record names and those the marks say opened here (a record that went
- * on its own leaves its mirrors behind). Their clients close before the mirrors go, and the
- * record goes last: a mirror that can't be deleted now leaves it, so the next pass finds the
- * family held here still and asks again.
+ * on its own leaves its mirrors behind). Their clients close before their uploads, drafts and
+ * mirrors go, and the record goes last: what can't be deleted now leaves it, so the next pass
+ * finds the family held here still and asks again. False when the worker kept the family
+ * (forgetInWorker): nothing went, and it is not wiped.
  */
-export async function wipeGroup(ctx: GroupContext, groupId: string, areas: readonly string[] = []) {
+export async function wipeGroup(
+    ctx: GroupContext,
+    groupId: string,
+    areas: readonly string[] = [],
+): Promise<boolean> {
     const row = await ctx.store.chain(ctx.userId, groupId);
     const pin = await ctx.settings.read().then(
         ({ settings }) => settings.groups?.[groupId],
         () => undefined,
     );
     const guard = await heldGuard(ctx, groupId);
-    if (!(await forgetInWorker(ctx, groupId))) return;
+    if (!(await forgetInWorker(ctx, groupId))) return false;
     ctx.rotations?.wiped?.(groupId);
     for (const { id } of await ctx.store.outbox(ctx.userId, groupId))
         await ctx.store.deleteOutbox(id);
-    await ctx.deleteMirrors([
+    await ctx.forgetFolders([
         ...new Set([
             ...(row?.areas ?? []),
             ...areas,
@@ -581,6 +586,14 @@ export async function wipeGroup(ctx: GroupContext, groupId: string, areas: reado
         ]),
     ]);
     await ctx.store.forgetGroup(ctx.userId, groupId);
+    return true;
+}
+/* A wipe the worker didn't let through yet: the family is still held here, and asked about again. */
+export const NOT_WIPED =
+    'HushOS couldn’t clear this family from this device yet. It will try again.';
+async function wiped(ctx: GroupContext, groupId: string): Promise<{ status: 'wiped' }> {
+    if (!(await wipeGroup(ctx, groupId))) throw new Error(NOT_WIPED);
+    return { status: 'wiped' };
 }
 
 /*
@@ -635,15 +648,30 @@ export async function syncLocked(
             }
             if (accepted.status === 'fork') return accepted;
             // The creator's own entry (`owner`) finishing: its seed vouched for the family.
-            return await afterAccept(ctx, groupId, accepted, notices, {
+            const synced = await afterAccept(ctx, groupId, accepted, notices, {
                 created: Boolean(options.owner),
             });
+            // Invited again after a removal this device had not heard of: the list says accepted, and
+            // the member list, signed and checked here, that this account left. What was kept of its
+            // time in the family goes; the pin just settled and the guard stay, and it waits to be let
+            // in as anyone does.
+            if (
+                options.state === 'accepted' &&
+                synced.status === 'accepted' &&
+                !synced.view.members.some(
+                    (member) =>
+                        member.userId === ctx.userId.toLowerCase() && member.status === 'active',
+                )
+            ) {
+                await wiped(ctx, groupId);
+                return { status: 'waiting' };
+            }
+            return synced;
         }
         throw new Error('This device’s saved check of the family could not be opened.');
     } catch (error) {
         if (!isNotMember(error)) throw error;
-        await wipeGroup(ctx, groupId);
-        return { status: 'wiped' };
+        return wiped(ctx, groupId);
     }
 }
 
@@ -653,31 +681,28 @@ export function syncGroup(ctx: GroupContext, groupId: string, options: { state?:
 }
 
 /*
- * Families known only by their settings pin that the server said not-member of, with nothing left
- * of them here: not asked about again by this tab. (The pin stays for good, so every family ever
- * left would be asked about at every pass.) One held again since has a record or a client.
- */
-const settled = new WeakMap<GroupContext, Set<string>>();
-
-/*
- * Every family this device may hold something of: a record or a pending join, a folder's client
- * open in this tab (another tab's wipe took the record from under it), and each settings pin, which
- * stands for whatever is left with no record (the worker's chain, a folder's mirror). What can't
- * be read now is left to the next pass.
+ * Every family this device holds something of: a record or a pending join, a folder's client open
+ * in this tab (another tab's wipe took the record from under it), or a mirror no record names,
+ * which the settings pin ties to its family. A pin alone is nothing held: it stays for good, so
+ * every family ever left would be asked about at every page load. What can't be read now is left to
+ * the next pass.
  */
 async function heldFamilies(ctx: GroupContext): Promise<Set<string>> {
-    const [kept, pinned] = await Promise.all([
+    const [kept, pins, mirrored] = await Promise.all([
         ctx.store.groups(ctx.userId).catch(() => []),
         ctx.settings.read().then(
-            ({ settings }) => Object.keys(settings.groups ?? {}),
-            () => [],
+            ({ settings }) => settings.groups ?? {},
+            () => ({}),
         ),
+        ctx.mirrored?.().catch(() => []) ?? [],
     ]);
-    const gone = settled.get(ctx);
+    const onDisk = new Set(mirrored);
     return new Set([
         ...kept,
         ...(ctx.rotations?.held?.() ?? []),
-        ...pinned.filter((groupId) => !gone?.has(groupId)),
+        ...Object.entries(pins).flatMap(([groupId, pin]) =>
+            Object.keys(pin?.areas ?? {}).some((id) => onDisk.has(id)) ? [groupId] : [],
+        ),
     ]);
 }
 
@@ -698,9 +723,7 @@ async function askUnlisted(
     } catch (error) {
         if (!isNotMember(error)) throw error;
     }
-    await wipeGroup(ctx, groupId);
-    settled.set(ctx, (settled.get(ctx) ?? new Set()).add(groupId));
-    return { status: 'wiped' };
+    return wiped(ctx, groupId);
 }
 
 /*

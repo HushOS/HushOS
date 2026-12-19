@@ -19,6 +19,7 @@ import {
     openGroupKey,
     syncGroup,
     syncLocked,
+    NOT_WIPED,
     wipeGroup,
     type SyncResult,
 } from './sync';
@@ -530,8 +531,10 @@ async function sendLocked(
             if (!(error instanceof GroupApiError)) throw error;
             const step = outboxStep(error.status, error.code);
             if (step === 'wiped') {
-                await wipeGroup(ctx, entry.groupId);
-                return { status: 'wiped' };
+                // Kept by the worker for now: so is the entry, and the next sync asks again.
+                return (await wipeGroup(ctx, entry.groupId))
+                    ? { status: 'wiped' }
+                    : { status: 'pending', reason: NOT_WIPED };
             }
             if (step === 'resend' || !isRefusal(error)) {
                 // Unknown: the same bytes again, a few times now, then at the next open.

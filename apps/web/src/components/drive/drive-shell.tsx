@@ -100,7 +100,10 @@ export function DriveRuntime({ user }: { user: SessionUser }) {
     }, [unlocked, queryClient]);
     // A family wiped from this device, or a folder it no longer has: what was read of it goes too.
     useEffect(
-        () => onSpaceForgotten((workspaceId) => forgetSpaceReads(queryClient, workspaceId)),
+        () =>
+            onSpaceForgotten((workspaceId, knows) =>
+                forgetSpaceReads(queryClient, workspaceId, knows),
+            ),
         [queryClient],
     );
     const opened = useQuery({ ...driveOpenQueryOptions(user.id), enabled: unlocked });

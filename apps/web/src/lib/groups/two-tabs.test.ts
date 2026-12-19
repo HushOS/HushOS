@@ -132,7 +132,7 @@ async function family() {
             sleep: async () => {},
             now: () => new Date('2026-10-16T12:00:00.000Z'),
             identities: async () => ({ identity: alice.identity, history: [] }),
-            deleteMirrors: async () => {},
+            forgetFolders: async () => {},
             rotations: null,
         };
     };
