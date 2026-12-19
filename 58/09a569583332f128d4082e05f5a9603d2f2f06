@@ -1,0 +1,35 @@
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_8c40b223d7a288 215,384
+apps/ios/App/Drive/ActionSheets.swift
+  s_4677cab5ae2f49::t_bde0c4c7af78a8 59
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_1c10be3f5d6b28 924-925,928,936,943,947,1083,1431,1891,1899-1907
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/FolderRelist.swift
+  s_4677cab5ae2f49::t_cb9bddd1e353ab 10-25,27,29,72-73,75,80,87,91
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/PendingRows.swift
+  s_4677cab5ae2f49::t_739c63d2fc2c48 392-406
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Shares.swift
+  s_4677cab5ae2f49::t_41c0c348e7f9e4 16-35
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  s_4677cab5ae2f49::t_e724bb46e4c871 490-492,498-524
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/FolderRelistTests.swift
+  s_4677cab5ae2f49::t_6ca79a3e927ec1 15-19,31,35-36,38,40-41,44,47,51-94
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/MoveRecoveryTests.swift
+  s_4677cab5ae2f49::t_675382250ecf64 24-50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5809a569583332f128d4082e05f5a9603d2f2f06",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
