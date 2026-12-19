@@ -223,8 +223,10 @@ public struct ListCapabilities: Sendable, Equatable {
     public let copy: Bool
     public let trash: Bool
 
-    public init(_ place: FolderPlace, top: Bool = false) {
-        item = FolderCapabilities(place)
+    public init(_ place: FolderPlace, top: Bool = false) { self.init(FolderCapabilities(place), top: top) }
+
+    public init(_ item: FolderCapabilities, top: Bool) {
+        self.item = item
         move = item.change && !top
         copy = item.copy && !top
         trash = item.change && !top

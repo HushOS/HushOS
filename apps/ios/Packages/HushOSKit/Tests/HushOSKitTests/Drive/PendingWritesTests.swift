@@ -301,15 +301,15 @@ extension OnFakeDrive {
         held.confirm(made, parentListed: false)
         #expect(held.rows(in: "p").map(\.id) == ["made"])
         #expect(held.row("made") != nil)
-        let landed = held.merge([Self.row("other", in: "p")], in: "p")
+        let landed = held.merge([Self.row("other", in: "p")], in: "p", standings: [:])
         #expect(landed.map(\.id) == ["other", "made"])
         #expect(held.rows(in: "p").isEmpty)
-        #expect(held.merge([], in: "p").isEmpty)
+        #expect(held.merge([], in: "p", standings: [:]).isEmpty)
 
         // Moved or trashed from here before its parent was listed: never merged back.
         held.confirm(made, parentListed: false)
         held.left(["made"])
-        #expect(held.merge([], in: "p").isEmpty)
+        #expect(held.merge([], in: "p", standings: [:]).isEmpty)
         held.confirm(made, parentListed: false)
         held.confirm(Self.row("mine", in: "q").withWorkspace("own"), parentListed: false)
         held.clear(workspaces: ["w"])
@@ -383,7 +383,7 @@ private extension Opened {
 
         func land(_ ticket: UInt64, _ items: [Opened], unreadable closed: [String] = [], in folder: String) {
             guard order.admits(ticket, of: folder) else { return }
-            folders[folder] = pending.listing(confirmed.merge(items, in: folder), unreadable: closed, in: folder)
+            folders[folder] = pending.listing(confirmed.merge(items, in: folder, standings: [:]), unreadable: closed, in: folder)
             for (id, rows) in pending.dropStale(from: folders) { folders[id] = rows }
             unreadable[folder] = closed
             incoming.listed(items.map(\.id) + closed, in: folder, queue: queue)

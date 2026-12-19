@@ -55,7 +55,7 @@ final class DriveStore {
         // Folders made here that this listing doesn't hold yet are merged in once (ConfirmedFolders), and a new folder still
         // at the server is drawn by this listing when it holds it, readable or not, or keeps the row an earlier listing drew
         // (PendingFolders.listing). Every caller shows only a listing ListingOrder accepted.
-        let items = createdFolders.isEmpty ? contents.items : createdFolders.merge(contents.items, in: id)
+        let items = createdFolders.isEmpty ? contents.items : createdFolders.merge(contents.items, in: id, standings: contents.held)
         folders[id] = pendingFolders.listing(items, unreadable: contents.unreadable.map(\.id.nodeId), in: id)
         dropStalePending()
         reconcileIncoming(contents.items.map(\.id) + contents.unreadable.map(\.id.nodeId), in: id)
@@ -837,7 +837,7 @@ final class DriveStore {
         for id in folders.keys where !isFamilyFolder(id) {
             // Numbered as it starts: a listing begun since that showed first is never covered by this one.
             let ticket = listingOrder.begin()
-            if let listed = try? await vault.contents(of: id, in: workspace(ofFolder: id)), listingOrder.admits(ticket, of: id) { show(listed, in: id) }
+            if let listed = try? await vault.contents(of: id, in: workspace(ofFolder: id), holding: createdFolders.awaiting), listingOrder.admits(ticket, of: id) { show(listed, in: id) }
         }
         try? await loadRecents(nil)
         await reloadCatalogue()
@@ -918,36 +918,20 @@ final class DriveStore {
         // Those owed a listing (a withdrawal took them away, or the session's going out stopped their first) are listed again
         // whatever changed (FolderRelist). Nothing changed and nothing owed: nothing to look through.
         if touched.isEmpty, owedListings.isEmpty { return touched }
-        let relist = touched.isEmpty ? owedListings.ids
-            : FolderRelist.after(touched, shown: folders.filter { !isFamilyFolder($0.key) }.mapValues { $0.map(\.id) }, withdrawn: owedListings.ids)
+        let relist = FolderRelist.after(touched, shown: touched.isEmpty ? [:] : folders.filter { !isFamilyFolder($0.key) }.mapValues { $0.map(\.id) },
+                                        owed: owedListings, drive: workspace(ofFolder:))
         // Changes from other devices reach the Files location too, not only this device's own writes.
         if !touched.isEmpty { FilesDomain.signal() }
-        for id in relist {
+        for folder in relist {
+            let id = folder.id
             let mark = familyListings.mark(familyGroup(ofFolder: id))
             let ticket = listingOrder.begin()
-            let within = workspace(ofFolder: id)
-            let found: FolderContents?
-            do { found = try await inSession(session, { try await $0.contents(of: id, in: within) }) } catch {
-                // An owed folder gone or trashed since has nothing to put back: said so (a screen still on it, the Move
-                // picker, leaves it); any other failure is asked again next pull.
-                if owedListings.failed(id, error), folders[id] == nil { folderProblems[id] = .failed }
+            let held = createdFolders.awaiting
+            guard let found = try? await inSession(session, { await $0.relist(folder, holding: held) }), current(session) else { continue }
+            guard let listed = owedListings.answered(folder, found, ticket: ticket, in: &listingOrder) else {
+                // Gone or trashed, with nothing to put back: said so (a screen still on it, the Move picker, leaves it).
+                if case .gone = found, folders[id] == nil { folderProblems[id] = .failed }
                 continue
-            }
-            guard let listed = found, current(session) else { continue }
-            // The catalogue lists what a trashed folder holds: an owed folder is put back only while it is live, so one trashed
-            // on another device while the session was out is said to be gone instead (the Move picker leaves it). Not known
-            // either way: still owed.
-            if owedListings.ids.contains(id) {
-                guard let ws = within ?? myWorkspace,
-                      let standing = try? await inSession(session, { await $0.standing(of: NodeRef(workspaceId: ws, nodeId: id)) }),
-                      current(session) else { continue }
-                switch owedListings.answered(id, standing: standing) {
-                case .show: break
-                case .gone:
-                    if folders[id] == nil { folderProblems[id] = .failed }
-                    continue
-                case .wait: continue
-                }
             }
             // A family clear that landed meanwhile stands, and a listing begun since that showed first is never covered.
             guard familyListings.admits(mark, states: familyStates), listingOrder.admits(ticket, of: id) else { continue }
@@ -1075,9 +1059,7 @@ final class DriveStore {
      * opened (a new session's vault) is asked for there, never in the own drive. Nil when nothing says.
      */
     func workspace(ofFolder id: String) -> String? {
-        if let child = folders[id]?.first { return child.node.workspaceId }
-        for view in familyShown.values { if let area = view.areas.first(where: { $0.root?.id == id }) { return area.workspaceId } }
-        return known(id)?.node.workspaceId
+        FolderDrive.of(id, child: folders[id]?.first, families: familyShown.values.flatMap(\.areas), row: known(id), mounts: mounts)
     }
 
     func known(_ id: String) -> Opened? {
@@ -1415,9 +1397,10 @@ final class DriveStore {
         do {
             // The own drive's folders from this phone's copy first, as soon as the folders above it and what it holds are
             // open (docs/fast-open-design.md, rules 1 and 2): then the server, and what it changed is drawn again below.
+            let held = createdFolders.awaiting
             let drive = workspace(ofFolder: id)
             if !isFamilyFolder(id), drive == nil || drive?.lowercased() == myWorkspace?.lowercased(),
-               let fast = try await inSession(session, { await $0.contentsFromDevice(of: id) }), let fast, current(session),
+               let fast = try await inSession(session, { await $0.contentsFromDevice(of: id, holding: held) }), let fast, current(session),
                !removed(), !cleared(), listingOrder.admits(early, of: id) {
                 show(fast, in: id)
                 folderProblems[id] = nil
@@ -1427,7 +1410,8 @@ final class DriveStore {
             guard current(session) else { return }
             // Kept to its session: a listing the last session asked for is never asked of, or answered into, a new one.
             let within = workspace(ofFolder: id)
-            guard let listed = try await inSession(session, { try await $0.contents(of: id, in: within) }) else { return }
+            let holding = createdFolders.awaiting
+            guard let listed = try await inSession(session, { try await $0.contents(of: id, in: within, holding: holding) }) else { return }
             if removed() || cleared() || !listingOrder.admits(ticket, of: id) { return }
             let children = listed.items
             show(listed, in: id)
@@ -1874,6 +1858,10 @@ final class DriveStore {
 
     /* Real rows drawn for new folders before their answer: where the vault says each stands now. Moved, trashed or gone, it goes. */
     private func settlePendingFolders() async {
+        // Folders made here and drawn over their parent's skeleton go too, once they left it.
+        if !createdFolders.isEmpty {
+            for (ref, standing) in await vault.standings(of: createdFolders.awaiting) { createdFolders.settle(ref, standing: standing) }
+        }
         let drawn = pendingFolders.awaiting()
         guard !drawn.isEmpty else { return }
         let standings = await vault.standings(of: drawn.map(\.ref))
@@ -1890,7 +1878,7 @@ final class DriveStore {
 
     /* Whether `item` is the top of a share received (Shared with me's row), by workspace and id. */
     func isShareTop(_ item: Opened) -> Bool {
-        mounts.contains { $0.root?.id == item.id && $0.root?.node.workspaceId.lowercased() == item.node.workspaceId.lowercased() }
+        mounts.shares(item)
     }
 
     /*
@@ -2510,7 +2498,8 @@ final class DriveStore {
             let mark = familyListings.mark(familyGroup(ofFolder: id))
             let ticket = listingOrder.begin()
             let within = workspace(ofFolder: id)
-            if let listed = try? await inSession(session, { try await $0.contents(of: id, in: within) }), current(session),
+            let held = createdFolders.awaiting
+            if let listed = try? await inSession(session, { try await $0.contents(of: id, in: within, holding: held) }), current(session),
                familyListings.admits(mark, states: familyStates), listingOrder.admits(ticket, of: id) {
                 let children = listed.items
                 show(listed, in: id)

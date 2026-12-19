@@ -31,9 +31,11 @@ public struct UnreadableItem: Sendable, Identifiable, Hashable {
 public struct FolderContents: Sendable {
     public var items: [Opened]
     public var unreadable: [UnreadableItem]
+    /* Where the folders made here and held for this listing stood as it was read (`ConfirmedFolders.merge`). */
+    public var held: [NodeRef: RowStanding]
 
-    public init(items: [Opened] = [], unreadable: [UnreadableItem] = []) {
-        (self.items, self.unreadable) = (items, unreadable)
+    public init(items: [Opened] = [], unreadable: [UnreadableItem] = [], held: [NodeRef: RowStanding] = [:]) {
+        (self.items, self.unreadable, self.held) = (items, unreadable, held)
     }
 }
 

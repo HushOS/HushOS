@@ -50,7 +50,7 @@ enum NodeAction: Identifiable {
 extension View {
     /* Long-press for the menu; swipe for Move, Rename and Move to Trash at the edge (a full swipe trashes). */
     func nodeActions(_ item: Opened, action: Binding<NodeAction?>, store: DriveStore, select: (() -> Void)? = nil) -> some View {
-        let can = store.capabilities(of: item)
+        let list = store.listCapabilities(of: item), can = list.item
         return self
             .contextMenu {
                 NodeMenu(item: item, action: action, select: select)
@@ -61,11 +61,11 @@ extension View {
                     Button { action.wrappedValue = .sendCopy(item) } label: { Label("Send a copy", systemImage: "square.and.arrow.up") }.tint(Alpine.primary)
                 }
             }
-            .swipeActions(edge: .trailing, allowsFullSwipe: can.change) {
+            .swipeActions(edge: .trailing, allowsFullSwipe: list.trash) {
                 if can.change {
-                    Button(role: .destructive) { Task { await store.trash(item) } } label: { Label("Move to Trash", systemImage: "trash") }.tint(Alpine.danger)
+                    if list.trash { Button(role: .destructive) { Task { await store.trash(item) } } label: { Label("Move to Trash", systemImage: "trash") }.tint(Alpine.danger) }
                     Button { Rename.ask(item, store: store) } label: { Label("Rename", systemImage: "pencil") }.tint(Alpine.primary)
-                    Button { action.wrappedValue = .move([item]) } label: { Label("Move", systemImage: "folder") }.tint(Alpine.ink)
+                    if list.move { Button { action.wrappedValue = .move([item]) } label: { Label("Move", systemImage: "folder") }.tint(Alpine.ink) }
                 }
             }
     }
@@ -174,7 +174,7 @@ struct NodeMenu: View {
     var select: (() -> Void)? = nil
 
     var body: some View {
-        let can = store.capabilities(of: item)
+        let list = store.listCapabilities(of: item), can = list.item
         if let select, can.select {
             Section { Button("Select", systemImage: "checkmark.circle", action: select) }
         }
@@ -227,9 +227,9 @@ struct NodeMenu: View {
         Section {
             if can.change {
                 Button("Rename", systemImage: "pencil") { Rename.ask(item, store: store) }
-                Button("Move", systemImage: "folder") { action = .move([item]) }
+                if list.move { Button("Move", systemImage: "folder") { action = .move([item]) } }
             }
-            if can.copy {
+            if list.copy {
                 Button("Copy", systemImage: "doc.on.doc") {
                     store.copy([item])
                     // In a folder the paste bar says it; elsewhere (Home, Search) nothing would.
@@ -246,7 +246,7 @@ struct NodeMenu: View {
         if can.report {
             Section { Button("Report", systemImage: "flag") { action = .report(item) } }
         }
-        if can.change {
+        if list.trash {
             Section {
                 Button("Move to Trash", systemImage: "trash", role: .destructive) { Task { await store.trash(item) } }
             }

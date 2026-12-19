@@ -389,12 +389,31 @@ public struct ConfirmedFolders: Sendable {
         held.removeAll { ids.contains($0.id) }
     }
 
+    /* What is held, for the vault to say where each stands now (`settle`). */
+    public var awaiting: [NodeRef] { held.map(\.ref) }
+
+    /* Where the vault says it stands: trashed, gone or in another folder (moved from here, whatever asked, or elsewhere), it left. */
+    public mutating func settle(_ node: NodeRef, standing: RowStanding) {
+        held.removeAll { made in
+            guard made.ref == node else { return false }
+            switch standing {
+            case .held, .removed: return true
+            case .live(let now): return now.node.parentId?.lowercased() != made.node.parentId?.lowercased()
+            case .absent: return false
+            }
+        }
+    }
+
     public func row(_ id: String) -> Opened? { held.first { $0.id == id } }
 
     public func rows(in parentId: String) -> [Opened] { held.filter { $0.node.parentId == parentId } }
 
-    /* The parent's listing as it lands, with what was made here and isn't in it yet; those are then let go of. */
-    public mutating func merge(_ items: [Opened], in parentId: String) -> [Opened] {
+    /*
+     * The parent's listing as it lands, with what was made here and isn't in it yet; those are then let go of. One that left
+     * the folder by the time the listing was read (`standings`) isn't merged: it is drawn where it went.
+     */
+    public mutating func merge(_ items: [Opened], in parentId: String, standings: [NodeRef: RowStanding]) -> [Opened] {
+        for (node, standing) in standings { settle(node, standing: standing) }
         let mine = rows(in: parentId)
         guard !mine.isEmpty else { return items }
         held.removeAll { $0.node.parentId == parentId }

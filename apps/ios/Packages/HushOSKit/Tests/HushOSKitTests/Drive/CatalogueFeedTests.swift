@@ -469,29 +469,41 @@ extension OnFakeDrive {
     }
 
     /*
-     * The Move picker was on A when a withdrawal took A and B off the screens (`OwedListings`), and A was trashed on another
-     * device before the pull that lists them again. The catalogue keeps the trash, so it still lists what A holds as if A
-     * were live; A's standing says it isn't, and A is owed nothing more (the picker leaves it), while B is put back. Fails if
-     * an owed folder's answer is put back without its standing (the picker stayed in a trashed folder to move into).
+     * Folders made in A while A's first listing is out are held and drawn there. One is moved to B on another device, and the
+     * next listing of A, a pull's, a refresh or this device's copy, draws the one that stayed and not the one that left. Fails
+     * if it is merged back from memory, and drawn in both folders.
      */
-    @Test func anOwedFolderTrashedElsewhereIsNotPutBackFromTheCatalogue() async throws {
+    @Test(arguments: ["pull", "refresh", "device"]) func aNewFolderMovedBeforeItsParentWasListedIsDrawnOnlyWhereItWent(listing: String) async throws {
         let feed = try FeedServer()
         let server = feed.drive
         let vault = try await vault(feed)
         #expect(await vault.buildCatalogue())
-        var owed = OwedListings()
-        owed.withdrawn(server.a)
-        owed.withdrawn(server.b)
-        feed.trash(server.a, at: 7)
+        let made = try await vault.createFolder(in: server.a, name: "Summer")
+        let stays = try await vault.createFolder(in: server.a, name: "Winter")
+        feed.show(made.id, at: 7)
+        feed.show(stays.id, at: 8)
         _ = try await vault.sync()
-        #expect(try await vault.contents(of: server.a).items.map(\.id) == [server.f])
-        let a = await vault.standing(of: NodeRef(workspaceId: server.workspace, nodeId: server.a))
-        let b = await vault.standing(of: NodeRef(workspaceId: server.workspace, nodeId: server.b))
-        let answerA = owed.answered(server.a, standing: a)
-        let answerB = owed.answered(server.b, standing: b)
-        #expect(answerA == .gone)
-        #expect(answerB == .show)
-        #expect(owed.ids == [server.b])
+        var held = ConfirmedFolders()
+        held.confirm(made, parentListed: false)
+        held.confirm(stays, parentListed: false)
+        let other = try await self.vault(feed)
+        #expect(await other.buildCatalogue())
+        _ = try await other.move(made.id, to: server.b)
+        feed.show(made.id, at: 9)
+        _ = try await vault.sync()
+        let found: FolderContents?
+        switch listing {
+        case "pull":
+            let folder = try #require(FolderRelist.after([server.a], shown: [server.a: []], owed: OwedListings(), drive: { _ in server.workspace }).first)
+            if case .listed(let contents) = await vault.relist(folder, holding: held.awaiting) { found = contents } else { found = nil }
+        case "refresh": found = try await vault.contents(of: server.a, in: server.workspace, holding: held.awaiting)
+        default: found = await vault.contentsFromDevice(of: server.a, holding: held.awaiting)
+        }
+        let contents = try #require(found)
+        // As if this listing had been read before either was made: only what is held adds them.
+        let rows = held.merge(contents.items.filter { $0.id == server.f }, in: server.a, standings: contents.held)
+        #expect(rows.map(\.id) == [server.f, stays.id])
+        #expect(held.isEmpty)
     }
 
     /* Files keeps the id of a folder it listed: one inside a folder deleted for good answers nothing from here. */
