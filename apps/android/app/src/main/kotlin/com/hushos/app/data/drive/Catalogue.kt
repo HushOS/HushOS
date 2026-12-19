@@ -690,6 +690,12 @@ private fun Vault.earlyRecents(limit: Int, keep: (Opened) -> Boolean, families: 
     return recents.takeIf { cut.from == null || it.rows.size >= limit }
 }
 
+/*
+ * Whether this account's folder, or one above it, is confirmed gone (`removed`): a listing that got no answer goes by it.
+ * Any answer of the server's comes first, which may know of a restore this phone hasn't heard of.
+ */
+fun Vault.confirmedGone(folderId: String): Boolean = ownWorkspaceId?.let { isGone(folderId, it) } == true
+
 /* Whether this folder, or one above it, is confirmed gone (`removed`). */
 private fun Vault.isGone(folder: String, workspaceId: String): Boolean {
     var above: String? = folder

@@ -66,6 +66,7 @@ import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.drive.buildCatalogue
+import com.hushos.app.data.drive.confirmedGone
 import com.hushos.app.data.drive.listFromDevice
 import com.hushos.app.data.drive.openFromDevice
 import com.hushos.app.data.drive.openRecentFromDevice
@@ -825,10 +826,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         for (plain in families.relist(folders)) {
             val since = DriveState.stamp()
             var gone = false
-            val listed = quietly { v -> try { v.list(plain) } catch (_: com.hushos.app.data.drive.NotFound) { gone = true; null } }
+            val listed = quietly { v -> try { v.list(plain) } catch (error: Exception) { if (!saysGone(error, v, plain)) throw error; gone = true; null } }
             if (vault !== from) return
             if (listed != null) _state.update { it.with(plain, listed, since) }
-            // The server says the folder is gone: its rows go, as in `refresh`, and nothing lists it again for a landed row.
+            // The server or the feed says the folder is gone: its rows go, as in `refresh`, and nothing lists it again for a landed row.
             else if (gone) _state.update { s -> s.without(mapOf(plain to since)).let { if (plain in it.folders) it else it.copy(failedFolders = it.failedFolders + plain) } }
         }
     }
@@ -1907,11 +1908,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Tests: runs off the main thread once a redraw has asked for a folder's listing, before the next and before any is drawn. */
     @Volatile internal var redrawListed: ((String) -> Unit)? = null
 
+    /*
+     * Whether a listing that failed means the folder is gone: the server said so, or it gave no answer (no network) and the
+     * feed had already said so (Vault.confirmedGone), which no connection is needed to know.
+     */
+    private fun saysGone(error: Throwable?, vault: Vault?, folderId: String): Boolean =
+        error is com.hushos.app.data.drive.NotFound || (error is Unreachable && vault?.confirmedGone(folderId) == true)
+
     private suspend fun redraw(folderIds: Collection<String>): Unredrawn {
         val vault = vault ?: return Unredrawn(folderIds.toSet(), recent = true)
         // Family folders are listed through their family (its guards), never merged here.
         val plain = families.relist(folderIds)
-        // A folder the server says is gone loses what was drawn of it; any other failure keeps it, and says so.
+        // A folder the server or the feed says is gone loses what was drawn of it; any other failure keeps it, and says so.
         // Each folder's listing with when it was begun (DriveState.stamp): they are asked for one after another, and one
         // drawn meanwhile by itself may be newer than those before it but older than those after.
         val gone = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -1919,7 +1927,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val fresh = withContext(Dispatchers.IO) {
             plain.mapNotNull { id ->
                 val since = DriveState.stamp()
-                runCatching { Triple(id, since, vault.list(id)) }.onFailure { if (it is com.hushos.app.data.drive.NotFound) gone[id] = since else failed.add(id) }
+                runCatching { Triple(id, since, vault.list(id)) }.onFailure { if (saysGone(it, vault, id)) gone[id] = since else failed.add(id) }
                     .getOrNull().also { redrawListed?.invoke(id) }
             }
         }
@@ -1961,17 +1969,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Signed out meanwhile: nothing of that account's folder is drawn any more.
         if (vault !== from) return@launch
         if (listed != null) _state.update { it.with(folderId, listed, since) }
-        // The server says the folder is gone (the feed deleted it): what was drawn of it, from the device too, goes. Any
-        // other failure keeps it.
-        if (failed != null && error is com.hushos.app.data.drive.NotFound) _state.update { it.without(mapOf(folderId to since)) }
+        // The server or the feed says the folder is gone: what was drawn of it, from the device too, goes. Any other failure
+        // keeps it.
+        val gone = failed != null && saysGone(error, from, folderId)
+        if (gone) _state.update { it.without(mapOf(folderId to since)) }
         _state.update {
             val shown = it.folders.containsKey(folderId)
             it.copy(
                 loading = it.loading - folderId,
-                failedFolders = if (failed != null && !it.unreachable && !shown) it.failedFolders + folderId else it.failedFolders,
+                // Gone with no network too: otherwise the screen would ask for it again and again.
+                failedFolders = if (failed != null && (gone || !it.unreachable) && !shown) it.failedFolders + folderId else it.failedFolders,
                 // A folder already on screen keeps its rows, so the failure is said the way it was before: in the alert. Not
                 // a "gone" still on screen: a newer listing drew the folder since, and that answer is out of date.
-                error = if (failed != null && !it.unreachable && shown && error !is com.hushos.app.data.drive.NotFound) error?.let(com.hushos.app.data.platform.Problems::of) else it.error,
+                error = if (failed != null && !it.unreachable && shown && !gone) error?.let(com.hushos.app.data.platform.Problems::of) else it.error,
             )
         }
     }

@@ -279,19 +279,46 @@ class DriveViewModelTest {
     }
 
     /*
-     * A write's preflight pulled the feed and learned Trips was deleted; the change is owed to the screens. The redraw that
-     * follows must ask the server for Trips (the catalogue no longer has it), and the network is gone: Trips stays drawn,
-     * and the change stays owed, so the next sync that reaches the server redraws it and Trips goes. Fails if a change is
-     * taken off what is owed although its redraw failed, which leaves the deleted folder on screen for good.
+     * The same, with the connection gone as soon as the feed has said so: nobody answers for the folder any more, and its
+     * rows go all the same, the folder inside it that is open too, whether a sync or a refresh finds out. Fails if a deleted
+     * folder stays on screen, its files offered, until the phone is online again, or if the screen then asks for it without end.
+     */
+    @Test
+    fun aFolderTheFeedDeletedLosesItsRowsOffline() {
+        val inner = server.folder(trips, "Inner")
+        server.file(inner, "deep.txt", "deep".toByteArray())
+        val listed = listOf(model.refresh(trips), model.refresh(inner))
+        eventually("both are listed, and their own syncs done") { listed.all { it.isCompleted } }
+        assertEquals(2 to 1, model.state.value.folders[trips]?.size to model.state.value.folders[inner]?.size)
+        server.bury(trips)
+        server.dropReply = { _, path -> path.contains("children") }
+        try {
+            val synced = model.viewModelScope.launch { model.liveSync() }
+            eventually("the feed is read") { synced.isCompleted }
+            assertEquals("its rows went", null, model.state.value.folders[trips])
+            model.refresh(inner)
+            eventually("and the rows of the one in it") { inner !in model.state.value.loading && model.state.value.folders[inner] == null }
+            assertTrue("said once, not asked for again and again", inner in model.state.value.failedFolders)
+        } finally {
+            server.dropReply = null
+        }
+    }
+
+    /*
+     * A write's preflight pulled the feed and learned a file in Trips was renamed; the change is owed to the screens. The
+     * redraw that follows must ask the server for Trips (its row was dropped to be read again, as a key change does), and the
+     * network is gone: Trips stays as drawn, and the change stays owed, so the next sync that reaches the server redraws it.
+     * Fails if a change is taken off what is owed although its redraw failed, which leaves the old name on screen for good.
      */
     @Test
     fun aChangeWhoseRedrawFailedStaysOwed() {
         val listed = model.refresh(trips)
         eventually("Trips is listed, and its refresh's own sync done") { listed.isCompleted && model.state.value.folders[trips]?.size == 1 }
         val vault = model.currentVault!!
-        server.bury(trips)
-        assertTrue("the preflight's pull names Trips", trips in vault.sync().orEmpty())
-        vault.owedTouched[trips] = vault.owedStamps.incrementAndGet()
+        server.renameAs(photo, "Renamed.txt")
+        assertTrue("the preflight's pull names the file", photo in vault.sync().orEmpty())
+        vault.owedTouched[photo] = vault.owedStamps.incrementAndGet()
+        vault.forget(server.workspace, trips)
         server.dropReply = { _, path -> path.contains("children") }
         try {
             val first = model.viewModelScope.launch { model.liveSync() }
@@ -299,10 +326,10 @@ class DriveViewModelTest {
         } finally {
             server.dropReply = null
         }
-        assertTrue("Trips is still drawn", model.state.value.folders[trips] != null)
+        assertEquals("Trips is drawn as it was", listOf("Trip.txt"), model.state.value.folders[trips]?.map { it.name })
         val second = model.viewModelScope.launch { model.liveSync() }
         eventually("the next sync") { second.isCompleted }
-        assertEquals("redrawn once the server answered", null, model.state.value.folders[trips])
+        assertEquals("redrawn once the server answered", listOf("Renamed.txt"), model.state.value.folders[trips]?.map { it.name })
     }
 
     /*
