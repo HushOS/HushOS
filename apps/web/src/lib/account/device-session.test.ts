@@ -160,3 +160,14 @@ describe('a run held to the session it began in', () => {
         expect(holdSession(session, account)()).toBe(true);
     }, 10_000);
 });
+
+test('whatever keeps something of the account in memory is told of a sign-out, and not of a lock', () => {
+    let listener!: Parameters<Parameters<typeof createDeviceSession>[0]['subscribe']>[0];
+    const session = createDeviceSession({ subscribe: (told) => ((listener = told), () => {}) });
+    let kept = ['an item still to be re-keyed'];
+    session.onSignedOut(() => (kept = []));
+    listener({ unlockedUserId: null }, { unlockedUserId: USER });
+    expect(kept).toHaveLength(1);
+    session.signedOut();
+    expect(kept).toEqual([]);
+});

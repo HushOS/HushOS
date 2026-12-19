@@ -1,4 +1,4 @@
-import type { DriveNode } from '@hushos/drive/client';
+import { RotationRefusedError, type DriveNode } from '@hushos/drive/client';
 import { QueryClient, queryOptions } from '@tanstack/react-query';
 import { describe, expect, test, vi } from 'vitest';
 
@@ -29,10 +29,11 @@ const clients = vi.hoisted(() => ({
             throw new Error('This folder no longer exists.');
         },
         workspace: {},
+        catalogued: (_id: string): { name: string } | null => null,
         pendingRotation: (): { nodeId: string } | null => null,
         resumeRotation: async (): Promise<unknown> => null,
         rotate: async (
-            _node: DriveNode,
+            _node: unknown,
             _onProgress?: undefined,
             _onStarted?: () => void,
         ): Promise<unknown> => null,
@@ -54,10 +55,28 @@ vi.mock('@/lib/drive/drive', () => {
             }),
     };
 });
-vi.mock('@/components/ui/toast', () => ({ toast: { add: vi.fn() } }));
+const said = vi.hoisted(() => [] as string[]);
+vi.mock('@/components/ui/toast', () => ({
+    toast: { add: ({ title }: { title: string }) => void said.push(title) },
+}));
 // Moved on by every lock and unlock (lib/account/device-session.ts).
-const account = vi.hoisted(() => ({ session: 1, unlocked: 'me' as string | null }));
+const account = vi.hoisted(() => ({
+    session: 1,
+    unlocked: 'me' as string | null,
+    generation: 0,
+    signOuts: [] as (() => void)[],
+}));
+function signOut() {
+    account.session++;
+    account.generation++;
+    account.unlocked = null;
+    for (const told of account.signOuts) told();
+}
 vi.mock('@/lib/account/device-session', () => ({
+    deviceSession: {
+        generation: () => account.generation,
+        onSignedOut: (told: () => void) => void account.signOuts.push(told),
+    },
     sessionNow: () => {
         const held = account.session;
         return () => account.session === held;
@@ -235,6 +254,79 @@ describe('a key change that stopped, with a lock and an unlock before it is trie
             expect(server.rekeyed).toBe(1);
         } finally {
             account.unlocked = 'me';
+            vi.useRealTimers();
+        }
+    });
+
+    test('is forgotten by a sign-out, under way or waiting, though the same person signs in again', async () => {
+        vi.useFakeTimers();
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        try {
+            for (const underWay of [false, true]) {
+                const server = stopping();
+                let fail!: () => void;
+                const given: unknown[] = [];
+                clients.personal.rotate = async (node) => {
+                    given.push(node);
+                    if (underWay) await new Promise<void>((resolve) => (fail = resolve));
+                    throw new Error('Failed to fetch');
+                };
+                void rotateAfterRevoke(queryClient, stale);
+                await vi.advanceTimersByTimeAsync(1_000);
+                signOut();
+                if (underWay) fail();
+                await vi.advanceTimersByTimeAsync(1_000);
+                account.session++;
+                account.unlocked = 'me';
+                resumePendingRotation(queryClient);
+                await vi.advanceTimersByTimeAsync(20 * 60_000);
+                // Asked once, by what finds it, its name never among that.
+                expect(given).toEqual([
+                    { id: stale.id, workspaceId: FAMILY, kind: undefined, parentId: parent },
+                ]);
+                expect(server.rekeyed).toBe(0);
+            }
+        } finally {
+            account.unlocked = 'me';
+            vi.useRealTimers();
+        }
+    });
+
+    test('is dropped once the server refuses it for good, with nothing said of it, then or at a later opening', async () => {
+        vi.useFakeTimers();
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        let asked = 0;
+        stopping();
+        clients.personal.rotate = async () => {
+            asked++;
+            throw new RotationRefusedError(new Error('This item no longer exists.'));
+        };
+        said.length = 0;
+        try {
+            void rotateAfterRevoke(queryClient, stale);
+            await vi.advanceTimersByTimeAsync(20 * 60_000);
+            account.session += 2;
+            resumePendingRotation(queryClient);
+            await vi.advanceTimersByTimeAsync(20 * 60_000);
+            expect(asked).toBe(1);
+            expect(said).toEqual([]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    test('names the item as the catalogue has it now', async () => {
+        vi.useFakeTimers();
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        stopping();
+        clients.personal.catalogued = (id) => (id === stale.id ? { name: 'Renamed.pdf' } : null);
+        said.length = 0;
+        try {
+            void rotateAfterRevoke(queryClient, stale);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(said).toEqual(['Stopping access to “Renamed.pdf” didn’t finish']);
+        } finally {
+            clients.personal.catalogued = () => null;
             vi.useRealTimers();
         }
     });

@@ -20,7 +20,12 @@ vi.mock('@/lib/auth/auth-view', () => ({
         select({ unlockedUserId: 'u1' }),
 }));
 vi.mock('@/lib/account/device-session', () => ({
-    deviceSession: { open: () => true, generation: () => 0, unlocks: () => 0 },
+    deviceSession: {
+        open: () => true,
+        generation: () => 0,
+        unlocks: () => 0,
+        onSignedOut: () => {},
+    },
     sessionNow: () => () => true,
 }));
 vi.mock('@/lib/groups/client', () => ({

@@ -19,9 +19,12 @@ type AuthStore = {
  * while before it writes (a copy reading its bytes, a move) takes the generation as it starts
  * and is refused when a sign-out came in between, even if someone signed in again since.
  */
-export function createDeviceSession(
-    store: AuthStore,
-): UploadSession & { signedOut(): void; unlocks(): number } {
+export function createDeviceSession(store: AuthStore): UploadSession & {
+    signedOut(): void;
+    unlocks(): number;
+    onSignedOut(listener: () => void): void;
+} {
+    const listeners = new Set<() => void>();
     let generation = 0;
     let open = true;
     let unlocks = 0;
@@ -38,7 +41,10 @@ export function createDeviceSession(
         signedOut() {
             generation++;
             open = false;
+            for (const listener of listeners) listener();
         },
+        /* Told of every sign-out, however this tab heard of it: what a module keeps of the account in memory goes. */
+        onSignedOut: (listener) => void listeners.add(listener),
     };
 }
 

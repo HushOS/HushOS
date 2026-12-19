@@ -615,6 +615,17 @@ export type GrantOptions = {
 };
 
 /*
+ * The server won't start a key change of this item, and asking again won't change that: it is deleted
+ * forever, or no longer this person's. Never a bare 404 of something in between.
+ */
+export class RotationRefusedError extends Error {
+    override name = 'RotationRefusedError';
+    constructor(cause: Error) {
+        super(cause.message, { cause });
+    }
+}
+
+/*
  * A share or link the server made whose note in the owner's sharing ledger then failed: it opens
  * now, but a later rotation won't seal it again, so it closes then. Carries what was made, which a
  * caller must treat as granted (a cleaned copy shared this way is never deleted again).
@@ -1078,11 +1089,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         for (let index = 0; index < due.length; index += OPEN_BATCH)
             void settleVerdicts(due.slice(index, index + OPEN_BATCH), startedIn);
     }
-    /* A row's verdict, checked now when its check is still to run: a write never goes by a pending one. */
-    async function verdictOf(node: DriveNode): Promise<NodeIntegrity | null> {
-        if (node.integrity !== PENDING) return node.integrity;
-        return (await verify([node])).get(node.id) ?? null;
-    }
     /* Records checked by the client's verifier: the family's member list, or the personal trust set. */
     async function checkRecords(workspaceId: string, nodes: DriveSignedNode[]) {
         if (options.verify) return options.verify(workspaceId, nodes);
@@ -1116,16 +1122,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
 
     /*
-     * The trust set for what re-signs a record as this person's own, asked last, once everything the
-     * seal would wait for is over: what someone wrote who is removed during a wait would otherwise
-     * be vouched for, under this person's name, for good.
+     * Whom this person trusts (`ask`), for what re-signs a record as their own, asked last, once
+     * everything the seal would wait for is over: what someone wrote who is removed during a wait
+     * would otherwise be vouched for, under this person's name, for good.
      */
-    async function signersToSeal(workspaceId: string, startedIn: number) {
+    async function lastBeforeSeal<T>(
+        workspaceId: string,
+        startedIn: number,
+        ask: () => Promise<T>,
+    ): Promise<T> {
         for (;;) {
             await ready(workspaceId);
             await pastKeyChange(workspaceId, startedIn);
-            const signers = await trustedSigners();
-            if (keyChanges === 0 || workspaceId !== catalogueWorkspace) return signers;
+            const answer = await ask();
+            if (keyChanges === 0 || workspaceId !== catalogueWorkspace) return answer;
         }
     }
 
@@ -3111,7 +3121,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * `signAs` is the statement their names are signed with (see
      * signatureFormFor): ordinary for folders this person makes, `saved` for
      * those a save from a link recreates, `resealed` for names taken from
-     * something this person did not verify, which they re-lock, nothing more.
+     * something this person did not verify, which they re-lock, nothing more. One that rests on
+     * whom they trust is worked out as it is sealed (`lastBeforeSeal`), never as it was asked for.
      * `attributes` go on the last folder, the one the path names: a copy
      * passes its source's, so a copied folder keeps its colour and every key
      * this client does not know.
@@ -3120,7 +3131,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         parent: DriveNode,
         path: string[],
         options: {
-            signAs?: SignatureForm;
+            signAs?: SignatureForm | (() => Promise<SignatureForm>);
             attributes?: NodeAttributes;
             /*
              * The ids minted for the folders, before their creation is sent: a caller that must be
@@ -3130,6 +3141,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         } = {},
     ) {
         const ws = parent.workspaceId;
+        const startedIn = session;
         const names = path.map((name) => checkName(name));
         if (names.length < 1) throw new Error('Enter a folder name.');
         if (names.length > MAX_FOLDER_BATCH)
@@ -3148,8 +3160,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // Never under a key a walk's batch holds pending in `parent` (walk-holds.ts).
         // Confirmed before the hold is taken: nothing waits on the server holding a walk up.
         await ready(ws);
-        const { nodes } = await holdFolder(worker, ws, parent, () =>
-            rpc('driveCreateNodes', {
+        const { nodes } = await holdFolder(worker, ws, parent, async () => {
+            const signAs =
+                typeof options.signAs === 'function'
+                    ? await lastBeforeSeal(ws, startedIn, options.signAs)
+                    : (options.signAs ?? 'ordinary');
+            return rpc('driveCreateNodes', {
                 workspaceId: ws,
                 nodes: specs.map((spec, index) => ({
                     id: spec.id,
@@ -3166,10 +3182,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                             ? { attributes: options.attributes }
                             : {}),
                     },
-                    signAs: options.signAs ?? 'ordinary',
+                    signAs,
                 })),
-            }),
-        );
+            });
+        });
         await options.onMinted?.(specs.map((spec) => spec.id));
         const sent = specs.map((spec, index) => ({
             id: spec.id,
@@ -3406,7 +3422,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             rpc('driveCopyFile', {
                 workspaceId: ws,
                 // The source's records are checked in the worker before anything is re-signed.
-                signers: await signersToSeal(ws, startedIn),
+                signers: await lastBeforeSeal(ws, startedIn, trustedSigners),
                 source: {
                     nodeId: node.id,
                     ...versionEnvelopeOf(version),
@@ -3476,11 +3492,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             return done;
         }
         // A folder's name is re-signed as this person's only when the source's verified
-        // (and stays saved only when it verified as saved from a link).
-        const signAs = async (folder: DriveNode) =>
-            signatureFormFor((await verdictOf(folder))?.metadata);
+        // (and stays saved only when it verified as saved from a link), checked now: never the
+        // verdict its row was listed with.
+        const signAs = (folder: DriveNode) => async () =>
+            signatureFormFor((await verify([folder])).get(folder.id)?.metadata);
         const [made] = await createFolderPath(destination, [name], {
-            signAs: await signAs(node),
+            signAs: signAs(node),
             attributes: node.metadata?.attributes,
         });
         tick();
@@ -3491,7 +3508,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             for (const child of listing.children) {
                 if (child.kind === 'folder') {
                     const [folder] = await createFolderPath(target, [child.name], {
-                        signAs: await signAs(child),
+                        signAs: signAs(child),
                         attributes: child.metadata?.attributes,
                     });
                     stack.push({ source: child, target: folder! });
@@ -4454,12 +4471,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      */
     /* `onStarted`: the server holds it from here, so it can be resumed (`pendingRotation`) whatever becomes of this walk. */
     async function rotate(
-        node: DriveNode,
+        node: Pick<DriveNode, 'id' | 'workspaceId' | 'kind' | 'parentId'>,
         onProgress?: (done: number) => void,
         onStarted?: () => void,
     ) {
         const ws = node.workspaceId;
-        const { rotation } = await api.startRotation(ws, node.id);
+        // Confirmed first, so a refusal after it is of this item, never of a drive out of reach.
+        await ready(ws);
+        const { rotation } = await api.startRotation(ws, node.id).catch((error: unknown) => {
+            const refused =
+                error instanceof DriveApiError &&
+                ((error.status === 404 && error.code === 'not-found') ||
+                    (error.status === 403 && error.code === 'forbidden'));
+            throw refused ? new RotationRefusedError(error) : error;
+        });
         onStarted?.();
         return runRotation(ws, node.id, rotation.targetEpoch, node.kind, node.parentId, onProgress);
     }

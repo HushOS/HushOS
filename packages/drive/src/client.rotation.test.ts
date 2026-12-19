@@ -6,7 +6,13 @@ import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
 import { kemKeypair } from '../../crypto/src/primitives/pq';
 import type { DriveApi, NodeView, RotateNodeWire, RotationWorkNode, UploadNodeInput } from './api';
 import { DriveApiError } from './api';
-import { createDriveClient, type DriveClientOptions, type DriveNode, type Rpc } from './client';
+import {
+    createDriveClient,
+    RotationRefusedError,
+    type DriveClientOptions,
+    type DriveNode,
+    type Rpc,
+} from './client';
 import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import {
     createWriteGate,
@@ -538,6 +544,31 @@ describe('two devices walking one rotation', () => {
         for (const batch of h.batches)
             for (const id of batch) expect(batch).not.toContain(h.row(id).parentId);
         expect(h.batches.map((batch) => [...batch].sort())).toEqual([[S], [P, Q].sort(), [C], [D]]);
+    });
+});
+
+describe('a key change the server won’t start', () => {
+    test('is refused for good only by its own answer about the item', async () => {
+        const h = await setup();
+        const answer = async (error: Error) => {
+            h.api.startRotation = async () => {
+                throw error;
+            };
+            return h.client.rotate(h.row(S) as never).catch((reason: unknown) => reason);
+        };
+        for (const gone of [
+            new DriveApiError('This item no longer exists.', 'not-found', 404),
+            new DriveApiError('You can’t change this.', 'forbidden', 403),
+        ])
+            expect(await answer(gone)).toBeInstanceOf(RotationRefusedError);
+        // Signed out for now, a proxy's own 404, a busy drive, out of reach: worth asking again.
+        for (const passing of [
+            new DriveApiError('Sign in again.', 'forbidden', 401),
+            new DriveApiError('Please try again.', 'unavailable', 404),
+            new DriveApiError('Another key change is running.', 'rotating', 409),
+            new TypeError('Failed to fetch'),
+        ])
+            expect(await answer(passing)).toBe(passing);
     });
 });
 
