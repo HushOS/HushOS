@@ -310,7 +310,8 @@ type Source = { path: string; text: string };
 const API: Record<string, RegExp> = {
     local: /\blocalStorage\b/,
     session: /\bsessionStorage\b/,
-    databases: /\bindexedDB\b|\bopenDB\b|\bcachedConnection\(|\bopenDeviceDatabase\(/,
+    databases:
+        /\bindexedDB\b|\bopenDB\b|\b(?:cachedConnection|accountDatabase|databaseExists)(?:<[^>(]*>)?\(|\bopenDeviceDatabase\(/,
     files: /\bgetDirectory\(|\bgetDirectoryHandle\(|\bgetFileHandle\(/,
     cookies: /\bdocument\.cookie\b|\b[sg]etCookie\(/,
 };
@@ -360,7 +361,7 @@ const CALLS: [string, RegExp][] = [
     ['session', /\bsessionStorage\.(?:get|set|remove)Item\(\s*([^,)]+)/g],
     [
         'databases',
-        /(?<!function\s)\b(?:indexedDB\.(?:open|deleteDatabase)|openDB|cachedConnection|openDeviceDatabase|deleteDeviceDatabase|deleteDatabase)(?:<[^>(]*>)?\(\s*([^,)]+)/g,
+        /(?<!function\s)\b(?:indexedDB\.(?:open|deleteDatabase)|openDB|cachedConnection|accountDatabase|openDeviceDatabase|deleteDeviceDatabase|deleteDatabase)(?:<[^>(]*>)?\(\s*([^,)]+)/g,
     ],
     ['files', /\b(?:getDirectoryHandle|getFileHandle|removeEntry)\(\s*([^,)]+)/g],
     ['cookies', /\b[sg]etCookie\(\s*([^,)]+)/g],

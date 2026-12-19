@@ -13,9 +13,10 @@ import {
     IDBVersionChangeEvent,
 } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { NodeChange } from './api';
+import type { NodeChange, WorkspaceView } from './api';
+import { databaseExists } from './connection';
 import { createIndexedDbJournal, createIndexedDbRunJournal, type JournalEntry } from './journal';
-import { createIndexedDbMirror } from './mirror';
+import { createIndexedDbMirror, MirrorWiped } from './mirror';
 
 /*
  * The upload journal and the tree mirror each keep one IndexedDB connection. It has to let go
@@ -150,6 +151,41 @@ describe('the tree mirror', () => {
         expect(await mirror.cursor('ws-1')).toBe(9);
     });
 
+    it('leaves no database behind when what comes late, or cleans up, finds its own deleted', async () => {
+        const name = `mirror:${Math.random()}`;
+        const mirror = createIndexedDbMirror(name);
+        const before = await mirror.database();
+        await mirror.apply('ws-1', 0, [], 7, before);
+        await mirror.keepWorkspace!('me', { workspaceId: 'ws-1' } as WorkspaceView, before);
+        expect(await deleteFromAnotherTab(name)).toBe('deleted');
+
+        await expect(mirror.apply('ws-1', 7, [], 9, before)).rejects.toThrow(MirrorWiped);
+        await mirror.keepWorkspace!('me', { workspaceId: 'ws-1' } as WorkspaceView, before);
+        await mirror.forgetWorkspace!('me');
+        await mirror.clearOld('ws-1');
+        await mirror.clear('ws-1');
+        expect(await mirror.savedWorkspace!('me')).toBeNull();
+        expect(await mirror.workspaces()).toEqual([]);
+        expect(await mirror.rows('ws-1')).toEqual([]);
+        expect(await mirror.snapshot('ws-1')).toEqual({ cursor: 0, rows: [], purged: new Set() });
+        expect((await factory.databases()).map((db) => db.name)).toEqual([]);
+    });
+
+    it('is not made again by the next pull in a tab that heard of a sign-out only as the deletion', async () => {
+        const name = `mirror:${Math.random()}`;
+        const tab = { signedIn: true };
+        const mirror = createIndexedDbMirror(name, {
+            mayMake: () => tab.signedIn,
+            deleted: () => void (tab.signedIn = false),
+        });
+        await mirror.apply('ws-1', 0, [], 7, await mirror.database());
+        expect(await deleteFromAnotherTab(name)).toBe('deleted');
+        await expect(mirror.database()).rejects.toThrow(MirrorWiped);
+        expect((await factory.databases()).map((db) => db.name)).toEqual([]);
+        tab.signedIn = true;
+        expect(await mirror.database()).not.toBeNull();
+    });
+
     it('opens a new connection after the browser closed its connection', async () => {
         const mirror = createIndexedDbMirror(`mirror-${Math.random()}`);
         await mirror.apply('ws-1', 0, [], 7);
@@ -199,5 +235,17 @@ describe('the tree mirror', () => {
 
         expect(await deleteFromAnotherTab(name)).toBe('deleted');
         expect(await mirror.cursor('ws-1')).toBe(0);
+    });
+});
+
+describe('whether a database exists, where the browser may not list them', () => {
+    it('says so without making one, or holding up its deletion', async () => {
+        const name = `mirror:${Math.random()}`;
+        expect(await databaseExists(name)).toBe(false);
+        expect((await factory.databases()).map((db) => db.name)).toEqual([]);
+        await createIndexedDbMirror(name).database();
+        expect(await databaseExists(name)).toBe(true);
+        expect(await deleteFromAnotherTab(name)).toBe('deleted');
+        expect(await databaseExists(name)).toBe(false);
     });
 });

@@ -1,3 +1,4 @@
+import { closeNoticesWithSession } from '@/lib/account/session-notices';
 import { Preview } from '@/components/drive/viewers/preview';
 import { rememberReturn } from '@/lib/auth/return-to';
 import { ReportDialog } from '@/components/drive/dialogs/report-dialog';
@@ -719,6 +720,7 @@ function SaveToDrive({ opened }: { opened: Opened }) {
     const queryClient = useQueryClient();
     const router = useRouter();
     const unlockedUserId = useAuthView((state) => state.unlockedUserId);
+    useEffect(closeNoticesWithSession, []);
     const [unlocking, setUnlocking] = useState(false);
     const [saving, setSaving] = useState(false);
     // Who is signed in is asked only once the visitor presses Save: until then, nothing on

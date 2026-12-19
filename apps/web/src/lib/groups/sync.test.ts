@@ -468,6 +468,24 @@ describe('writeRefusal', () => {
     });
 });
 
+describe('a lock as the worker answers an acceptance', () => {
+    test('leaves its record off the device, which may be someone else’s by then', async () => {
+        const h = harness();
+        await knownFamily(h);
+        let session = 0;
+        h.ctx.session = () => session;
+        const accept = h.results.groupAccept!;
+        h.results.groupAccept = (input) => {
+            session++;
+            return accept(input);
+        };
+        const kept: unknown[] = [];
+        h.ctx.store = { ...h.store, putChain: async (row) => void kept.push(row) };
+        await expect(syncGroup(h.ctx, GROUP)).rejects.toThrow('Unlock your account first.');
+        expect(kept).toEqual([]);
+    });
+});
+
 /* What a save run's clean-up may remove from a family folder: nothing unless it is writable here. */
 describe('changeRefusal', () => {
     test('read-only, re-keyed or not open here refuses; writable, a walk under way included, does not', () => {
@@ -531,7 +549,8 @@ describe('a family the server’s list leaves out, or shows as not joined yet', 
         h.ctx.mirrored = async () => [AREA_2];
         expect(await syncAll(h.ctx, [])).toEqual(new Map());
         expect(asked).toEqual([]);
-        h.ctx.mirrored = async () => [AREA, AREA_2];
+        // A browser that can't list its databases is asked of those the pins name.
+        h.ctx.mirrored = async (named) => named.filter((id) => id === AREA);
         expect((await syncAll(h.ctx, [])).get(GROUP)).toEqual({ status: 'wiped' });
         expect(h.mirrorsDeleted).toEqual([[AREA]]);
     });

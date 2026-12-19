@@ -23,7 +23,7 @@ import {
     trustGranter,
     onGuardMovedElsewhere,
 } from '@/lib/trust/contacts';
-import { sessionNow } from '@/lib/account/device-session';
+import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { driveApi, linkApi, reportApi, writeGate } from '@/lib/drive/drive-api';
 import { keyChangeWords } from '@/lib/families/key-change-words';
 import { asSaved } from '@/lib/drive/saved-here';
@@ -58,7 +58,14 @@ function unlockedUser() {
 export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     // The drive it opens is this account's own, a personal drive: its new folders need not ask for epochs.
     lowEpochs: true,
-    mirror: typeof indexedDB === 'undefined' ? undefined : createIndexedDbMirror(),
+    // Only a sign-out deletes it, in whichever tab: it counts as one here too, heard or not.
+    mirror:
+        typeof indexedDB === 'undefined'
+            ? undefined
+            : createIndexedDbMirror(undefined, {
+                  mayMake: () => deviceSession.open(),
+                  deleted: () => deviceSession.signedOut(),
+              }),
     writeGate,
     onWait: sayWaiting,
     trustGranter,
@@ -392,13 +399,21 @@ export const beginTrash = (groupId: string | null) =>
             : { groupId },
         sessionNow(),
     );
-// Each held to the session it began in: a busy request is sent again a second later, by then
-// perhaps after a sign-out or a lock.
-export function trashNodes(nodes: DriveNode[], onMoved?: (ids: string[]) => void) {
-    return trashBatch(nodes, heldToSession(trashParts, sessionNow()), onMoved);
+// Each held to the session it began in (`stands`, sessionNow), an Undo to its trash's: a busy
+// request is sent again a second later, by then perhaps after a sign-out or a lock.
+export function trashNodes(
+    nodes: DriveNode[],
+    stands: () => boolean,
+    onMoved?: (ids: string[]) => void,
+) {
+    return trashBatch(nodes, heldToSession(trashParts, stands), onMoved);
 }
-export function restoreNodes(nodes: DriveNode[], onBack?: (back: DriveNode[]) => void) {
-    return restoreBatch(nodes, heldToSession(trashParts, sessionNow()), onBack);
+export function restoreNodes(
+    nodes: DriveNode[],
+    stands: () => boolean,
+    onBack?: (back: DriveNode[]) => void,
+) {
+    return restoreBatch(nodes, heldToSession(trashParts, stands), onBack);
 }
 
 /* The name a copy takes among `taken`: the original, else "name (copy)", "name (copy 2)", and so on. */

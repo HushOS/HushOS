@@ -183,6 +183,7 @@ export const STORAGE_OWNERS: Record<
         databases: ['hushos-contact-guard', 'hushos-family-guard'],
     },
     'apps/web/src/lib/editor/drafts.ts': { databases: ['hushos-drafts'] },
+    'apps/web/src/lib/account/account-database.ts': { databases: [], passThrough: ['databases'] },
     'apps/web/src/lib/groups/client.ts': { databases: [] },
     'apps/web/src/lib/families/spaces.ts': { databases: [] },
     'apps/web/src/lib/drive/drive.ts': { databases: [] },

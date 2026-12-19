@@ -745,6 +745,40 @@ describe('joining a family on first use', () => {
         expect(await settingsPinOf(bob.ctx, f.groupId)).toBeUndefined();
     });
 
+    test('a lock as the worker answers leaves neither the joins record nor the family’s on the device', async () => {
+        const f = await invitedFamily();
+        await f.admit();
+        await f.land();
+        const leave = async (operation: string, stale: string | null) => {
+            const base = createMemoryGroupStore();
+            const bob = await f.bobDevice(base);
+            // A joins record that no longer opens has the join start over, in the other of its two ways.
+            if (stale) await base.putJoin({ userId: BOB, groupId: f.groupId, envelope: stale });
+            const written: string[] = [];
+            const store: GroupStore = {
+                ...base,
+                putJoin: async () => void written.push('joins'),
+                putChain: async () => void written.push('record'),
+            };
+            const rpc = bob.ctx.rpc;
+            bob.ctx.store = store;
+            bob.ctx.rpc = (async (asked: string, input: unknown) => {
+                const answer = await (rpc as (o: string, i: unknown) => Promise<unknown>)(
+                    asked,
+                    input,
+                );
+                if (asked === operation) await bob.lock();
+                return answer;
+            }) as typeof rpc;
+            await expect(joinStatus(bob.ctx, f.groupId)).rejects.toThrow();
+            return written;
+        };
+        expect(await leave('groupJoinFirstUse', null)).toEqual([]);
+        expect(await leave('groupJoinFirstUse', 'AAAA')).toEqual([]);
+        // The joins record of this session's own, then the lock as the last answer before the record comes.
+        expect(await leave('groupGuardKept', null)).toEqual(['joins']);
+    });
+
     test('a finish whose pin save failed is completed by the next one, and the joins record goes', async () => {
         const f = await invitedFamily();
         await f.admit();

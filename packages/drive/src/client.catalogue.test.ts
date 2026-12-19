@@ -347,8 +347,11 @@ describe('a tab that slept past the tombstones', () => {
  * happens in; a tab that never heard of it still has the answer to its last request on the way.
  */
 describe('a page still on its way when the mirror was wiped', () => {
-    /* A tab whose first page is held at the server, asked for and not answered. */
-    async function asking(name: string) {
+    /*
+     * A tab whose first page is held at the server, asked for and not answered. `signedIn`: the
+     * sign-out never reached the server, which goes on answering.
+     */
+    async function asking(name: string, { signedIn = false } = {}) {
         const s = drive();
         const changes = s.api.changes.bind(s.api);
         let answer!: () => void;
@@ -358,7 +361,7 @@ describe('a page still on its way when the mirror was wiped', () => {
         let first = true;
         s.api.changes = async (ws, since, limit) => {
             // The session ended with the sign-out: only what was asked for before it is answered.
-            if (!first) throw new DriveApiError('Sign in again.', 'forbidden', 401);
+            if (!first && !signedIn) throw new DriveApiError('Sign in again.', 'forbidden', 401);
             first = false;
             const page = await changes(ws, since, limit);
             asked();
@@ -381,13 +384,22 @@ describe('a page still on its way when the mirror was wiped', () => {
         expect(await after.workspaces()).toEqual([]);
     });
 
+    test('never starts over into the mirror made since, though the server still answers', async () => {
+        const name = `mirror-${Math.random()}`;
+        const late = await asking(name, { signedIn: true });
+        await deleteDB(name);
+        late.answer();
+        await late.building;
+        expect((await indexedDB.databases()).map((db) => db.name)).not.toContain(name);
+    });
+
     test('adds nothing beside the tree of whoever signed in since', async () => {
         const name = `mirror-${Math.random()}`;
         const late = await asking(name);
         await deleteDB(name);
         const next = createIndexedDbMirror(name);
+        await next.database();
         const theirs = { id: 'theirs', workspaceId: 'ws-next', parentId: null, kind: 'folder' };
-        await next.cursor('ws-next');
         await next.apply(
             'ws-next',
             0,

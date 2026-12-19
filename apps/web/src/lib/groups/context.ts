@@ -203,10 +203,23 @@ export type GroupContext = {
      * uploads, drafts and mirrors (forget-folders.ts). Rejects while any of it is left.
      */
     forgetFolders(workspaceIds: readonly string[]): Promise<void>;
-    /* The family folders with a mirror on this device, whatever its records say. */
-    mirrored?(): Promise<string[]>;
+    /*
+     * The family folders with a mirror on this device, whatever its records say: each of `named`
+     * that has one, at least (all a browser that doesn't list its databases can be asked).
+     */
+    mirrored?(named: readonly string[]): Promise<string[]>;
     rotations: RotationSource | null;
 };
+
+/*
+ * Right before anything the worker sealed is put on the device, with nothing awaited after: refused
+ * once the session it was sealed in (`began`, GroupContext.session) is over. The device store opens
+ * again for whoever signs in next, and a row of the last account's would land beside theirs.
+ */
+export function sameSession(ctx: Pick<GroupContext, 'session'>, began: number | undefined) {
+    if (began !== undefined && ctx.session?.() !== began)
+        throw new Error('Unlock your account first.');
+}
 
 /*
  * navigator.locks where there is one. Without it (an old browser, a test

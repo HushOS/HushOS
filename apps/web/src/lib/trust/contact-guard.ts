@@ -1,6 +1,7 @@
 import type { GuardEntry } from '@hushos/crypto/first-seen';
 import { checkGroupPin, mergePin, pinAhead, type GroupPin } from '@hushos/crypto/pins';
-import { deleteDB, openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { deleteDB, type DBSchema } from 'idb';
+import { accountDatabase, type SignedOutOf } from '@/lib/account/account-database';
 
 /*
  * The contact guard (docs/optional-verification.md 2.8): what this device
@@ -245,28 +246,20 @@ const rowKey = (userId: string, id: string) => `${userId}:${id}`;
 export function createIndexedDbContactGuard(
     sealer: GuardSealer,
     name = CONTACT_GUARD_DATABASE,
+    session?: SignedOutOf,
 ): ContactGuardStore & { migrate(userId: string): Promise<void> } {
-    let database: Promise<IDBPDatabase<Schema>> | undefined;
-    const open = () =>
-        (database ??= openDB<Schema>(name, DATABASE_VERSION, {
-            upgrade(db, oldVersion) {
-                if (oldVersion < 2) {
-                    db.createObjectStore('sealed-entries', { keyPath: 'key' });
-                    db.createObjectStore('sealed-pending', { keyPath: 'key' });
-                }
-                if (oldVersion < 3) db.createObjectStore('sealed-check', { keyPath: 'key' });
-            },
-            blocking(_current, _next, event) {
-                (event.target as IDBDatabase).close();
-                database = undefined;
-            },
-            terminated() {
-                database = undefined;
-            },
-        }).catch((error: unknown) => {
-            database = undefined;
-            throw error;
-        }));
+    const open = accountDatabase<Schema>(
+        name,
+        DATABASE_VERSION,
+        (db, oldVersion) => {
+            if (oldVersion < 2) {
+                db.createObjectStore('sealed-entries', { keyPath: 'key' });
+                db.createObjectStore('sealed-pending', { keyPath: 'key' });
+            }
+            if (oldVersion < 3) db.createObjectStore('sealed-check', { keyPath: 'key' });
+        },
+        session,
+    );
     const account = (userId: string) => IDBKeyRange.bound(`${userId}:`, `${userId}:\uffff`);
 
     /*
@@ -454,6 +447,7 @@ export function createIndexedDbContactGuard(
             return out;
         },
         async putPending(userId, contactId, act) {
+            const write = open.writing();
             await migrate(userId);
             // Never a row under one key beside rows under another; the first one brings its check.
             const held = await keyHolds(userId);
@@ -461,15 +455,18 @@ export function createIndexedDbContactGuard(
                 { contactId, kind: 'pending', value: checkPending(act) },
             ])) as [{ id: string; envelope: string }];
             const check = held === 'empty' ? await sealCheck(userId) : null;
-            const tx = (await open()).transaction(['sealed-pending', 'sealed-check'], 'readwrite');
-            if (check && !(await tx.objectStore('sealed-check').get(userId)))
-                await tx.objectStore('sealed-check').put(check);
-            await tx
-                .objectStore('sealed-pending')
-                .put({ key: rowKey(userId, id), userId, id, envelope });
-            await tx.done;
+            await write(async (db) => {
+                const tx = db.transaction(['sealed-pending', 'sealed-check'], 'readwrite');
+                if (check && !(await tx.objectStore('sealed-check').get(userId)))
+                    await tx.objectStore('sealed-check').put(check);
+                await tx
+                    .objectStore('sealed-pending')
+                    .put({ key: rowKey(userId, id), userId, id, envelope });
+                await tx.done;
+            });
         },
         async commit(userId, contactId, entry, revision, keep) {
+            const write = open.writing();
             await migrate(userId);
             const held = await keyHolds(userId);
             // Sealed first: nothing may await the worker inside the transaction below.
@@ -487,28 +484,30 @@ export function createIndexedDbContactGuard(
             ])) as [{ id: string; envelope: string }, { id: string; envelope: string }?];
             const check = held === 'empty' ? await sealCheck(userId) : null;
             const key = rowKey(userId, id);
-            const tx = (await open()).transaction(
-                ['sealed-entries', 'sealed-pending', 'sealed-check'],
-                'readwrite',
-            );
-            if (check && !(await tx.objectStore('sealed-check').get(userId)))
-                await tx.objectStore('sealed-check').put(check);
-            const stored = await tx.objectStore('sealed-entries').get(key);
-            const at = stored?.revision ?? 0;
-            if (at !== revision) {
-                tx.abort();
-                await tx.done.catch(() => {});
-                throw new GuardRacedError();
-            }
-            await tx
-                .objectStore('sealed-entries')
-                .put({ key, userId, id, revision: entry.revision, envelope });
-            if (kept)
+            await write(async (db) => {
+                const tx = db.transaction(
+                    ['sealed-entries', 'sealed-pending', 'sealed-check'],
+                    'readwrite',
+                );
+                if (check && !(await tx.objectStore('sealed-check').get(userId)))
+                    await tx.objectStore('sealed-check').put(check);
+                const stored = await tx.objectStore('sealed-entries').get(key);
+                const at = stored?.revision ?? 0;
+                if (at !== revision) {
+                    tx.abort();
+                    await tx.done.catch(() => {});
+                    throw new GuardRacedError();
+                }
                 await tx
-                    .objectStore('sealed-pending')
-                    .put({ key, userId, id, envelope: kept.envelope });
-            else await tx.objectStore('sealed-pending').delete(key);
-            await tx.done;
+                    .objectStore('sealed-entries')
+                    .put({ key, userId, id, revision: entry.revision, envelope });
+                if (kept)
+                    await tx
+                        .objectStore('sealed-pending')
+                        .put({ key, userId, id, envelope: kept.envelope });
+                else await tx.objectStore('sealed-pending').delete(key);
+                await tx.done;
+            });
         },
         async dropPending(userId, contactId) {
             const id = await idOf(userId, contactId);
@@ -560,25 +559,17 @@ interface FamilySchema extends DBSchema {
 export function createIndexedDbFamilyGuard(
     sealer: GuardSealer,
     name = FAMILY_GUARD_DATABASE,
+    session?: SignedOutOf,
 ): FamilyGuardStore {
-    let database: Promise<IDBPDatabase<FamilySchema>> | undefined;
-    const open = () =>
-        (database ??= openDB<FamilySchema>(name, 1, {
-            upgrade(db) {
-                db.createObjectStore('sealed-check', { keyPath: 'key' });
-                db.createObjectStore('sealed-families', { keyPath: 'key' });
-            },
-            blocking(_current, _next, event) {
-                (event.target as IDBDatabase).close();
-                database = undefined;
-            },
-            terminated() {
-                database = undefined;
-            },
-        }).catch((error: unknown) => {
-            database = undefined;
-            throw error;
-        }));
+    const open = accountDatabase<FamilySchema>(
+        name,
+        1,
+        (db) => {
+            db.createObjectStore('sealed-check', { keyPath: 'key' });
+            db.createObjectStore('sealed-families', { keyPath: 'key' });
+        },
+        session,
+    );
     const account = (userId: string) => IDBKeyRange.bound(`${userId}:`, `${userId}:\uffff`);
 
     /* The key-check row for an account, sealed under the settings key open now. */
@@ -635,6 +626,7 @@ export function createIndexedDbFamilyGuard(
             // Every family guard write is a merge, one at a time across this browser's tabs: an
             // older pin written late finds a newer one stored and changes nothing.
             return withGuardLock(userId, async () => {
+                const write = open.writing();
                 const { pin: held, row: before } = await familyRow(userId, groupId);
                 const next = familyGuardAfter(groupId, held, pin);
                 if (next === null) return held!;
@@ -644,21 +636,20 @@ export function createIndexedDbFamilyGuard(
                 ])) as [{ id: string; envelope: string }];
                 const check = stored === 'empty' ? await sealCheck(userId) : null;
                 const key = rowKey(userId, id);
-                const tx = (await open()).transaction(
-                    ['sealed-families', 'sealed-check'],
-                    'readwrite',
-                );
-                if (check && !(await tx.objectStore('sealed-check').get(userId)))
-                    await tx.objectStore('sealed-check').put(check);
-                // Written only over the row this merge read: anything else is another writer's.
-                const now = await tx.objectStore('sealed-families').get(key);
-                if ((now?.envelope ?? null) !== (before?.envelope ?? null)) {
-                    tx.abort();
-                    await tx.done.catch(() => {});
-                    throw new GuardRacedError();
-                }
-                await tx.objectStore('sealed-families').put({ key, userId, id, envelope });
-                await tx.done;
+                await write(async (db) => {
+                    const tx = db.transaction(['sealed-families', 'sealed-check'], 'readwrite');
+                    if (check && !(await tx.objectStore('sealed-check').get(userId)))
+                        await tx.objectStore('sealed-check').put(check);
+                    // Written only over the row this merge read: anything else is another writer's.
+                    const now = await tx.objectStore('sealed-families').get(key);
+                    if ((now?.envelope ?? null) !== (before?.envelope ?? null)) {
+                        tx.abort();
+                        await tx.done.catch(() => {});
+                        throw new GuardRacedError();
+                    }
+                    await tx.objectStore('sealed-families').put({ key, userId, id, envelope });
+                    await tx.done;
+                });
                 return next;
             });
         },

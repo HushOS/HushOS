@@ -95,11 +95,19 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
         if (!entry) return;
         entries.delete(workspaceId);
         gone.add(workspaceId);
+        // Whatever one of them throws, the rest still hear it, and the client closes: left open, it
+        // would go on reading and writing a folder this device let go of.
+        const failed: unknown[] = [];
         for (const forgetter of forgetters)
-            forgetter(workspaceId, (nodeId) => entry.client.knows(nodeId));
+            try {
+                forgetter(workspaceId, (nodeId) => entry.client.knows(nodeId));
+            } catch (error) {
+                failed.push(error);
+            }
         entry.client.close();
         turn(entry.groupId);
         changed();
+        if (failed.length) console.error('Not all that was read of a folder went.', failed[0]);
     }
     const refuseChange = (workspaceId: string): string | null | undefined => {
         if (gone.has(workspaceId)) return FOLDER_GONE;

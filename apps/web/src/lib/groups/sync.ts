@@ -19,7 +19,7 @@ import {
     GuardUnreadableError,
     GuardUnsavedError,
 } from '@/lib/trust/contact-guard';
-import type { GroupContext, GroupNotice } from './context';
+import { sameSession, type GroupContext, type GroupNotice } from './context';
 import { flushOutbox } from './outbox';
 import { settlePin, type OpenedArea } from './pins';
 
@@ -268,8 +268,7 @@ export async function keepGuard(
         throw new GuardUnsavedError(error);
     }
     // A lock while it was stored: that session's chain is gone, so nothing more is written on it.
-    if (began !== undefined && ctx.session?.() !== began)
-        throw new Error('Unlock your account first.');
+    sameSession(ctx, began);
     // The worker keeps every write into the family waiting from the commit until it hears the
     // guard is stored, and only for a stored guard that covers the one it handed back.
     if (!release) return;
@@ -370,6 +369,7 @@ async function acceptOnce(
         // Records reach disk in commit order: putChain never writes over a record at a later
         // roster version (a background acceptance finishing after the foreground's), and the
         // record is written before the settings pin is (afterAccept).
+        sameSession(ctx, began);
         await ctx.store.putChain({
             userId: ctx.userId,
             groupId,
@@ -688,15 +688,15 @@ export function syncGroup(ctx: GroupContext, groupId: string, options: { state?:
  * the next pass.
  */
 async function heldFamilies(ctx: GroupContext): Promise<Set<string>> {
-    const [kept, pins, mirrored] = await Promise.all([
+    const [kept, pins] = await Promise.all([
         ctx.store.groups(ctx.userId).catch(() => []),
         ctx.settings.read().then(
             ({ settings }) => settings.groups ?? {},
             () => ({}),
         ),
-        ctx.mirrored?.().catch(() => []) ?? [],
     ]);
-    const onDisk = new Set(mirrored);
+    const named = Object.values(pins).flatMap((pin) => Object.keys(pin?.areas ?? {}));
+    const onDisk = new Set((await ctx.mirrored?.(named).catch(() => [])) ?? []);
     return new Set([
         ...kept,
         ...(ctx.rotations?.held?.() ?? []),

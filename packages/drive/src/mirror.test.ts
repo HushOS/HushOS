@@ -1,8 +1,8 @@
 import 'fake-indexeddb/auto';
 import { openDB } from 'idb';
 import { describe, expect, test } from 'vitest';
-import type { NodeChange, NodeView } from './api';
-import { createIndexedDbMirror, createMemoryMirror, type TreeMirror } from './mirror';
+import type { NodeChange, NodeView, WorkspaceView } from './api';
+import { createIndexedDbMirror, createMemoryMirror, MirrorWiped, type TreeMirror } from './mirror';
 
 /*
  * Every tab of a device writes to one mirror, each pulling the feed from where
@@ -71,6 +71,23 @@ describe.each([
         await mirror.apply(WS, 0, [put('root', null, 1, 'folder'), put('a', 'root', 2)], 2);
         await mirror.apply(WS, 2, [put('b', 'root', 3)], 3);
         expect(await held(mirror)).toEqual({ root: [null, 1], a: ['root', 2], b: ['root', 3] });
+    });
+
+    test('what was fetched for a mirror wiped since is written nowhere, though this tab has read the new one', async () => {
+        const mirror = make();
+        const before = await mirror.database();
+        await mirror.apply(WS, 0, [put('root', null, 1, 'folder')], 1, before);
+        await mirror.clear();
+        // Another pull of this tab's, begun since, is for the one here now.
+        const now = await mirror.database();
+        expect(await mirror.cursor(WS)).toBe(0);
+        await expect(
+            mirror.apply(WS, 0, [put('root', null, 1, 'folder')], 1, before),
+        ).rejects.toThrow(MirrorWiped);
+        await mirror.keepWorkspace!('me', { workspaceId: WS } as WorkspaceView, before);
+        expect(await mirror.savedWorkspace!('me')).toBeNull();
+        expect(await held(mirror)).toEqual({});
+        expect(await mirror.apply(WS, 0, [put('root', null, 1, 'folder')], 1, now)).toBe(true);
     });
 
     test('clearing one workspace leaves another’s rows and cursor', async () => {

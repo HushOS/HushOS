@@ -1056,6 +1056,7 @@ describe('a pull of the feed on its way when the client closes', () => {
         const applied: number[] = [];
         let cursor = 0;
         const mirror: TreeMirror = {
+            database: async () => 'one',
             cursor: async () => cursor,
             apply: async (_ws, _from, _changes, next) => {
                 applied.push(next);

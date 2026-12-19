@@ -535,6 +535,79 @@ describe('changes asked of the server', () => {
  * and changes nothing before (docs/fast-open-design.md, rule 9); cleaning up after one already
  * under way never waits for that.
  */
+describe('an open the lock overtook, another account’s unlock after it', () => {
+    const OTHER = 'other-account';
+    const theirs = { ...view('theirs'), workspaceId: 'ws-2', root: { ...root, id: 'root-2' } };
+    const ofTheirs = { workspaceId: 'ws-2', root: theirs.root, changeSeq: 1 };
+    /* A device that kept both accounts' drives, with one of the mirror's calls held for the first. */
+    async function shared(call: 'savedWorkspace' | 'forgetWorkspace') {
+        const mirror = createMemoryMirror();
+        const through = mirror[call]!.bind(mirror) as (userId: string) => Promise<unknown>;
+        const held = deferred();
+        mirror[call] = (async (userId: string) => {
+            if (userId === USER) await held.promise;
+            return through(userId);
+        }) as never;
+        const answers = [deferred<unknown>(), deferred<unknown>()];
+        let asked = 0;
+        const h = await setup('saved', {
+            mirror,
+            api: { workspace: () => answers[asked++]!.promise },
+        });
+        await mirror.keepWorkspace!(OTHER, theirs as never);
+        return { ...h, held, answers };
+    }
+
+    test('answers with neither drive, and leaves the one open now alone', async () => {
+        const h = await shared('savedWorkspace');
+        const late = h.client.open(USER);
+        late.catch(() => {});
+        h.client.close();
+        expect(await h.client.open(OTHER)).toEqual(ofTheirs);
+        h.held.resolve();
+        await expect(late).rejects.toThrow('Unlock your account first.');
+        expect(h.opened('saved')).toBe(-1);
+        expect(h.client.drawnWorkspace?.workspaceId).toBe('ws-2');
+        // Still the open it was: nothing has the second account's drive opened over again.
+        const opens = h.calls.length;
+        expect(await h.client.open(OTHER)).toEqual(ofTheirs);
+        expect(h.calls.length).toBe(opens);
+    });
+
+    test('a family folder’s open leaves its client shut', async () => {
+        const folder = deferred<ReturnType<typeof view>>();
+        const worker = (async () => ({})) as unknown as Rpc;
+        const client = createDriveClient(worker, {} as DriveApi, { view: () => folder.promise });
+        const late = client.open(USER);
+        client.close();
+        folder.resolve(view('family'));
+        await expect(late).rejects.toThrow('Unlock your account first.');
+        expect(client.workspace).toBeUndefined();
+    });
+
+    test('its refusal, still clearing the first account’s copy, isn’t said of the second’s drive', async () => {
+        const h = await shared('forgetWorkspace');
+        const told: unknown[] = [];
+        h.client.subscribeWorkspace((news) => told.push(news));
+        await h.client.open(USER);
+        const refusal = new DriveApiError('Not found.', 'not-found' as never, 404);
+        const refused = h.client.ready();
+        h.identity.resolve();
+        h.answers[0]!.reject(refusal);
+        await vi.waitFor(() => expect(h.client.drawnWorkspace).toBeUndefined());
+        h.client.close();
+        await h.client.open(OTHER);
+        void h.client.buildCatalogue('ws-2');
+        h.answers[1]!.resolve(theirs);
+        await vi.waitFor(() => expect(h.client.catalogueState.phase).toBe('ready'));
+        h.held.resolve();
+        await expect(refused).rejects.toBe(refusal);
+        expect(told).toEqual([]);
+        expect(h.client.catalogueState).toMatchObject({ phase: 'ready', error: null });
+        expect(await h.client.open(OTHER)).toEqual(ofTheirs);
+    });
+});
+
 describe('an own-drive operation and the drive it was asked of', () => {
     const child: NodeView = { ...root, id: 'notes', parentId: 'root', kind: 'file', changeSeq: 2 };
     const refusal = new DriveApiError('Forbidden.', 'forbidden' as never, 403);

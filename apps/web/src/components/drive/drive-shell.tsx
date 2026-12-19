@@ -1,3 +1,4 @@
+import { closeNoticesWithSession } from '@/lib/account/session-notices';
 import type { SessionUser } from '@hushos/auth/protocol';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -78,6 +79,7 @@ export function DriveRuntime({ user }: { user: SessionUser }) {
     const queryClient = useQueryClient();
     // Pins a share, rotation or open follows behind the scenes reach People at once.
     bindContactsToQueries(queryClient);
+    useEffect(closeNoticesWithSession, []);
     const wasUnlocked = useRef(false);
     useEffect(() => {
         if (unlocked) {

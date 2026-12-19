@@ -233,7 +233,12 @@ export type CatalogueState = {
 
 export { checkName };
 /* The catalogue's parts, reachable from the client entry the app already imports. */
-export { createIndexedDbMirror, createMemoryMirror, type TreeMirror } from './mirror';
+export {
+    createIndexedDbMirror,
+    createMemoryMirror,
+    type MirrorKeeper,
+    type TreeMirror,
+} from './mirror';
 export {
     Catalogue,
     compareHits,
@@ -1117,19 +1122,27 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         currentUserId = userId;
         // Back on the write gate after a lock let it go.
         joinGate();
-        opening ??= (async (): Promise<OpenedDrive> => {
+        if (opening) return opening;
+        const startedIn = session;
+        // Locked meanwhile: what this one read is the last session's, and the next has an open of its own.
+        const ended = () => {
+            if (session !== startedIn) throw new Error('Unlock your account first.');
+        };
+        const attempt = (async (): Promise<OpenedDrive> => {
             if (options.view) {
                 // Opened elsewhere (a family folder's sync): its key is in the worker already, and
                 // its root is made with the folder itself, never here.
                 const view = await options.view();
+                ended();
                 if (!view.root) throw new Error('This folder isn’t ready yet. Try again later.');
                 workspace = view;
                 await openIdentity();
+                ended();
                 return opened(view, view.root);
             }
             ownDrive = true;
             void openIdentity().catch(() => {});
-            const saved = await savedWorkspace(userId);
+            const saved = await savedWorkspace(userId, ended);
             if (saved) {
                 kept = saved;
                 void confirm().catch(() => {});
@@ -1138,10 +1151,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const view = await confirm();
             return opened(view, view.root!);
         })().catch((error: unknown) => {
-            opening = undefined;
+            if (opening === attempt) opening = undefined;
             throw error;
         });
-        return opening;
+        opening = attempt;
+        return attempt;
     }
     function opened(view: WorkspaceView, root: NodeView): OpenedDrive {
         return { workspaceId: view.workspaceId, root, changeSeq: view.changeSeq };
@@ -1158,9 +1172,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         return identity;
     }
-    /* The copy this device kept, its grant opened in the worker; null without one, or when it won't open. */
-    async function savedWorkspace(userId: string) {
+    /*
+     * The copy this device kept, its grant opened in the worker; null without one, or when it won't
+     * open. `ended` throws once the session it is opened for is over.
+     */
+    async function savedWorkspace(userId: string, ended: () => void) {
         const saved = await options.mirror?.savedWorkspace?.(userId).catch(() => null);
+        ended();
         if (!saved?.grant || !saved.root) return null;
         try {
             await worker('driveOpenWorkspace', {
@@ -1169,9 +1187,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 grant: saved.grant,
             });
         } catch {
+            ended();
             // Sealed under an account key this account has since replaced: the server's opens.
             return null;
         }
+        ended();
         return saved;
     }
     /*
@@ -1196,6 +1216,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!userId) throw new Error('Open Drive first.');
         const startedIn = session;
         const round = confirmations;
+        // Asked before the server is, so its answer is kept only where no sign-out came between.
+        const database = options.mirror?.database();
+        database?.catch(() => {});
         let view: WorkspaceView;
         try {
             view = await server.workspace();
@@ -1275,7 +1298,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // Where the server's feed stood as it answered: writes wait until this catalogue has filed it.
         if (confirmed.workspaceId === catalogueWorkspace) owe(confirmed.changeSeq);
         kept = undefined;
-        void options.mirror?.keepWorkspace?.(userId, confirmed).catch(() => {});
+        void database
+            ?.then((at) => options.mirror?.keepWorkspace?.(userId, confirmed, at))
+            .catch(() => {});
         if (drawn && !sameDrive(drawn, confirmed)) redraw(confirmed);
         return confirmed;
     }
@@ -1292,8 +1317,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const drawn = kept;
         kept = undefined;
         if (drawn) retired.add(drawn.workspaceId);
+        const startedIn = session;
         await options.mirror?.forgetWorkspace?.(userId).catch(() => {});
-        if (!drawn) return;
+        // Locked meanwhile: the drive open now, if any, is the next session's, and this is not its refusal.
+        if (!drawn || session !== startedIn) return;
         opening = undefined;
         await withdraw(drawn.workspaceId, error);
         tellWorkspace({ error });
@@ -1449,7 +1476,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * mirror was cleared), `refile` tells the catalogue to refile from the mirror's rows.
      *
      * A close() in between stops it before the next write: signing out clears the mirror, and
-     * a pull still on its way must not write the tree back.
+     * a pull still on its way must not write the tree back. Where another tab signed out and this
+     * one hasn't heard, the write is refused and the pull fails (TreeMirror.apply).
      */
     function pullFeed(workspaceId: string, from?: number) {
         const mirror = options.mirror!;
@@ -1458,6 +1486,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const arrived: NodeChange[] = [];
             let refile = false;
             if (generation !== startedIn) return { arrived, cursor: 0, refile };
+            // The one mirror this whole pull is for: deleted meanwhile, the pull ends there.
+            const database = await mirror.database();
             let mirrored = await mirror.cursor(workspaceId);
             // Another tab's pull put the device's copy past what this catalogue filed: what it
             // brought may re-key what this tab's worker holds, so writes wait until it is filed.
@@ -1498,7 +1528,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 }
                 for (const change of page.changes)
                     if (change.kind === 'node') remember([change.node]);
-                if (!(await mirror.apply(workspaceId, cursor, page.changes, page.nextCursor))) {
+                if (
+                    !(await mirror.apply(
+                        workspaceId,
+                        cursor,
+                        page.changes,
+                        page.nextCursor,
+                        database,
+                    ))
+                ) {
                     cursor = Math.min(cursor, await mirror.cursor(workspaceId));
                     if (cursor === 0 && from) refile = true;
                     continue;

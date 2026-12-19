@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { createSpaceRegistry, FAMILY_NOT_ACCEPTED, FOLDER_GONE } from './space-registry';
 
 /*
@@ -44,6 +44,25 @@ describe('space registry', () => {
         spaces.forget('ws-a');
         stop();
         expect(heard).toHaveLength(1);
+    });
+
+    test('a folder let go of closes its client, and so does every other of its family, whatever one that listens does', () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const spaces = createSpaceRegistry<Fake>(() => fake('personal'));
+        const clients = [fake('photos'), fake('papers')];
+        for (const [at, client] of clients.entries())
+            spaces.register(`ws-${at}`, { groupId: GROUP, client, refuseWrite: () => null });
+        const heard: string[] = [];
+        spaces.onForget(() => {
+            throw new Error('a query that would not go');
+        });
+        spaces.onForget((workspaceId) => void heard.push(workspaceId));
+        const began = spaces.turnOf(GROUP);
+        spaces.prune(GROUP, []);
+        expect(clients.map((client) => client.closed)).toEqual([1, 1]);
+        expect(heard).toEqual(['ws-0', 'ws-1']);
+        // A Trash run begun before sends nothing more.
+        expect(spaces.turnOf(GROUP)).toBeGreaterThan(began);
     });
 
     test('whether a family folder may be changed: its own answer, a forgotten one never, and unknown for the rest', () => {
