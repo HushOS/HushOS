@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { openDB } from 'idb';
+import { deleteDB, openDB } from 'idb';
 import { afterEach, describe, expect, test } from 'vitest';
 import {
     DriveApiError,
@@ -330,6 +330,66 @@ describe('a tab that slept past the tombstones', () => {
         expect(recentIds(client)).toEqual(['budget.xlsx']);
         expect(client.search('notes')).toEqual([]);
         expect((await mirror.rows(WS)).map((row) => row.id)).not.toContain('notes.md');
+    });
+});
+
+/*
+ * Signing out, or a family gone from this device, deletes a mirror's database, whichever tab it
+ * happens in; a tab that never heard of it still has the answer to its last request on the way.
+ */
+describe('a page still on its way when the mirror was wiped', () => {
+    /* A tab whose first page is held at the server, asked for and not answered. */
+    async function asking(name: string) {
+        const s = drive();
+        const changes = s.api.changes.bind(s.api);
+        let answer!: () => void;
+        const held = new Promise<void>((resolve) => (answer = resolve));
+        let asked!: () => void;
+        const onItsWay = new Promise<void>((resolve) => (asked = resolve));
+        let first = true;
+        s.api.changes = async (ws, since, limit) => {
+            // The session ended with the sign-out: only what was asked for before it is answered.
+            if (!first) throw new DriveApiError('Sign in again.', 'forbidden', 401);
+            first = false;
+            const page = await changes(ws, since, limit);
+            asked();
+            await held;
+            return page;
+        };
+        const building = tab(s.api, createIndexedDbMirror(name)).buildCatalogue(WS);
+        await onItsWay;
+        return { answer, building };
+    }
+
+    test('writes nothing of the account back', async () => {
+        const name = `mirror-${Math.random()}`;
+        const late = await asking(name);
+        await deleteDB(name);
+        late.answer();
+        await late.building;
+        const after = createIndexedDbMirror(name);
+        expect(await after.rows(WS)).toEqual([]);
+        expect(await after.workspaces()).toEqual([]);
+    });
+
+    test('adds nothing beside the tree of whoever signed in since', async () => {
+        const name = `mirror-${Math.random()}`;
+        const late = await asking(name);
+        await deleteDB(name);
+        const next = createIndexedDbMirror(name);
+        const theirs = { id: 'theirs', workspaceId: 'ws-next', parentId: null, kind: 'folder' };
+        await next.cursor('ws-next');
+        await next.apply(
+            'ws-next',
+            0,
+            [{ kind: 'node', changeSeq: 1, node: theirs as NodeView }],
+            1,
+        );
+        late.answer();
+        await late.building;
+        expect(await next.rows(WS)).toEqual([]);
+        expect(await next.workspaces()).toEqual(['ws-next']);
+        expect((await next.rows('ws-next')).map((row) => row.id)).toEqual(['theirs']);
     });
 });
 

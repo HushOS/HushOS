@@ -26,6 +26,10 @@ export interface TreeMirror {
      * after it was asked for and the cursor would claim the gap: the caller pulls again from
      * no later than the cursor.
      *
+     * So is a page asked for before the whole mirror was wiped (a sign-out, a family gone from
+     * this device), by this tab or another, whatever it was asked from: nothing of what was wiped
+     * is written back. Asking again asks the server, as whoever is signed in by then.
+     *
      * A folder's tombstone takes the folder's row alone and is remembered (`purged`), in the same
      * write. What was inside stays until each row's own tombstone, minutes later, when the server's
      * purge job reaches it. Never drop it with the folder: one of those rows may have been moved
@@ -64,7 +68,8 @@ export interface TreeMirror {
      * The workspace as the server last served it to `userId`, its grant sealed under the account
      * key as served, so a reload draws before the server is asked (docs/fast-open-design.md, rules
      * 1 and 9): for drawing only, never for a write. Null when none is kept. Gone with `clear()`
-     * (signing out deletes the whole database), and forgotten when the server refuses it.
+     * (signing out deletes the whole database), and forgotten when the server refuses it. Never
+     * kept over a wipe since `savedWorkspace` was read for that account: see `apply`.
      */
     savedWorkspace?(userId: string): Promise<WorkspaceView | null>;
     keepWorkspace?(userId: string, view: WorkspaceView): Promise<void>;
@@ -78,6 +83,13 @@ export interface TreeMirror {
  */
 const SAVED_WORKSPACE = 'workspace:';
 const isSavedWorkspace = (key: string) => key.startsWith(SAVED_WORKSPACE);
+/*
+ * Which database this is, in a record like those (of no account): deleted and made again, it is
+ * another. What a tab fetched for the one before is not written into it, checked in the write's own
+ * transaction, so the answer never depends on whether this tab heard of the deletion.
+ */
+const MADE = SAVED_WORKSPACE;
+const made = (): CursorRecord => ({ workspaceId: MADE, cursor: 0, made: crypto.randomUUID() });
 
 interface Schema extends DBSchema {
     nodes: { key: string; value: NodeView; indexes: { workspace: string } };
@@ -94,6 +106,8 @@ type CursorRecord = {
     purged?: string[];
     /* Only on a saved workspace's record (`SAVED_WORKSPACE`). */
     view?: WorkspaceView;
+    /* Only on `MADE`; none in a database an earlier version of the app made. */
+    made?: string;
 };
 
 /* The folders of `purged` that some row is in. */
@@ -126,12 +140,26 @@ export function createIndexedDbMirror(name = 'hushos-drive-mirror'): TreeMirror 
     // makes it let go at once rather than block that; the next read opens it again.
     const open = cachedConnection<Schema>(name, 1, (db) => {
         db.createObjectStore('nodes', { keyPath: 'id' }).createIndex('workspace', 'workspaceId');
-        db.createObjectStore('cursors', { keyPath: 'workspaceId' });
+        void db.createObjectStore('cursors', { keyPath: 'workspaceId' }).put(made());
     });
+    /* The database each workspace's cursor, or saved copy, was last read from: what is fetched next is for that one. */
+    const readFrom = new Map<string, string | undefined>();
+    async function read(key: string) {
+        const tx = (await open()).transaction('cursors');
+        const [record, self] = await Promise.all([tx.store.get(key), tx.store.get(MADE)]);
+        readFrom.set(key, self?.made);
+        return record;
+    }
+    /* Whether the database was wiped since `key` was read, asked in the transaction that writes it. */
+    async function wipedSince(
+        key: string,
+        cursors: { get(key: string): Promise<CursorRecord | undefined> },
+    ) {
+        return readFrom.has(key) && readFrom.get(key) !== (await cursors.get(MADE))?.made;
+    }
     return {
         async cursor(workspaceId) {
-            const db = await open();
-            return (await db.get('cursors', workspaceId))?.cursor ?? 0;
+            return (await read(workspaceId))?.cursor ?? 0;
         },
         async apply(workspaceId, from, changes, nextCursor) {
             const db = await open();
@@ -140,7 +168,7 @@ export function createIndexedDbMirror(name = 'hushos-drive-mirror'): TreeMirror 
             const cursors = tx.objectStore('cursors');
             const record = await cursors.get(workspaceId);
             const current = record?.cursor ?? 0;
-            if (from > current) {
+            if (from > current || (await wipedSince(workspaceId, cursors))) {
                 await tx.done;
                 return false;
             }
@@ -191,6 +219,7 @@ export function createIndexedDbMirror(name = 'hushos-drive-mirror'): TreeMirror 
             if (workspaceId === undefined) {
                 await tx.objectStore('nodes').clear();
                 await tx.objectStore('cursors').clear();
+                await tx.objectStore('cursors').put(made());
             } else await clearWorkspace(tx, workspaceId);
             await tx.done;
         },
@@ -199,12 +228,14 @@ export function createIndexedDbMirror(name = 'hushos-drive-mirror'): TreeMirror 
             return (await db.getAllKeys('cursors')).filter((key) => !isSavedWorkspace(key));
         },
         async savedWorkspace(userId) {
-            const db = await open();
-            return (await db.get('cursors', SAVED_WORKSPACE + userId))?.view ?? null;
+            return (await read(SAVED_WORKSPACE + userId))?.view ?? null;
         },
         async keepWorkspace(userId, view) {
-            const db = await open();
-            await db.put('cursors', { workspaceId: SAVED_WORKSPACE + userId, cursor: 0, view });
+            const key = SAVED_WORKSPACE + userId;
+            const tx = (await open()).transaction('cursors', 'readwrite');
+            if (!(await wipedSince(key, tx.store)))
+                await tx.store.put({ workspaceId: key, cursor: 0, view });
+            await tx.done;
         },
         async forgetWorkspace(userId) {
             const db = await open();
