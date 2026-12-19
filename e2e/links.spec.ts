@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 import {
     grip,
     newContext,
@@ -341,4 +341,52 @@ test('a link made right after stopping one opens, and a stopped link leaves no p
     await expect(copy).toHaveCount(0);
     await expect(dialog(owner).getByRole('button', { name: 'New link' })).toBeVisible();
     await owner.keyboard.press('Escape');
+});
+
+test('a second link turned off while the first one’s keys change waits, says so, and is turned off', async ({
+    browser,
+}) => {
+    test.setTimeout(240_000);
+    const person = await (await newContext(browser)).newPage();
+    await registerAccount(person);
+    await newFolder(person);
+    await person.getByPlaceholder('Reports/2026').fill('Twice');
+    await person.keyboard.press('Enter');
+    await expect(person.getByRole('button', { name: 'More for Twice', exact: true })).toBeVisible();
+    await person.getByRole('button', { name: 'More for Twice', exact: true }).click();
+    await person.getByRole('menuitem', { name: /^Share/ }).click();
+    await newLink(person);
+    await newLink(person);
+    const links = dialog(person).locator('[data-link]');
+    await expect(links).toHaveCount(2);
+    const turnOff = async () => {
+        await linkAction(links.first(), 'Turn off link');
+        await dialog(person).getByRole('button', { name: 'Turn off link' }).click();
+    };
+
+    // The new keys on their way to the server, and no answer yet.
+    const batches: Route[] = [];
+    let answering = false;
+    await person.route('**/rotation/nodes*', (route) =>
+        answering ? route.continue() : void batches.push(route),
+    );
+    await turnOff();
+    await expect(links).toHaveCount(1);
+    await expect.poll(() => batches.length, { timeout: 60_000 }).toBe(1);
+    let stopped = 0;
+    person.on('request', (request) => {
+        if (request.method() === 'DELETE' && /\/links\//.test(request.url())) stopped++;
+    });
+    await turnOff();
+    const waiting = person.getByText('Finishing a key change');
+    await expect(waiting).toBeVisible();
+    expect(stopped).toBe(0);
+    await expect(links).toHaveCount(1);
+
+    answering = true;
+    await Promise.all(batches.map((route) => route.continue()));
+    await expect(links).toHaveCount(0, { timeout: 60_000 });
+    await expect(waiting).toHaveCount(0);
+    expect(stopped).toBe(1);
+    await person.context().close();
 });

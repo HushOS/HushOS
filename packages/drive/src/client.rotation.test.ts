@@ -7,7 +7,13 @@ import type { DriveApi, NodeView, RotateNodeWire, RotationWorkNode, UploadNodeIn
 import { DriveApiError } from './api';
 import { createDriveClient, type DriveNode, type Rpc } from './client';
 import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
-import { createWriteGate, DRIVE_CLOSED, KEY_CHANGE_GIVE_UP_MS, NOT_CAUGHT_UP } from './write-gate';
+import {
+    createWriteGate,
+    DRIVE_CLOSED,
+    KEY_CHANGE_GIVE_UP_MS,
+    NOT_CAUGHT_UP,
+    isUnsent,
+} from './write-gate';
 import { createMemoryMirror } from './mirror';
 import { createTransferManager } from './transfers';
 
@@ -30,7 +36,8 @@ const uuid = (c: string) =>
     `${c.repeat(8)}-${c.repeat(4)}-4${c.repeat(3)}-8${c.repeat(3)}-${c.repeat(12)}`;
 // ROOT ─ S (rotated) ─ P ─ C ─ D, and S ─ Q beside P; ROOT ─ M beside S, made since the
 // rotation began (its key epoch above the target), which a move takes into P.
-const [ROOT, S, P, Q, C, D, M] = ['a', 'b', 'c', 'd', 'e', 'f', '9'].map(uuid) as [
+const [ROOT, S, P, Q, C, D, M, N] = ['a', 'b', 'c', 'd', 'e', 'f', '9', '8'].map(uuid) as [
+    string,
     string,
     string,
     string,
@@ -47,6 +54,7 @@ const NAMES: Record<string, string> = {
     [C]: 'C',
     [D]: 'D',
     [M]: 'M',
+    [N]: 'N',
 };
 const TREE: [id: string, parent: string | null, epoch: number][] = [
     [ROOT, null, 1],
@@ -56,6 +64,7 @@ const TREE: [id: string, parent: string | null, epoch: number][] = [
     [C, P, 5],
     [D, C, 6],
     [M, ROOT, 50],
+    [N, ROOT, 51],
 ];
 const TARGET = 10;
 
@@ -835,7 +844,11 @@ describe('the device’s copy beside a rotation', () => {
                 hasMore: false,
             };
         },
-        more: { gate?: boolean; rotationPartBytes?: number } = {},
+        more: {
+            gate?: boolean;
+            rotationPartBytes?: number;
+            onWait?: (why: string) => () => void;
+        } = {},
     ) {
         const call = (await h.open('reload-device')) as unknown as Rpc;
         const api = { ...h.api, changes: async (_ws: string, since: number) => changes(since) };
@@ -848,6 +861,7 @@ describe('the device’s copy beside a rotation', () => {
                 mirror,
                 signers: async () => ({}),
                 writeGraceMs: gate ? 15_000 : 0,
+                onWait: more.onWait,
                 ...(gate ? { writeGate: gate } : {}),
                 ...(more.rotationPartBytes ? { rotationPartBytes: more.rotationPartBytes } : {}),
             },
@@ -966,34 +980,41 @@ describe('the device’s copy beside a rotation', () => {
             await answered;
             return rotateNodes(...args);
         }) as typeof rotateNodes;
+        // What the person is told a write waits for, now and so far.
+        const told = { now: [] as string[], ever: [] as string[] };
+        const onWait = (why: string) => {
+            told.ever.push(why);
+            told.now.push(why);
+            return () => void told.now.splice(told.now.indexOf(why), 1);
+        };
         const client = await reload(h, await mirrorOf(copyOf(h)), undefined, undefined, {
             gate: true,
+            onWait,
         });
         await client.buildCatalogue(WS);
         const rotating = client.rotate(h.row(S) as never).catch(() => {});
         await expect.poll(() => sent).toBe(true);
-        return { h, client, answer, rotating };
+        return { h, client, answer, rotating, told, onWait };
     }
 
     test('queued work gives a stalled key change as long as an upload does, saying what it waits for, then is refused', async () => {
-        const { client, answer, rotating } = await midBatch();
+        const { client, answer, rotating, told, onWait } = await midBatch();
         vi.useFakeTimers();
         try {
-            const said: string[] = [];
             const ended: string[] = [];
-            const start = Date.now();
             const waiting = client
-                .admitQueued(WS, (why) => said.push(why))
+                .admitQueued(WS, onWait)
                 .catch((error: Error) => ended.push(error.message));
             await vi.advanceTimersByTimeAsync(1_000);
             // A moment is nothing to say.
-            expect(said).toEqual([]);
-            await vi.advanceTimersByTimeAsync(10 * 60_000);
-            expect(said).toEqual([KEY_CHANGE_PENDING]);
+            expect(told.ever).toEqual([]);
+            await vi.advanceTimersByTimeAsync(KEY_CHANGE_GIVE_UP_MS - 2_000);
+            expect(told.now).toEqual([KEY_CHANGE_PENDING]);
             expect(ended).toEqual([]);
-            await vi.advanceTimersByTimeAsync(KEY_CHANGE_GIVE_UP_MS - (Date.now() - start));
+            await vi.advanceTimersByTimeAsync(1_000);
             await waiting;
             expect(ended).toEqual([KEY_CHANGE_PENDING]);
+            expect(told).toEqual({ now: [], ever: [KEY_CHANGE_PENDING] });
         } finally {
             vi.useRealTimers();
             answer();
@@ -1013,33 +1034,122 @@ describe('the device’s copy beside a rotation', () => {
         await rotating;
     });
 
-    test.each(['moved', 'deleted', 'stopped'] as const)(
-        'while a batch of this tab’s own key change is on its way, an item %s waits for it and then goes',
+    /* What a person presses that waits out this tab's own key change, and the requests that went. */
+    async function pressed() {
+        const sent: string[] = [];
+        const route = (name: string, answer: unknown) => async () => {
+            sent.push(name);
+            return answer;
+        };
+        const held = await midBatch({
+            trashBatch: route('trash', { results: [] }),
+            restoreBatch: route('restore', { results: [] }),
+            purge: route('purge', { ok: true }),
+            revokeLink: route('stop', { ok: true }),
+            updateLink: route('date', { link: {} }),
+            discardVersion: route('discard', { ok: true }),
+            removeUnsharedCopy: route('copy', { ok: true }),
+            emptyTrash: route('empty', { purged: 1, remaining: 0 }),
+            discardSupersededVersions: route('discard all', { discarded: 1, remaining: 0 }),
+        });
+        const { client, h } = held;
+        const { children } = await client.listFolder(ROOT);
+        const [item, into] = [M, N].map((id) => children.find((child) => child.id === id)!);
+        const link = { id: 'link-1', keyEpoch: 1 } as never;
+        const press = {
+            move: () => client.move(item!, into!),
+            trash: () => client.trashMany(WS, [M]),
+            restore: () => client.restoreMany(WS, [M]),
+            purge: () => client.purge(item!),
+            stop: () => client.revokeLink(item!, link),
+            date: () => client.updateLink(item!, link, { expiresAt: null }),
+            discard: () => client.discardVersion(item!, 'version-1'),
+        };
+        const went = () => (h.row(M).parentId === N ? [...sent, 'move'] : sent);
+        return { ...held, item: item!, press, went };
+    }
+    const PRESSED = ['move', 'trash', 'restore', 'purge', 'stop', 'date', 'discard'] as const;
+
+    test.each(PRESSED)(
+        'pressed while a batch of this tab’s own key change is on its way: %s waits for it, then goes',
         async (what) => {
-            let sent = 0;
-            const { h, client, answer, rotating } = await midBatch({
-                trashBatch: async () => (sent++, { results: [] }),
-                revokeLink: async () => (sent++, { ok: true }),
-            });
-            const root = await client.listFolder(ROOT);
-            const item = root.children.find((child) => child.id === M)!;
-            let ended = false;
-            const writing = {
-                moved: () => client.move(item, root.folder),
-                deleted: () => client.trashMany(WS, [M]),
-                stopped: () => client.revokeLink(item, { id: 'link-1' } as never),
-            }
-                [what]()
-                .then(() => (ended = true));
+            const { press, went, answer, rotating } = await pressed();
+            const writing = press[what]();
             await new Promise((resolve) => setImmediate(resolve));
-            expect([ended, sent]).toEqual([false, 0]);
+            expect(went()).toEqual([]);
             answer();
             await rotating;
             await writing;
-            if (what === 'moved') expect(h.row(M).parentId).toBe(ROOT);
-            else expect(sent).toBe(1);
+            expect(went()).toEqual([what]);
         },
     );
+
+    test.each(PRESSED)(
+        'a batch that hangs: %s says what it waits for, and is refused in half a minute, unsent',
+        async (what) => {
+            const { press, went, told, answer, rotating } = await pressed();
+            vi.useFakeTimers();
+            try {
+                let refused: unknown;
+                const writing = press[what]().catch((error: unknown) => (refused = error));
+                await vi.advanceTimersByTimeAsync(3_000);
+                expect(told.now).toEqual([KEY_CHANGE_PENDING]);
+                expect(refused).toBeUndefined();
+                await vi.advanceTimersByTimeAsync(28_000);
+                await writing;
+                expect((refused as Error).message).toBe(KEY_CHANGE_PENDING);
+                expect(isUnsent(refused)).toBe(true);
+                expect(told.now).toEqual([]);
+            } finally {
+                vi.useRealTimers();
+                answer();
+                await rotating;
+            }
+            expect(went()).toEqual([]);
+        },
+    );
+
+    test.each(PRESSED)('Drive locked while it waits: %s is never sent', async (what) => {
+        const { press, went, client, answer, rotating } = await pressed();
+        const writing = press[what]().then(
+            () => 'sent',
+            (error: Error) => error.message,
+        );
+        await new Promise((resolve) => setImmediate(resolve));
+        client.close();
+        expect(await writing).toBe(DRIVE_CLOSED);
+        answer();
+        await rotating;
+        expect(went()).toEqual([]);
+    });
+
+    test('Drive locked while a copy’s removal waits: the copy is said to be left, and nothing is sent', async () => {
+        const { client, item, went, answer, rotating } = await pressed();
+        const removing = client.removeUnsharedCopy(item, 'version-1', ROOT);
+        await new Promise((resolve) => setImmediate(resolve));
+        client.close();
+        expect(await removing).toBe('left');
+        answer();
+        await rotating;
+        expect(went()).toEqual([]);
+    });
+
+    test('emptying the Trash, or every earlier version, never waits: what came there meanwhile would go unseen', async () => {
+        const { client, went, answer, rotating } = await pressed();
+        const ended = Promise.all(
+            [client.emptyTrash(), client.discardSupersededVersions()].map((asked) =>
+                asked.then(
+                    () => 'sent',
+                    (error: Error) => error.message,
+                ),
+            ),
+        );
+        // Refused with the batch still out, not once it is answered.
+        expect(await ended).toEqual([KEY_CHANGE_PENDING, KEY_CHANGE_PENDING]);
+        answer();
+        await rotating;
+        expect(went()).toEqual([]);
+    });
 
     test('a move into the folder being re-keyed, dropped while its batch is on its way, lands under the new key', async () => {
         const { h, client, answer, rotating } = await midBatch();

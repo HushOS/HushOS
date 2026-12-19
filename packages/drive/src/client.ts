@@ -373,6 +373,11 @@ export type DriveClientOptions = {
      */
     writeGraceMs?: number;
     /*
+     * Says what a write is held back for, once that is more than a moment (`aloud`); what it
+     * returns takes that back, as the write goes on or is refused.
+     */
+    onWait?: (why: string) => () => void;
+    /*
      * Opens this account's identity in the worker: every write is signed with
      * it, and every check and share needs it. Started by `open`, and waited for
      * by everything but drawing (`ready`).
@@ -622,6 +627,13 @@ export class GrantUnrecordedError<T = unknown> extends Error {
 }
 /* What a new node's metadata is signed as: each rename or tag after it is one more. */
 const CREATED_METADATA_VERSION = 1;
+/* How long a wait to write lasts before it is said (`aloud`): less is nothing to say. */
+const WAIT_SAID_MS = 2_000;
+/*
+ * How long what someone pressed waits out a key change: as long as the app gives a request, so one
+ * that hangs is told, not left looking dead. Queued work has KEY_CHANGE_GIVE_UP_MS.
+ */
+const PRESSED_WAIT_MS = 30_000;
 const isKeysPending = (error: unknown) =>
     error instanceof Error && error.message === KEY_CHANGE_PENDING;
 /* Whether a seal or its write was refused for what a fresh look at the item may settle: its key moved. */
@@ -760,13 +772,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * session, and a check or a share needs the identity. Drawing never waits for either.
      */
     const rpc: Rpc = async (operation, input, rpcOptions) => {
+        const startedIn = session;
         if (!NEVER_WAITS.has(operation)) await ready(targetOf(input));
         if (SEALS.has(operation)) {
             const target = targetOf(input);
-            // A batch of this tab's own key change is let settle before anything is wrapped, as
-            // `ready` is waited for: its request answers or times out in seconds, and the caller's
-            // last checks come at the send. Behind, it is refused at once.
-            if (target !== undefined) await keysSettled(target);
+            // A batch of this tab's own key change is let settle before anything is wrapped; the
+            // caller's last checks come at the send. Behind, it is refused at once, and so is another
+            // key change's own seal, which is asked for again (`rotate`).
+            if (target !== undefined && operation !== 'driveRotateNodes')
+                await pastKeyChange(target, startedIn);
             const refused = target === undefined ? null : refuseWrite(target);
             if (refused) throw new WriteRefused(refused);
         }
@@ -2165,37 +2179,66 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         for (const wake of keyWaiters) wake();
         keyWaiters.clear();
     }
+    /* `keysSettled`, refused once `deadline` is past with the keys still held, or once Drive locks. */
+    async function keysBy(workspaceId: string, startedIn: number, deadline: number) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const late = new Promise<true>((resolve) => {
+            timer = setTimeout(() => resolve(true), Math.max(0, deadline - Date.now()));
+        });
+        const gaveUp = await Promise.race([keysSettled(workspaceId), late]);
+        clearTimeout(timer);
+        if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
+        if (gaveUp) throw new WriteRefused(KEY_CHANGE_PENDING);
+    }
+    /* A wait for `workspaceId` to take writes, said by `onWait` while it lasts if it is more than a moment. */
+    async function aloud<T>(
+        workspaceId: string,
+        onWait: DriveClientOptions['onWait'],
+        wait: () => Promise<T>,
+    ) {
+        const startedIn = session;
+        let over: (() => void) | undefined;
+        const moment = setTimeout(() => {
+            const why = session === startedIn && writeRefusal(workspaceId);
+            if (why) over = onWait?.(why);
+        }, WAIT_SAID_MS);
+        try {
+            return await wait();
+        } finally {
+            clearTimeout(moment);
+            over?.();
+        }
+    }
+    /*
+     * What someone pressed, held back by a key change of this tab's own: waited out until `deadline`,
+     * then refused as that, for them to try again. Refused too once Drive locked since `startedIn`,
+     * whatever it waited for: what was asked of one session is never sent in the next.
+     */
+    async function pastKeyChange(
+        workspaceId: string,
+        startedIn: number,
+        deadline = Date.now() + PRESSED_WAIT_MS,
+    ) {
+        await aloud(workspaceId, options.onWait, () => keysBy(workspaceId, startedIn, deadline));
+    }
     /*
      * `admitWrite` for work with no row of its own to wait in: a rotation's next batch, the folders a
      * drop or a save run makes, an earlier version deleted after a save. Waits out a key change of this
-     * tab's too, for as long as an upload does, then refuses it. `onWait` hears once what is waited
-     * for, when it is more than a moment. A lock ends it: refused as this place's, never let through.
+     * tab's too, for as long as an upload does, then refuses it. Silent without `onWait`.
      */
-    async function admitQueued(workspaceId: string, onWait?: (why: string) => void) {
+    async function admitQueued(workspaceId: string, onWait?: DriveClientOptions['onWait']) {
         const startedIn = session;
         const deadline = Date.now() + KEY_CHANGE_GIVE_UP_MS;
-        const moment = setTimeout(() => {
-            const why = session === startedIn && writeRefusal(workspaceId);
-            if (why) onWait?.(why);
-        }, 2_000);
-        try {
+        await aloud(workspaceId, onWait, async () => {
             for (;;) {
-                let giveUp: ReturnType<typeof setTimeout> | undefined;
-                const late = new Promise<void>((resolve) => {
-                    giveUp = setTimeout(resolve, deadline - Date.now());
-                });
-                await Promise.race([keysSettled(workspaceId), late]);
-                clearTimeout(giveUp);
-                if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
+                await keysBy(workspaceId, startedIn, deadline);
                 try {
                     return await admitWrite(workspaceId);
                 } catch (error) {
-                    if (!isKeysPending(error) || Date.now() >= deadline) throw error;
+                    if (!isKeysPending(error)) throw error;
                 }
             }
-        } finally {
-            clearTimeout(moment);
-        }
+        });
     }
     /*
      * One loop for everything that waits, so six uploads don't each ask the server again; a lock ends
@@ -2292,18 +2335,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * (`how.check`) made only once the write gate has admitted it, right where it leaves
      * (`WriteGate.dispatch`). The drive is confirmed first (`ready`); `send` calls one write of
      * `server` (gated), synchronously. What either throws leaves the request unsent (`isUnsent`).
-     * `sealsNothing` (a removal, a share or link stopped) waits out a batch of this tab's own key
-     * change first: stopping a second share goes right after the first. What carries a key never waits
-     * here, sealed: it would leave under the key the batch replaced.
+     * `waits` (an item named and nothing sealed: one removed, a share or link stopped) waits out a
+     * batch of this tab's own key change first: stopping a second share goes right after the first.
+     * What carries a key never waits here, sealed: it would leave under the key the batch replaced.
+     * Nor does what empties a place whole: it would take what came there during the wait, unseen.
      */
     async function sendAdmitted<T>(
         workspaceId: string,
         beforeSend: (() => void | Promise<void>) | undefined,
         send: () => Promise<T>,
-        how: { commits?: boolean; check?: () => void; sealsNothing?: boolean } = {},
+        how: { commits?: boolean; check?: () => void; waits?: boolean } = {},
     ): Promise<T> {
+        const startedIn = session;
         await ready(workspaceId);
-        if (how.sealsNothing) await keysSettled(workspaceId);
+        if (how.waits) await pastKeyChange(workspaceId, startedIn);
         const gate = options.writeGate;
         // Through the gate's dispatch boundary, so the final checks come after admission.
         if ((beforeSend || how.check) && gate?.gates(server))
@@ -3198,13 +3243,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      */
     async function move(node: DriveNode, destination: DriveNode) {
         const startedIn = session;
+        const deadline = Date.now() + PRESSED_WAIT_MS;
         for (let item = node, into = destination, tries = 1; ; tries++) {
             try {
                 return await moveOnce(item, into);
             } catch (error) {
                 if (tries === 5 || !keyMoved(error)) throw error;
-                await keysSettled(node.workspaceId);
-                if (session !== startedIn) throw error;
+                await pastKeyChange(node.workspaceId, startedIn, deadline);
                 const now = await lookAgain(item).catch(() => undefined);
                 const there = await lookAgain(into).catch(() => undefined);
                 if (!there || now?.parentId !== node.parentId) throw error;
@@ -3441,7 +3486,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         parentId,
                         metadataVersion: CREATED_METADATA_VERSION,
                     }),
-                { sealsNothing: true },
+                { waits: true },
             );
             return 'gone';
         } catch (error) {
@@ -3455,7 +3500,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             node.workspaceId,
             undefined,
             () => server.discardVersion(node.workspaceId, versionId, whileCurrent),
-            { sealsNothing: true },
+            { waits: true },
         );
     }
 
@@ -3712,7 +3757,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     },
                     () => server.revokeShare(node.workspaceId, share.id),
                     // Once off the ledger, sent: the stop the person asked for.
-                    { commits: true, sealsNothing: true },
+                    { commits: true, waits: true },
                 ),
             );
         } catch (error) {
@@ -4149,7 +4194,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         seal,
                         expiresAt: input.expiresAt,
                     }),
-                { sealsNothing: !seal },
+                { waits: !seal },
             )
         ).link;
     }
@@ -4179,7 +4224,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         await ready(node.workspaceId);
                     },
                     () => server.revokeLink(node.workspaceId, link.id),
-                    { commits: true, sealsNothing: true },
+                    { commits: true, waits: true },
                 ),
             );
         } catch (error) {
@@ -5058,7 +5103,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 (
                     await sendAdmitted(ws, undefined, () => server.restore(ws, node.id), {
                         check: beforeSend,
-                        sealsNothing: true,
+                        waits: true,
                     })
                 ).node,
             );
@@ -5097,7 +5142,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     function trashMany(workspaceId: string, nodeIds: string[], beforeSend?: () => void) {
         return sendAdmitted(workspaceId, undefined, () => server.trashBatch(workspaceId, nodeIds), {
             check: beforeSend,
-            sealsNothing: true,
+            waits: true,
         });
     }
     function restoreMany(workspaceId: string, nodeIds: string[], beforeSend?: () => void) {
@@ -5105,14 +5150,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             workspaceId,
             undefined,
             () => server.restoreBatch(workspaceId, nodeIds),
-            { check: beforeSend, sealsNothing: true },
+            { check: beforeSend, waits: true },
         );
     }
     /* Delete forever for a selection in this workspace's trash, in one request (api.ts purgeBatch). */
     function purgeMany(workspaceId: string, nodeIds: string[], beforeSend?: () => void) {
         return sendAdmitted(workspaceId, undefined, () => server.purgeBatch(workspaceId, nodeIds), {
             check: beforeSend,
-            sealsNothing: true,
+            waits: true,
         });
     }
 
@@ -5122,7 +5167,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             node.workspaceId,
             undefined,
             () => server.purge(node.workspaceId, node.id),
-            { sealsNothing: true },
+            { waits: true },
         );
     }
     /* One batch of the trash; returns how many roots are still waiting. */
@@ -5131,7 +5176,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const ws = ownDriveNow();
         return sendAdmitted(ws, undefined, () => server.emptyTrash(ws), {
             check: beforeSend,
-            sealsNothing: true,
         });
     }
     /* What could be freed without losing anything current. */
@@ -5143,7 +5187,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const ws = ownDriveNow();
         return sendAdmitted(ws, undefined, () => server.discardSupersededVersions(ws), {
             check: beforeSend,
-            sealsNothing: true,
         });
     }
 
