@@ -235,7 +235,7 @@ object PdfPages {
     fun afterStop(error: Throwable, stopped: SaveRunStopped): Throwable {
         if (error is kotlinx.coroutines.CancellationException || error is ImagesPdf.StoppedWhileSaving) return stopped
         if (stopped.sessionRefused) return stopped
-        if (stopped.cleanup != SaveCleanup.LEFT) return error
+        if (!stopped.cleanup.leavesSome) return error
         val reason = (error as? ImagesPdfRefused)?.message ?: (error as? ToolFailed)?.message ?: com.hushos.core.toolFailedMessage()
         return ImagesPdfRefused("$reason ${stopped.message}")
     }

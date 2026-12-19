@@ -441,7 +441,7 @@ object Extract {
             kept.saved.get()?.let { throw it }
             val said = kept.thrown(error)
             // What could not be removed is said with the failure.
-            if (how != null && how.cleanup == SaveCleanup.LEFT) throw ExtractRefused("${said.message ?: toolFailedMessage()} ${how.message}")
+            if (how != null && how.cleanup.leavesSome) throw ExtractRefused("${said.message ?: toolFailedMessage()} ${how.message}")
             if (error is kotlinx.coroutines.CancellationException) throw error
             throw said
         } finally {

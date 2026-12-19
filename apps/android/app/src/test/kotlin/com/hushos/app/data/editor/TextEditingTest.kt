@@ -295,6 +295,7 @@ class TextEditingTest {
         override fun trash(ids: List<String>, workspaceId: String) = emptyMap<String, SaveItemFate>()
         override fun purge(ids: List<String>, workspaceId: String) = emptyMap<String, SaveItemFate>()
         override fun mayPurge(workspaceId: String): Boolean? = true
+        override fun changedSince(workspaceId: String, since: Int) = error("a run that makes no folder looks into none")
     }
 
     private val folder = Opened(NodeView("f", "ws", "root", "folder", 1uL, 1uL, "", 1uL, "", null, null, null, null), NodeMetadata("f", null, null, null, emptyMap()))

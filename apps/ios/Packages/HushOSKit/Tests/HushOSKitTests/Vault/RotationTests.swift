@@ -371,6 +371,8 @@ final class FakeDrive: @unchecked Sendable {
     var onPart: ((Data) -> Void)?
     /* Runs as a completion arrives, before it is answered (another device saving first). */
     var beforeComplete: (() -> Void)?
+    /* The change a create is numbered: past a feed's head, for a test whose device has read one. */
+    var madeAt = 1
     /* Nodes in the trash: nothing under one is listed (409 `trashed`), and a save held to a folder finds it gone. */
     var trashed: Set<String> = []
     private func inTrash(_ id: String) -> Bool { trashed.contains(id) || ancestors(of: id).contains { trashed.contains($0.id) } }
@@ -602,7 +604,7 @@ final class FakeDrive: @unchecked Sendable {
         var node = NodeView(id: id, workspaceId: workspace, parentId: wire["parentId"] as? String, kind: kind,
                             keyEpoch: (wire["keyEpoch"] as? NSNumber)?.uint64Value ?? 1, parentKeyEpoch: (wire["parentKeyEpoch"] as? NSNumber)?.uint64Value ?? 1,
                             keyEnvelope: wire["keyEnvelope"] as? String ?? "", metadataVersion: 1, metadataEnvelope: wire["metadataEnvelope"] as? String ?? "",
-                            currentVersion: version, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
+                            currentVersion: version, trashedAt: nil, changeSeq: madeAt, createdAt: nil, updatedAt: nil)
         node.metadataSigner = writer
         node.metadataSignature = wire["metadataSignature"] as? String
         nodes[id] = node

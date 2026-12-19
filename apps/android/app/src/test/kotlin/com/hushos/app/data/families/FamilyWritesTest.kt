@@ -89,7 +89,9 @@ class FamilyWritesTest {
      * A save run into the family's top folder, end to end through the real vault: a folder, a file in it, and a new version
      * of Sam's file, each through the family's write gate. Then a cancel: the folder and the file go to the Trash and are
      * deleted forever, through the gate too; the version is kept. Fails if the clean-up's trash or purge is sent outside a
-     * write the gate knows (it would be refused before it left, and the results left behind).
+     * write the gate knows (it would be refused before it left, and the results left behind). The same cancel after Sam
+     * put a file of theirs in that folder leaves it in the family's Trash with their file: fails if it is deleted for
+     * everyone.
      */
     @Test
     fun aSaveRunIntoAFamilyFolderSavesThroughTheGateAndACancelRemovesWhatItMade() {
@@ -138,6 +140,13 @@ class FamilyWritesTest {
         assertNull(runCatching { server.node(out.id) }.getOrNull())
         assertNull(runCatching { server.node(made.id) }.getOrNull())
         assertNotNull(server.node(family.fileId).version)
+        assertTrue(rows.list().isEmpty())
+        val again = SaveRun.start(writer, listOf(top), emptyList(), rows, pause = {})
+        val filled = again.folder("Out", SaveSources.OwnWriting, top)
+        server.moveAs(family.fileId, filled.id)
+        assertEquals(SaveCleanup.KEPT_IN_TRASH, again.cancel().cleanup)
+        assertNotNull(server.node(filled.id).trashedAt)
+        assertEquals(filled.id, server.node(family.fileId).parentId)
         assertTrue(rows.list().isEmpty())
         server.extraRoutes = previous
     }

@@ -250,7 +250,7 @@ object Compress {
             if (error is SaveRefused || error is SaveRunStopped) throw error
             refused.get()?.let { code ->
                 val words = words(code)
-                throw CompressRefused(if (how.cleanup == SaveCleanup.LEFT) "$words ${how.message}" else words)
+                throw CompressRefused(if (how.cleanup.leavesSome) "$words ${how.message}" else words)
             }
             throw error
         } finally {
