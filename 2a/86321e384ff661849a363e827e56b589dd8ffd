@@ -1,0 +1,14 @@
+apps/web/src/lib/account/session-notices.test.tsx
+  h_f7ba60a6997566 19,24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2a86321e384ff661849a363e827e56b589dd8ffd",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
