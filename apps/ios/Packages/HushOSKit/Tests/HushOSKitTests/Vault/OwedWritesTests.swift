@@ -300,7 +300,7 @@ extension OnFakeDrive {
             })
             Issue.record("said done")
         } catch {
-            #expect(error.localizedDescription.contains("couldn’t be saved on your phone"), "\(error.localizedDescription)")
+            #expect(error.localizedDescription.contains("couldn’t be saved on your phone") && !error.localizedDescription.contains("tries again"), "\(error.localizedDescription)")
         }
         if disk == "unreadable" { #expect(try Data(contentsOf: url) == held) }
         // Owed all the same while the app runs, and crossed off once made.
@@ -320,6 +320,11 @@ extension OnFakeDrive {
     @Test func whatIsSaidNamesWhatWasStoppedAndPromisesOnlyWhatMayHelp() {
         func words(_ stopped: Stopped, _ reason: any Error) -> String { KeysStillToChange(stopped: stopped, name: "Trip", reason: reason, kept: true).localizedDescription }
         #expect(words(.link, CatchingUp()).hasPrefix("The link to “Trip” is turned off") && words(.link, CatchingUp()).contains("tries again shortly"))
+        // Short enough to read at a glance: the names, and at most ninety characters around them.
+        for text in [words(.person("Maya"), CatchingUp()), words(.person("Maya"), RotationError.stuck), words(.person("Maya"), RotationError.blocked),
+                     StopUnanswered(stopped: .person("Maya"), name: "Trip", kept: true).localizedDescription] {
+            #expect(text.count - "MayaTrip".count <= 90, "\(text.count): \(text)")
+        }
         #expect(words(.person("Maya"), CatchingUp()).hasPrefix("Maya can’t open “Trip” any more"))
         for reason in [RotationError.stuck, .blocked] { #expect(!words(.link, reason).contains("tries again")) }
         #expect(StopUnanswered(stopped: .person("Maya"), name: "Trip", kept: true).localizedDescription.contains("Maya may still be able to open “Trip”"))
@@ -422,7 +427,13 @@ extension OnFakeDrive {
             }
             return nil
         }
-        await #expect(throws: RotationError.blocked) { _ = try await vault.rotate(try #require(await vault.item(server.a))) }
+        // Though batches of the other went out, none of this item's did: its folder stays on screen.
+        _ = await vault.rotationsOwed.add(server.a, in: server.workspace)
+        guard case .stopped(RotationError.blocked, sent: false, _) = await vault.changeKeys(of: try #require(await vault.keyChangesOwed().first)) else {
+            Issue.record("not blocked, or said to have been sent")
+            return
+        }
+        #expect(!server.rotationBatches.isEmpty)
         #expect(server.nodes[server.b]?.keyEpoch == 2 && server.nodes[server.a]?.keyEpoch == 1)
     }
 
@@ -537,6 +548,33 @@ extension OnFakeDrive {
         #expect(try await vault.move(server.f, to: server.b).node.parentId == server.b)
     }
 
+    /*
+     * A stop waits for its answer, and Stop is pressed again, on this screen or another that lists the share. It shows as being
+     * stopped until it is over, and goes out once; the second press says nothing. Another share is stopped meanwhile. Fails if
+     * a share pressed twice is ended twice, or stays marked after a failure.
+     */
+    @Test @MainActor func aShareBeingStoppedIsShownSoAndNotStoppedTwice() async throws {
+        let changes = OwedKeyChanges()
+        let sent = HookLog<String>()
+        let (answer, answered) = AsyncStream.makeStream(of: Void.self)
+        let first = Task {
+            try await changes.once("share-1") {
+                sent.add("share-1")
+                for await _ in answer { break }
+                throw DriveAPIError.transport("no answer")
+            }
+        }
+        while sent.all.isEmpty { await Task.yield() }
+        #expect(changes.ending == ["share-1"])
+        await #expect(throws: CancellationError.self) { try await changes.once("share-1") { sent.add("again") } }
+        try await changes.once("share-2") { sent.add("share-2") }
+        #expect(changes.ending == ["share-1"])
+        answered.yield()
+        await #expect(throws: DriveAPIError.self) { try await first.value }
+        #expect(changes.ending.isEmpty)
+        #expect(sent.all == ["share-1", "share-2"])
+    }
+
     // MARK: With the account's settings
 
     /* The fake drive's account with settings of its own, kept by the contacts' stub: folder A shared with Maya, a contact. */
@@ -621,6 +659,126 @@ extension OnFakeDrive {
     }
 
     /*
+     * Folder A is shared with Maya and Sam, and has a link. Maya is stopped, and the change of keys seals A to Sam, or to the
+     * link, under its new key before the rest is done. Then Sam, or the link, is stopped: while the change goes on, or after
+     * the app ended in the middle of it. That change goes to its end and answers for Maya alone, and another one follows.
+     * With nobody stopped since, none follows. Fails if the second stop counts as done by a change whose key was already handed
+     * out, or if the first is walked again for nothing (as when an app's end forgets whom its change answered for).
+     */
+    @Test(arguments: ["person", "link", "nobody"], [false, true]) func aStopDuringAKeyChangeGetsOneOfItsOwn(second: String, restarted: Bool) async throws {
+        defer { done() }
+        let account = try await account()
+        let server = account.feed.drive
+        let vault = account.vault
+        let samId = UUID().uuidString.lowercased()
+        let sam = try makeIdentity(samId)
+        account.contacts.people["sam@example.com"] = (samId, "Sam Ode", sam.envelope)
+        _ = try await vault.addContact(email: "sam@example.com")
+        let key = try #require(await vault.heldKey(server.a))
+        let linkId = UUID().uuidString.lowercased()
+        let made = try linkCreate(ctx: LinkContext(workspaceId: server.workspace, nodeId: server.a, keyEpoch: 1, linkId: linkId), nodeKey: key, password: nil)
+        var document = try account.contacts.document(root: account.root)
+        document["sharing"] = ["shares": [server.a: [account.maya, samId]], "links": [linkId: server.a]]
+        try account.contacts.replace(document, root: account.root)
+
+        // The live grants as the server lists them in its work, and each the walk sealed, by the epoch it sealed under.
+        let grants = GrantsOnA(people: [(account.maya, account.identity), (samId, sam.envelope)], link: (linkId, made.secretEnvelope))
+        server.intercept = { method, parts, body in
+            if method == "DELETE" {
+                grants.end(try #require(parts.last))
+                return (200, ["revoked": true])
+            }
+            if method == "GET", parts.suffix(2) == ["rotation", "work"] {
+                let (status, reply) = try server.answerLater(method, parts: parts, body: nil)
+                return (status, try grants.adding(to: reply, top: server.a))
+            }
+            if method == "POST", parts.suffix(2) == ["rotation", "nodes"] { grants.sealed(body, top: server.a) }
+            return nil
+        }
+        @Sendable func person(_ id: String) -> ShareView {
+            ShareView(id: "share-" + id, role: "viewer", keyEpoch: 1, createdAt: "2026-12-01T00:00:00Z", suite: 4, grantee: .init(id: id, name: "Sam", email: "sam@example.com"))
+        }
+        let item = try #require(await vault.item(server.a))
+        let root = RekeyRoot(item)
+        @Sendable func stopSecond(_ vault: Vault) async throws {
+            if second == "person" { try await vault.revokeShare(person(samId), for: item) }
+            if second == "link" {
+                try await vault.revokeLink(LinkView(id: linkId, keyEpoch: 1, secretEnvelope: made.secretEnvelope, hasPassword: false, expiresAt: nil, useCount: 0,
+                                                    lastUsedAt: nil, createdAt: ""), for: item)
+            }
+        }
+        // Each run's own memory of what is owed, over one file.
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("owed-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        await vault.keep(owed: RotationsOwed(session: vault.copySession, folder: home, memory: .init()))
+        try await vault.revokeShare(person(account.maya), for: item)
+        server.batchSize = 1
+        if restarted {
+            server.failRotationSends = [2]
+            guard case .stopped = await vault.changeKeys(of: root) else { Issue.record("the app didn't end in the middle"); return }
+            // Nothing of the last run but what is on disk.
+            let next = try await self.vault(account.feed)
+            await next.keep(owed: RotationsOwed(session: next.copySession, folder: home, memory: .init()))
+            await next.adopt(accountKey: account.root)
+            await next.adopt(guard: await vault.contactGuard)
+            #expect(await next.buildCatalogue())
+            try await stopSecond(next)
+            #expect(await next.changeKeys(of: try #require(await next.keyChangesOwed().first)).rotated != nil)
+            #expect(await next.keyChangesOwed().isEmpty)
+        } else {
+            let others = HookLog<Task<KeyChange, Error>>()
+            await vault.setBeforeGate { _ in
+                guard server.rotationStarted, server.rotationBatches.isEmpty, others.all.isEmpty else { return }
+                others.add(Task.detached {
+                    try await stopSecond(vault)
+                    return await vault.changeKeys(of: root)
+                })
+                while await vault.feedWaiting.isEmpty { await Task.yield() }
+            }
+            _ = await vault.changeKeys(of: root)
+            _ = try await #require(others.all.first).value
+            #expect(await vault.keyChangesOwed().isEmpty)
+        }
+        // One change for Maya, which had sealed A to the second one already, and one for them.
+        let last: UInt64 = second == "nobody" ? 2 : 3
+        #expect(server.nodes[server.a]?.keyEpoch == last && server.nodes[server.f]?.keyEpoch == last)
+        #expect(grants.epochs(of: account.maya).isEmpty)
+        #expect(grants.epochs(of: samId) == (second == "link" ? [2, 3] : [2]))
+        #expect(grants.epochs(of: linkId) == (second == "person" ? [2, 3] : [2]))
+        guard second == "person" else { return }
+        // What Sam was handed opens the key A had in between, and not the one it has.
+        let mine = try #require(grants.envelopes(to: samId).last)
+        let owner = server.identity
+        let granter = HybridPublicKey(signingPublicKey: try base64urlDecode(value: owner.signingPublicKey), mlDsaPublicKey: try base64urlDecode(value: try #require(owner.mlDsaPublicKey)))
+        let opened = try shareOpen(envelope: mine, granter: granter, grantee: sam.keys,
+                                   ctx: ShareContext(workspaceId: server.workspace, nodeId: server.a, keyEpoch: 2, granteeUserId: samId, granterUserId: server.session.userId))
+        #expect(opened != server.currentKey(server.a))
+    }
+
+    /*
+     * The phone couldn't save what was owed, and the account signs out. The next account's first stop writes its own file.
+     * Fails if the last account's is written into it, or goes on being asked for.
+     */
+    @Test func whatCouldNotBeSavedGoesWithTheAccount() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("owed-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let (memory, epoch) = (RotationsOwed.Memory(), CopyEpoch())
+        let store = AccountStore(root: home.appendingPathComponent("group"), temporary: home.appendingPathComponent("tmp"), copies: epoch, owedChanges: memory)
+        let taken = home.appendingPathComponent("taken")
+        try Data().write(to: taken)
+        let last = RotationsOwed(session: TemporaryCopies.session(epoch), folder: taken.appendingPathComponent("state"), memory: memory)
+        #expect(!last.keeps([last.add("old", in: "theirs")]))
+        store.wipe()
+        _ = last.add("late", in: "theirs")
+        let next = RotationsOwed(session: TemporaryCopies.session(epoch), folder: home, memory: memory)
+        _ = next.add("new", in: "mine")
+        #expect(next.entries(in: "theirs").isEmpty && next.entries(in: "mine").map(\.nodeId) == ["new"])
+        let file = String(decoding: try Data(contentsOf: home.appendingPathComponent(RotationsOwed.file)), as: UTF8.self)
+        #expect(!file.contains("theirs"))
+    }
+
+    /*
      * The launch's pass over shares still in an older suite runs before the drive could catch up, and the server is out of
      * reach: nothing is sealed. Once the server answers, the pass is made again, waits for its pull, and the share is sealed
      * under the folder's key as the server has it; and then nothing is owed. Fails if a reseal is refused at the gate, or if
@@ -667,6 +825,66 @@ extension OnFakeDrive {
         #expect(sent.all == [2])
     }
 }
+}
+
+/* Whom folder A is shared with at the server, in a rotation's work, and what a walk sealed to each. */
+private final class GrantsOnA: @unchecked Sendable {
+    private let lock = NSLock()
+    private var people: [(id: String, identity: IdentityEnvelope)]
+    private var link: (id: String, secret: String)?
+    private var made: [(id: String, epoch: UInt64, envelope: String)] = []
+    private var target: UInt64 = 0
+
+    init(people: [(String, IdentityEnvelope)], link: (String, String)) {
+        self.people = people.map { (id: $0.0, identity: $0.1) }
+        self.link = (id: link.0, secret: link.1)
+    }
+
+    func end(_ id: String) {
+        lock.withLock {
+            people.removeAll { "share-" + $0.id == id }
+            if link?.id == id { link = nil }
+        }
+    }
+
+    func adding(to reply: Any, top: String) throws -> Any {
+        var reply = try #require(reply as? [String: Any])
+        return lock.withLock {
+            target = ((reply["rotation"] as? [String: Any])?["targetEpoch"] as? NSNumber)?.uint64Value ?? 0
+            reply["nodes"] = (reply["nodes"] as? [[String: Any]] ?? []).map { node in
+                guard node["id"] as? String == top else { return node }
+                var node = node
+                node["shares"] = people.map { person -> [String: Any] in
+                    ["id": "share-" + person.id, "granteeUserId": person.id, "grantee": [
+                        "keyVersion": person.identity.keyVersion, "identityVersion": Int(person.identity.version), "encryptionPublicKey": person.identity.encryptionPublicKey,
+                        "signingPublicKey": person.identity.signingPublicKey, "mlDsaPublicKey": person.identity.mlDsa!.publicKey, "kemPublicKey": person.identity.kem!.publicKey,
+                        "keysSignature": person.identity.keysSignature!,
+                    ] as [String: Any]]
+                }
+                node["links"] = link.map { [["id": $0.id, "hasPassword": false, "secretEnvelope": $0.secret, "kdfVersion": Int(linkKdfVersion())] as [String: Any]] } ?? []
+                return node
+            }
+            return reply
+        }
+    }
+
+    func sealed(_ body: [String: Any], top: String) {
+        lock.withLock {
+            for node in body["nodes"] as? [[String: Any]] ?? [] where node["id"] as? String == top {
+                let rotated = node["rotated"] as? [String: Any]
+                for share in rotated?["shares"] as? [[String: Any]] ?? [] {
+                    made.append((id: String((share["id"] as? String ?? "").dropFirst("share-".count)), epoch: target, envelope: share["shareEnvelope"] as? String ?? ""))
+                }
+                for sent in rotated?["links"] as? [[String: Any]] ?? [] {
+                    made.append((id: sent["id"] as? String ?? "", epoch: target, envelope: sent["linkEnvelope"] as? String ?? ""))
+                    link?.secret = sent["secretEnvelope"] as? String ?? ""
+                }
+            }
+        }
+    }
+
+    func epochs(of id: String) -> [UInt64] { lock.withLock { made.filter { $0.id == id }.map(\.epoch) } }
+    func envelopes(to id: String) -> [Data] { lock.withLock { made.filter { $0.id == id }.compactMap { try? base64urlDecode(value: $0.envelope) } } }
 }
 
 private extension KeyChange {

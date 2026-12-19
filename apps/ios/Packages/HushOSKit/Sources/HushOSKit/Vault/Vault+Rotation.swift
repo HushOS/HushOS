@@ -337,30 +337,29 @@ extension Vault {
 
     private func changeKeys(of root: RekeyRoot, owedOnly: Bool, sent: inout Bool, progress: @Sendable (Int) -> Void) async throws -> RotationOutcome? {
         var outcome: RotationOutcome?
-        // The stops this change answers for: one that comes once it began is answered by the next.
-        var answers: Set<UUID>?
         // The other item whose change this walk finished first.
         var finished: String?
+        var rounds = 0
         while true {
             let part = try await inWriteTurn { () async throws -> (RotationOutcome, done: Bool)? in
-                let now = Set(owed(root).map(\.token))
-                let tokens = answers ?? now
-                answers = tokens
-                if owedOnly, tokens.isDisjoint(with: now) { return nil }
+                if owedOnly, owed(root).isEmpty { return nil }
                 do {
                     let before = outcome?.rotated ?? 0
-                    let part = try await rotateInTurn(root, sent: &sent, finished: &finished) { progress(before + $0) }
-                    if part.done { rotationsOwed.remove(tokens) }
-                    return part
+                    return try await rotateInTurn(root, sent: &sent, finished: &finished) { progress(before + $0) }
                 } catch is RotationItemGone {
                     // Deleted for good: there is nothing left to open with the keys it had.
-                    rotationsOwed.remove(tokens)
+                    rotationsOwed.remove(Set(owed(root).map(\.token)))
                     return (RotationOutcome(), done: true)
                 }
             }
             guard let (more, done) = part else { return outcome }
             outcome = outcome.map { $0.joined(more) } ?? more
-            if done { return outcome }
+            // Done, and something still owed: stopped after this change's top was sealed, so another change goes round for it.
+            // A server that goes on saying done with nothing sealed is no reason to go round for ever.
+            guard done else { continue }
+            rounds += 1
+            if !owedOnly { return outcome }
+            if rounds == 8 { throw RotationError.stuck }
         }
     }
 
@@ -385,7 +384,9 @@ extension Vault {
             guard let other = try await api.workspace().rotation, other.nodeId.lowercased() != root.id, other.nodeId != finished else { throw RotationError.blocked }
             do {
                 let left = self.root(of: other.nodeId, in: root.workspaceId)
-                let (outcome, done) = try await walk(left, other, trusted, sent: &sent) { _ in }
+                // Nothing of this item, whatever goes out of that one.
+                var sentOfIt = false
+                let (outcome, done) = try await walk(left, other, trusted, sent: &sentOfIt) { _ in }
                 if done { finished = other.nodeId }
                 return (RotationOutcome(skipped: outcome.skipped), done: false)
             } catch let error where !OwedRetry.passes(error) {
@@ -398,11 +399,17 @@ extension Vault {
     private func walk(_ given: RekeyRoot, _ started: RotationView, _ trusted: TrustedSigners, sent: inout Bool,
                       progress: @Sendable (Int) -> Void) async throws -> (RotationOutcome, done: Bool) {
         let (ws, rootId) = (given.workspaceId, given.id)
+        // The stops in effect as this turn began, before whom to seal to is read: none lands before the turn is let go.
+        let standing = Set(owed(given).map(\.token))
+        func finished() { rotationsOwed.remove(Set(owed(given).filter { $0.epoch == started.targetEpoch }.map(\.token))) }
         var root = given
         if root.isFolder == nil {
             // Never seen here: the server hands out the top first, so its row says where it sits. Past it, it is a folder.
             let work = try await api.rotationWork(workspaceId: ws, nodeId: rootId, after: nil)
-            if work.done { return (RotationOutcome(), done: true) }
+            if work.done {
+                finished()
+                return (RotationOutcome(), done: true)
+            }
             let row = work.nodes.first { $0.node.id.lowercased() == rootId }?.node
             (root.isFolder, root.parentId) = (row?.isFolder ?? true, row?.parentId)
         }
@@ -628,6 +635,11 @@ extension Vault {
                     let results = try await api.rotateNodes(workspaceId: ws, nodeId: rootId, nodes: part)
                     let kept = Set(results.filter { $0.status == "ok" || $0.status == "already" }.map(\.id))
                     applied += kept.count
+                    // The top, under a key made here for the people the ledger still names: this change answers for every stop
+                    // before it. Not one another device sealed, for people it read before.
+                    if results.contains(where: { $0.id.lowercased() == rootId && $0.status == "ok" }), epochs[rootId] == target, previous[rootId] != nil {
+                        rotationsOwed.answer(standing, by: target)
+                    }
                     // A node the server refused (or left out) keeps the key it holds there.
                     unstage(ids.filter { !kept.contains($0) })
                     // What the server applied is committed here at once, so a later batch that stops has only its own
@@ -668,6 +680,7 @@ extension Vault {
         for id in touched { opened[ref(id)] = nil }
         for (id, kept) in rotatedKeys.values(in: ws) where kept.root == rootId || touched.contains(id) { rotatedKeys[ref(id)] = nil }
         catalogueState = .idle
+        finished()
         return (outcome, done: true)
     }
 }

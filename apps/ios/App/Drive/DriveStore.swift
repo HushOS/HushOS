@@ -386,7 +386,7 @@ final class DriveStore {
     var contactFlow: ContactFlow?
     @ObservationIgnored private var verdicts = VerdictCache()
     /* The key changes still owed for stopped shares and links, and when each is tried again (HushOSKit). */
-    @ObservationIgnored private let keyChanges = OwedKeyChanges()
+    let keyChanges = OwedKeyChanges()
     @ObservationIgnored private var loadingSigners: Session?
     /*
      * Families (docs/groups-mobile-plan.md, iOS 1, read only): route 2's list (nil until it
@@ -681,6 +681,7 @@ final class DriveStore {
         // Folders made under the last session are this one's to list again, never to know from memory.
         createdFolders.reset()
         pendingFolders.reset()
+        keyChanges.reset()
         incomingFiles.account = AccountOwner(next.api.session)
         // An open editor's text belonged to the last session: emptied, not handed to this one.
         editorWork.drop()?.box.forget()
@@ -1216,7 +1217,7 @@ final class DriveStore {
         let asked = vault
         await asked.finishReseals()
         await keyChanges.finish(asked, walk: { root in asked === vault ? await changeKeys(of: root, asked: false) : .nothing }) {
-            notify($0.localizedDescription, important: true)
+            notify($0.localizedDescription, untilRead: true)
         }
     }
 
@@ -2340,18 +2341,20 @@ final class DriveStore {
 
     /* Revokes a share and, as the web does, rotates the subtree so the old key opens nothing new. */
     func revokeAndRotate(_ share: ShareView, for item: Opened) async throws {
-        try await stop(.person(share.grantee.name.isEmpty ? share.grantee.email : share.grantee.name), item) { try await $0.revokeShare(share, for: item) }
+        try await stop(.person(share.grantee.name.isEmpty ? share.grantee.email : share.grantee.name), share.id, item) { try await $0.revokeShare(share, for: item) }
     }
 
     /* Turns a link off and rotates the same way: whoever kept the link's key opens nothing changed after. */
     func turnOffLink(_ link: LinkView, for item: Opened) async throws {
-        try await stop(.link, item) { try await $0.revokeLink(link, for: item) }
+        try await stop(.link, link.id, item) { try await $0.revokeLink(link, for: item) }
     }
 
-    private func stop(_ stopped: Stopped, _ item: Opened, _ end: (Vault) async throws -> Void) async throws {
-        // A family folder's keys change only by the family's key change: ending a share there replaces no key (design 4).
-        if isFamily(item) { return try await end(vault) }
-        try await keyChanges.stop(stopped, of: item, end: { try await end(vault) }, walk: { await changeKeys(of: $0, asked: true) })
+    private func stop(_ stopped: Stopped, _ id: String, _ item: Opened, _ end: (Vault) async throws -> Void) async throws {
+        try await keyChanges.once(id) {
+            // A family folder's keys change only by the family's key change: ending a share there replaces no key (design 4).
+            if isFamily(item) { return try await end(vault) }
+            try await keyChanges.stop(stopped, of: item, end: { try await end(vault) }, walk: { await changeKeys(of: $0, asked: true) })
+        }
     }
 
     /* Not a transfer any more (the board): the work runs quietly and a failure comes back to the caller. */

@@ -232,7 +232,9 @@ struct ShareItemSheet: View {
                                     }
                                 }
                                 Spacer(minLength: 0)
-                                Text(share.role == "editor" ? "Can edit" : "Can view").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
+                                if store.keyChanges.ending.contains(share.id) { Underway("Stopping") } else {
+                                    Text(share.role == "editor" ? "Can edit" : "Can view").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
+                                }
                                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
                             }
                             .frame(minHeight: Theme.row).contentShape(Rectangle())
@@ -734,6 +736,20 @@ func describeLink(_ link: LinkView) -> String {
     ].compactMap { $0 }.joined(separator: " · ")
 }
 
+/* Something asked for that waits for its answer, in place of what asks for it. */
+struct Underway: View {
+    let words: String
+    init(_ words: String) { self.words = words }
+
+    var body: some View {
+        HStack(spacing: Alpine.Space.s2) {
+            ProgressView().controlSize(.small)
+            Text(words).font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /* One link: what it does, how it has been used, Copy link, and the rest in a menu. */
 private struct LinkCard: View {
     @Environment(DriveStore.self) private var store
@@ -747,6 +763,8 @@ private struct LinkCard: View {
     @State private var options = false
     @State private var confirmOff = false
     @State private var busy = false
+    /* Being turned off, from here or another screen: up to half a minute when no answer comes. */
+    private var ending: Bool { store.keyChanges.ending.contains(link.id) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Alpine.Space.s3) {
@@ -759,7 +777,7 @@ private struct LinkCard: View {
                         .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(2)
                 }
                 Spacer(minLength: 0)
-                Menu {
+                if ending { Underway("Turning off") } else { Menu {
                     Button("Password and end date", systemImage: "key") { options = true }
                     Button(qr ? "Hide QR code" : "Show as QR code", systemImage: "qrcode") { qr.toggle() }.disabled(url == nil)
                     if let url { Button("Send the link", systemImage: "square.and.arrow.up") { LinkShare.present(url) } }
@@ -768,13 +786,13 @@ private struct LinkCard: View {
                 } label: {
                     Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(Alpine.primary).frame(width: 36, height: 36)
                 }
-                .accessibilityLabel("More for this link")
+                .accessibilityLabel("More for this link") }
             }
             Button { copy() } label: {
                 Label(copied ? "Copied" : "Copy link", systemImage: copied ? "checkmark" : "doc.on.doc").frame(maxWidth: .infinity)
             }
             .buttonStyle(SecondaryCapsuleStyle())
-            .disabled(busy)
+            .disabled(busy || ending)
             if qr, let url {
                 VStack(spacing: Alpine.Space.s2) {
                     BrandQRCode(text: url.absoluteString, dots: true, label: "QR code for the link").frame(width: 180, height: 180)
@@ -820,7 +838,7 @@ private struct LinkCard: View {
                 store.notify("Link turned off. Anyone who has it can’t open “\(item.name)” any more.")
             } catch let partly as any WholeSentence {
                 // Stopped, or it may be: it says what is left and whose that is.
-                store.notify(partly.localizedDescription, important: true)
+                store.notify(partly.localizedDescription, untilRead: true)
             } catch {
                 if let words = ErrorWords.say(error, otherwise: "Try again.") { store.notify("Couldn’t turn the link off. " + words) }
             }
@@ -940,6 +958,8 @@ private struct PersonAccessSheet: View {
     let reload: () async -> Void
     @State private var stopping = false
     @State private var busy = false
+    /* Being stopped, from here or another screen: up to half a minute when no answer comes. */
+    private var ending: Bool { store.keyChanges.ending.contains(share.id) }
     @State private var step: ContactStep?
     @State private var waiting: String?
     @State private var settled = false
@@ -976,9 +996,12 @@ private struct PersonAccessSheet: View {
                 }
                 Section {
                     Button { stopping = true } label: {
-                        Text("Stop sharing with \(first)").font(.body.weight(.semibold)).foregroundStyle(Alpine.danger).frame(maxWidth: .infinity)
+                        Group {
+                            if ending { Underway("Stopping") } else { Text("Stop sharing with \(first)").font(.body.weight(.semibold)).foregroundStyle(Alpine.danger) }
+                        }
+                        .frame(maxWidth: .infinity)
                     }
-                    .disabled(busy)
+                    .disabled(busy || ending)
                     .listRowBackground(Alpine.dangerSoft)
                 }
             }
@@ -1025,7 +1048,7 @@ private struct PersonAccessSheet: View {
             }
             .contentShape(Rectangle())
         }
-        .disabled(busy || ((pin == nil || changed) && share.role != value))
+        .disabled(busy || ending || ((pin == nil || changed) && share.role != value))
         .accessibilityAddTraits(share.role == value ? .isSelected : [])
         .alpineRow()
     }
@@ -1060,7 +1083,7 @@ private struct PersonAccessSheet: View {
                 store.notify("\(share.grantee.name.isEmpty ? share.grantee.email : share.grantee.name) can’t open “\(item.name)” any more")
             } catch let partly as any WholeSentence {
                 // Stopped, or it may be: it says what is left and whose that is.
-                store.notify(partly.localizedDescription, important: true)
+                store.notify(partly.localizedDescription, untilRead: true)
             } catch {
                 if let words = ErrorWords.say(error, otherwise: "Try again.") { store.notify("Couldn’t stop sharing. " + words) }
             }

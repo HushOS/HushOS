@@ -433,6 +433,8 @@ final class AppModel {
         driveStore?.editorWork.drop()?.box.forget()
         driveStore?.imageWork.drop()?.box.forget()
         driveStore?.resetFamilies()
+        // What was said of its files and people, notices that stay until read included.
+        NoticeCenter.shared.clear()
         driveStore = nil
     }
 
