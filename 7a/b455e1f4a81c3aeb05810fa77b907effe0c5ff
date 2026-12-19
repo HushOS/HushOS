@@ -1,0 +1,37 @@
+apps/web/src/lib/groups/client.ts
+  s_4677cab5ae2f49::t_75b8068b17c89f 1,29
+apps/web/src/lib/trust/contact-guard.ts
+  s_4677cab5ae2f49::t_1ad4796261fd45 3-4,249,251-262,450,458,467,485,558,560-568,625,635
+packages/drive/src/connection.ts
+  s_4677cab5ae2f49::t_5d756edcc3d8f6 12,18,29,33
+apps/web/src/lib/groups/store.ts
+  s_4677cab5ae2f49::t_2a65e3d825cb06 3,101-105
+apps/web/src/lib/editor/drafts.ts
+  s_4677cab5ae2f49::t_d395f2898bdab7 2-4,98,100-110,118-120,122-123,215,225-226
+apps/web/src/lib/trust/contacts.ts
+  s_4677cab5ae2f49::t_da04fc04a084cd 35,727,744
+apps/web/src/lib/account/device-data.test.ts
+  s_4677cab5ae2f49::t_62c82251a0996c 313-314,364
+apps/web/src/lib/account/device-data.ts
+  s_4677cab5ae2f49::t_05af9229dd17a9 186
+apps/web/src/lib/account/account-database.ts
+  s_4677cab5ae2f49::t_6e145cf10a0546 1-27
+apps/web/src/lib/account/account-database.test.ts
+  s_4677cab5ae2f49::t_5ece91cf99cdf7 1-166
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7ab455e1f4a81c3aeb05810fa77b907effe0c5ff",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
