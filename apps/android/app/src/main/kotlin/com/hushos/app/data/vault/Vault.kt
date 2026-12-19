@@ -907,7 +907,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         refuseFamilyWrite(item.node.workspaceId)
         var held = false
         updateSettings { held = held || it.ledger.hasLink(link.id, item.id); it.removeLink(link.id) }
-        endMine({ if (held) updateSettings { it.addLink(link.id, item.id) } }) { api.revokeLink(link.id, item.node.workspaceId) }
+        endMine(item, { if (held) updateSettings { it.addLink(link.id, item.id) } }) { api.revokeLink(link.id, item.node.workspaceId) }
         return true
     }
 
@@ -915,13 +915,24 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * A share or link of My files ended on the server, its ledger entry already taken off. Ended already (its answer was
      * lost) is done. Refused outright, it stands (or a newer one to the same person does): the entry is put back
      * (`restore`), or the next key change would leave them out. With no definite answer, or none there, it stays off.
+     *
+     * The item's key change is owed (PendingRotations) from before the request goes: it may land though no answer comes, or
+     * the app may stop right after it, and the row is then gone with nobody left to press Stop. The next Drive open changes
+     * the keys, which also ends a share that still stood, since it is off the ledger. Refused outright, nothing is owed for it.
      */
-    private fun endMine(restore: () -> Unit, end: () -> Unit) {
+    private fun endMine(item: Opened, restore: () -> Unit, end: () -> Unit) {
+        val pending = PendingRotations.of(context)
+        val owed = (item.node.workspaceId to item.id) in pending.all()
+        // Kept if the phone can: one too full for it still stops the access.
+        runCatching { pending.add(item.node.workspaceId, item.id) }
         try {
             end()
         } catch (_: AlreadyEnded) {
         } catch (error: Exception) {
-            if (error is SharedAgain || (error is ApiError && error.status in 400..499)) runCatching(restore).onFailure(error::addSuppressed)
+            if (error is SharedAgain || (error is ApiError && error.status in 400..499)) {
+                runCatching(restore).onFailure(error::addSuppressed)
+                if (!owed) pending.remove(item.node.workspaceId, item.id)
+            }
             throw error
         }
     }
@@ -1237,7 +1248,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         refuseFamilyWrite(item.node.workspaceId)
         var held = false
         updateSettings { held = held || it.ledger.hasShare(item.id, share.granteeId); it.removeShare(item.id, share.granteeId) }
-        endMine({ if (held) updateSettings { it.addShare(item.id, share.granteeId) } }) { api.revokeShare(share.id, item.node.workspaceId) }
+        endMine(item, { if (held) updateSettings { it.addShare(item.id, share.granteeId) } }) { api.revokeShare(share.id, item.node.workspaceId) }
         return true
     }
 

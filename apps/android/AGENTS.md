@@ -580,6 +580,8 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 ### Rotation on revoke
 
 - Revoking a share rotates the subtree (`data/vault/Rotation.kt`, the same protocol as the web).
+- The key change is owed (`PendingRotations`) from before the stop is sent, so one whose answer is lost still has it at the next Drive open. A refusal owes nothing.
+    - Test: `StoppedAccessTest`.
 - Never send a node beside its parent in one batch (`deferChildren`).
     - Why: the server judges each node on its own. Another device can win the parent while this one wins the child, sealed under a key nobody kept.
 - A batch goes in parts of at most 4 MiB, each node whole (`rotationParts`), in both walks. Each part is settled as it lands.
