@@ -871,7 +871,7 @@ extension Vault {
         guard let current = item.node.currentVersion else { return nil }
         if let kept = mirror?.thumbnail(current.id) { return kept }
         // Before anything is asked: what a sign-out, or a let-go of its family, overtakes is neither kept nor shown.
-        let (gate, asked) = (copyGate(familyWorkspace: item.node.workspaceId), mirror?.letGoes ?? 0)
+        let (gate, asked) = (copyGate(familyWorkspace: item.node.workspaceId), mirror?.letGoes)
         let urls = try await api.thumbnails(workspaceId: item.node.workspaceId, versionIds: [current.id])
         guard let entry = urls.urls.first, let url = URL(string: entry.url) else { return nil }
         // The range is a fixed tail window (so the store never learns the trailer's length); keep only the trailer at its end.

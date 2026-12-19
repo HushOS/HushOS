@@ -381,7 +381,7 @@ public enum Auth {
      * A sign-in claims the phone and stores its session (`store`) in one step under `SessionLock`: before a wipe's last look,
      * or after the wipe. Another account's data goes before this one's session exists, and that account's session first, so
      * nothing still at work for it (a rollback mark, in this process or an extension) writes after the wipe. `waits`: an
-     * extension (the Files sheet) that can't have the lock stores nothing (`SessionBusy`). The app goes on without it: its
+     * extension (the Files sheet) that can't have the lock, or the last account's data gone, stores nothing (`SessionBusy`). The app goes on without it: its
      * sign-ins wait for its own wipes (`AppModel.wiping`), and the extension's part of one (`AccountWipe.finishOwed`) is over
      * long before the wait is.
      */
@@ -390,7 +390,7 @@ public enum Auth {
                      store: () throws -> Void) async throws {
         func step() throws {
             if phone.wouldWipe(owner) { deleteSession() }
-            phone.claim(owner)
+            try phone.claim(owner, whole: waits)
             // The session this one replaces (a re-sign-in after Change password or Rotate account key included) is closed first.
             SessionChange.closeLastSession()
             try store()

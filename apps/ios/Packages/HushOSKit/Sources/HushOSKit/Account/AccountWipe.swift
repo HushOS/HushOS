@@ -21,7 +21,7 @@ public struct OwedWipe: Codable, Sendable, Equatable {
  */
 public enum AccountWipe {
     public enum Outcome: Equatable, Sendable {
-        /* The session and the account's data went. The wipe stays owed while a Files location is still to go. */
+        /* The session and the account's data went. The wipe stays owed while a Files location, or the mirror, is still to go. */
         case wiped
         /* Another session was stored first: nothing of it was touched, and nothing is owed any more (its sign-in claimed the phone). */
         case replaced
@@ -38,14 +38,15 @@ public enum AccountWipe {
 
     /*
      * Under the lock: a look, the Files locations (`locations` says whether they all went, and asks the look it is handed
-     * before each step of its own), then the look again and, in the same synchronous step, `wipe`: the session and the data.
+     * before each step of its own), then the look again and, in the same synchronous step, `wipe`: the session and the data,
+     * and whether all of it went.
      */
     @MainActor public static func run(
         _ owed: OwedWipe, store: AccountStore = .shared,
         stored: @escaping @Sendable () -> SharedKeychain.Lookup<SharedKeychain.Session> = { SharedKeychain.sessionLookup },
         patience: Duration = .seconds(5),
         locations: @escaping @Sendable (_ still: @escaping @Sendable () -> Bool) async -> Bool,
-        wipe: () -> Void
+        wipe: () -> Bool
     ) async -> Outcome {
         let outcome = await SessionLock.hold(patience: patience) { hold -> Outcome in
             let look: @Sendable () -> Outcome? = {
@@ -63,8 +64,7 @@ public enum AccountWipe {
                 if found == .replaced { store.settle() }
                 return found
             }
-            wipe()
-            if gone { store.settle() }
+            if wipe(), gone { store.settle() }
             return .wiped
         }
         return outcome ?? .deferred

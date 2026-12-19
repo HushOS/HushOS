@@ -885,7 +885,9 @@ final class BackgroundTransfers {
         let message = record(id)?.kind == .keep ? TransferWords.keepReason(error) : TransferWords.reason(error)
         // Another account may have signed in since (from the Files sheet, before the app followed it): nothing of this one's
         // is sent, or written down, under that one's session.
-        let vault = currentVault().flatMap { record(id)?.owner == AccountOwner($0.api.session) ? $0 : nil }
+        // One an older version queued without an owner is the account's whose vault the queue held, when it held one.
+        let owner = record(id)?.owner ?? self.vault.map { AccountOwner($0.api.session) }
+        let vault = currentVault().flatMap { owner == nil || owner == AccountOwner($0.api.session) ? $0 : nil }
         if let sealed = records.first(where: { $0.id == id })?.sealed, let vault {
             Task { await vault.abortUpload(sealed) }
         }

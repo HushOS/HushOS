@@ -43,6 +43,20 @@ import Testing
         #expect(files.thumbnail("v") != nil)
     }
 
+    /*
+     * A vault whose session couldn't be read, or had gone, as its mirror was opened. Fails if it writes before the session is
+     * known to stand (its wipe may be over, and the count already moved), or never writes again once it is.
+     */
+    @Test func aMirrorWritesOnlyOnceItsSessionIsKnownToStand() throws {
+        var stored = false
+        let mirror = try #require(Mirror(url: file, stands: { stored }))
+        try mirror.putDocument("tags", Data([1]), gate: gate)
+        #expect(mirror.document("tags") == nil && mirror.commit("w", batch) == .failed)
+        stored = true
+        try mirror.putDocument("tags", Data([1]), gate: gate)
+        #expect(mirror.document("tags") != nil)
+    }
+
     /* A mirror from before the column, opened while another process writes for longer than it waits. Fails if this run then keeps no thumbnail. */
     @Test func theColumnALongWriteRefusedIsAddedLater() throws {
         _ = try #require(Mirror(url: file))

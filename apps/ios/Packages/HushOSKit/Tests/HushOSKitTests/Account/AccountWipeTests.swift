@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 @testable import HushOSKit
 
@@ -22,7 +23,9 @@ import Testing
         init(_ session: SharedKeychain.Session) {
             folder = FileManager.default.temporaryDirectory.appendingPathComponent("account-wipe-\(UUID().uuidString)", isDirectory: true)
             keychain = .read(session)
-            store = AccountStore(root: folder.appendingPathComponent("group"), temporary: folder.appendingPathComponent("tmp"))
+            let mirror = folder.appendingPathComponent("mirror.sqlite")
+            store = AccountStore(root: folder.appendingPathComponent("group"), temporary: folder.appendingPathComponent("tmp"),
+                                 emptyMirror: { Mirror(url: mirror)?.wipe() ?? false })
             store.claim(AccountOwner(session))
             keep("old")
         }
@@ -39,9 +42,9 @@ import Testing
         }
         var session: SharedKeychain.Session? { if case .read(let session) = stored { session } else { nil } }
 
-        func wipe() {
+        func wipe() -> Bool {
             stored = .read(nil)
-            store.wipe()
+            return store.wipe()
         }
         func signIn(_ session: SharedKeychain.Session, waits: Bool = true, patience: Duration = .seconds(600)) async throws {
             try await Auth.land(AccountOwner(session), in: store, waits: waits, patience: patience, deleteSession: { self.stored = .read(nil) }) {
@@ -155,6 +158,33 @@ import Testing
     @Test @MainActor func aLocationThatStaysLeavesTheWipeOwedButNoData() async throws {
         #expect(await locked { await wipe { _ in false } } == .wiped)
         #expect(phone.data == nil && phone.session == nil && phone.store.owed() != nil)
+        #expect(await locked { await wipe() } == .wiped)
+        #expect(phone.store.owed() == nil)
+    }
+
+    /*
+     * The Files extension writes in the mirror for longer than the wipe waits. The rows stay, all of them, and so does what says
+     * so: the wipe is owed and the data still its owner's, for the extension and the app to finish; a sign-in in the Files sheet
+     * claims nothing over them. Fails if a refused wipe passes for done, or is half done.
+     */
+    @Test @MainActor func aMirrorAnotherProcessHoldsLeavesTheWipeOwed() async throws {
+        let phone = phone
+        let file = phone.folder.appendingPathComponent("mirror.sqlite")
+        let gate = TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch())
+        let files = try #require(Mirror(url: file))
+        try files.putDocument("tags", Data([1]), gate: gate)
+        var other: OpaquePointer?
+        try #require(sqlite3_open(file.path, &other) == SQLITE_OK && sqlite3_exec(other, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+        defer { sqlite3_close(other) }
+        #expect(await locked { await wipe() } == .wiped)
+        #expect(phone.session == nil && phone.data == nil && files.document("tags") != nil)
+        #expect(phone.store.owed() == OwedWipe(ended) && phone.store.owner() == AccountOwner(ended))
+        await #expect(throws: SessionBusy.self) { try await locked { try await phone.signIn(someoneElse) } }
+        #expect(phone.session == nil && phone.store.owner() == AccountOwner(ended))
+        try #require(sqlite3_exec(other, "COMMIT", nil, nil, nil) == SQLITE_OK)
+        await locked { await AccountWipe.finishOwed(store: phone.store, stored: { phone.stored }, deleteSession: {}) }
+        #expect(files.document("tags") == nil && phone.store.owner() == nil)
+        #expect(throws: CancellationError.self) { try files.putDocument("tags", Data([1]), gate: gate) }
         #expect(await locked { await wipe() } == .wiped)
         #expect(phone.store.owed() == nil)
     }

@@ -48,6 +48,8 @@ final class AppModel {
     private var checkingRemoval = false
     /* Bumped as every sign-in starts: a removal check answered after it clears nothing. */
     private var signInGeneration = 0
+    /* Sign-ins under way: each does a wipe still owed as it claims the phone, and none is begun beside it (`checkAccountOnce`). */
+    private var signingIn = 0
     /* A removal wipe under way: a sign-in waits for it, so the wipe never takes the new session. */
     private var wiping: Task<Void, Never>?
 
@@ -197,6 +199,8 @@ final class AppModel {
     func signIn(email: String, password: String, stepLater: Bool = false, holding: (phrase: String, recoverySalt: String)? = nil) async throws -> Bool {
         removedNotice = false
         signInGeneration += 1
+        signingIn += 1
+        defer { signingIn -= 1 }
         await wiping?.value
         let previous = AccountStore.shared.owner()
         // The session is stored only once signed in; another account's data goes then (AccountStore.claim).
@@ -254,6 +258,8 @@ final class AppModel {
     func answerStep(_ sending: StepSending, made: (StepAnswer) -> Void = { _ in }) async throws {
         guard let pending = pendingStep, pending.dropIn() > .zero else { throw StepError.refused(.expired, StepWords.over) }
         signInGeneration += 1
+        signingIn += 1
+        defer { signingIn -= 1 }
         await wiping?.value
         let previous = AccountStore.shared.owner()
         let user = try await Auth.answerStep(pending, sending: sending, key: PasskeySheet.assert, made: made)
@@ -349,7 +355,9 @@ final class AppModel {
 
     private func checkAccountOnce() async {
         guard state == .signedIn || state == .signedOut, wiping == nil else { return }
-        if state == .signedOut, let owed = AccountStore.shared.owed(), await wipe(owed) != .replaced { return }
+        if state == .signedOut, let owed = AccountStore.shared.owed() {
+            guard signingIn == 0, await wipe(owed) == .replaced else { return }
+        }
         let shown = state == .signedIn ? vault?.api.session : nil
         let change = SessionChange.decide(shown: shown, last: owner ?? lastOwner, stored: SharedKeychain.session, declined: declinedToken)
         // The last session's family sync, ledger keys and vault go before anything follows the new one, and the last
@@ -446,7 +454,8 @@ final class AppModel {
 
     /* After deletion there is nothing left on the server; forget the Files location too, and say so. */
     func deleted() async {
-        if let leaving { _ = await wipe(OwedWipe(leaving)) }
+        // Heard of as a removal meanwhile: that wipe is this one.
+        if let wiping { await wiping.value } else if let leaving { _ = await wipe(OwedWipe(leaving)) }
         lastEmail = ""
         state = .deleted
     }
@@ -560,34 +569,44 @@ final class AppModel {
         // All of this before anything waits. Already at sign-in (a wipe put off), someone may sign in before this ends: the
         // screens are theirs then.
         let showed = state != .signedOut
-        AccountStore.shared.owe(owed)
+        let owing = AccountStore.shared.owe(owed)
         if let leaving = SharedKeychain.session, OwedWipe(leaving) == owed, SessionVerdicts.of(leaving) != .removed { SessionVerdicts.record(.ended, leaving) }
         sessionClosed()
         FamilySync.forget()
-        let wipe = Task { await wipeNow(owed, showed: showed, atServer: atServer) }
+        let wipe = Task { await wipeNow(owed, owing: owing, showed: showed, atServer: atServer) }
         wiping = Task { _ = await wipe.value }
         let outcome = await wipe.value
         wiping = nil
         return outcome
     }
 
-    private func wipeNow(_ owed: OwedWipe, showed: Bool, atServer: () async -> Void) async -> AccountWipe.Outcome {
+    private func wipeNow(_ owed: OwedWipe, owing: Bool, showed: Bool, atServer: () async -> Void) async -> AccountWipe.Outcome {
         await BackgroundTransfers.shared.cancelAll()
         await atServer()
-        let outcome = await AccountWipe.run(owed, locations: { still in await FilesDomain.remove(while: still) }) {
-            SharedKeychain.delete(SharedKeychain.sessionAccount)
-            AccountStore.shared.wipe()
-            TransferNotices.shared.clear()
-            // The old session's sync and the ledger keys it held leave memory.
-            FamilySync.forget()
+        // Refused before (a full disk), written now that the queue's files went.
+        let owing = owing || AccountStore.shared.owe(owed)
+        func run(_ patience: Duration) async -> AccountWipe.Outcome {
+            await AccountWipe.run(owed, patience: patience, locations: { still in await FilesDomain.remove(while: still) }) {
+                SharedKeychain.delete(SharedKeychain.sessionAccount)
+                defer {
+                    TransferNotices.shared.clear()
+                    // The old session's sync and the ledger keys it held leave memory.
+                    FamilySync.forget()
+                }
+                return AccountStore.shared.wipe()
+            }
         }
+        var outcome = await run(.seconds(5))
+        // Put off with nothing on disk to say so: tried again at once, since nothing would later.
+        if outcome == .deferred, !owing { outcome = await run(.seconds(15)) }
         // Not wiped: whose queue and notices may still be here, for another account's session to clear first (SessionChange).
         if state != .signedIn || showed { lastOwner = outcome == .wiped ? nil : owed.owner }
         if showed {
             user = nil
             vault = nil
             owner = nil
-            state = .signedOut
+            // A start that finds another session stored goes on to it: sign-in never shows, and no other start begins beside it.
+            if state != .checking || outcome != .replaced { state = .signedOut }
         }
         return outcome
     }
@@ -700,6 +719,8 @@ final class AppModel {
             if let url = linkAfterCreating { linkAfterCreating = nil; open(url) }
         }
         signInGeneration += 1
+        signingIn += 1
+        defer { signingIn -= 1 }
         await wiping?.value
         let previous = AccountStore.shared.owner()
         // Marks the words as waiting (WordsWaiting) before the account is sent, not after its answer.
@@ -741,6 +762,8 @@ final class AppModel {
     /* The reset, then the app signed in under the new password, as a sign-in leaves it. */
     func recover(_ enrollment: RecoveryEnrollment, password: String, phrase: [String]) async throws -> RecoveredAccount {
         signInGeneration += 1
+        signingIn += 1
+        defer { signingIn -= 1 }
         await wiping?.value
         let previous = AccountStore.shared.owner()
         // From here the reset's screen may come to hold the account's only phrase: no link replaces it (`open`).

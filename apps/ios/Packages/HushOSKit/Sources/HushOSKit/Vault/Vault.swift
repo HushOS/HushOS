@@ -365,10 +365,8 @@ public actor Vault {
         index = container.map { ParentIndex(file: $0.appendingPathComponent("files-parents.json")) }
         indexRead = index?.version()
         parents = index?.read() ?? [:]
-        mirror = container.flatMap { Mirror(url: $0.appendingPathComponent("mirror.sqlite")) }
-        // Opened first, then looked: a session that went before it was opened may have had its wipe, which this mirror would
-        // take for one already over. One that goes from here on is wiped after, and the mirror writes nothing more.
-        if mirror != nil, case .read(let stored) = SharedKeychain.sessionLookup, stored != session { mirror = nil }
+        // Of a session no longer stored it writes nothing: its wipe may have been before the mirror was opened.
+        mirror = container.flatMap { Mirror(url: $0.appendingPathComponent("mirror.sqlite"), stands: { SharedKeychain.session == session }) }
     }
 
     #if DEBUG
