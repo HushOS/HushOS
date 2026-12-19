@@ -93,11 +93,16 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
     var namesThere by retain { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
     var claimed by retain { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
     var renames by retain { mutableStateOf<Map<Uri, String>>(emptyMap()) }
+    // The screen left for good (not a rotation): its open question is answered Skip, and one that comes later isn't asked,
+    // so the pick still says what became of its other files.
+    val gone = retain { java.util.concurrent.atomic.AtomicBoolean(false) }
+    androidx.compose.runtime.retain.RetainedEffect(Unit) { onRetire { gone.set(true); model.uploadAnswered(skipped(clashes)) } }
     fun ask(found: List<DriveViewModel.Clash>, names: Map<String, Set<String>>) {
         if (found.isEmpty()) return
-        // A question still open gives way to this one, its files skipped.
-        if (clashes.isNotEmpty()) model.uploadAnswered(skipped(clashes))
         found.first().pick.hold()
+        if (gone.get()) return model.uploadAnswered(skipped(found))
+        // A question still open gives way to this one, its files skipped.
+        model.uploadAnswered(skipped(clashes))
         clashes = found; answers = emptyMap(); namesThere = names; claimed = names; renames = emptyMap()
     }
     fun startUpload(uris: List<Uri>) {

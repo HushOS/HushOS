@@ -1494,9 +1494,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         super.onCleared()
     }
 
-    private fun begin(kind: String, name: String, node: String? = null): String {
+    private fun begin(kind: String, name: String, node: String? = null, waiting: Boolean = false): String {
         val id = java.util.UUID.randomUUID().toString()
-        _state.update { it.copy(transfers = it.transfers + TransferItem(id, kind, name, 0f, node = node)) }
+        _state.update { it.copy(transfers = it.transfers + TransferItem(id, kind, name, 0f, node = node, waiting = waiting)) }
         return id
     }
 
@@ -4638,17 +4638,26 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun uploadEach(groups: List<Pair<String, List<Outgoing>>>, pick: Pick?): kotlinx.coroutines.Job {
         pick?.hold()
         return viewModelScope.launch {
+            var ticket: String? = null
             try {
-                val named = groups.filter { (folder, items) -> ownDrive(folder) && items.any { it.replacing == null } }.map { it.first }
-                if (pick != null && current(pick) && named.isNotEmpty()) catchUp(named)
-                kotlinx.coroutines.coroutineScope { for ((folder, items) in groups) launch { send(items, folder, pick) } }
+                val named = groups.filter { (folder, items) -> ownDrive(folder) && items.any { it.replacing == null } }
+                // Known to be offline, there is nothing to wait for.
+                val listed = if (pick == null || !current(pick) || named.isEmpty() || state.value.unreachable) emptyMap() else {
+                    // Nothing is queued yet, so the panel says the files are on their way until they are.
+                    val files = named.flatMap { it.second }
+                    ticket = begin("upload", if (files.size == 1) files[0].name else "${files.size} files", waiting = true)
+                    catchUp(named.map { it.first })
+                }
+                kotlinx.coroutines.coroutineScope { for ((folder, items) in groups) launch { send(items, folder, pick, listed[folder].orEmpty()) } }
             } finally {
+                ticket?.let(::drop)
                 pick?.let(::letGo)
             }
         }
     }
 
-    private suspend fun send(items: List<Outgoing>, folder: String, pick: Pick?) {
+    /* `listed`: what `folder` held at the catch-up, for one that isn't drawn. */
+    private suspend fun send(items: List<Outgoing>, folder: String, pick: Pick?, listed: List<Opened>) {
         if (!current(pick)) return
         // The folder last added to: Save to HushOS and the shortcuts start there next time (a family folder's with its
         // family, which Save to HushOS checks again; the shortcuts keep to your own drive).
@@ -4671,7 +4680,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // The session may have ended while the file was copied. Nothing suspends from here until it is queued and its name
             // claimed, so two picks at once never settle on one name.
             if (!current(pick)) return dropStaged(staged.first)
-            val name = if (pick == null || item.replacing != null) item.name else nameNow(item.name, folder, items)
+            val name = if (pick == null || item.replacing != null) item.name else nameNow(item.name, folder, items, listed)
             // A family folder's: queued too, its job opening the family itself (FamilyUploads), so it finishes after the app closes.
             val family = familyFolderOf(folder)
             if (ownDrive(folder) || family != null) {
@@ -4695,28 +4704,30 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * Reads what changed since the last pull and lists `folders` again, for names chosen on rows that may be out of date (the
-     * device's own from before the feed). It holds a pick up for CATCH_UP_MS at most: offline, failing or still going by then,
-     * its names are judged by the rows as they are drawn.
+     * device's own from before the feed); the ones on screen are drawn from it. It holds a pick up for CATCH_UP_MS at most:
+     * offline, failing or still going by then, the names are judged by the rows as drawn, and what it lists later isn't used.
      */
-    private suspend fun catchUp(folders: List<String>) {
+    private suspend fun catchUp(folders: List<String>): Map<String, List<Opened>> {
         val from = vault
-        val pull = viewModelScope.launch {
+        val pull = viewModelScope.async {
             sync(quiet = true)
-            for (folder in folders) {
+            folders.mapNotNull { folder ->
                 val since = DriveState.stamp()
-                val listed = quietly { it.list(folder) } ?: continue
-                if (vault === from) _state.update { it.with(folder, listed, since) }
+                quietly { it.list(folder) }?.let { Triple(folder, it, since) }
             }
         }
-        kotlinx.coroutines.withTimeoutOrNull(CATCH_UP_MS) { pull.join() }
+        val listed = kotlinx.coroutines.withTimeoutOrNull(CATCH_UP_MS) { pull.await() }.orEmpty()
+        if (vault !== from) return emptyMap()
+        _state.update { s -> listed.filter { it.first in s.folders }.fold(s) { now, (folder, rows, since) -> now.with(folder, rows, since) } }
+        return listed.associate { (folder, rows) -> folder to rows.rows }
     }
 
     /*
      * The name a new file goes into `folder` under: its own, or the next free one if a file there has it by now, or one on its
      * way there. A folder's name doesn't count, as in the question asked of a pick (UploadNames.place).
      */
-    private fun nameNow(name: String, folder: String, others: List<Outgoing>): String {
-        val drawn = state.value.folders[folder].orEmpty()
+    private fun nameNow(name: String, folder: String, others: List<Outgoing>, listed: List<Opened>): String {
+        val drawn = state.value.folders[folder] ?: listed
         val coming = pendingUploads.namesInto(folder)
         if (name.lowercase() !in coming && drawn.none { !it.isFolder && it.name.lowercase() == name.lowercase() }) return name
         return freeName(name, drawn.mapTo(HashSet(coming)) { it.name.lowercase() }.apply { others.mapTo(this) { it.name.lowercase() } })
@@ -4773,8 +4784,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (com.hushos.app.data.drive.FolderPick.hidden(picked.top)) { notify("“${picked.top}” is a hidden folder, and hidden folders aren’t uploaded."); return@launch }
         val files = picked.files
         val folders = picked.folders
-        val ticket = begin("upload", picked.top)
-        _state.update { s -> s.copy(transfers = s.transfers.map { if (it.id == ticket) it.copy(waiting = true) else it }) }
+        val ticket = begin("upload", picked.top, waiting = true)
         try {
             sync()
             // Where each picked folder merges is chosen from the listings below: only once they are the feed's, never the
