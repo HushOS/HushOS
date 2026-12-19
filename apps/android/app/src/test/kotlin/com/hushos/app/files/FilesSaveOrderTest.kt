@@ -829,19 +829,25 @@ class FilesSaveOrderTest {
         val target = WriteBacks.pending(app, slot)!!.target
         val holding = CountDownLatch(1)
         val release = CountDownLatch(1)
-        WriteBacks.afterContent = { WriteBacks.afterContent = null; holding.countDown(); release.await(2, TimeUnit.SECONDS) }
+        WriteBacks.afterContent = { WriteBacks.afterContent = null; holding.countDown(); release.await(60, TimeUnit.SECONDS) }
         val saving = Thread { WriteBacks.save(app, Reservations.generation, target, File(app.cacheDir, "large").apply { writeText("save after the cancel") }) }.apply { start() }
         assertTrue(holding.await(5, TimeUnit.SECONDS))
-        val began = System.nanoTime()
-        val cleanup = TransferQueue.cancel(app, job.id, job.tags.first { it.startsWith("file:") }.removePrefix("file:"))
-        val tookMs = (System.nanoTime() - began) / 1_000_000
-        assertEquals("the job's cancel was published before the slot was cleaned", WorkInfo.State.ENQUEUED, jobs(slot).single().state)
-        TransferQueue.sweep(app, WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get())
-        assertEquals(1, jobs(slot).size)
-        release.countDown()
-        saving.join(5_000)
-        cleanup.get(5, TimeUnit.SECONDS)
-        assertTrue("the cancel waited ${tookMs}ms on the slot", tookMs < 1_000)
+        // Pressed on a thread of its own: one that waited for the slot would wait for `release`, which comes after it. The
+        // hold's own end is far past anything here, so it is always `release` that ends it.
+        val pressing = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val cleanup = try {
+            val cleanup = pressing.submit<java.util.concurrent.Future<*>> { TransferQueue.cancel(app, job.id, job.tags.first { it.startsWith("file:") }.removePrefix("file:")) }
+                .get(30, TimeUnit.SECONDS)
+            assertEquals("the job's cancel was published before the slot was cleaned", WorkInfo.State.ENQUEUED, jobs(slot).single().state)
+            TransferQueue.sweep(app, WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get())
+            assertEquals(1, jobs(slot).size)
+            cleanup
+        } finally {
+            release.countDown()
+            pressing.shutdown()
+        }
+        saving.join(30_000)
+        cleanup.get(30, TimeUnit.SECONDS)
         assertEquals(WorkInfo.State.CANCELLED, jobs(slot).single { it.id == job.id }.state)
         assertEquals("the save left has no job", WorkInfo.State.ENQUEUED, jobs(slot).single { it.id != job.id }.state)
         assertEquals("save after the cancel", opened(provider, notes, "r"))
@@ -866,13 +872,12 @@ class FilesSaveOrderTest {
         assertEquals(ListenableWorker.Result.success(), runSlot(slot))
         val holding = CountDownLatch(1)
         val release = CountDownLatch(1)
-        WriteBacks.afterContent = { WriteBacks.afterContent = null; holding.countDown(); release.await(2, TimeUnit.SECONDS) }
+        WriteBacks.afterContent = { WriteBacks.afterContent = null; holding.countDown(); release.await(60, TimeUnit.SECONDS) }
         val saving = Thread { WriteBacks.save(app, Reservations.generation, target, File(app.cacheDir, "new").apply { writeText("new save") }) }.apply { start() }
         assertTrue(holding.await(5, TimeUnit.SECONDS))
-        val cleanup = TransferQueue.cancel(app, job.id, file)
-        release.countDown()
-        saving.join(5_000)
-        cleanup.get(5, TimeUnit.SECONDS)
+        val cleanup = try { TransferQueue.cancel(app, job.id, file) } finally { release.countDown() }
+        saving.join(30_000)
+        cleanup.get(30, TimeUnit.SECONDS)
         assertEquals("new save", WriteBacks.contentOf(app, slot).readText())
     }
 

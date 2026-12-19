@@ -1295,13 +1295,12 @@ class ProviderFamiliesTest {
         val target = WriteBacks.pending(app, slot)!!.target
         val holding = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)
-        WriteBacks.afterContent = { WriteBacks.afterContent = null; holding.countDown(); release.await(2, java.util.concurrent.TimeUnit.SECONDS) }
+        WriteBacks.afterContent = { WriteBacks.afterContent = null; holding.countDown(); release.await(60, java.util.concurrent.TimeUnit.SECONDS) }
         val saving = Thread { WriteBacks.save(app, Reservations.generation, target, File(app.cacheDir, "after").apply { writeText("save after the cancel") }) }.apply { start() }
         assertTrue(holding.await(5, java.util.concurrent.TimeUnit.SECONDS))
-        val cleanup = TransferQueue.cancel(app, job.id, job.tags.first { it.startsWith("file:") }.removePrefix("file:"))
-        release.countDown()
-        saving.join(5_000)
-        cleanup.get(5, java.util.concurrent.TimeUnit.SECONDS)
+        val cleanup = try { TransferQueue.cancel(app, job.id, job.tags.first { it.startsWith("file:") }.removePrefix("file:")) } finally { release.countDown() }
+        saving.join(30_000)
+        cleanup.get(30, java.util.concurrent.TimeUnit.SECONDS)
         assertEquals("save after the cancel", WriteBacks.contentOf(app, slot).readText())
         assertEquals(ListenableWorker.Result.success(), runJob(slot))
         assertEquals("save after the cancel", serverText())
