@@ -32,6 +32,7 @@ import {
 } from '@hushos/drive/trust';
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
+import { deviceSession } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
 import { backfillConsent } from '@/lib/trust/consent-backfill';
 import {
@@ -723,7 +724,7 @@ export const guardSealer: GuardSealer = {
 let appStore: ReturnType<typeof createIndexedDbContactGuard> | undefined;
 function contactGuard(): Guard {
     guard ??= {
-        store: (appStore = createIndexedDbContactGuard(guardSealer)),
+        store: (appStore = createIndexedDbContactGuard(guardSealer, undefined, deviceSession)),
         persist: askPersistentStorage,
     };
     return guard;
@@ -740,7 +741,7 @@ export function setContactGuard(next: Guard | undefined) {
  */
 let familyStore: FamilyGuardStore | undefined;
 export function familyGuardStore(): FamilyGuardStore {
-    familyStore ??= createIndexedDbFamilyGuard(guardSealer);
+    familyStore ??= createIndexedDbFamilyGuard(guardSealer, undefined, deviceSession);
     return familyStore;
 }
 

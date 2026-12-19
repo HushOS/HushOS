@@ -1,5 +1,6 @@
 import { databaseExists } from '@hushos/drive/connection';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { accountDatabase, type SignedOutOf } from '@/lib/account/account-database';
 import { deleteDatabase } from '@/lib/account/device-data';
 
 /*
@@ -97,20 +98,11 @@ function createStores(db: IDBPDatabase<Schema>, oldVersion: number) {
     if (oldVersion < 2) db.createObjectStore('holds', { keyPath: 'key' });
 }
 
-export function createIndexedDbGroupStore(name = GROUPS_DATABASE): GroupStore {
-    let database: Promise<IDBPDatabase<Schema>> | undefined;
-    const open = () =>
-        (database ??= openDB<Schema>(name, DATABASE_VERSION, {
-            upgrade: (db, oldVersion) => createStores(db, oldVersion),
-            // Sign-out in another tab deletes the database: let it go rather than block it.
-            blocking(_current, _next, event) {
-                (event.target as IDBDatabase).close();
-                database = undefined;
-            },
-            terminated() {
-                database = undefined;
-            },
-        }));
+export function createIndexedDbGroupStore(
+    name = GROUPS_DATABASE,
+    session?: SignedOutOf,
+): GroupStore {
+    const open = accountDatabase<Schema>(name, DATABASE_VERSION, createStores, session);
     return {
         async groups(userId) {
             const tx = (await open()).transaction(['chains', 'joins']);

@@ -9,11 +9,13 @@ import { openDB, type DBSchema, type IDBPDatabase, type OpenDBCallbacks } from '
  * close one without telling it): the next call opens a fresh one; the old one still closes
  * itself for another tab's deletion. `existing` is the database as it is, or null when there is
  * none, and never makes one: for reads, clearing, and what must not bring back one that was deleted.
+ * `deleted` is told when the database is deleted from under the connection kept.
  */
 export function cachedConnection<Schema extends DBSchema>(
     name: string,
     version: number | undefined,
     upgrade: OpenDBCallbacks<Schema>['upgrade'],
+    deleted?: () => void,
 ): (() => Promise<IDBPDatabase<Schema>>) & {
     forget(stale: Promise<IDBPDatabase<Schema>>): void;
     existing(): Promise<IDBPDatabase<Schema> | null>;
@@ -24,10 +26,11 @@ export function cachedConnection<Schema extends DBSchema>(
     function connect(made: OpenDBCallbacks<Schema>['upgrade']) {
         const opening: Promise<IDBPDatabase<Schema>> = openDB<Schema>(name, version, {
             upgrade: made,
-            blocking(_current, _next, event) {
+            blocking(_current, next, event) {
                 (event.target as IDBDatabase).close();
                 closed.add(opening);
                 if (database === opening) database = undefined;
+                if (next === null) deleted?.();
             },
             terminated() {
                 closed.add(opening);

@@ -1,5 +1,7 @@
 import { type Draft, type DraftPlace, draftsToDrop, DRAFT_MAX_AGE_MS } from '@hushos/crypto/drafts';
-import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import type { DBSchema } from 'idb';
+import { accountDatabase, type SignedOutOf } from '@/lib/account/account-database';
+import { deviceSession } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
 
 /*
@@ -93,28 +95,19 @@ export function createDraftStore(
     sealer: DraftSealer,
     name = DRAFTS_DATABASE,
     now: () => number = Date.now,
+    session?: SignedOutOf,
 ): DraftStore {
-    let database: Promise<IDBPDatabase<Schema>> | undefined;
-    const open = () =>
-        (database ??= openDB<Schema>(name, DATABASE_VERSION, {
-            upgrade(db) {
-                // Version 1 kept the time beside each record; nothing of it was released.
-                if (db.objectStoreNames.contains('drafts')) db.deleteObjectStore('drafts');
-                db.createObjectStore('drafts', { keyPath: 'key' });
-                db.createObjectStore('meta', { keyPath: 'key' }).createIndex('userId', 'userId');
-            },
-            // Another tab deleting it (a sign-out there): let go, so the deletion goes through.
-            blocking(_current, _next, event) {
-                (event.target as IDBDatabase).close();
-                database = undefined;
-            },
-            terminated() {
-                database = undefined;
-            },
-        }).catch((error: unknown) => {
-            database = undefined;
-            throw error;
-        }));
+    const open = accountDatabase<Schema>(
+        name,
+        DATABASE_VERSION,
+        (db) => {
+            // Version 1 kept the time beside each record; nothing of it was released.
+            if (db.objectStoreNames.contains('drafts')) db.deleteObjectStore('drafts');
+            db.createObjectStore('drafts', { keyPath: 'key' });
+            db.createObjectStore('meta', { keyPath: 'key' }).createIndex('userId', 'userId');
+        },
+        session,
+    );
     /* How often each workspace was forgotten here: a draft sealed before the last time is not kept. */
     const forgets = new Map<string, number>();
     return {
@@ -122,11 +115,14 @@ export function createDraftStore(
             try {
                 const at = `${place.userId}:${place.workspaceId}`.toLowerCase();
                 const began = forgets.get(at);
+                const opening = open();
+                opening.catch(() => {});
+                // Asked for before anything is awaited: a lock clears the key right after.
                 const { slot, record, workspace } = await sealer.seal(place, draft);
+                const key = rowKey(place.userId, slot);
+                const db = await opening;
                 // A lock or a sign-out while it was sealed: its database may be on its way out.
                 if (!current()) return false;
-                const key = rowKey(place.userId, slot);
-                const db = await open();
                 if (forgets.get(at) !== began) return false;
                 const transaction = db.transaction(['drafts', 'meta'], 'readwrite');
                 const metas = transaction.objectStore('meta');
@@ -216,7 +212,7 @@ export function createDraftStore(
 let shared: DraftStore | undefined;
 /* This browser's drafts, sealed by the crypto worker. */
 export function drafts() {
-    return (shared ??= createDraftStore({
+    const sealer: DraftSealer = {
         slot: async (place) => (await authClient.rpc('driveDraftSlot', place)).slot,
         // Asked for as it is called (a lock's hook calls it with the key still there), and allowed to
         // finish past that lock (drainOnLock).
@@ -226,7 +222,8 @@ export function drafts() {
             (await authClient.rpc('driveDraftOpen', { ...place, record })).draft,
         workspace: async (userId, workspaceId) =>
             (await authClient.rpc('driveDraftWorkspaceTag', { userId, workspaceId })).tag,
-    }));
+    };
+    return (shared ??= createDraftStore(sealer, DRAFTS_DATABASE, Date.now, deviceSession));
 }
 
 /*

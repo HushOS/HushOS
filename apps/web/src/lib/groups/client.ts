@@ -1,3 +1,4 @@
+import { deviceSession } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
 import {
     compareAndSetSettings,
@@ -25,7 +26,7 @@ function deviceStore() {
     store ??=
         typeof indexedDB === 'undefined'
             ? createUnavailableGroupStore()
-            : createIndexedDbGroupStore();
+            : createIndexedDbGroupStore(undefined, deviceSession);
     return store;
 }
 
