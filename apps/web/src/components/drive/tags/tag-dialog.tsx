@@ -10,6 +10,7 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { sessionNow } from '@/lib/account/device-session';
 import { driveError } from '@/lib/drive/drive';
 import { cue } from '@/lib/platform/sounds';
 import { applyTagChoice, type TagChoice } from '@/lib/drive/tag-choice';
@@ -31,7 +32,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { useId, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 
 /*
  * The tags one or more items carry. Every tag in the place's list is a row:
@@ -139,15 +140,28 @@ function TagForm({
         .filter((tag) => matches(tag) || (current?.[tag.id] ?? 'none') !== 'none')
         .sort((a, b) => a.name.localeCompare(b.name));
 
+    // An Enter pressed while the list is still loading, kept until it is in: whether the session it
+    // was pressed in still stands. Editing the text takes it back.
+    const early = useRef<(() => boolean) | null>(null);
+    // One at a time from the press itself: `pending` is only known at the next render.
+    const making = useRef(false);
+    useEffect(() => {
+        if (!registry.data && !registry.isError) return;
+        const stands = early.current;
+        early.current = null;
+        if (registry.data && stands?.()) void create();
+    });
+
     /* Enter on a name that exists checks it; on a new name, makes it and checks it. */
     async function create() {
         const name = typed;
-        if (!name || !registry.data || !current || pending) return;
+        if (!name || !registry.data || !current || making.current) return;
         if (exact) {
             if (current[exact.id] !== 'all') setChoice({ ...choice, [exact.id]: 'on' });
             setDraft('');
             return;
         }
+        making.current = true;
         setPending('create');
         setError('');
         try {
@@ -167,6 +181,7 @@ function TagForm({
             cue('error');
             setError(driveError(error));
         } finally {
+            making.current = false;
             setPending(null);
         }
     }
@@ -226,11 +241,15 @@ function TagForm({
                         ref={field}
                         id={id}
                         value={draft}
-                        onChange={(event) => setDraft(event.target.value)}
+                        onChange={(event) => {
+                            early.current = null;
+                            setDraft(event.target.value);
+                        }}
                         onKeyDown={(event) => {
                             if (event.key === 'Enter') {
                                 event.preventDefault();
-                                void create();
+                                if (registry.isPending) early.current = sessionNow();
+                                else if (!pending) void create();
                             }
                         }}
                         placeholder="Find or add a tag"
