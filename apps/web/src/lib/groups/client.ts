@@ -9,7 +9,7 @@ import { familyGuardOf, groupWriteLock, type GroupContext, type RotationSource }
 import {
     createIndexedDbGroupStore,
     createUnavailableGroupStore,
-    deleteAreaMirrors,
+    areaMirrors,
     type GroupStore,
 } from './store';
 
@@ -69,7 +69,10 @@ export function groupContext(userId: string): GroupContext {
             ]);
             return { identity, history };
         },
-        deleteMirrors: deleteAreaMirrors,
+        // Loaded with the first wipe only: it brings the uploads and the editor's drafts with it.
+        forgetFolders: async (workspaceIds) =>
+            (await import('./forget-folders')).forgetFolders(userId, workspaceIds),
+        mirrored: areaMirrors,
         get rotations() {
             return rotations;
         },

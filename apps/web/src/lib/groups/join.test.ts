@@ -201,7 +201,7 @@ async function invitedFamily() {
             sleep: async () => {},
             now: () => new Date('2026-10-16T12:00:00.000Z'),
             identities: async () => ({ identity: bob.identity, history: [] }),
-            deleteMirrors: async () => {},
+            forgetFolders: async () => {},
             rotations: null,
         };
         return {

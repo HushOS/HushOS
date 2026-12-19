@@ -371,7 +371,7 @@ export function harness(
         sleep: async (ms) => void sleeps.push(ms),
         now: () => new Date('2026-10-16T12:00:00.000Z'),
         identities: async () => ({ identity: {} as never, history: [] }),
-        deleteMirrors: async (ids) => void mirrorsDeleted.push([...ids]),
+        forgetFolders: async (ids) => void mirrorsDeleted.push([...ids]),
         rotations: options.rotations === false ? null : rotations,
     };
 

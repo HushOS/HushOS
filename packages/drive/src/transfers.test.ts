@@ -332,6 +332,45 @@ describe('transfer manager', () => {
         await settle(1_000);
     });
 
+    test('a workspace let go of takes its uploads, rows and stashes, and a part still landing writes nothing back', async () => {
+        let land!: () => void;
+        const landing = new Promise<void>((resolve) => (land = resolve));
+        const stash = fakeStash();
+        const h = harness({
+            stash,
+            send: async (_objectId, index) => {
+                await landing;
+                return { ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 };
+            },
+        });
+        const own = { ...node('mine', null), workspaceId: 'own' };
+        const [running, mine] = h.manager.enqueue([
+            { file: fakeFile(2 * CHUNK, 'running.bin'), parent: node('root', null) },
+            { file: fakeFile(CHUNK, 'mine.bin'), parent: own },
+        ]);
+        await settle(150);
+        expect(h.item(running!).status).toBe('uploading');
+        const begun = structuredClone(h.journal.entries.get(running!)!);
+        const waiting = structuredClone(h.journal.queued.get(running!)!);
+        // Left by an earlier page, and taken up by none.
+        h.journal.entries.set('left', { ...begun, id: 'left', stash: 'left-bytes' });
+        h.journal.queued.set('asked', { ...waiting, id: 'asked', stash: 'asked-bytes' });
+        for (const name of ['left-bytes', 'asked-bytes', 'mine-bytes'])
+            stash.files.set(name, fakeFile(1));
+        await h.manager.forgetWorkspace('ws');
+        land();
+        await settle(1_000);
+        const left = () => [...h.journal.entries.values(), ...h.journal.queued.values()];
+        expect(left().filter((row) => row.workspaceId === 'ws')).toEqual([]);
+        expect([...stash.files.keys()]).toEqual(['mine-bytes']);
+        // Nothing of it is listed or finished, and what it had reserved on the server is released.
+        expect(h.manager.getState().uploads.map((item) => [item.id, item.status])).toEqual([
+            [mine, 'done'],
+        ]);
+        expect(h.server.aborted).toEqual([begun.uploadId]);
+        expect(h.server.completed).toHaveLength(1);
+    });
+
     test('a stalled server abort never keeps the worker from forgetting the cancelled upload', async () => {
         const h = harness();
         const [id] = h.manager.enqueue([{ file: fakeFile(6 * CHUNK), parent: node('root', null) }]);
@@ -1712,6 +1751,76 @@ describe('two tabs on one device', () => {
         expect(first.journal.queued.size).toBe(0);
     });
 
+    test('a workspace let go of hands its holds on only once its rows are gone, whatever the worker is doing', async () => {
+        const tab = deviceLocks();
+        const stash = fakeStash();
+        const first = harness({
+            stash,
+            claim: tab().claim,
+            send: () => new Promise(() => {}),
+            // The worker never answers: the cancel's own clean-up is never reached.
+            cancelHold: () => new Promise(() => {}),
+        });
+        const copy = (name: string) => {
+            const { content, file } = memoryCopy(CHUNK);
+            stash.bytes.set(`copy-${name}`, content.slice());
+            const at = { parent: node('root', null), origin: 'copy' as const };
+            return { ...at, file: { ...file, name }, stash: `copy-${name}` };
+        };
+        const ids = first.manager.enqueue([copy('a'), copy('b')]);
+        await settle(50);
+        const second = harness({ journal: first.journal, stash, claim: tab().claim });
+        second.server.uploads = first.server.uploads;
+        await second.manager.restore('ws');
+        expect([...tab.holders.keys()].sort()).toEqual([...ids].sort());
+        await first.manager.forgetWorkspace('ws');
+        await settle(2_000);
+        // Handed to the tab that waited, which found no row, and let go again.
+        expect(tab.holders.size).toBe(0);
+        expect(second.manager.getState().uploads).toEqual([]);
+        expect(second.calls).not.toContain('driveUploadPrepare');
+        expect(first.journal.entries.size + first.journal.queued.size).toBe(0);
+    });
+
+    test('a workspace let go of ends this tab’s waits for its uploads: no later grant brings a row back', async () => {
+        const { first, firstTab, second, locks } = await sending();
+        await second.manager.restore('ws');
+        const [row] = await first.journal.listQueued();
+        await second.manager.forgetWorkspace('ws');
+        // Written by the sending tab, which has not heard of it.
+        await first.journal.putQueued(row!);
+        firstTab.close();
+        await settle(2_000);
+        expect(second.manager.getState().uploads).toEqual([]);
+        expect(second.calls).not.toContain('driveUploadPrepare');
+        expect(locks.holders.size).toBe(0);
+    });
+
+    test('a row read just before its workspace was let go of is not taken up', async () => {
+        let read!: () => void;
+        const reading = new Promise<void>((resolve) => (read = resolve));
+        const { firstTab, second, locks, first } = await sending({
+            secondJournal: (journal) => ({
+                ...journal,
+                get: async (id) => {
+                    const rows = await journal.get(id);
+                    await reading;
+                    return rows;
+                },
+            }),
+        });
+        await second.manager.restore('ws');
+        firstTab.close();
+        await settle(50);
+        await second.manager.forgetWorkspace('ws');
+        read();
+        await settle(2_000);
+        expect(second.manager.getState().uploads).toEqual([]);
+        expect(second.calls).not.toContain('driveUploadPrepare');
+        expect(first.journal.entries.size + first.journal.queued.size).toBe(0);
+        expect(locks.holders.size).toBe(0);
+    });
+
     test('a lock ends the wait: nothing is taken up until the unlock restores again', async () => {
         const { firstTab, second, ids, locks } = await sending();
         expect(await second.manager.restore('ws')).toEqual([]);
@@ -1950,7 +2059,7 @@ describe('two tabs on one device', () => {
         first.manager.remove(id!);
         // Kept on disk for the next opening.
         expect(first.journal.queued.has(id!)).toBe(true);
-        return { first, second, id: id!, locks };
+        return { first, second, id: id!, locks, stash };
     }
 
     test('a failed copy taken off the list is not sent from another tab, nor brought back by an unlock', async () => {
@@ -1960,6 +2069,16 @@ describe('two tabs on one device', () => {
         expect(second.server.completed).toEqual([]);
         first.manager.stopRestoring();
         expect(await first.manager.restore('ws')).toEqual([]);
+    });
+
+    test('a workspace let go of takes a dismissed upload’s rows too, and lets go of it', async () => {
+        const { first, second, stash, locks } = await dismissed();
+        await first.manager.forgetWorkspace('ws');
+        await settle(2_000);
+        expect(first.journal.entries.size + first.journal.queued.size).toBe(0);
+        expect(stash.removed).toContain('copy-1');
+        expect(second.manager.getState().uploads).toEqual([]);
+        expect(locks.holders.size).toBe(0);
     });
 
     test('another tab’s sign-out lets go of a dismissed upload too', async () => {

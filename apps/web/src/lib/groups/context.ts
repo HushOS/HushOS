@@ -172,6 +172,10 @@ export type RotationSource = {
      * listed): what `finish` walks them with follows the latest of them.
      */
     opened?(groupId: string, areas: AreaState[]): void;
+    /* The families with a folder's client open in this tab, whatever is on the device (another tab may have wiped it). */
+    held?(): string[];
+    /* The family is being wiped: its folders' clients go now, before their mirrors, so none writes one back. */
+    wiped?(groupId: string): void;
 };
 
 export type GroupContext = {
@@ -194,8 +198,13 @@ export type GroupContext = {
     now(): Date;
     /* This account's identities as just fetched, for creation (groupCreate proves each). */
     identities(): Promise<{ identity: IdentityEnvelope; history: IdentityEnvelope[] }>;
-    /* Deletes family folders' Drive mirrors, when a family is wiped from this device. */
-    deleteMirrors(workspaceIds: readonly string[]): Promise<void>;
+    /*
+     * Deletes what this device keeps of family folders, when their family is wiped from it: their
+     * uploads, drafts and mirrors (forget-folders.ts). Rejects while any of it is left.
+     */
+    forgetFolders(workspaceIds: readonly string[]): Promise<void>;
+    /* The family folders with a mirror on this device, whatever its records say. */
+    mirrored?(): Promise<string[]>;
     rotations: RotationSource | null;
 };
 

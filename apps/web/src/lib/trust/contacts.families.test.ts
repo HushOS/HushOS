@@ -140,7 +140,7 @@ describe('families on an account whose settings did not open here', () => {
             sleep: async () => {},
             now: () => new Date('2026-10-17T12:00:00.000Z'),
             identities: async () => ({ identity: alice.identity, history: [] }),
-            deleteMirrors: async () => {},
+            forgetFolders: async () => {},
             rotations: null,
         };
         await expect(createFamily(ctx, 'Lindqvist family')).rejects.toThrow(FAMILY_SETTINGS_NEEDED);

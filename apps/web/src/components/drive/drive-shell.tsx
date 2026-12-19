@@ -25,9 +25,11 @@ import {
     driveError,
     driveKeys,
     driveOpenQueryOptions,
+    onSpaceForgotten,
 } from '@/lib/drive/drive';
 import { familiesSyncAllKey } from '@/lib/families/families-keys';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
+import { forgetSpaceReads } from '@/lib/drive/forget-space';
 import { useChangeFeed } from '@/lib/drive/feed';
 import { preloadViewers } from '@/lib/viewers/preload';
 import { resumePendingRotation } from '@/lib/drive/rotation';
@@ -96,6 +98,14 @@ export function DriveRuntime({ user }: { user: SessionUser }) {
         // The worker forgot every family's chain and folder keys too: each family is checked again.
         void queryClient.resetQueries({ queryKey: ['families'] });
     }, [unlocked, queryClient]);
+    // A family wiped from this device, or a folder it no longer has: what was read of it goes too.
+    useEffect(
+        () =>
+            onSpaceForgotten((workspaceId, knows) =>
+                forgetSpaceReads(queryClient, workspaceId, knows),
+            ),
+        [queryClient],
+    );
     const opened = useQuery({ ...driveOpenQueryOptions(user.id), enabled: unlocked });
     // How long the drive took to open (open-marks.ts): here, where it opens on every page, Account and Billing too.
     useEffect(() => {
@@ -180,11 +190,15 @@ export function DriveRuntime({ user }: { user: SessionUser }) {
         // the outbox before any family page syncs, so they would be lost otherwise.
         queryKey: familiesSyncAllKey(user.id),
         // Each pass also does what is due in each family, and walks key changes, in the background.
-        queryFn: async () =>
-            (await import('@/lib/families/families')).syncFamilies(user.id, {
+        queryFn: async () => {
+            const { syncFamilies, afterMembershipChange } = await import('@/lib/families/families');
+            return syncFamilies(user.id, {
                 onChanged: () =>
                     void queryClient.invalidateQueries({ queryKey: ['families', user.id] }),
-            }),
+                // The sidebar's family, its Trash and the account's storage follow a removal found here.
+                onGone: () => void afterMembershipChange(queryClient, user.id, { listOnly: true }),
+            });
+        },
         enabled: unlocked && workspaceId !== undefined && capabilities.data?.groups === true,
         staleTime: 60_000,
         refetchOnWindowFocus: true,

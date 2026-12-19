@@ -148,7 +148,14 @@ import {
 import { client, ready } from '@serenity-kit/opaque';
 import { encryptKey, decryptKey } from './primitives/aead';
 import { deriveStashKey, openStash, sealStash } from './account/stash';
-import { type Draft, type DraftPlace, draftSlot, openDraft, sealDraft } from './account/drafts';
+import {
+    type Draft,
+    type DraftPlace,
+    draftSlot,
+    draftWorkspaceTag,
+    openDraft,
+    sealDraft,
+} from './account/drafts';
 import {
     openRollbackMarks,
     RollbackMarksError,
@@ -791,6 +798,8 @@ type BaseRequests = {
     driveDraftSlot: DraftPlace;
     driveDraftSeal: DraftPlace & { draft: Draft };
     driveDraftOpen: DraftPlace & { record: string };
+    /* What a workspace's drafts are filed under, so a family's removal finds them unopened. */
+    driveDraftWorkspaceTag: Omit<DraftPlace, 'nodeId'>;
     /*
      * The contact guard (contact-guard.ts), sealed and opened here under a key
      * derived from the settings key, so a locked browser holds only
@@ -1088,8 +1097,10 @@ type BaseResults = {
     driveStashSeal: { parts: Uint8Array<ArrayBuffer>[] };
     driveStashOpen: { parts: Uint8Array<ArrayBuffer>[] };
     driveDraftSlot: { slot: string };
-    driveDraftSeal: { slot: string; record: string };
+    /* `workspace`: the tag of its workspace (driveDraftWorkspaceTag). */
+    driveDraftSeal: { slot: string; record: string; workspace: string };
     driveDraftOpen: { draft: Draft | null };
+    driveDraftWorkspaceTag: { tag: string };
     contactGuardIds: { ids: string[] };
     contactGuardSeal: { rows: { id: string; envelope: string }[] };
     contactGuardOpen: { rows: ({ contactId: string; value: unknown } | null)[] };
@@ -3918,6 +3929,12 @@ export function createCryptoSession() {
                 const { userId, name, stored } = message.input;
                 return { parts: await openStash(await ownStashKey(userId), name, stored) };
             }
+            case 'driveDraftWorkspaceTag': {
+                const { userId, workspaceId } = message.input;
+                if (!accountKey || unlockedUserId !== userId)
+                    throw new CryptoError('Unlock your account first.');
+                return { tag: await draftWorkspaceTag(accountKey, userId, workspaceId) };
+            }
             case 'driveDraftSlot':
             case 'driveDraftSeal':
             case 'driveDraftOpen': {
@@ -3931,6 +3948,7 @@ export function createCryptoSession() {
                     return {
                         slot,
                         record: await sealDraft(accountKey, where, message.input.draft),
+                        workspace: await draftWorkspaceTag(accountKey, userId, workspaceId),
                     };
                 try {
                     return { draft: await openDraft(accountKey, where, message.input.record) };

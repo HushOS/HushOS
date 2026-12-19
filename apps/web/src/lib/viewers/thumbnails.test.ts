@@ -20,10 +20,10 @@ vi.mock('@/lib/drive/drive-api', () => ({
 vi.mock('@/lib/viewers/previews', () => ({ previewKind: () => 'image' }));
 const { forgetThumbnails, requestThumbnail } = await import('./thumbnails');
 
-const photo = (version: string) =>
+const photo = (version: string, workspaceId = 'ws') =>
     ({
         id: `node-${version}`,
-        workspaceId: 'ws',
+        workspaceId,
         kind: 'file',
         currentVersion: { id: version, contentNonce: 'n' },
         content: { plaintextSize: 10, thumbnailBytes: 5 },
@@ -42,7 +42,7 @@ beforeEach(() => {
 afterEach(() => pictures.clear());
 
 /* Asks for a picture whose decryption is held in the worker; `land` lets it come back. */
-async function onItsWay(version: string) {
+async function onItsWay(version: string, workspaceId?: string) {
     let land!: (result: unknown) => void;
     let asked!: () => void;
     const reached = new Promise<void>((resolve) => (asked = resolve));
@@ -51,7 +51,7 @@ async function onItsWay(version: string) {
         asked();
         return answer;
     };
-    requestThumbnail(photo(version));
+    requestThumbnail(photo(version, workspaceId));
     await reached;
     return async () => {
         land({ plaintext: new Uint8Array([1, 2, 3]) });
@@ -74,6 +74,23 @@ test('a picture that comes back after a lock or a sign-out is not kept', async (
     await land();
     // Only the one asked for since.
     expect(pictures.size).toBe(1);
+    forgetThumbnails();
+    expect(pictures.size).toBe(0);
+});
+
+test('a family folder’s picture that comes back once the folder was let go of is not kept, and one’s own on its way then is', async () => {
+    const theirs = await onItsWay('family-photo', 'family');
+    forgetThumbnails('family');
+    await theirs();
+    expect(pictures.size).toBe(1);
+    const own = await onItsWay('own-photo', 'own');
+    forgetThumbnails('family');
+    await own();
+    // The two asked for since, and the one that was one's own.
+    expect(pictures.size).toBe(3);
+    // Nor does one folder's forget take a picture already kept for another.
+    forgetThumbnails('family');
+    expect(pictures.size).toBe(3);
     forgetThumbnails();
     expect(pictures.size).toBe(0);
 });

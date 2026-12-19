@@ -12,7 +12,8 @@ import { authClient } from '@/lib/auth/auth-client';
  *
  * One record per account and file, found by the worker's slot (a name only the unlocked account
  * works out), last writer wins. Beside each record, a small metadata row: the account, when it
- * was written, its size, and which editor session wrote it with which revision. The caps read
+ * was written, its size, a tag of its workspace (again only the unlocked account's to work out, for
+ * a family's removal), and which editor session wrote it with which revision. The caps read
  * only those (never a sealed record), and a session removes only a draft it owns: one it wrote
  * (the same session and revision still stored) or one the person restored or discarded. So an
  * untouched tab, or an editor closed while it loaded, never deletes another's draft. Bounds:
@@ -29,7 +30,14 @@ const DATABASE_VERSION = 2;
 export type DraftOwner = { session: string; revision: number };
 
 type Row = { key: string; record: string };
-type Meta = { key: string; userId: string; savedAt: number; size: number } & DraftOwner;
+/* `workspace`: the worker's tag of the file's workspace; absent on drafts from before it was kept. */
+type Meta = {
+    key: string;
+    userId: string;
+    savedAt: number;
+    size: number;
+    workspace?: string;
+} & DraftOwner;
 interface Schema extends DBSchema {
     drafts: { key: string; value: Row };
     meta: { key: string; value: Meta; indexes: { userId: string } };
@@ -38,7 +46,12 @@ interface Schema extends DBSchema {
 /* The worker's side (driveDraftSlot, driveDraftSeal, driveDraftOpen), so tests can stand in. */
 export type DraftSealer = {
     slot(place: DraftPlace): Promise<string>;
-    seal(place: DraftPlace, draft: Draft): Promise<{ slot: string; record: string }>;
+    seal(
+        place: DraftPlace,
+        draft: Draft,
+    ): Promise<{ slot: string; record: string; workspace: string }>;
+    /* What the drafts of a workspace are filed under. */
+    workspace(userId: string, workspaceId: string): Promise<string>;
     /* Null for a record that does not open here (another root, changed, damaged). */
     open(place: DraftPlace, record: string): Promise<Draft | null>;
 };
@@ -66,6 +79,11 @@ export type DraftStore = {
     read(place: DraftPlace): Promise<StoredDraft | null>;
     /* Removes the file's draft only while `owner` still wrote what is stored; true when it went (or was none). */
     remove(place: DraftPlace, owner: DraftOwner): Promise<boolean>;
+    /*
+     * Removes every draft of a workspace this account is no longer in, whoever wrote it, and keeps
+     * none whose sealing began before. Rejects when the store couldn't be reached.
+     */
+    forget(userId: string, workspaceId: string): Promise<void>;
 };
 
 const rowKey = (userId: string, slot: string) => `${userId.toLowerCase()}:${slot}`;
@@ -97,14 +115,19 @@ export function createDraftStore(
             database = undefined;
             throw error;
         }));
+    /* How often each workspace was forgotten here: a draft sealed before the last time is not kept. */
+    const forgets = new Map<string, number>();
     return {
         async write(place, draft, owner, current = () => true) {
             try {
-                const { slot, record } = await sealer.seal(place, draft);
+                const at = `${place.userId}:${place.workspaceId}`.toLowerCase();
+                const began = forgets.get(at);
+                const { slot, record, workspace } = await sealer.seal(place, draft);
                 // A lock or a sign-out while it was sealed: its database may be on its way out.
                 if (!current()) return false;
                 const key = rowKey(place.userId, slot);
                 const db = await open();
+                if (forgets.get(at) !== began) return false;
                 const transaction = db.transaction(['drafts', 'meta'], 'readwrite');
                 const metas = transaction.objectStore('meta');
                 const records = transaction.objectStore('drafts');
@@ -123,6 +146,7 @@ export function createDraftStore(
                         userId: place.userId.toLowerCase(),
                         savedAt: draft.frame.savedAt,
                         size: record.length,
+                        workspace,
                         ...owner,
                     }),
                     transaction.done,
@@ -168,6 +192,24 @@ export function createDraftStore(
             ]);
             return true;
         },
+        async forget(userId, workspaceId) {
+            const at = `${userId}:${workspaceId}`.toLowerCase();
+            forgets.set(at, (forgets.get(at) ?? 0) + 1);
+            const workspace = await sealer.workspace(userId, workspaceId);
+            const db = await open();
+            const transaction = db.transaction(['drafts', 'meta'], 'readwrite');
+            const metas = transaction.objectStore('meta');
+            const rows = await metas.index('userId').getAll(userId.toLowerCase());
+            await Promise.all([
+                ...rows
+                    .filter((row) => row.workspace === workspace)
+                    .flatMap(({ key }) => [
+                        metas.delete(key),
+                        transaction.objectStore('drafts').delete(key),
+                    ]),
+                transaction.done,
+            ]);
+        },
     };
 }
 
@@ -182,6 +224,8 @@ export function drafts() {
             authClient.rpc('driveDraftSeal', { ...place, draft }, { drainOnLock: true }),
         open: async (place, record) =>
             (await authClient.rpc('driveDraftOpen', { ...place, record })).draft,
+        workspace: async (userId, workspaceId) =>
+            (await authClient.rpc('driveDraftWorkspaceTag', { userId, workspaceId })).tag,
     }));
 }
 
