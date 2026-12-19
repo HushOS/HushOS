@@ -636,6 +636,8 @@ const WAIT_SAID_MS = 2_000;
 const PRESSED_WAIT_MS = 30_000;
 const isKeysPending = (error: unknown) =>
     error instanceof Error && error.message === KEY_CHANGE_PENDING;
+/* Refused by the gate, unsent, for a key change of this tab's own alone. */
+const heldByKeys = (error: unknown) => isBehind(error) && isKeysPending(error);
 /* Whether a seal or its write was refused for what a fresh look at the item may settle: its key moved. */
 function keyMoved(error: unknown) {
     if (error instanceof DriveApiError) return error.code === 'stale';
@@ -2362,10 +2364,19 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         return send();
     }
-    /* A grant with its stop and its notice (`GrantOptions`) where the request really leaves. */
-    function atDispatch<T>(ws: string, bound: GrantOptions, send: () => Promise<T>): Promise<T> {
+    /*
+     * A grant with its stop and its notice (`GrantOptions`) where the request really leaves, and
+     * only in the session it was asked for in (`startedIn`).
+     */
+    function atDispatch<T>(
+        ws: string,
+        bound: GrantOptions,
+        startedIn: number,
+        send: () => Promise<T>,
+    ): Promise<T> {
         return sendAdmitted(ws, undefined, send, {
             check: () => {
+                if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
                 bound.signal?.throwIfAborted();
                 bound.onSend?.();
             },
@@ -3244,14 +3255,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function move(node: DriveNode, destination: DriveNode) {
         const startedIn = session;
         const deadline = Date.now() + PRESSED_WAIT_MS;
-        for (let item = node, into = destination, tries = 1; ; tries++) {
+        for (let item = node, into = destination, again = 4; ;) {
             try {
                 return await moveOnce(item, into);
             } catch (error) {
-                if (tries === 5 || !keyMoved(error)) throw error;
+                // As for a share (`grantSeen`): caught by the next batch, it goes again.
+                const held = heldByKeys(error) && Date.now() < deadline;
+                if (!keyMoved(error) || (!held && again-- === 0)) throw error;
                 await pastKeyChange(node.workspaceId, startedIn, deadline);
                 const now = await lookAgain(item).catch(() => undefined);
                 const there = await lookAgain(into).catch(() => undefined);
+                if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
                 if (!there || now?.parentId !== node.parentId) throw error;
                 const ours = [
                     [item, now],
@@ -3261,8 +3275,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         was!.keyEpoch === is!.keyEpoch || rekeyedHere.get(is!.id) === is!.keyEpoch,
                 );
                 const moved = now.keyEpoch !== item.keyEpoch || there.keyEpoch !== into.keyEpoch;
-                // Or the change's next batch left between the seal and the send: nothing was sent.
-                const held = isBehind(error) && isKeysPending(error);
                 if (!ours || !(moved || held)) throw error;
                 item = now;
                 into = there;
@@ -3515,25 +3527,36 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         role: ShareRole,
         bound: GrantOptions = {},
     ) {
-        return grantSeen(node, (now) => shareOnce(now, contact, role, bound));
+        return grantSeen(node, (now, startedIn) => shareOnce(now, contact, role, bound, startedIn));
     }
     /*
      * A share or a link of `node` as it was shown. The server refuses one that names a row it has
      * moved past. The item is then looked up, and sealed and sent again only while its name and
      * contents are still the ones shown: someone else sharing it, or a key change, moves the number
-     * too. A refusal that looking again doesn't explain is the answer.
+     * too. A key change of this tab's own is waited out first (`pastKeyChange`), so what is sealed
+     * and what is named are the row it left. A refusal that looking again doesn't explain is the
+     * answer.
      */
-    async function grantSeen<T>(node: DriveNode, send: (node: DriveNode) => Promise<T>) {
+    async function grantSeen<T>(
+        node: DriveNode,
+        send: (node: DriveNode, startedIn: number) => Promise<T>,
+    ) {
+        const startedIn = session;
+        const deadline = Date.now() + PRESSED_WAIT_MS;
         let now = node;
-        for (let again = 3; ; again--) {
+        for (let again = 3; ;) {
             try {
-                return await send(now);
+                return await send(now, startedIn);
             } catch (error) {
-                if (!keyMoved(error) || again === 0) throw error;
+                // Caught by the change's next batch between the seal and the send: nothing was sent,
+                // and it goes again however many batches there are, until `deadline`.
+                const held = heldByKeys(error) && Date.now() < deadline;
+                if (!keyMoved(error) || (!held && again-- === 0)) throw error;
+                await pastKeyChange(node.workspaceId, startedIn, deadline);
                 const found = await lookAgain(now).catch(() => undefined);
                 if (!found || !sameAsShown(node, found)) throw error;
-                if (found.changeSeq === now.changeSeq && found.keyEpoch === now.keyEpoch)
-                    throw error;
+                const same = found.changeSeq === now.changeSeq && found.keyEpoch === now.keyEpoch;
+                if (same && !held) throw error;
                 now = found;
             }
         }
@@ -3561,6 +3584,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         contact: Parameters<typeof share>[1],
         role: ShareRole,
         bound: GrantOptions,
+        startedIn: number,
     ) {
         if (!currentUserId) throw new Error('Open Drive first.');
         // Share suite 4 seals to the KEM key too; there is no sealing to X25519 alone any more.
@@ -3592,7 +3616,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // straight before the request goes, with nothing to wait for between. Once sent, what the
         // server did is what this resolves with.
         await ready(ws);
-        const { share, changeSeq: moved } = await atDispatch(ws, bound, () =>
+        const { share, changeSeq: moved } = await atDispatch(ws, bound, startedIn, () =>
             bound.versionId
                 ? server.shareVersion(ws, node.id, bound.versionId, input)
                 : server.share(ws, node.id, input),
@@ -4084,12 +4108,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         },
         bound: GrantOptions = {},
     ) {
-        return grantSeen(node, (now) => createLinkOnce(now, input, bound));
+        return grantSeen(node, (now, startedIn) => createLinkOnce(now, input, bound, startedIn));
     }
     async function createLinkOnce(
         node: DriveNode,
         input: Parameters<typeof createLink>[1],
         bound: GrantOptions,
+        startedIn: number,
     ) {
         const { id: linkId, seed: linkIdSeed } = await newId('link', node.workspaceId);
         const sealed = await rpc('driveSealLink', {
@@ -4117,10 +4142,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         };
         // As for a share: the stop checked after the drive is confirmed, straight before sending.
         await ready(node.workspaceId);
-        const { link, changeSeq: moved } = await atDispatch(node.workspaceId, bound, () =>
-            bound.versionId
-                ? server.createVersionLink(node.workspaceId, node.id, bound.versionId, body)
-                : server.createLink(node.workspaceId, node.id, body),
+        const { link, changeSeq: moved } = await atDispatch(
+            node.workspaceId,
+            bound,
+            startedIn,
+            () =>
+                bound.versionId
+                    ? server.createVersionLink(node.workspaceId, node.id, bound.versionId, body)
+                    : server.createLink(node.workspaceId, node.id, body),
         );
         grantMoved(node, changeSeq, moved);
         const made = { link, token: sealed.token, secret: sealed.secret };

@@ -3,6 +3,7 @@ import { createCryptoSession, type CryptoRequests, type CryptoResults } from '@h
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { createIdentity } from '@hushos/crypto/identity';
 import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
+import { kemKeypair } from '../../crypto/src/primitives/pq';
 import type { DriveApi, NodeView, RotateNodeWire, RotationWorkNode, UploadNodeInput } from './api';
 import { DriveApiError } from './api';
 import { createDriveClient, type DriveNode, type Rpc } from './client';
@@ -967,10 +968,13 @@ describe('the device’s copy beside a rotation', () => {
         },
     );
 
-    /* A key change whose batch is sent and not answered until `answer`. */
-    async function midBatch(routes: Record<string, unknown> = {}) {
+    /* A key change whose batch, once begun, is sent and not answered until `answer`. */
+    async function heldBatch(
+        routes: (h: Harness) => Record<string, unknown> = () => ({}),
+        wrap?: (call: Rpc) => Rpc,
+    ) {
         const h = await setup();
-        Object.assign(h.api, routes);
+        Object.assign(h.api, routes(h));
         let answer!: () => void;
         const answered = new Promise<void>((resolve) => (answer = resolve));
         let sent = false;
@@ -987,14 +991,22 @@ describe('the device’s copy beside a rotation', () => {
             told.now.push(why);
             return () => void told.now.splice(told.now.indexOf(why), 1);
         };
-        const client = await reload(h, await mirrorOf(copyOf(h)), undefined, undefined, {
+        const client = await reload(h, await mirrorOf(copyOf(h)), wrap, undefined, {
             gate: true,
             onWait,
         });
         await client.buildCatalogue(WS);
-        const rotating = client.rotate(h.row(S) as never).catch(() => {});
-        await expect.poll(() => sent).toBe(true);
-        return { h, client, answer, rotating, told, onWait };
+        async function begin() {
+            const rotating = client.rotate(h.row(S) as never).catch(() => {});
+            await expect.poll(() => sent).toBe(true);
+            return { rotating };
+        }
+        return { h, client, answer, told, onWait, begin };
+    }
+    /* The same, with the batch on its way. */
+    async function midBatch(routes: Record<string, unknown> = {}) {
+        const held = await heldBatch(() => routes);
+        return { ...held, ...(await held.begin()) };
     }
 
     test('queued work gives a stalled key change as long as an upload does, saying what it waits for, then is refused', async () => {
@@ -1149,6 +1161,195 @@ describe('the device’s copy beside a rotation', () => {
         answer();
         await rotating;
         expect(went()).toEqual([]);
+    });
+
+    type Granted = { keyEpoch: number; changeSeq?: number } & Record<string, unknown>;
+    /*
+     * The share and link routes as the server judges them (packages/db assertNodeEpoch): refused
+     * unless they name the item's key and number as they are, and a grant gives it a new number.
+     */
+    function grantRoutes() {
+        const taken: { what: 'share' | 'link'; input: Granted }[] = [];
+        let asked = 0;
+        const routes = (h: Harness) => {
+            const judge = (what: 'share' | 'link', id: string, input: Granted) => {
+                asked++;
+                const at = h.row(id);
+                if (input.keyEpoch !== at.keyEpoch || input.changeSeq !== at.changeSeq)
+                    throw new DriveApiError('This item changed.', 'stale', 409);
+                taken.push({ what, input });
+                h.touch(id);
+                return { changeSeq: h.row(id).changeSeq };
+            };
+            return {
+                share: async (_ws: string, id: string, input: Granted) => ({
+                    share: { id: 'share-1' },
+                    ...judge('share', id, input),
+                }),
+                createLink: async (_ws: string, id: string, input: Granted) => ({
+                    link: { id: input.linkId },
+                    ...judge('link', id, input),
+                }),
+            };
+        };
+        return { taken, routes, asked: () => asked };
+    }
+    const shown = async (client: Awaited<ReturnType<typeof reload>>) =>
+        (await client.listFolder(ROOT)).children.find((child) => child.id === S)!;
+    const OPEN_LINK = { password: null, expiresAt: null };
+    async function sam() {
+        const theirs = await createIdentity(crypto.getRandomValues(new Uint8Array(32)), uuid('7'));
+        return {
+            userId: uuid('7'),
+            encryptionPublicKey: theirs.encryptionPublicKey,
+            kemPublicKey: Buffer.from(
+                kemKeypair(crypto.getRandomValues(new Uint8Array(64))).publicKey,
+            ).toString('base64url'),
+        };
+    }
+
+    test('a share and a link of the folder being re-keyed, made while its batch is on its way, go under its new key', async () => {
+        const { taken, routes, asked } = grantRoutes();
+        const { h, client, answer, begin } = await heldBatch(routes);
+        // The row as the sheet was opened on it, from before the new key.
+        const seen = await shown(client);
+        const { rotating } = await begin();
+        const sharing = client.share(seen, await sam(), 'viewer');
+        const linking = client.createLink(seen, OPEN_LINK);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(asked()).toBe(0);
+        answer();
+        const [, made] = await Promise.all([sharing, linking]);
+        await rotating;
+        expect(taken.map(({ what }) => what).sort()).toEqual(['link', 'share']);
+        for (const { input } of taken) expect(input.keyEpoch).toBe(TARGET);
+        expect(seen.keyEpoch).not.toBe(TARGET);
+
+        // Someone with the link and no other key opens the folder, and what is in it.
+        const { input } = taken.find(({ what }) => what === 'link')!;
+        const visitor = createCryptoSession();
+        let id = 0;
+        const ask = ((operation: string, asked: unknown) =>
+            visitor.handle({ id: ++id, operation, input: asked } as Parameters<
+                typeof visitor.handle
+            >[0])) as unknown as Call;
+        await ask('driveOpenLink', {
+            workspaceId: WS,
+            nodeId: S,
+            keyEpoch: input.keyEpoch,
+            linkId: input.linkId as string,
+            secret: made.secret,
+            password: null,
+            salt: input.linkSalt as string,
+            linkEnvelope: input.linkEnvelope as string,
+        });
+        const { nodes } = await ask('driveOpenNodes', {
+            workspaceId: WS,
+            nodes: [S, P].map((each) => envelopesOf(h.row(each))),
+        });
+        expect(nodes.map((node) => node.error ?? node.metadata?.name)).toEqual(['S', 'P']);
+    });
+
+    test.each(['share', 'link'] as const)(
+        'a %s whose key change leaves between its seal and its send waits, and goes',
+        async (what) => {
+            const { taken, routes } = grantRoutes();
+            let begun: Promise<{ rotating: Promise<unknown> }> | null = null;
+            let begin: (() => Promise<{ rotating: Promise<unknown> }>) | null = null;
+            const held = await heldBatch(
+                routes,
+                (call) =>
+                    (async (operation: string, input: never) => {
+                        const sealed = await (call as (o: string, i: never) => Promise<unknown>)(
+                            operation,
+                            input,
+                        );
+                        if (begin && /^driveSeal(Share|Link)$/.test(operation) && !begun) {
+                            begun = begin();
+                            await begun;
+                        }
+                        return sealed;
+                    }) as unknown as Rpc,
+            );
+            // Another item's keys change, so M reads the same after the wait as before it.
+            begin = held.begin;
+            const item = (await held.client.listFolder(ROOT)).children.find(
+                (child) => child.id === M,
+            )!;
+            const granting =
+                what === 'share'
+                    ? held.client.share(item, await sam(), 'viewer')
+                    : held.client.createLink(item, OPEN_LINK);
+            await expect.poll(() => begun).not.toBeNull();
+            const { rotating } = await begun!;
+            await new Promise((resolve) => setImmediate(resolve));
+            expect(taken).toEqual([]);
+            held.answer();
+            await granting;
+            await rotating;
+            expect(taken.map((each) => each.what)).toEqual([what]);
+        },
+    );
+
+    test('a folder another device renamed while the share waited for its keys is not shared', async () => {
+        const { taken, routes } = grantRoutes();
+        const { h, client, answer, begin } = await heldBatch(routes);
+        const seen = await shown(client);
+        const { rotating } = await begin();
+        const sharing = client.share(seen, await sam(), 'viewer').then(
+            () => 'shared',
+            () => 'refused',
+        );
+        const linking = client.createLink(seen, OPEN_LINK).then(
+            () => 'shared',
+            () => 'refused',
+        );
+        const elsewhere = await h.open('renaming-device');
+        await elsewhere('driveOpenNodes', {
+            workspaceId: WS,
+            nodes: [ROOT, S].map((id) => envelopesOf(h.row(id))),
+        });
+        const { metadataEnvelope, metadataSignature } = await elsewhere('driveSealMetadata', {
+            workspaceId: WS,
+            nodeId: S,
+            kind: 'folder',
+            keyEpoch: h.row(S).keyEpoch,
+            metadataVersion: h.row(S).metadataVersion + 1,
+            metadata: { name: 'Divorce', mime: null, size: null, modified: null },
+        });
+        h.rows.set(S, {
+            ...h.row(S),
+            metadataEnvelope,
+            metadataSignature,
+            metadataVersion: h.row(S).metadataVersion + 1,
+        });
+        h.touch(S);
+        answer();
+        expect(await Promise.all([sharing, linking])).toEqual(['refused', 'refused']);
+        await rotating;
+        expect(taken).toEqual([]);
+    });
+
+    test('Drive locked while a share and a link wait for the keys: neither is sent', async () => {
+        const { routes, asked } = grantRoutes();
+        const { client, answer, begin } = await heldBatch(routes);
+        const seen = await shown(client);
+        const { rotating } = await begin();
+        const ended = [
+            client.share(seen, await sam(), 'viewer'),
+            client.createLink(seen, OPEN_LINK),
+        ].map((granting) =>
+            (granting as Promise<unknown>).then(
+                () => 'sent',
+                (error: Error) => error.message,
+            ),
+        );
+        await new Promise((resolve) => setImmediate(resolve));
+        client.close();
+        expect(await Promise.all(ended)).toEqual([DRIVE_CLOSED, DRIVE_CLOSED]);
+        answer();
+        await rotating;
+        expect(asked()).toBe(0);
     });
 
     test('a move into the folder being re-keyed, dropped while its batch is on its way, lands under the new key', async () => {
