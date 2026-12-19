@@ -50,6 +50,7 @@ import {
     type TagRegistry,
 } from './tags';
 import {
+    type RotationWork,
     DriveApiError,
     type DriveApi,
     type LinkApi,
@@ -73,6 +74,7 @@ import { MAX_FOLDER_BATCH, ROOT_NAME } from './protocol';
 import { rotationParts } from './rotation-parts';
 import { holdFolder, takeFolders } from './walk-holds';
 import {
+    isBehind,
     isUnsent,
     markUnsent,
     DRIVE_CLOSED,
@@ -2007,17 +2009,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         );
     }
     /*
-     * Key-changing writes in flight (a rotation's batches): from before the first part is sent until
-     * the worker's keys are committed or dropped and the feed filed, no other write to the place goes,
-     * since one would seal under the key the rotation is replacing. The rotation's own parts go
-     * (`sendingRotation`, set for the synchronous call only).
+     * Key-changing writes in flight (a rotation's batches): from the first part sent until the
+     * worker's keys are committed or dropped and the feed filed, no other write to the place goes,
+     * since one would seal under the key the rotation is replacing. The batch's own later parts go,
+     * whatever is heard meanwhile (`sendingRotation`, set for the synchronous call only): they were
+     * sealed with the first, at the head, and the server refuses any node changed since.
      */
     let keyChanges = 0;
     let sendingRotation = false;
     /* Why a write to `workspaceId` may not go now, or null (write-gate.ts `WriteGateSource`). */
     function writeRefusal(workspaceId: string, naming: Naming = null) {
         if (!gating || workspaceId !== catalogueWorkspace) return null;
-        if (atHeadNow() || (sendingRotation && settledNow())) return null;
+        if (atHeadNow() || sendingRotation) return null;
         const here = own.get(workspaceId);
         if (here && naming && 'upload' in naming && here.uploads.has(naming.upload)) return null;
         if (here && naming && 'items' in naming && naming.items.length) {
@@ -4104,7 +4107,16 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // A family-folder node with shares or links, which family folders do not take (design 3.4).
         let shared = false;
         for (;;) {
-            const work = await api.rotationWork(ws, rootId, cursor);
+            // News heard since the last batch is filed first, with nothing held here: a walk that
+            // stopped for it would leave someone removed with the old keys for longer.
+            await admitWrite(ws);
+            const work: RotationWork | null = await api
+                .rotationWork(ws, rootId, cursor)
+                .catch((error: unknown) => {
+                    if (isBehind(error)) return null;
+                    throw error;
+                });
+            if (!work) continue;
             if (work.done) break;
             if (!work.nodes.length) {
                 cursor = null;
@@ -4243,6 +4255,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             let listAfter: FamilyListAfter | undefined;
             // Whether this batch holds other writes back (`keyChanges`), until its keys settle.
             let heldKeys = false;
+            // News came while the batch was made, and nothing of it was sent: made again after it.
+            let behind = false;
             try {
                 const sealed = await rpc('driveRotateNodes', input);
                 listAfter = sealed.familyShares;
@@ -4304,22 +4318,27 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 }
                 // Sent in parts by size, in order: what one part applied is kept even if a later
                 // part fails, since the server applies each node on its own.
-                keyChanges++;
-                heldKeys = true;
                 for (const part of rotationParts(ws, batch, options.rotationPartBytes)) {
                     await ready(ws);
-                    sendingRotation = true;
+                    sendingRotation = heldKeys;
                     let rotating: ReturnType<DriveApi['rotateNodes']>;
                     try {
                         rotating = server.rotateNodes(ws, rootId, part);
                     } finally {
                         sendingRotation = false;
                     }
+                    if (!heldKeys) {
+                        heldKeys = true;
+                        keyChanges++;
+                    }
                     const { results } = await rotating;
                     for (const r of results)
                         if (r.status === 'ok' || r.status === 'already') kept.add(r.id);
                     applied = kept.size;
                 }
+            } catch (error) {
+                if (!isBehind(error) || applied) throw error;
+                behind = true;
             } finally {
                 if (carry) {
                     let confirmed = false;
@@ -4369,6 +4388,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                                 n.keyEpoch !== targetEpoch ? n.keyEpoch : (n.prevKeyEpoch ?? null),
                         });
             }
+            if (behind) continue;
             // The mark moves after every batch the server took; an empty list is put back once only.
             if (listAfter && kept.size > 0)
                 listPutBack = (await keepListAfter(ws, listAfter, listPutBack)) || listPutBack;
@@ -4455,6 +4475,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const replacement = after.replacement;
         if (!replacement || putBack) return false;
         try {
+            await admitWrite(ws);
             const { envelope, workspaceKeyVersion } = await rpc('driveSealDocument', {
                 workspaceId: ws,
                 kind: FAMILY_SHARES_DOCUMENT,

@@ -474,6 +474,8 @@ async function setup(options: { rotationPartBytes?: number } = {}) {
         rekeyedElsewhere,
         open,
         api,
+        /* Another device changes an item, its key left as it is. */
+        touch: (id: string) => void rows.set(id, { ...row(id), changeSeq: seq++ }),
         setBeforeNode: (hook: typeof beforeNode) => {
             beforeNode = hook;
         },
@@ -844,7 +846,7 @@ describe('the device’s copy beside a rotation', () => {
             {
                 mirror,
                 signers: async () => ({}),
-                writeGraceMs: 0,
+                writeGraceMs: gate ? 15_000 : 0,
                 ...(gate ? { writeGate: gate } : {}),
                 ...(more.rotationPartBytes ? { rotationPartBytes: more.rotationPartBytes } : {}),
             },
@@ -925,6 +927,109 @@ describe('the device’s copy beside a rotation', () => {
         await client.buildCatalogue(WS);
         await client.rotate(h.row(S) as never);
         expect(parts.length).toBeGreaterThan(1);
+        for (const id of [S, P, Q, C, D]) expect(h.row(id).keyEpoch).toBe(TARGET);
+    });
+
+    /* A rotation of S whose pulls wait once `news` was heard, until `file` lets them. */
+    async function walked(
+        h: Harness,
+        wrap: (call: Rpc, news: () => Promise<void>, file: () => void) => Rpc,
+    ) {
+        let file = () => {};
+        let filed: Promise<void> | null = null;
+        const since = (from: number) => {
+            const changed = [...h.rows.values()].filter((row) => row.changeSeq! > from);
+            return {
+                changes: changed.map((node) => ({
+                    kind: 'node',
+                    changeSeq: node.changeSeq!,
+                    node,
+                })),
+                nextCursor: Math.max(from, ...changed.map((row) => row.changeSeq!)),
+                hasMore: false,
+            };
+        };
+        let polling = false;
+        // Another device changes something outside the folder, and a poll hears of it.
+        const news = async () => {
+            h.touch(M);
+            filed = new Promise((resolve) => (file = resolve));
+            polling = true;
+            const heard = client.changesSince(WS, 0);
+            polling = false;
+            await heard;
+            expect(client.writeRefusal(WS, null)).not.toBeNull();
+        };
+        const client: Awaited<ReturnType<typeof reload>> = await reload(
+            h,
+            await mirrorOf(copyOf(h)),
+            (call) => wrap(call, news, () => file()),
+            async (from) => {
+                if (!polling) await filed;
+                return since(from);
+            },
+            { gate: true, rotationPartBytes: 1 },
+        );
+        await client.buildCatalogue(WS);
+        return { client, news, file: () => file() };
+    }
+
+    test('another device’s news while a batch is made makes it again, never stops the key change', async () => {
+        const h = await setup();
+        let heard = false;
+        const { client } = await walked(
+            h,
+            (call, news, file) =>
+                (async (operation: string, input: never, options: never) => {
+                    const result = await (call as (...args: unknown[]) => Promise<unknown>)(
+                        operation,
+                        input,
+                        options,
+                    );
+                    if (operation === 'driveRotateNodes' && !heard) {
+                        heard = true;
+                        await news();
+                    }
+                    // Nothing of that batch was sent: its keys go, and only then is the news filed.
+                    if (operation === 'driveRotateDrop') file();
+                    return result;
+                }) as unknown as Rpc,
+        );
+        await client.rotate(h.row(S) as never);
+        expect(heard).toBe(true);
+        for (const id of [S, P, Q, C, D]) expect(h.row(id).keyEpoch).toBe(TARGET);
+        expect(await readable(h)).toContain('D');
+    });
+
+    test('another device’s news between two batches is waited for, and the walk goes on', async () => {
+        const h = await setup();
+        const { client, news, file } = await walked(h, (call) => call);
+        let heard: Promise<void> | null = null;
+        await client.rotate(h.row(S) as never, () => {
+            heard ??= news()
+                .then(() => setImmediate(file))
+                .then(() => {});
+        });
+        await heard;
+        for (const id of [S, P, Q, C, D]) expect(h.row(id).keyEpoch).toBe(TARGET);
+    });
+
+    test('another device’s news between two parts of a batch doesn’t keep the second back', async () => {
+        const h = await setup();
+        let device!: Awaited<ReturnType<typeof walked>>;
+        // The batch of P and Q goes in two parts; the news is filed only once both were sent.
+        const batches: string[][] = [];
+        const rotateNodes = h.api.rotateNodes.bind(h.api);
+        h.api.rotateNodes = (async (...args: Parameters<typeof rotateNodes>) => {
+            const ids = args[2].map((node) => node.id);
+            batches.push(ids);
+            if (batches.length === 2) await device.news();
+            if (batches.length === 3) device.file();
+            return rotateNodes(...args);
+        }) as typeof rotateNodes;
+        device = await walked(h, (call) => call);
+        await device.client.rotate(h.row(S) as never);
+        expect(batches[1]!.concat(batches[2]!).sort()).toEqual([P, Q].sort());
         for (const id of [S, P, Q, C, D]) expect(h.row(id).keyEpoch).toBe(TARGET);
     });
 
