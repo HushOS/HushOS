@@ -1573,25 +1573,51 @@ describe('a key change this device has not heard of (409 rotating)', () => {
 
 /*
  * The device's Web Locks as the app takes them (transfers.ts claimUpload): one tab holds an
- * upload at a time, until it lets go or closes.
+ * upload at a time, until it lets go or closes, and then the first tab waiting for it has it.
+ * As the browser's, a wait aborted once it was granted stays granted until it is let go.
  */
 function deviceLocks() {
-    const holders = new Map<string, symbol>();
+    type Holder = { tab: symbol; grant: () => void };
+    const holders = new Map<string, Holder>();
+    const queues = new Map<string, Holder[]>();
+    const free = (id: string, holder: Holder) => {
+        if (holders.get(id) !== holder) return;
+        holders.delete(id);
+        const next = queues.get(id)?.shift();
+        if (!next) return;
+        holders.set(id, next);
+        next.grant();
+    };
     const tab = () => {
         const tab = Symbol('tab');
         return {
-            claim: (id: string) => {
-                if (holders.has(id)) return { held: Promise.resolve(false), release: () => {} };
-                holders.set(id, tab);
-                return {
-                    held: Promise.resolve(true),
-                    release: () => {
-                        if (holders.get(id) === tab) holders.delete(id);
-                    },
-                };
+            claim: (id: string, wait?: AbortSignal) => {
+                let answer!: (held: boolean) => void;
+                const held = new Promise<boolean>((resolve) => (answer = resolve));
+                const holder = { tab, grant: () => answer(true) };
+                if (!holders.has(id)) {
+                    holders.set(id, holder);
+                    answer(true);
+                } else if (!wait) answer(false);
+                else {
+                    const queue = queues.get(id) ?? [];
+                    queues.set(id, queue);
+                    queue.push(holder);
+                    wait.addEventListener('abort', () => {
+                        if (!queue.includes(holder)) return;
+                        queue.splice(queue.indexOf(holder), 1);
+                        answer(false);
+                    });
+                }
+                return { held, release: () => free(id, holder) };
             },
             close: () => {
-                for (const [id, holder] of holders) if (holder === tab) holders.delete(id);
+                for (const [id, queue] of queues)
+                    queues.set(
+                        id,
+                        queue.filter((waiting) => waiting.tab !== tab),
+                    );
+                for (const [id, holder] of holders) if (holder.tab === tab) free(id, holder);
             },
         };
     };
@@ -1601,14 +1627,17 @@ function deviceLocks() {
 type Claim = NonNullable<TransferManagerOptions['claim']>;
 const answeredAfter =
     (gate: () => Promise<void>, claim: Claim): Claim =>
-    (id) => {
-        const asked = claim(id);
+    (id, wait) => {
+        const asked = claim(id, wait);
         return { held: gate().then(() => asked.held), release: asked.release };
     };
 
 describe('two tabs on one device', () => {
     /* Copies from a link page, their bytes stashed; the first tab is still sending them. */
-    async function sending({ secondClaim = (claim: Claim): Claim => claim } = {}) {
+    async function sending({
+        secondClaim = (claim: Claim): Claim => claim,
+        secondJournal = (journal: Journal): Journal => journal,
+    } = {}) {
         const stash = fakeStash();
         const tab = deviceLocks();
         const firstTab = tab();
@@ -1641,7 +1670,7 @@ describe('two tabs on one device', () => {
         ]);
         const secondTab = tab();
         const second = harness({
-            journal: first.journal,
+            journal: secondJournal(first.journal),
             stash,
             claim: secondClaim(secondTab.claim),
         });
@@ -1650,7 +1679,7 @@ describe('two tabs on one device', () => {
     }
 
     test('another tab opening Drive leaves the uploads this one is sending to it: none is sent twice', async () => {
-        const { first, second, ids, finish } = await sending();
+        const { first, second, ids, finish, locks } = await sending();
         const restored = await second.manager.restore('ws');
         await settle(500);
         expect(restored).toEqual([]);
@@ -1663,15 +1692,148 @@ describe('two tabs on one device', () => {
         expect(first.server.begins).toHaveLength(3);
         expect(first.journal.entries.size).toBe(0);
         expect(first.journal.queued.size).toBe(0);
+        // The second tab waited for each, was given it finished, and took up none.
+        expect(second.manager.getState().uploads).toEqual([]);
+        expect(locks.holders.size).toBe(0);
     });
 
-    test('once the tab sending them closes, the next tab to open Drive takes them up', async () => {
-        const { firstTab, second, ids } = await sending();
+    test('once the tab sending them closes, a tab that has Drive open takes them up', async () => {
+        const { first, firstTab, second, ids } = await sending();
+        expect(await second.manager.restore('ws')).toEqual([]);
+        await settle(500);
+        expect(second.manager.getState().uploads).toEqual([]);
+        // No reload, and no second restore: it was waiting for them.
         firstTab.close();
+        await settle(2_000);
+        expect(ids.map((id) => second.item(id).status)).toEqual(['done', 'done', 'done']);
+        // The two begun go on as they were; only the one still queued is begun.
+        expect([first.server.begins.length, second.server.begins.length]).toEqual([2, 1]);
+        expect(first.journal.entries.size).toBe(0);
+        expect(first.journal.queued.size).toBe(0);
+    });
+
+    test('a lock ends the wait: nothing is taken up until the unlock restores again', async () => {
+        const { firstTab, second, ids, locks } = await sending();
+        expect(await second.manager.restore('ws')).toEqual([]);
+        second.manager.stopRestoring();
+        firstTab.close();
+        await settle(2_000);
+        expect(second.manager.getState().uploads).toEqual([]);
+        expect(locks.holders.size).toBe(0);
         const restored = await second.manager.restore('ws');
         expect([...restored].sort()).toEqual([...ids].sort());
         await settle(2_000);
         expect(ids.map((id) => second.item(id).status)).toEqual(['done', 'done', 'done']);
+    });
+
+    test.each(['invalidate', 'forgetAll'] as const)(
+        'a sign-out here (%s) ends the wait: the next session takes up nothing of it',
+        async (signOut) => {
+            const { firstTab, second, locks, first } = await sending();
+            await second.manager.restore('ws');
+            const [row] = await first.journal.listQueued();
+            const ended = second.manager[signOut]();
+            await settle(2_000);
+            await ended;
+            // Written by the sending tab after the sign-out cleared the journal.
+            await first.journal.putQueued(row!);
+            firstTab.close();
+            await settle(2_000);
+            expect(second.manager.getState().uploads).toEqual([]);
+            expect(second.calls).not.toContain('driveUploadPrepare');
+            expect(locks.holders.size).toBe(0);
+        },
+    );
+
+    test('a lock while a row just let go is being read takes nothing up', async () => {
+        let read!: () => void;
+        const reading = new Promise<void>((resolve) => (read = resolve));
+        const { firstTab, second, locks } = await sending({
+            secondJournal: (journal) => ({
+                ...journal,
+                get: async (id) => {
+                    const rows = await journal.get(id);
+                    await reading;
+                    return rows;
+                },
+            }),
+        });
+        await second.manager.restore('ws');
+        firstTab.close();
+        await settle(10);
+        // Granted, its rows on their way.
+        expect(locks.holders.size).toBe(3);
+        second.manager.stopRestoring();
+        read();
+        await settle(2_000);
+        expect(second.manager.getState().uploads).toEqual([]);
+        expect(locks.holders.size).toBe(0);
+    });
+
+    test('a restore that fails lets go of what it held, and the next one takes it up', async () => {
+        let reads = 0;
+        const { firstTab, second, ids, locks } = await sending({
+            secondJournal: (journal) => ({
+                ...journal,
+                // The read after the holds were granted (WebKit drops its connections).
+                listQueued: async (workspaceId) => {
+                    if (++reads === 2) throw new Error('The connection was lost.');
+                    return journal.listQueued(workspaceId);
+                },
+            }),
+        });
+        firstTab.close();
+        await expect(second.manager.restore('ws')).rejects.toThrow('The connection was lost.');
+        expect(locks.holders.size).toBe(0);
+        expect([...(await second.manager.restore('ws'))].sort()).toEqual([...ids].sort());
+    });
+
+    test('an upload cancelled and cleared while its rows are still being deleted is not taken up by another tab', async () => {
+        const { first, second, ids, locks } = await sending();
+        const waiting = ids[2]!;
+        let deleted!: () => void;
+        const deleting = new Promise<void>((resolve) => (deleted = resolve));
+        const remove = first.journal.removeQueued.bind(first.journal);
+        first.journal.removeQueued = async (id) => {
+            await deleting;
+            return remove(id);
+        };
+        await second.manager.restore('ws');
+        void first.manager.cancel(waiting);
+        first.manager.clearFinished();
+        await settle(500);
+        expect(second.manager.getState().uploads).toEqual([]);
+        deleted();
+        await settle(500);
+        expect(second.manager.getState().uploads).toEqual([]);
+        expect(locks.holders.has(waiting)).toBe(false);
+    });
+
+    test('another tab opening Drive while a copy’s hold is still being granted leaves its bytes alone', async () => {
+        const stash = fakeStash();
+        const locks = deviceLocks();
+        let grant!: () => void;
+        const granted = new Promise<void>((resolve) => (grant = resolve));
+        const first = harness({ stash, claim: answeredAfter(() => granted, locks().claim) });
+        stash.files.set('copy-1', fakeFile(CHUNK, 'payload.bin'));
+        const [id] = first.manager.enqueue([
+            {
+                file: fakeFile(CHUNK, 'payload.bin'),
+                parent: node('root', null),
+                origin: 'copy',
+                stash: 'copy-1',
+            },
+        ]);
+        const second = harness({ journal: first.journal, stash, claim: locks().claim });
+        expect(await second.manager.restore('ws')).toEqual([]);
+        expect(stash.files.has('copy-1')).toBe(true);
+        // Not begun before the hold is granted.
+        await settle(500);
+        expect(first.calls).not.toContain('driveUploadPrepare');
+        grant();
+        await settle(2_000);
+        expect(first.item(id!).status).toBe('done');
+        expect(second.manager.getState().uploads).toEqual([]);
     });
 
     test('a restore still waiting for its holds stops when every upload here is dropped', async () => {
@@ -1719,27 +1881,29 @@ describe('two tabs on one device', () => {
         expect(first.server.begins).toHaveLength(3);
     });
 
-    test('an upload whose hold is not yet granted is neither written down nor begun', async () => {
-        let grant!: () => void;
-        const granted = new Promise<void>((resolve) => (grant = resolve));
-        const locks = deviceLocks();
-        const h = harness({ claim: answeredAfter(() => granted, locks().claim) });
-        const [id] = h.manager.enqueue([{ file: fakeFile(CHUNK), parent: node('root', null) }]);
-        await settle(500);
-        expect(h.journal.queued.has(id!)).toBe(false);
-        expect(h.calls).not.toContain('driveUploadPrepare');
-        grant();
+    test('an upload another tab already has is not sent from here, retried or not, and its bytes stay for that tab', async () => {
+        const stash = fakeStash();
+        stash.files.set('copy-1', fakeFile(CHUNK));
+        const h = harness({
+            stash,
+            claim: () => ({ held: Promise.resolve(false), release: () => {} }),
+        });
+        const [id] = h.manager.enqueue([
+            {
+                file: fakeFile(CHUNK),
+                parent: node('root', null),
+                origin: 'copy',
+                stash: 'copy-1',
+            },
+        ]);
         await settle(2_000);
-        expect(h.item(id!).status).toBe('done');
-    });
-
-    test('an upload another tab already holds is not written down or begun here', async () => {
-        const h = harness({ claim: () => ({ held: Promise.resolve(false), release: () => {} }) });
-        const [id] = h.manager.enqueue([{ file: fakeFile(CHUNK), parent: node('root', null) }]);
+        expect(h.item(id!)).toMatchObject({ status: 'failed', needsFile: true });
+        await h.manager.retry(id!);
         await settle(2_000);
-        expect(h.item(id!).status).toBe('failed');
-        expect(h.journal.queued.has(id!)).toBe(false);
         expect(h.server.begins).toEqual([]);
+        await h.manager.discard(id!);
+        expect(stash.files.has('copy-1')).toBe(true);
+        expect(h.journal.queued.has(id!)).toBe(true);
     });
 
     test('a failed upload removed from the list is let go, and the next tab takes it up', async () => {
@@ -1770,6 +1934,9 @@ describe('two tabs on one device', () => {
         expect(first.journal.queued.has(id!)).toBe(true);
         first.manager.remove(id!);
         refusing = false;
+        // An unlock here restores again, and doesn't put back what the person took off the list.
+        first.manager.stopRestoring();
+        expect(await first.manager.restore('ws')).toEqual([]);
         const second = harness({ journal: first.journal, stash, claim: locks().claim });
         second.server.uploads = first.server.uploads;
         expect(await second.manager.restore('ws')).toEqual([id]);

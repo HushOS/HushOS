@@ -382,17 +382,19 @@ export type TransferManagerOptions = {
      * Holds an upload for this tab while its rows are on disk. The journal and the stash are the
      * device's, read by every tab: without a hold, a second tab opening Drive restored an upload
      * the first was still sending, and with stashed bytes sent it again, a second file. `held`
-     * is false when another tab has it; `release` lets it go. Without it, every tab restores all.
+     * is false when another tab has it; `release` lets it go. With `wait`, it is asked for until
+     * the other tab lets go or closes, and `held` is false only once `wait` is aborted. Without a
+     * claim, every tab restores all.
      */
-    claim?: (id: string) => { held: Promise<boolean>; release: () => void };
+    claim?: (id: string, wait?: AbortSignal) => { held: Promise<boolean>; release: () => void };
 };
 
 type Internal = {
     item: UploadItem;
     /* Lets go of this tab's hold on it (TransferManagerOptions.claim), once its rows are gone. */
     release: (() => void) | null;
-    /* Its hold asked for and not yet answered: nothing is written or sent for it until it is. */
-    claiming: boolean;
+    /* This tab holds it (always, without a claim): nothing is begun or published for it otherwise. */
+    held: boolean;
     /* What it sends. After a reload only once proven the file it was (attachFile): until then `unverified`. */
     file: UploadFile | null;
     /* The file chosen again for it, not yet proven; kept by a check that failed, for Retry to check again. */
@@ -669,6 +671,9 @@ export function conflictCopyName(name: string) {
 function isLockError(error: unknown) {
     return error instanceof Error && /locked/i.test(error.message);
 }
+
+/* What an upload another tab took up says here. */
+const HELD_ELSEWHERE = 'Another tab is already sending this file.';
 
 /* What the worker (or the engine) says when an in-memory upload's bytes are not there to read. */
 const SOURCE_GONE = 'This upload’s bytes are no longer on this device.';
@@ -1238,8 +1243,17 @@ export function createTransferManager(options: TransferManagerOptions) {
             u.stash = null;
         }
         // Nothing of it is left on disk for another tab to take up.
+        letHoldGo(u);
+    }
+    function letHoldGo(u: Internal) {
+        if (!options.claim) return;
+        u.held = false;
         u.release?.();
         u.release = null;
+    }
+    /* Asked right before its file is published: never for an upload another tab may have taken up. */
+    function checkHeld(u: Internal) {
+        if (!u.held) throw new Error(HELD_ELSEWHERE);
     }
     /*
      * A copy whose bytes this device no longer has: there is no file to ask for,
@@ -2063,6 +2077,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             let result: { node: NodeView | null };
             await u.produced?.beforeComplete?.();
             if (u.generation !== generation) return;
+            checkHeld(u);
             try {
                 result = await api.completeUpload(workspaceOf(u), u.uploadId, parts);
             } catch (error) {
@@ -2197,6 +2212,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             if (u.generation !== generation) throw new Error('Cancelled.');
             await u.produced?.onAttach?.({ workspaceId, nodeId: replaces.id });
             if (u.generation !== generation) throw new Error('Cancelled.');
+            checkHeld(u);
             try {
                 return await api.attachUpload(workspaceId, u.uploadId, {
                     mode: 'same-node',
@@ -2259,6 +2275,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (u.generation !== generation) throw new Error('Cancelled.');
         await u.produced?.onAttach?.({ workspaceId, nodeId });
         if (u.generation !== generation) throw new Error('Cancelled.');
+        checkHeld(u);
         const result = await api.attachUpload(workspaceId, u.uploadId, {
             mode: 'sibling',
             node: {
@@ -2282,7 +2299,7 @@ export function createTransferManager(options: TransferManagerOptions) {
     let scheduling = false;
     /* Set while sign-out forgets everything: nothing new starts in the meantime. */
     let stopping = false;
-    /* Moves on when every upload here is dropped (invalidate, forgetAll): a restore on its way stops. */
+    /* Moves on at a sign-out or a lock (stopRestoring): a restore on its way stops. */
     let epoch = 0;
     /* Hands out work: start queued files while under the limit, then fill the part pool. */
     async function schedule() {
@@ -2293,7 +2310,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             for (const id of order) {
                 const u = uploads.get(id)!;
                 if (u.item.status !== 'queued' || active >= maxActiveFiles || !u.file) continue;
-                if (u.claiming) continue;
+                if (!u.held) continue;
                 active++;
                 const generation = u.generation;
                 void prepare(u)
@@ -2366,7 +2383,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         return {
             item,
             release: null,
-            claiming: false,
+            held: !options.claim,
             file,
             unverified: null,
             checking: null,
@@ -2490,33 +2507,20 @@ export function createTransferManager(options: TransferManagerOptions) {
                 updatedAt: now(),
             };
             u.produced = input.produced ?? null;
-            const queuedRow = u.queued;
-            const writeRow = () =>
-                void journalOf(u)
-                    ?.putQueued(queuedRow)
-                    .catch(() => {});
-            // Held before its row is written: no other tab's restore finds the row free, and none
-            // begins it twice. Until the hold is answered it is neither written nor started.
+            // The hold is asked for first, so another tab that finds the row finds it held. The row
+            // doesn't wait for the answer: without one, that tab's sweep would delete its stash.
             const claim = options.claim?.(id);
-            if (!claim) writeRow();
-            else {
+            void journalOf(u)
+                ?.putQueued(u.queued)
+                .catch(() => {});
+            if (claim) {
                 u.release = claim.release;
-                u.claiming = true;
                 void claim.held.then((held) => {
-                    u.claiming = false;
-                    if (uploads.get(id) !== u || u.item.status === 'cancelled') {
-                        // Cancelled, or every upload dropped, while it was asked for.
-                        u.release?.();
-                        u.release = null;
-                        return;
-                    }
-                    if (!held) {
-                        u.release = null;
-                        fail(u, 'Another tab is already sending this file.');
-                        return;
-                    }
-                    writeRow();
-                    void schedule();
+                    // Cancelled, or every upload dropped, while it was asked for: that lets go of it.
+                    if (uploads.get(id) !== u || u.item.status === 'cancelled') return;
+                    u.held = held;
+                    if (held) void schedule();
+                    else takenElsewhere(u);
                 });
             }
             uploads.set(id, u);
@@ -2526,6 +2530,17 @@ export function createTransferManager(options: TransferManagerOptions) {
         emit();
         void schedule();
         return ids;
+    }
+
+    /* Another tab has it, its row and its stash: failed here, with nothing to send again or delete. */
+    function takenElsewhere(u: Internal) {
+        u.release = null;
+        u.queued = null;
+        u.stash = null;
+        fail(u, HELD_ELSEWHERE);
+        void releaseSource(u);
+        u.file = null;
+        set(u, { needsFile: true, hasHandle: false });
     }
 
     /*
@@ -3006,6 +3021,8 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (!session) return true;
         return session.open() && (u.session === undefined || u.session === session.generation());
     }
+    /* Failed uploads taken off the list here: an unlock doesn't bring them back (restore). */
+    const removed = new Set<string>();
     function remove(id: string) {
         const u = uploads.get(id);
         if (!u) return;
@@ -3015,9 +3032,10 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.generation++;
         uploads.delete(id);
         order.splice(order.indexOf(id), 1);
-        // A failed upload's rows stay on disk for another tab, or the next opening, to take up.
-        u.release?.();
-        u.release = null;
+        // A failed upload's rows stay on disk for another tab, or the next opening, to take up. A
+        // cancelled one's are still being deleted, and go before its hold does (forgetRows).
+        if (u.item.status !== 'cancelled') letHoldGo(u);
+        if (u.item.status === 'failed') removed.add(id);
         // A failed copy's bytes may still sit in the worker: they go with the row.
         void releaseSource(u);
         emit();
@@ -3054,44 +3072,90 @@ export function createTransferManager(options: TransferManagerOptions) {
             ).filter(wanted),
             waiting: (await journal.listQueued(workspaceId)).filter(wanted),
         });
-        /* This tab's holds on the rows it takes up, by id. */
-        const held = new Map<string, () => void>();
-        /* Every upload here was dropped meanwhile (a sign-out): what it holds goes, and it stops. */
-        const dropped = () => {
-            if (epoch === at) return false;
-            for (const release of held.values()) release();
-            held.clear();
-            return true;
-        };
-        // Each row held first: another tab sending it now keeps it.
-        const seen = await read();
-        if (dropped()) return [];
-        for (const id of new Set([...seen.entries, ...seen.waiting].map((row) => row.id))) {
-            if (uploads.has(id)) continue;
-            const claim = options.claim?.(id);
-            if (!claim) {
-                held.set(id, () => {});
-                continue;
+        const ids = await withHolds(async (held) => {
+            const seen = await read();
+            // Each row held first: another tab sending it now keeps it, until it lets go.
+            for (const id of new Set([...seen.entries, ...seen.waiting].map((row) => row.id))) {
+                if (epoch !== at) return [];
+                if (uploads.has(id) || removed.has(id) || waits.has(id)) continue;
+                const claim = options.claim?.(id);
+                if (!claim || (await claim.held)) held.set(id, claim?.release ?? (() => {}));
+                else if (epoch === at) waitFor(id);
             }
-            const mine = await claim.held;
-            if (mine) held.set(id, claim.release);
-            else claim.release();
-            if (dropped()) return [];
+            // Then read again: a row that tab finished meanwhile is gone.
+            return takeUp(held, at, read);
+        });
+        if (epoch === at && options.stash?.sweep) {
+            const keep = new Set<string>();
+            for (const entry of await journal.listAll()) if (entry.stash) keep.add(entry.stash);
+            for (const entry of await journal.listQueued()) if (entry.stash) keep.add(entry.stash);
+            for (const u of uploads.values()) if (u.stash) keep.add(u.stash);
+            await options.stash.sweep(keep).catch(() => {});
         }
-        // Then read again: a row that tab finished meanwhile is gone, and its hold goes with it.
-        const current = await read();
-        if (dropped()) return [];
-        const entries = current.entries.filter((row) => held.has(row.id));
-        const waiting = current.waiting.filter((row) => held.has(row.id));
-        for (const [id, release] of held)
-            if (!entries.some((row) => row.id === id) && !waiting.some((row) => row.id === id)) {
-                release();
-                held.delete(id);
-            }
+        return ids;
+    }
+
+    /* This tab's holds on rows it is taking up, by id; those no upload took (or a throw left) let go. */
+    type Holds = Map<string, () => void>;
+    async function withHolds<T>(work: (held: Holds) => Promise<T>) {
+        const held: Holds = new Map();
+        try {
+            return await work(held);
+        } finally {
+            for (const release of held.values()) release();
+        }
+    }
+
+    /* The uploads another tab had when this one asked, by id, each waited for until it lets go. */
+    const waits = new Map<string, AbortController>();
+    /* Takes an upload up once the tab that has it closes, if it is still unfinished by then. */
+    function waitFor(id: string) {
+        if (!options.claim || !journal) return;
+        const at = epoch;
+        const stop = new AbortController();
+        waits.set(id, stop);
+        const { held: granted, release } = options.claim(id, stop.signal);
+        void withHolds(async (held) => {
+            if (!(await granted)) return;
+            held.set(id, release);
+            await takeUp(held, at, () => journal.get(id));
+        })
+            .catch(() => {})
+            .then(() => {
+                if (waits.get(id) === stop) waits.delete(id);
+            });
+    }
+    /*
+     * A lock: nothing more is taken up, now or when another tab lets go. What is in the list
+     * stays. The next restore, after the unlock, asks for the rest again.
+     */
+    function stopRestoring() {
+        epoch++;
+        for (const stop of waits.values()) stop.abort();
+        waits.clear();
+    }
+
+    /*
+     * Puts the uploads this tab holds (`held`) in the list, from their rows as `read` finds them
+     * now, each taking its hold from there; stops when the epoch moved on from `at`.
+     */
+    async function takeUp(
+        held: Holds,
+        at: number,
+        read: () => Promise<{ entries: JournalEntry[]; waiting: QueuedEntry[] }>,
+    ) {
+        if (!journal || epoch !== at) return [];
+        const rows = await read();
+        const mine = (row: { id: string }) => held.has(row.id);
+        const entries = rows.entries.filter(mine);
+        const waiting = rows.waiting.filter(mine);
         const queuedById = new Map(waiting.map((entry) => [entry.id, entry]));
         const ids: string[] = [];
         const stashed: string[] = [];
         const restoredItem = (u: Internal) => {
+            if (options.claim) u.release = held.get(u.item.id)!;
+            u.held = true;
+            held.delete(u.item.id);
             uploads.set(u.item.id, u);
             order.push(u.item.id);
             ids.push(u.item.id);
@@ -3100,12 +3164,8 @@ export function createTransferManager(options: TransferManagerOptions) {
         };
         for (const entry of entries) {
             queuedById.delete(entry.id);
-            if (dropped()) return [];
-            if (uploads.has(entry.id)) {
-                held.get(entry.id)?.();
-                continue;
-            }
-            const release = held.get(entry.id)!;
+            if (epoch !== at) return [];
+            if (uploads.has(entry.id)) continue;
             const queued = waiting.find((row) => row.id === entry.id) ?? null;
             // Expired, or begun under the previous suite, which nothing here can
             // resume: the server's side is aborted and the file goes back to the person.
@@ -3118,7 +3178,6 @@ export function createTransferManager(options: TransferManagerOptions) {
                 if (queued) await journal.removeQueued(entry.id).catch(() => {});
                 if (entry.stash && options.stash)
                     await options.stash.remove(entry.stash).catch(() => {});
-                release();
                 continue;
             }
             const done = Object.values(entry.parts).filter((part) => part.etag);
@@ -3178,17 +3237,12 @@ export function createTransferManager(options: TransferManagerOptions) {
                     });
             }
             u.completedBytes = u.item.loaded;
-            u.release = release;
             restoredItem(u);
         }
         // Files that were waiting and never began: the server holds nothing for them.
         for (const queued of queuedById.values()) {
-            if (dropped()) return [];
-            if (uploads.has(queued.id)) {
-                held.get(queued.id)?.();
-                continue;
-            }
-            const release = held.get(queued.id)!;
+            if (epoch !== at) return [];
+            if (uploads.has(queued.id)) continue;
             const u = makeInternal(
                 {
                     id: queued.id,
@@ -3226,26 +3280,16 @@ export function createTransferManager(options: TransferManagerOptions) {
                 u.nodeId = queued.replacesId;
                 u.expected = queued.expectedVersionId;
             }
-            u.release = release;
             restoredItem(u);
         }
         emit();
         // Copies without bytes on this device are lost, not left waiting for a file nobody has.
         for (const id of ids) {
-            if (dropped()) return [];
-            const u = uploads.get(id)!;
-            if (onlyHere(u.item.origin) && !u.stash) await lost(u);
+            const u = uploads.get(id);
+            if (u && onlyHere(u.item.origin) && !u.stash) await lost(u);
         }
-        if (dropped()) return [];
         // Stashed bytes need nobody: continue from them at once.
         for (const id of stashed) void resume(id);
-        if (options.stash?.sweep) {
-            const keep = new Set<string>();
-            for (const entry of await journal.listAll()) if (entry.stash) keep.add(entry.stash);
-            for (const entry of await journal.listQueued()) if (entry.stash) keep.add(entry.stash);
-            for (const u of uploads.values()) if (u.stash) keep.add(u.stash);
-            await options.stash.sweep(keep).catch(() => {});
-        }
         return ids;
     }
 
@@ -3270,7 +3314,7 @@ export function createTransferManager(options: TransferManagerOptions) {
      */
     async function forgetAll() {
         stopping = true;
-        epoch++;
+        stopRestoring();
         try {
             // Every upload at once, and not forever: an offline sign-out must still finish.
             // A cancel already under way (shown cancelled, its worker step awaited) is released here
@@ -3287,8 +3331,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             ]);
             for (const u of uploads.values()) {
                 u.generation++;
-                u.release?.();
-                u.release = null;
+                letHoldGo(u);
             }
             uploads.clear();
             order.length = 0;
@@ -3307,13 +3350,12 @@ export function createTransferManager(options: TransferManagerOptions) {
      * completion) writes nothing back: a begun upload is aborted instead.
      */
     function invalidate() {
-        epoch++;
+        stopRestoring();
         for (const u of uploads.values()) {
             u.generation++;
             clearBackoff(u);
             u.inFlight.clear();
-            u.release?.();
-            u.release = null;
+            letHoldGo(u);
         }
         uploads.clear();
         order.length = 0;
@@ -3367,6 +3409,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         pauseAll,
         resumeAll,
         restore,
+        stopRestoring,
         attachFile,
         getState,
         subscribe,

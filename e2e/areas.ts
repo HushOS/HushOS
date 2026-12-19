@@ -149,6 +149,7 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
             'links',
             'media-preview',
             'tar',
+            'upload-tabs',
         ],
     },
     {
@@ -261,6 +262,7 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
             'editing-conflicts',
             'editing-files',
             'reports',
+            'upload-tabs',
         ],
     },
     { paths: [`${LIB}/api/groups`], specs: FAMILIES },
