@@ -96,6 +96,8 @@ export async function enqueueDropped(
             if (!deeper) refuseUnlessWaiting(same);
             continue;
         }
+        // Queued work: news from another device, or a key change of this tab's, is waited for.
+        await clientFor(parent.workspaceId).admitQueued(parent.workspaceId);
         const [created] = await makeFolders(parent, [name]);
         madeHere.add(created!.id);
         parents.set(key, created!);

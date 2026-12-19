@@ -75,6 +75,7 @@ vi.mock('@/lib/drive/drive', () => ({
             server.removed.push(asked);
             return server.removal;
         },
+        admitQueued: async () => {},
         discardVersion: async (_node: unknown, id: string, whileCurrent?: string) => {
             server.discarded.push(id);
             server.whileCurrent.push(whileCurrent);

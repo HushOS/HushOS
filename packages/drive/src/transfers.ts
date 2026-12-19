@@ -367,6 +367,12 @@ export type TransferManagerOptions = {
      * the engine waits `keyChangeRecheckMs` between looks.
      */
     keyChangePause?: (target: DriveNode, attempt: number) => Promise<void>;
+    /*
+     * Resolves once a key change this tab itself is making lets writes into `workspaceId` through,
+     * however it ended (DriveClient.keysSettled): what `writable` refuses for it waits for, as for a
+     * walk, without a slot.
+     */
+    keysSettled?: (workspaceId: string) => Promise<void>;
     /* How long an upload waits out a key change before it fails and says so (30 minutes). */
     keyChangeGiveUpMs?: number;
     /* Called once a version is published; the app invalidates its folder listing. */
@@ -548,6 +554,8 @@ export function backoffDelay(attempt: number, random = Math.random) {
     return Math.floor(random() * ceiling);
 }
 
+/* How long a produced version waits for `writable` before it looks whether its file moved on. */
+const STALE_LOOK_MS = 1_000;
 /* How often an upload waiting for a family folder's key change looks the folder up again. */
 const KEY_CHANGE_RECHECK_MS = 5_000;
 /*
@@ -1403,7 +1411,13 @@ export function createTransferManager(options: TransferManagerOptions) {
      * discarded or started over meanwhile: it answers for nothing, not even the
      * give-up.
      */
-    async function pauseForKeyChange(u: Internal, generation: number, target: DriveNode) {
+    async function pauseForKeyChange(
+        u: Internal,
+        generation: number,
+        target: DriveNode | null | undefined,
+        /* What ends the pause, when it isn't the walk reaching `target` that is waited for. */
+        until?: Promise<void>,
+    ) {
         const current = () => u.generation === generation && uploads.get(u.item.id) === u;
         if (!current()) return false;
         const since = (u.keyChangeSince ??= now());
@@ -1414,11 +1428,13 @@ export function createTransferManager(options: TransferManagerOptions) {
         const giveUp = new Promise<void>((resolve) => {
             timer = setTimeout(resolve, deadline - now());
         });
-        const pause = options.keyChangePause
-            ? options.keyChangePause(target, attempt).catch(() => {})
-            : new Promise<void>((resolve) =>
-                  setTimeout(resolve, options.keyChangeRecheckMs ?? KEY_CHANGE_RECHECK_MS),
-              );
+        const pause =
+            until ??
+            (options.keyChangePause && target
+                ? options.keyChangePause(target, attempt).catch(() => {})
+                : new Promise<void>((resolve) =>
+                      setTimeout(resolve, options.keyChangeRecheckMs ?? KEY_CHANGE_RECHECK_MS),
+                  ));
         u.pausing = true;
         try {
             void schedule();
@@ -1434,6 +1450,57 @@ export function createTransferManager(options: TransferManagerOptions) {
         } finally {
             clearTimeout(timer);
             u.pausing = false;
+        }
+    }
+    /*
+     * `writable`, waited for where this upload's own checks run again. While it is a key change this
+     * tab is making that holds writes back, the upload waits it out as it does a walk's: for as long as
+     * that takes, saying so, and without a slot; then its folder is looked up again. False when it was
+     * cancelled or restarted meanwhile.
+     */
+    async function admitted(u: Internal, generation: number, workspaceId: string) {
+        for (;;) {
+            try {
+                await stillCurrent(u, options.writable?.(workspaceId));
+                return u.generation === generation && u.item.status !== 'cancelled';
+            } catch (error) {
+                if (!isKeyChangePending(error)) throw error;
+                if (u.generation !== generation) return false;
+                set(u, { waitingFor: pendingKeyChange().message });
+                const settled = options.keysSettled?.(workspaceId);
+                if (!(await pauseForKeyChange(u, generation, u.parent ?? u.replaces, settled)))
+                    return false;
+                u.lookAgain = true;
+            }
+        }
+    }
+    /*
+     * `waiting`, with a produced version's question asked as soon as it can be: one kept waiting looks
+     * for itself, after a second and again if the wait fails, whether the file moved on from the
+     * version its work started from. That takes only a read, which nothing holds back, and the person
+     * decides about a file that changed, rather than hear that HushOS hasn't caught up.
+     */
+    async function stillCurrent(u: Internal, waiting: Promise<void> | undefined) {
+        if (!waiting || !u.produced || !u.replaces || u.uploadId) return waiting;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const look = async (error: unknown) => {
+            const found = await staleOrSame(u, error);
+            if (found instanceof StaleVersionError) throw found;
+        };
+        try {
+            await Promise.race([
+                waiting,
+                new Promise<void>((_, reject) => {
+                    timer = setTimeout(() => void look(null).catch(reject), STALE_LOOK_MS);
+                }),
+            ]);
+        } catch (error) {
+            if (isBehind(error) && !isKeyChangePending(error)) await look(error);
+            throw error;
+        } finally {
+            clearTimeout(timer);
+            // Left behind by the question, it answers for nothing.
+            waiting.catch(() => {});
         }
     }
     /*
@@ -1596,8 +1663,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         }
         const workspaceId = workspaceOf(u);
         // The destination confirmed before an epoch is allocated or a folder held for it.
-        await options.writable?.(workspaceId);
-        if (u.generation !== generation) return;
+        if (!(await admitted(u, generation, workspaceId))) return;
         await mintIds(u, workspaceId);
         if (u.generation !== generation) return;
         const seeds = u.seeds!;
@@ -1770,6 +1836,12 @@ export function createTransferManager(options: TransferManagerOptions) {
                 if (!(isKeyChangePending(error) || keysElsewhere) || !openNodes || !u.queued)
                     throw error;
                 if (u.generation !== generation) return;
+                // Kept back by a key change of this tab's own: waited out until that settles.
+                if (isBehind(error)) {
+                    if (!(await admitted(u, generation, workspaceId))) return;
+                    u.lookAgain = true;
+                    continue;
+                }
                 if (!(await keyChangeRefused(u, generation, pendingKeyChange(), parent))) return;
                 continue;
             }
@@ -1807,10 +1879,10 @@ export function createTransferManager(options: TransferManagerOptions) {
                 // Kept back while the feed was behind (the write gate never waits inside a request):
                 // waited for in `writable`, as long as it lets work wait, then sealed afresh.
                 if (isBehind(error)) {
-                    await options.writable?.(workspaceId);
+                    if (!(await admitted(u, generation, workspaceId))) return;
                     // A move is kept back by the place it leaves as much as by where it lands.
-                    if (u.item.move) await options.writable?.(u.item.move.of.workspaceId);
-                    if (u.generation !== generation || u.item.status === 'cancelled') return;
+                    const from = u.item.move?.of.workspaceId;
+                    if (from && !(await admitted(u, generation, from))) return;
                     if (openNodes && u.queued) u.lookAgain = true;
                     continue;
                 }
@@ -2141,7 +2213,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                     sent = !isUnsent(error);
                     if (!isBehind(error)) throw error;
                 }
-                await options.writable?.(workspaceOf(u));
+                if (!(await admitted(u, generation, workspaceOf(u)))) throw new Error('Cancelled.');
                 check();
             }
         } catch (error) {
@@ -2160,6 +2232,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             let result: { node: NodeView | null };
             try {
                 result = await completeWhenCaughtUp(u, generation, parts);
+                keyChangeOver(u);
             } catch (error) {
                 if (!isConflicted(error)) throw error;
                 // A produced version whose file moved on is stale, never attached as a copy.
@@ -2263,6 +2336,8 @@ export function createTransferManager(options: TransferManagerOptions) {
                 // the look and the attach, as for a begin; the worker refusing a key the change
                 // has not reached yet is the same wait.
                 const pending = isKeyChangePending(error) || isItemChanged(error);
+                // This tab's own key change: attachOnce waits it out first.
+                if (pending && isBehind(error)) continue;
                 // Nor is a first `stale` in someone else's drive: its owner's next key change, reaching
                 // the folder between the look and the attach with no wait before it.
                 const keyMoved =
@@ -2283,8 +2358,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (!u.uploadId || !entry || !openNodes)
             throw new Error('This file changed while it was uploading. Upload it again.');
         const workspaceId = workspaceOf(u);
-        await options.writable?.(workspaceId);
-        if (u.generation !== generation) throw new Error('Cancelled.');
+        if (!(await admitted(u, generation, workspaceId))) throw new Error('Cancelled.');
         const lookup = openNodes;
         // Always from the server: the completion was refused because a key or a version moved, so a
         // listing shared from moments ago (lookUp's two seconds) may hold the keys it refused.
@@ -2671,10 +2745,19 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.parent = parent;
         u.replaces = replaces;
         if (unopened || (replaces && replaces.keyEpoch !== entry.keyEpoch)) return false;
-        const reopened = await rpc('driveUploadReopen', reopenInput(entry));
-        set(u, { chunkCount: reopened.chunkCount, total: reopened.ciphertextSize });
-        u.prepared = true;
-        return true;
+        const generation = u.generation;
+        for (;;)
+            try {
+                const reopened = await rpc('driveUploadReopen', reopenInput(entry));
+                set(u, { chunkCount: reopened.chunkCount, total: reopened.ciphertextSize });
+                u.prepared = true;
+                return true;
+            } catch (error) {
+                // Kept back by a key change of this tab's own, as a begin is.
+                if (!isKeyChangePending(error) || !isBehind(error)) throw error;
+                if (!(await admitted(u, generation, entry.workspaceId)))
+                    throw new Error('Cancelled.');
+            }
     }
     /* Where a reopened upload stands; one whose keys are gone starts over unless it is finished, or finishing. */
     async function standing(u: Internal, opened: boolean): Promise<Reconciled> {

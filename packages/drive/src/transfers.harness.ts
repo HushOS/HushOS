@@ -162,6 +162,8 @@ export function harness(
         prepareHold?: () => Promise<void>;
         /* What an upload into a workspace waits for (DriveClient.ready, through the app). */
         writable?: TransferManagerOptions['writable'];
+        /* What this tab's own key change is waited out by (DriveClient.keysSettled). */
+        keysSettled?: TransferManagerOptions['keysSettled'];
         /* The write gate every request goes through, as the app wires it. */
         gate?: WriteGate;
         /* How many files go at once; two without it. */
@@ -588,6 +590,7 @@ export function harness(
         claim: options.claim,
         session: options.session,
         writable: options.writable,
+        keysSettled: options.keysSettled,
         dispatch: options.gate?.dispatch,
         onPublished: (n) => published.push(n.id),
         // Ids as the server derives them, minted without Web Crypto's real-time digest,

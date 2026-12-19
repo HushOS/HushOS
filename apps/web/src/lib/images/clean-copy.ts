@@ -325,6 +325,7 @@ async function purgeEarlier(
             versions: (file) => client.versions(file),
             discardVersion: (file, versionId, whileCurrent) =>
                 client.discardVersion(file, versionId, whileCurrent),
+            admitQueued: (workspaceId) => client.admitQueued(workspaceId),
         },
         node,
         kept,

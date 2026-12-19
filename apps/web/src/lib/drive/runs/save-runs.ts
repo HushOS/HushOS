@@ -147,6 +147,8 @@ function deps(queryClient: QueryClient): SaveRunDeps {
         nextName,
         makeFolder: async (parent, name, signAs, minted) => {
             const writable = await untilWritable(queryClient, parent);
+            // As its uploads do (transfers.ts `writable`): waited for before its id is minted.
+            await clientFor(writable.workspaceId).admitQueued(writable.workspaceId);
             const [made] = await clientFor(writable.workspaceId).createFolderPath(
                 writable,
                 [name],

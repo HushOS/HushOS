@@ -2050,8 +2050,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (here && naming && 'upload' in naming && here.uploads.has(naming.upload)) return null;
         if (here && naming && 'items' in naming && naming.items.length)
             if (naming.items.every((id) => here.made.get(id) === 0)) return null;
+        // At the head, and held back by a key change of this tab's alone.
+        if (settledNow()) return KEY_CHANGE_PENDING;
         // Another device is blamed only for what was heard of it, never for a feed out of reach.
-        const unheard = buildPending || clearedFail < failSeq || keyChanges > 0;
+        const unheard = buildPending || clearedFail < failSeq;
         return unheard ? NOT_CAUGHT_UP : ROW_UNSETTLED;
     }
     /*
@@ -2115,13 +2117,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * out of reach, a catch-up that keeps failing) is refused, with nothing sealed or sent. Closed
      * meanwhile (a lock, a family folder let go of): refused as this place's, never as a lock of
      * everything (`DRIVE_CLOSED`).
+     *
+     * Held back by this tab's own key change alone, it is refused at once (KEY_CHANGE_PENDING): one
+     * batch may take minutes on a slow line, which no grace can tell from a feed out of reach. The
+     * caller waits for `keysSettled`, as long as it takes, and says what it waits for.
      */
     async function admitWrite(workspaceId: string) {
         const startedIn = session;
         const deadline = Date.now() + (options.writeGraceMs ?? 15_000);
-        while (writeRefusal(workspaceId)) {
+        for (let refused; (refused = writeRefusal(workspaceId));) {
             const left = deadline - Date.now();
-            if (left <= 0) throw new WriteRefused(writeRefusal(workspaceId)!);
+            if (left <= 0 || refused === KEY_CHANGE_PENDING) throw new WriteRefused(refused);
             // One registration and one timer per wait, both gone on every way out, so a long outage
             // leaves no waiters behind.
             let waiter!: { resolve: () => void; reject: (error: unknown) => void };
@@ -2138,6 +2144,30 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             }
             // Closed meanwhile: refused, whatever the gate says of the next session.
             if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
+        }
+    }
+    /* Resolves once no key change of this tab's holds writes back, however it ended (or a lock came). */
+    const keyWaiters = new Set<() => void>();
+    function keysSettled(workspaceId: string) {
+        if (keyChanges === 0 || workspaceId !== catalogueWorkspace) return Promise.resolve();
+        return new Promise<void>((resolve) => keyWaiters.add(resolve));
+    }
+    function wakeAtKeys() {
+        for (const wake of keyWaiters) wake();
+        keyWaiters.clear();
+    }
+    /*
+     * `admitWrite` for work with nothing of its own to show or free while it waits: a rotation's next
+     * batch, the folders a drop or a save run makes. Waits out a key change of this tab's too.
+     */
+    async function admitQueued(workspaceId: string) {
+        for (;;) {
+            await keysSettled(workspaceId);
+            try {
+                return await admitWrite(workspaceId);
+            } catch (error) {
+                if (!(error instanceof Error && error.message === KEY_CHANGE_PENDING)) throw error;
+            }
         }
     }
     /*
@@ -4175,7 +4205,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         for (;;) {
             // News heard since the last batch is filed first, with nothing held here: a walk that
             // stopped for it would leave someone removed with the old keys for longer.
-            await admitWrite(ws);
+            await admitQueued(ws);
             const work: RotationWork | null = await api
                 .rotationWork(ws, rootId, cursor)
                 .catch((error: unknown) => {
@@ -4440,6 +4470,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         heldKeys = false;
                         await fileOwn(ws).catch(() => {});
                         keyChanges--;
+                        if (keyChanges === 0) wakeAtKeys();
                         wakeAtHead();
                     }
                 }
@@ -4541,7 +4572,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const replacement = after.replacement;
         if (!replacement || putBack) return false;
         try {
-            await admitWrite(ws);
+            await admitQueued(ws);
             const { envelope, workspaceKeyVersion } = await rpc('driveSealDocument', {
                 workspaceId: ws,
                 kind: FAMILY_SHARES_DOCUMENT,
@@ -5071,6 +5102,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         own.clear();
         // Work still waiting for the feed is refused, unsent: never let through by the lock.
         for (const waiter of headWaiters) waiter.reject(new WriteRefused(DRIVE_CLOSED));
+        wakeAtKeys();
         retire();
         heldBack.clear();
         catalogueWorkspace = null;
@@ -5161,6 +5193,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         /* Rule 9's write gate for this client's workspace (write-gate.ts); `admitWrite` waits for it to open. */
         writeRefusal,
         admitWrite,
+        admitQueued,
+        keysSettled,
         holdingOnly,
         recentNodes,
         parentOf,

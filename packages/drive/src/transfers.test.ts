@@ -2493,6 +2493,61 @@ describe('queued rows and stashed copies', () => {
         expect(said).toEqual(['recorded', 'forgotten']);
     });
 
+    test.each(['begin', 'completion', 'attach'] as const)(
+        'an upload whose %s meets a key change this tab is making waits as long as it takes, says so without a slot, then lands',
+        async (stage) => {
+            const elsewhere = { ...node('other', null), workspaceId: 'ws-mine' };
+            let release!: () => void;
+            const settled = new Promise<void>((resolve) => (release = resolve));
+            let changing = false;
+            const h = harness({
+                slots: 1,
+                conflict: stage === 'attach',
+                // As DriveClient: refused at once while the keys change, whoever asks in that place.
+                writable: async (workspaceId) => {
+                    if (changing && workspaceId === 'ws')
+                        throw new WriteRefused(KEY_CHANGE_PENDING);
+                },
+                keysSettled: () => settled,
+                openNodes: async (row) => ({
+                    parent: row.workspaceId === 'ws' ? node('root', null) : elsewhere,
+                }),
+            });
+            const api = h.api as DriveApi;
+            // The batch was sent as this request was on its way to the write gate.
+            const meet = <A extends unknown[], R>(send: (...args: A) => Promise<R>) =>
+                (async (...args: A) => {
+                    if (args[0] === 'ws' && !asked++) changing = true;
+                    if (changing && args[0] === 'ws') throw new WriteRefused(KEY_CHANGE_PENDING);
+                    return send(...args);
+                }) as typeof send;
+            let asked = 0;
+            if (stage === 'begin') api.beginUpload = meet(api.beginUpload.bind(api));
+            if (stage === 'completion') api.completeUpload = meet(api.completeUpload.bind(api));
+            if (stage === 'attach') api.attachUpload = meet(api.attachUpload.bind(api));
+            const [waiting] = h.manager.enqueue([
+                { file: fakeFile(CHUNK, 'trip.bin'), parent: node('root', null) },
+            ]);
+            // Twenty-five minutes: no wait for a feed is ever that long.
+            await settle(25 * 60_000);
+            expect(h.item(waiting!)).toMatchObject({
+                status: stage === 'begin' ? 'preparing' : 'completing',
+                waitingFor: KEY_CHANGE_PENDING,
+                error: null,
+            });
+            // The only slot is free: a file for another place goes meanwhile.
+            const [other] = h.manager.enqueue([
+                { file: fakeFile(CHUNK, 'mine.bin'), parent: elsewhere },
+            ]);
+            await settle(2_000);
+            expect(h.item(other!).status).toBe('done');
+            changing = false;
+            release();
+            await settle(2_000);
+            expect(h.item(waiting!)).toMatchObject({ status: 'done', waitingFor: null });
+        },
+    );
+
     test('a move’s begin kept back while the feed was behind waits for the place it leaves too', async () => {
         const source = { workspaceId: 'mine', nodeId: 'n-1', versionId: 'v-1', changeSeq: 7 };
         const asked: string[] = [];
@@ -3262,6 +3317,61 @@ describe('produced results', () => {
     /* The file as the server lists it now, for the engine's look before an attach. */
     const listedAt = (version: () => string) => ({
         openNodes: async () => ({ parent: node('root', null), replaces: fileAt(version()) }),
+    });
+
+    test('a save kept waiting asks about a version someone else saved meanwhile, before the feed is heard from at all', async () => {
+        let theirs = false;
+        const h = harness({
+            // The feed stays out of reach: the wait outlasts the test.
+            writable: () => new Promise(() => {}),
+            openNodes: async () => ({
+                parent: node('root', null),
+                replaces: fileAt(theirs ? 'v-theirs' : 'v1'),
+            }),
+        });
+        const save = () =>
+            h.manager.enqueue([
+                {
+                    file: memory('doc.txt'),
+                    parent: node('root', null),
+                    replaces: fileAt('v1'),
+                    produced: { startedFrom: 'v1' },
+                },
+            ])[0]!;
+        // The file is as the work found it: there is nothing to ask, and it waits.
+        const same = save();
+        await settle(5_000);
+        expect(h.item(same).status).toBe('preparing');
+        theirs = true;
+        const moved = save();
+        await settle(5_000);
+        expect(h.item(moved)).toMatchObject({
+            errorCode: 'stale',
+            stale: { currentVersionId: 'v-theirs' },
+        });
+        expect(h.server.begins).toEqual([]);
+    });
+
+    test('a save whose wait for the feed runs out still asks about the version someone else saved', async () => {
+        const h = harness({
+            writable: async () => {
+                throw new WriteRefused(NOT_CAUGHT_UP);
+            },
+            openNodes: async () => ({ parent: node('root', null), replaces: fileAt('v-theirs') }),
+        });
+        const [id] = h.manager.enqueue([
+            {
+                file: memory('doc.txt'),
+                parent: node('root', null),
+                replaces: fileAt('v1'),
+                produced: { startedFrom: 'v1' },
+            },
+        ]);
+        await settle(100);
+        expect(h.item(id!)).toMatchObject({
+            errorCode: 'stale',
+            stale: { currentVersionId: 'v-theirs' },
+        });
     });
 
     test('an editor’s version and an ordinary replacement both name the folder: the server can’t tell them apart', async () => {

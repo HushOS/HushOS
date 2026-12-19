@@ -1,3 +1,4 @@
+import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
@@ -1694,6 +1695,8 @@ describe('a save run', () => {
             tries += 1;
             epochs.push(parent.keyEpoch);
             await minted(`try-${tries}`);
+            // This tab's own key change, kept back by the write gate; then another device's.
+            if (tries === 1) throw new WriteRefused(KEY_CHANGE_PENDING);
             if (tries < 3) throw new DriveApiError('Finishing a key change.', 'rotating', 409);
             w.server.live.add(`try-${tries}`);
             return folder(`try-${tries}`, parent.workspaceId);

@@ -17,6 +17,7 @@ import {
 } from './transfers';
 import { abandonRuns, liveRuns, lockGeneration, lockRuns, resultsWaiting } from './save-runs-live';
 import { sourcesSignatureForms, type ResultSource } from './trust';
+import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { isUnsent } from './write-gate';
 import { UploadFeed } from './upload-feed';
 
@@ -1361,8 +1362,11 @@ function createRun(
                     // as they are by then, until FOLDER_ROTATION_GIVE_UP_MS. A creation whose
                     // outcome is not known is never sent again.
                     if (
-                        error instanceof DriveApiError &&
-                        error.code === 'rotating' &&
+                        // Or kept back unsent by a key change this tab is making (write-gate.ts).
+                        ((error instanceof DriveApiError && error.code === 'rotating') ||
+                            (isUnsent(error) &&
+                                error instanceof Error &&
+                                error.message === KEY_CHANGE_PENDING)) &&
                         refusedOutright(error) &&
                         now() - began < FOLDER_ROTATION_GIVE_UP_MS &&
                         !stopping &&

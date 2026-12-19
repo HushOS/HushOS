@@ -257,6 +257,7 @@ export const transfers = createTransferManager({
         await client.ready(workspaceId);
         await client.admitWrite(workspaceId);
     },
+    keysSettled: async (workspaceId) => clientFor(workspaceId).keysSettled(workspaceId),
     api: driveApi,
     // A run's record, and the cancel and lock checks, made where the request leaves the write gate.
     dispatch: writeGate.dispatch,
