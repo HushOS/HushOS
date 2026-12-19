@@ -483,18 +483,21 @@ private fun Vault.syncOnce(): Set<String>? {
     val touched = HashSet<String>()
     // The folders inside one deleted for good: what they list changes with it, and the feed names them only later.
     val inside = HashSet<String>()
-    val rows = ArrayList<NodeView>()
+    // Each node once, as it is last: one that changed again between two pages of the pull comes twice, and an earlier copy
+    // filed beside the later one would keep it in the folder it left, or bring back one deleted since.
+    val latest = LinkedHashMap<String, NodeView>()
     for (change in changes) {
         when (change.kind) {
             "node" -> {
                 val node = change.node?.takeIf { it.workspaceId == workspaceId } ?: continue
                 heldNode(workspaceId, node.id)?.parentId?.let { old -> if (old != node.parentId) { catalogueChildren[old]?.remove(node.id); touched.add(old) } }
-                rows.add(node)
+                latest[node.id] = node
                 touched.add(node.id)
                 node.parentId?.let { touched.add(it) }
             }
             "tombstone" -> {
                 val id = change.nodeId ?: continue
+                latest.remove(id)
                 (heldNode(workspaceId, id)?.parentId ?: parents[id])?.let { catalogueChildren[it]?.remove(id); touched.add(it) }
                 remove(workspaceId, id)
                 cataloguePurged.add(id)
@@ -506,6 +509,7 @@ private fun Vault.syncOnce(): Set<String>? {
             }
         }
     }
+    val rows = latest.values.toList()
     // Changed rows may include a folder whose key rotated: its children are re-opened after it.
     val changedIds = rows.map { it.id }.toSet()
     val below = ArrayList<NodeView>()

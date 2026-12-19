@@ -345,6 +345,38 @@ class DeviceFirstTest {
         assertTrue(vault.catalogueAll().none { it.id == gone })
     }
 
+     * While the phone pulls the feed a page at a time, another device changes files whose first change an earlier page already
+     * carried: one is moved on to a third folder, where it no longer opens here, and one is deleted for good. The later page
+     * has the last word: the moved one is listed, as an item that doesn't open, only where it is now, and the deleted one
+     * nowhere. Fails if the earlier copy is filed beside the later one: a file shown in the folder it left, or back from the dead.
+     */
+    @Test
+    fun aRowChangedAgainBetweenTwoPagesIsFiledOnceAsItIsLast() {
+        val (from, between, to) = listOf("From", "Between", "To").map { server.folder(server.root, it) }
+        val moved = server.file(from, "moved.txt", "1".toByteArray())
+        val deleted = server.file(from, "deleted.txt", "2".toByteArray())
+        val vault = vault()
+        vault.buildCatalogue()
+        server.moveAs(moved, between)
+        server.touch(deleted)
+        server.touch(to)
+        server.changesPage = 2
+        var pages = 0
+        // The first page is written when the other device acts.
+        server.dropReply = { _, path ->
+            if (path.contains("changes") && ++pages == 1) { server.moveAs(moved, to); server.damage(moved); server.bury(deleted) }
+            false
+        }
+        val touched = try { vault.sync()!! } finally { server.dropReply = null; server.changesPage = null }
+        assertTrue("both pages read", pages >= 2)
+        fun listed(folder: String) = vault.list(folder).let { (rows, unread) -> rows.map { it.id } to unread.map { it.id } }
+        assertEquals(emptyList<String>() to emptyList<String>(), listed(from))
+        assertEquals("not in the folder it passed through", emptyList<String>() to emptyList<String>(), listed(between))
+        assertEquals("listed where it is", emptyList<String>() to listOf(moved), listed(to))
+        assertNull("the deleted file isn't held", vault.item(deleted))
+        assertTrue("every folder it was in or is in is redrawn", touched.containsAll(listOf(from, between, to)))
+    }
+
     /*
      * A folder changed lately that holds a great many files changed just before it: Recent collapses them into the folder,
      * so its list never fills from the device's newest rows. It gives up after `most` instead of opening the whole drive,
