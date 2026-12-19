@@ -89,9 +89,9 @@ class FamilyPendingRowsTest {
         assertEquals(emptyList<String>(), host.state.value.aheadOfFirst(family.rootId).map { it.id })
     }
 
-    /* The rows of one upload that landed in the family's top folder, its node unknown, the feed pulled since. */
+    /* The rows of one upload that landed in the family's top folder, its node unknown, the feed pulled since; queued by this process. */
     private fun landed(): PendingUploads {
-        val uploads = PendingUploads()
+        val uploads = PendingUploads { true }
         val info = WorkInfo(UUID.randomUUID(), WorkInfo.State.SUCCEEDED, setOf(TransferQueue.TAG, TransferQueue.ADDING, TransferQueue.INTO + family.rootId))
         uploads.follow(listOf(info), { "Notes.txt" })
         uploads.pulled(DriveState.stamp())

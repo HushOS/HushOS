@@ -720,10 +720,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun watchQueue() {
         if (queueWatch != null) return
         val work = androidx.work.WorkManager.getInstance(context)
-        // Whatever lists a folder (a refresh, a family's listing, a sync's redraw, an answer that it is gone) settles the rows
-        // it accounts for. By the maps themselves, never by comparing every folder's rows.
-        viewModelScope.launch { state.distinctUntilChanged { a, b -> a.folders === b.folders && a.listedSince === b.listedSince }.collect { settleLanded() } }
         queueWatch = viewModelScope.launch {
+            // Whatever lists a folder (a refresh, a family's listing, a sync's redraw, an answer that it is gone) settles the rows
+            // it accounts for. By the maps themselves, never by comparing every folder's rows. Ends with the watch.
+            launch { state.distinctUntilChanged { a, b -> a.folders === b.folders && a.listedSince === b.listedSince }.collect { settleLanded() } }
             kotlinx.coroutines.flow.combine(work.getWorkInfosByTagFlow(com.hushos.app.data.TransferQueue.TAG), hiddenWork, failedChanged,
                 com.hushos.app.data.transfers.FailedTransfers.changes) { infos, hidden, _, _ -> infos to hidden }.collectLatest { (infos, hidden) ->
                 lastInfos = infos
@@ -824,8 +824,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val from = vault ?: return
         for (plain in families.relist(folders)) {
             val since = DriveState.stamp()
-            val listed = quietly { it.list(plain) } ?: continue
-            if (vault === from) _state.update { it.with(plain, listed, since) }
+            var gone = false
+            val listed = quietly { v -> try { v.list(plain) } catch (_: com.hushos.app.data.drive.NotFound) { gone = true; null } }
+            if (vault !== from) return
+            if (listed != null) _state.update { it.with(plain, listed, since) }
+            // The server says the folder is gone: its rows go, as in `refresh`, and nothing lists it again for a landed row.
+            else if (gone) _state.update { s -> s.without(mapOf(plain to since)).let { if (plain in it.folders) it else it.copy(failedFolders = it.failedFolders + plain) } }
         }
     }
 
@@ -3108,29 +3112,31 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     fun deleteAccount(password: String, twoStep: com.hushos.app.data.account.StepAnswer? = null, done: (Throwable?) -> Unit) = viewModelScope.launch {
-        // Off the main thread, as before: closing the vault waits for the family copies' lock.
         val asked = Shared.session(context)
-        val result = change { Auth.deleteAccount(context, password, twoStep); accountDeleted() }
+        val result = change {
+            Auth.deleteAccount(context, password, twoStep)
+            // Off the main thread: closing the vault waits for the family copies' lock. The copies were wiped already: what a
+            // download wrote since goes too, and none writes again. Then what is drawn, on the main thread (accountDeleted).
+            androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag(com.hushos.app.data.TransferQueue.TAG)
+            endFamilyCleanups()
+            vault?.close(deleteCopies = true)
+            vault?.areaLedger?.clear()
+            filesAppChanged()
+        }
+        if (result.isSuccess) accountDeleted()
         result.exceptionOrNull()?.let { failure -> if (failure is NotAuthenticated) sessionEnded(asked) else done(failure) } ?: done(null)
     }
 
+    /* The deleted account leaves the screens: in one go on the main thread, where the queue's rows and the families are kept too. */
     private fun accountDeleted() {
-        // On the main thread, where it is drawn: this runs off it.
-        viewModelScope.launch { approvals.clear() }
-        androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag(com.hushos.app.data.TransferQueue.TAG)
+        approvals.clear()
         queueWatch?.cancel(); queueWatch = null
         link = null
         pendingLink = null
-        // The deleted account's families go with it, on the main thread where they are drawn. Its copies were wiped
-        // already: what a download wrote since goes too, and none writes again.
-        endFamilyCleanups()
-        vault?.close(deleteCopies = true)
-        vault?.areaLedger?.clear()
         vault = null
-        viewModelScope.launch { families.reset() }
+        families.reset()
         trustJoins.clear()
         notices.clear()
-        filesAppChanged()
         endArchive()
         endExtract()
         endCompress()

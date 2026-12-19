@@ -608,10 +608,16 @@ object TransferQueue {
         }
     }
 
+    /* The uploads this process queued, by job (before WorkManager has them, so a job it names that isn't here is an earlier process's). */
+    private val queuedHere: MutableSet<UUID> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    internal fun queuedHere(id: UUID): Boolean = id in queuedHere
+
     private fun enqueueUpload(context: Context, id: UUID, file: File, name: String, mime: String?, folderId: String, replacingId: String?, family: Family? = null,
                               ledger: String = id.toString()): UUID {
         val request = uploadRequest(id, file, mime, folderId, replacingId, family, ledger, Shared.session(context)?.let(::accountTag))
         JobNames.of(context).put(id.toString(), name)
+        queuedHere.add(id)
         WorkManager.getInstance(context).enqueueUniqueWork("upload-$id", ExistingWorkPolicy.KEEP, request)
         com.hushos.app.data.platform.WriteMarks.began(com.hushos.app.data.platform.WriteMarks.UPLOAD, id.toString())
         return id

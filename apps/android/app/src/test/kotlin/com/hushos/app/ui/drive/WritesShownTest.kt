@@ -721,4 +721,62 @@ class WritesShownTest {
         assertEquals(1, settled(DriveState.stamp()))
         assertEquals(emptyList<PendingRow>(), uploads.rows)
     }
+
+    /*
+     * The app starts with a job an earlier process queued already landed (its file moved or deleted elsewhere since, for all
+     * this phone knows): no row, with its node or without. One seen running first has its row, and so has one this process
+     * queued. Fails if an old landing shows as "Uploading" until the feed answers, which offline is never.
+     */
+    @Test
+    fun aJobFirstSeenLandedFromAnEarlierProcessDrawsNothing() {
+        val mine = java.util.UUID.randomUUID()
+        val uploads = PendingUploads { it == mine }
+        fun info(job: java.util.UUID, state: WorkInfo.State) = WorkInfo(job, state, setOf(TransferQueue.TAG, TransferQueue.ADDING, TransferQueue.INTO + trips))
+        val (old, running) = java.util.UUID.randomUUID() to java.util.UUID.randomUUID()
+        uploads.follow(listOf(info(old, WorkInfo.State.SUCCEEDED), info(running, WorkInfo.State.RUNNING), info(mine, WorkInfo.State.SUCCEEDED)), { "Notes.txt" })
+        assertEquals(listOf("upload:$running", "upload:$mine"), uploads.rows.map { it.key })
+        uploads.follow(listOf(info(old, WorkInfo.State.SUCCEEDED), info(running, WorkInfo.State.SUCCEEDED), info(mine, WorkInfo.State.SUCCEEDED)), { "Notes.txt" })
+        assertEquals("still there after they landed", listOf("upload:$running", "upload:$mine"), uploads.rows.map { it.key })
+    }
+
+    /*
+     * A landed row waits on Trips, which no pull names again, and the server says Trips is gone: its rows go, the pending one
+     * with them, and it isn't asked for again. Fails if every live sync lists the folder again and the row never goes.
+     */
+    @Test
+    fun aRowGoesWhenItsFoldersListingSaysItIsGone() {
+        model.refresh(trips)
+        eventually("Trips is listed") { model.state.value.folders.containsKey(trips) }
+        val (_, down) = landedWhileOffline()
+        server.moveAs(model.state.value.adding.single().node!!, elsewhere)
+        // Gone as this phone heard it apart from the feed, so its listing is the server's to answer.
+        model.currentVault!!.remove(server.workspace, trips)
+        server.extraRoutes = { method, segments, _, _ ->
+            if (method == "GET" && segments == listOf("drive", "nodes", trips, "children")) 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.") else null
+        }
+        down.set(false)
+        server.beforeAnswer = null
+        model.viewModelScope.launch { model.liveSync() }
+        eventually("its row gone") { model.state.value.adding.isEmpty() }
+        assertFalse(model.state.value.folders.containsKey(trips))
+    }
+
+    /*
+     * Signing out and in again leaves as many watchers of the drive's state as before. Fails if each session leaves one
+     * behind, settling rows beside the next one's for as long as the app runs.
+     */
+    @Test
+    fun aSessionsEndLeavesNoWatcherBehind() {
+        val watchers = (model.state as kotlinx.coroutines.flow.MutableStateFlow<DriveState>).subscriptionCount
+        val before = watchers.value
+        val session = com.hushos.app.data.drive.Shared.session(app)!!
+        model.signOut()
+        eventually("signed out") { com.hushos.app.data.drive.Shared.session(app) == null }
+        eventually("its watchers ended") { watchers.value < before }
+        assertEquals(before - 1, watchers.value)
+        com.hushos.app.data.drive.Shared.writeSession(app, session)
+        signInAgain()
+        eventually("watched again") { watchers.value >= before }
+        assertEquals(before, watchers.value)
+    }
 }

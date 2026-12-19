@@ -8,11 +8,14 @@ import java.util.UUID
 /*
  * The rows of new files on the transfer queue (DriveState.adding), kept by the model for the account signed in now and
  * dropped with it: never rebuilt from what the panel shows or WorkManager still holds, so clearing the panel or a prune
- * takes none away. A row is made at the job's first look, whatever that finds (a fast job seen first as landed too), learns
+ * takes none away. A row is made at the job's first look, unless that finds it landed and this process didn't queue it
+ * (`queuedHere`): it may have landed days ago and its file be anywhere since, so it counts as gone. A row learns
  * its node from the job (its output once landed, its progress before), and goes on a failure or a cancel, or once the
  * drive accounts for the file it made (`accounted`). A job's row, once gone, is never made again.
+ *
+ * Main thread only, where the queue, the feed and the session's end are all heard.
  */
-internal class PendingUploads {
+internal class PendingUploads(private val queuedHere: (UUID) -> Boolean = TransferQueue::queuedHere) {
     /*
      * `landedAt`: when the job was first seen landed (DriveState.stamp), null before. `pulledAt`: when the first pull of the
      * feed asked for after that had answered. A folder's listing begun after it holds the file, or the file isn't there.
@@ -42,6 +45,10 @@ internal class PendingUploads {
             seen.add(info.id)
             if (info.state == WorkInfo.State.FAILED || info.state == WorkInfo.State.CANCELLED) {
                 retire(info.id)?.let(gone::add)
+                continue
+            }
+            if (info.state == WorkInfo.State.SUCCEEDED && info.id !in entries && !queuedHere(info.id)) {
+                retired.add(info.id)
                 continue
             }
             // The landed node is the job's answer; a run's progress may name an earlier attempt's node.
