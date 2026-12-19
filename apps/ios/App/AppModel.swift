@@ -446,10 +446,16 @@ final class AppModel {
         return SharedKeychain.session.flatMap { AccountOwner($0) == AccountOwner(shown) ? $0 : nil } ?? shown
     }
 
-    /* Everything of the account shown goes from this phone, and its session at the server: never one Files stored meanwhile. */
+    /* Everything of the account shown goes from this phone, then its session at the server: never one Files stored meanwhile. */
     func signOut() async {
         guard wiping == nil, let leaving else { return }
-        let outcome = await wipe(OwedWipe(leaving)) { await Auth.endSession(origin: leaving.origin, token: leaving.token) }
+        let outcome = await AccountWipe.signOut(leaving, wipe: { await wipe(OwedWipe(leaving)) }) { session in
+            let telling = Task { await Auth.endSession(origin: session.origin, token: session.token) }
+            // Time to ask in, should the app leave the screen right after; given up when the system wants it back.
+            let time = await UIApplication.shared.beginBackgroundTask(withName: "sign out") { telling.cancel() }
+            await telling.value
+            await UIApplication.shared.endBackgroundTask(time)
+        }
         lastEmail = ""
         if outcome == .replaced { Task { await checkAccount() } }
     }
@@ -564,12 +570,12 @@ final class AppModel {
     }
 
     /*
-     * The one way an account leaves this phone, on a sign-out (`atServer` ends its session there), a deletion, a removal (what
-     * was copied off the phone before stays where it went) and a wipe still owed. Owed first, so one cut short or put off is
+     * The one way an account leaves this phone, on a sign-out, a deletion, a removal (what was copied off the phone before
+     * stays where it went) and a wipe still owed, never waiting for the server. Owed first, so one cut short or put off is
      * finished later; then the session is out in every process, the queue stops, and what is on the phone goes under the lock
      * a sign-in in the Files sheet takes too (`AccountWipe`). Sign-ins here wait for `wiping`.
      */
-    private func wipe(_ owed: OwedWipe, atServer: @escaping () async -> Void = {}) async -> AccountWipe.Outcome {
+    private func wipe(_ owed: OwedWipe) async -> AccountWipe.Outcome {
         // All of this before anything waits. Already at sign-in (a wipe put off), someone may sign in before this ends: the
         // screens are theirs then.
         let showed = state != .signedOut
@@ -577,16 +583,15 @@ final class AppModel {
         if let leaving = SharedKeychain.session, OwedWipe(leaving) == owed, SessionVerdicts.of(leaving) != .removed { SessionVerdicts.record(.ended, leaving) }
         sessionClosed()
         FamilySync.forget()
-        let wipe = Task { await wipeNow(owed, owing: owing, showed: showed, atServer: atServer) }
+        let wipe = Task { await wipeNow(owed, owing: owing, showed: showed) }
         wiping = Task { _ = await wipe.value }
         let outcome = await wipe.value
         wiping = nil
         return outcome
     }
 
-    private func wipeNow(_ owed: OwedWipe, owing: Bool, showed: Bool, atServer: () async -> Void) async -> AccountWipe.Outcome {
+    private func wipeNow(_ owed: OwedWipe, owing: Bool, showed: Bool) async -> AccountWipe.Outcome {
         await BackgroundTransfers.shared.cancelAll()
-        await atServer()
         // Refused before (a full disk), written now that the queue's files went.
         let owing = owing || AccountStore.shared.owe(owed)
         func run(_ patience: Duration) async -> AccountWipe.Outcome {
