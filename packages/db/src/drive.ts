@@ -4567,8 +4567,9 @@ async function sealedOnNode(tx: Tx, nodeId: string, changeSeq: number) {
  * Whether a share or link is of the item its maker saw. A new name, or new contents, under the same
  * key passes the check of the key epoch: the change number the request names says it is the row they
  * looked at. Asked under the workspace's lock, which every change takes. Every grant moves the
- * number itself (sealedOnNode), so a client whose copy is behind reads the item again, and sends
- * once more only when what it showed still stands. The phone apps up to 1.15.0 name none; required
+ * number itself (sealedOnNode) and answers with the new one, for the next from the same sheet. A
+ * client whose copy is behind reads the item again, and sends again only while what it showed
+ * still stands. The phone apps up to 1.15.0 name none; required
  * once the released apps all do.
  */
 function asSeen(chain: Walk, changeSeq: number | undefined) {

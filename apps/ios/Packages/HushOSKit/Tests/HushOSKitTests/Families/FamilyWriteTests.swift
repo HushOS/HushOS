@@ -1559,6 +1559,25 @@ extension OnFakeDrive {
         }
 
         /*
+         * Another member changes the folder's keys, and the photo and the folder it goes to are re-keyed, before a move: the
+         * family is checked and both listed again, and the move goes under both new keys. Fails if they are listed under a
+         * member list that never heard of the folder's new key.
+         */
+        @Test func aMoveAfterAnotherMembersKeyChangeGoesUnderTheNewKeys() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            server.put(family.photo, family.docs)
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            try server.replaceKeys()
+            for id in [family.docs.id, family.photo.id] { server.rekeyedElsewhere(family.rootId, id) }
+            let moved = try await phone.vault.move(family.photo.id, to: family.docs.id)
+            #expect(moved.node.parentId == family.docs.id && moved.node.keyEpoch == 100 && moved.node.parentKeyEpoch == 100)
+        }
+
+        /*
          * Within the family folder a move is one server move, the key re-wrapped by the ledger under
          * the destination's key. Into the member's own files it is uploaded again under their own
          * keys (the bytes open there to the photo), naming the photo at the version read (`moveOf`),

@@ -1329,7 +1329,8 @@ export async function shareNode(
             const shares = await driveRepository.listNodeShares(workspaceId, nodeId);
             const share = shares.find((row) => row.id === result.share.id);
             if (!share) throw notFound();
-            // Sharing changes the item (sealedOnNode): the number its change took, for its maker.
+            // The item's change number since: sharing changes the item (sealedOnNode). For its maker, whose
+            // next share or link of it names this.
             return { share: shareView(share), changeSeq: result.changeSeq };
         }
     }

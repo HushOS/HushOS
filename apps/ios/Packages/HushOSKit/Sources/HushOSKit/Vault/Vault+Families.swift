@@ -479,6 +479,15 @@ extension Vault {
         }
     }
 
+    /*
+     * After a `stale`: `folders` listed afresh, a family's once the family was checked again. A folder's next key opens only
+     * under the member list that brought it, and without it the listing fails and what is held stays.
+     */
+    func lookAgain(_ folders: Set<String>, changedIn workspaceId: String) async throws {
+        if isFamilyWorkspace(workspaceId) { try await outsideWriteTurn { await familyJudge?.recheck(workspaceId) } }
+        for folder in folders { try await lookAgain(folder, in: workspaceId) }
+    }
+
     /* A family folder listed afresh, so the ledger sees the envelopes the server serves now (a walk may have re-keyed it). */
     func lookAgain(_ folderId: String, in workspaceId: String) async throws {
         _ = try await listChildren(of: folderId, in: workspaceId)

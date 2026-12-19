@@ -266,6 +266,22 @@ class FamilyWritesTest {
     }
 
     /*
+     * The same for a move: the file and the folder it goes to were re-keyed elsewhere, and the move goes under both new keys.
+     * Fails if the folder is listed again under a member list that never heard of its new key.
+     */
+    @Test
+    fun aMoveAfterAnotherMembersKeyChangeGoesUnderTheNewKeys() {
+        val phone = opened()
+        val trips = phone.vault.createFolder(family.rootId, "Trips")
+        family.replaceKeys()
+        for (id in listOf(trips.id, family.fileId)) server.rekeyedElsewhere(family.rootId, id)
+        phone.vault.move(family.fileId, trips.id)
+        val moved = server.node(family.fileId)
+        assertEquals(listOf(trips.id, 100L, 100L), listOf(moved.parentId, moved.parentKeyEpoch, moved.keyEpoch))
+        assertEquals("Recipes.txt", server.record(family.fileId).name)
+    }
+
+    /*
      * The write barrier: while the family's guard is owed, nothing is written into its folder, whether the guard was
      * owed before the write began or became owed while it was on its way (a sync meanwhile that couldn't store it).
      * Fails if a family write passes without the guard kept, at its entry or at its final gate.

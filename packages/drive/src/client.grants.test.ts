@@ -46,19 +46,19 @@ function setup(ledgerFails = false) {
     const api = {
         share: vi.fn(async () => {
             calls.push('share');
-            return { share: SHARE };
+            return { share: SHARE, changeSeq: 12 };
         }),
         shareVersion: vi.fn(async (_ws: string, _node: string, versionId: string) => {
             calls.push(`shareVersion:${versionId}`);
-            return { share: SHARE };
+            return { share: SHARE, changeSeq: 12 };
         }),
         createLink: vi.fn(async () => {
             calls.push('createLink');
-            return { link: LINK };
+            return { link: LINK, changeSeq: 12 };
         }),
         createVersionLink: vi.fn(async (_ws: string, _node: string, versionId: string) => {
             calls.push(`createVersionLink:${versionId}`);
-            return { link: LINK };
+            return { link: LINK, changeSeq: 12 };
         }),
         removeUnsharedCopy: vi.fn(
             async (_ws: string, _node: string, versionId: string, _created: unknown) => {
@@ -208,7 +208,7 @@ describe('a stop', () => {
         h.api.shareVersion.mockImplementationOnce(
             () =>
                 new Promise((resolve) => {
-                    answer = () => resolve({ share: SHARE });
+                    answer = () => resolve({ share: SHARE, changeSeq: 12 });
                 }),
         );
         const sharing = h.client.share(photo, sam, 'viewer', {
@@ -371,6 +371,47 @@ describe('a grant of the item as it was shown', () => {
             relist(h, { changeSeq: 15, keyEpoch: 6 });
             await send(h);
             expect(seqs(h.api[route])).toEqual([11, 15]);
+        },
+    );
+
+    /* The sheet keeps the row it was opened on. Fails if each grant after the first is refused once. */
+    test('the next from the same sheet names the number the last one’s answer gave', async () => {
+        const h = setup();
+        h.api.share.mockResolvedValueOnce({ share: SHARE, changeSeq: 12 });
+        h.api.createLink.mockResolvedValueOnce({ link: LINK, changeSeq: 14 });
+        for (const [, , send] of [...ways, ways[0]]) await send(h);
+        expect(seqs(h.api.share)).toEqual([11, 14]);
+        expect(seqs(h.api.createLink)).toEqual([12]);
+    });
+
+    /* Two people sharing one item at once each move its number under the other. */
+    test.each(ways)(
+        '%s refused again and again by others’ grants goes by the fourth try, and no more are made',
+        async (_what, route, send) => {
+            for (const refusals of [3, 4]) {
+                const h = setup();
+                let seq = 11;
+                for (let i = 0; i < refusals; i++)
+                    h.api[route].mockImplementationOnce(async () => {
+                        relist(h, { changeSeq: ++seq });
+                        throw stale();
+                    });
+                const sending = send(h);
+                if (refusals === 3) await sending;
+                else await expect(sending).rejects.toMatchObject({ code: 'stale' });
+                expect(seqs(h.api[route])).toEqual([11, 12, 13, 14]);
+            }
+        },
+    );
+
+    test.each(ways)(
+        '%s refused though the item is as it was named is not sent again',
+        async (_what, route, send) => {
+            const h = setup();
+            h.api[route].mockRejectedValue(stale());
+            relist(h, {});
+            await expect(send(h)).rejects.toMatchObject({ code: 'stale' });
+            expect(seqs(h.api[route])).toEqual([11]);
         },
     );
 

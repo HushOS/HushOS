@@ -1734,6 +1734,10 @@ final class FamilyServer: @unchecked Sendable {
                     changed = node.with(metadataVersion: node.metadataVersion + 1, metadataEnvelope: sent["metadataEnvelope"] as? String ?? "",
                                         signature: sent["metadataSignature"] as? String)
                 case "parent":
+                    // As packages/db moveNode: a key of another epoch than the item's or the folder's now is refused.
+                    if let named = (sent["keyEpoch"] as? NSNumber)?.uint64Value, named != node.keyEpoch || (sent["parentKeyEpoch"] as? NSNumber)?.uint64Value != tree[sent["parentId"] as? String ?? ""]?.keyEpoch {
+                        return (409, ["code": "stale", "message": "This item changed."])
+                    }
                     changed = node.with(parentId: sent["parentId"] as? String, parentKeyEpoch: (sent["parentKeyEpoch"] as? NSNumber)?.uint64Value ?? 0,
                                         keyEnvelope: sent["keyEnvelope"] as? String ?? "")
                 case "trash":

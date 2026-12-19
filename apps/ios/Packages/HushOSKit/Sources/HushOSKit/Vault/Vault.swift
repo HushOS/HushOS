@@ -106,6 +106,7 @@ public actor Vault {
     var shownWorkspace: WorkspaceView? { workspace ?? savedWorkspace }
     /* By workspace and node (see NodeTable): a received share's key never answers for one of the account's own nodes. */
     var nodeKeys = NodeTable<Data>()
+    var ownGrants = OwnGrants()
     var opened = NodeTable<Opened>()
     /*
      * Nodes a rotation on this device re-keyed whose subtree it hasn't finished: the epoch the server

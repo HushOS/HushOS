@@ -36,7 +36,11 @@ public enum LinkKdf {
 }
 
 struct LinksResponse: Codable, Sendable { let links: [LinkView] }
-struct LinkResponse: Codable, Sendable { let link: LinkView }
+struct LinkResponse: Codable, Sendable {
+    let link: LinkView
+    /* A new link's: the item's change number since (`OwnGrants`). A server from before says none. */
+    let changeSeq: Int?
+}
 
 /* What the server hands a visitor for a token: enough to open the root with the fragment secret. */
 public struct OpenedLink: Codable, Sendable {
@@ -60,9 +64,11 @@ extension DriveAPI {
     }
 
     /* With `versionId`, for that version alone on its own route, as createShare: a server from before answers 404. */
-    func createLink(nodeId: String, versionId: String? = nil, body: [String: Any], kept: Dispatch) async throws -> LinkView {
+    func createLink(nodeId: String, versionId: String? = nil, changeSeq: Int? = nil, body: sending [String: Any], kept: Dispatch) async throws -> LinkResponse {
+        var body = body
+        body["changeSeq"] = changeSeq
         let path = versionId.map { "/nodes/\(nodeId)/versions/\($0)/links" } ?? "/nodes/\(nodeId)/links"
-        return try await performPublic(try mutationPublic(path, body: body), as: LinkResponse.self, kept: kept).link
+        return try await performPublic(try mutationPublic(path, body: body), as: LinkResponse.self, kept: kept)
     }
 
     public func revokeLink(_ linkId: String, workspaceId: String) async throws {
@@ -194,8 +200,7 @@ extension Vault {
         let made = try mint(.link, in: item.node.workspaceId)
         let ctx = LinkContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, linkId: made.id)
         let created = try linkCreate(ctx: ctx, nodeKey: nodeKey, password: password)
-        var body = Self.linkBody(ctx, seed: made.seed, created: created, expiresAt: expiresAt)
-        body["changeSeq"] = item.node.changeSeq
+        let body = Self.linkBody(ctx, seed: made.seed, created: created, expiresAt: expiresAt)
         guard let url = URL(string: try linkUrl(origin: session.origin, token: created.token, secret: created.secret)) else {
             throw DriveAPIError.server(500, "Bad link URL")
         }
@@ -203,7 +208,7 @@ extension Vault {
         let kept = DriveAPI.Dispatch()
         let link: LinkView
         do {
-            link = try await api.createLink(nodeId: item.id, versionId: expectedVersionId, body: body, kept: kept)
+            link = try await sendLink(of: item, versionId: expectedVersionId, body: body, kept: kept)
         } catch {
             throw Self.unmade(error, kept, heldTo: expectedVersionId)
         }
@@ -245,7 +250,6 @@ extension Vault {
             let created = try linkCreate(ctx: ctx, nodeKey: nodeKey, password: password)
             var body = Self.linkBody(ctx, seed: made.seed, created: created, expiresAt: expiresAt)
             body["record"] = Self.wire(record)
-            body["changeSeq"] = item.node.changeSeq
             let grantee = try linkGrantee(linkId: made.id)
             guard let url = URL(string: try linkUrl(origin: session.origin, token: created.token, secret: created.secret)) else {
                 throw DriveAPIError.server(500, "Bad link URL")
@@ -256,7 +260,7 @@ extension Vault {
             let kept = DriveAPI.Dispatch()
             let link: LinkView
             do {
-                link = try await api.createLink(nodeId: item.id, versionId: expectedVersionId, body: body, kept: kept)
+                link = try await sendLink(of: item, versionId: expectedVersionId, body: body, kept: kept)
             } catch {
                 throw Self.unmade(error, kept, heldTo: expectedVersionId)
             }

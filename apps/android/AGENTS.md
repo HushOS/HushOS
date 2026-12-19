@@ -570,7 +570,8 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 ### What a share or link is of
 
 - A share or link names the item's change number (`changeSeq`) as the sheet showed it, in one's own files and in a family folder, and the server refuses another (409 `stale`).
-- `Vault.asShown` then lists the item again and sends once more only while its name and contents are still the ones shown; otherwise it is said.
+- `Vault.asShown` then lists the item again (a family checked first) and sends again, up to three times, only while its name and contents are still the ones shown; otherwise it is said.
+- The answer gives the number the grant left, which the next from the same sheet names (`OwnGrants`).
 - Test: `GrantSeenTest`.
 
 ### Rotation on revoke

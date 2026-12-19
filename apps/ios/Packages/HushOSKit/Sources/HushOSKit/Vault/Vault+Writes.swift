@@ -439,7 +439,7 @@ extension Vault {
             do { return try await moveOnce(nodeId, to: parentId) } catch DriveAPIError.stale {
                 // It, or the folder it goes to, got new keys since it was listed: both listed again, and wrapped once more, as an upload is.
                 let workspaceId = try await resolve(parentId).node.workspaceId
-                for folder in Set([parentId, try await resolve(nodeId).node.parentId].compactMap { $0 }) { try await lookAgain(folder, in: workspaceId) }
+                try await lookAgain(Set([parentId, try await resolve(nodeId).node.parentId].compactMap { $0 }), changedIn: workspaceId)
                 return try await moveOnce(nodeId, to: parentId)
             }
         }

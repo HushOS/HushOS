@@ -415,9 +415,13 @@ describe.each(['share', 'link'] as const)('a %s of the item as its maker saw it'
         if (renamed.status !== 'ok') throw new Error(renamed.status);
         expect(await grant(seen, seen.changeSeq!)).toEqual({ status: 'stale' });
         expect(await granted(seen.id)).toBe(0);
-        expect((await grant(seen, renamed.node.changeSeq!)).status).toBe('ok');
-        // The grant moved the number itself: a key change that read the item before it is refused.
-        expect(await numberOf(seen.id)).toBeGreaterThan(renamed.node.changeSeq!);
+        const made = await grant(seen, renamed.node.changeSeq!);
+        // The grant moved the number itself (a key change that read the item before it is refused),
+        // and answers with it: what the next from the same sheet names.
+        const moved = await numberOf(seen.id);
+        expect(moved).toBeGreaterThan(renamed.node.changeSeq!);
+        expect(made).toMatchObject({ status: 'ok', changeSeq: moved });
+        expect((await grant(seen, moved)).status).toBe('ok');
         // A phone app from before this names none, and is still answered.
         expect((await grant(seen)).status).toBe('ok');
     });

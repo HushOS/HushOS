@@ -451,8 +451,13 @@ class DriveApi(val session: Shared.Session) : RootApi {
      * plain route, whose body that server would take without the version. `onSend` runs last, past every gate, right before
      * the request goes out: a throw there sends nothing, and after it only the answer says what was made.
      */
-    fun createLink(nodeId: String, body: JSONObject, versionId: String? = null, onSend: () -> Unit = {}): LinkView =
-        LinkView.from(write(if (versionId != null) "/nodes/$nodeId/versions/$versionId/links" else "/nodes/$nodeId/links", body, onSend = onSend).getJSONObject("link"))
+    fun createLink(nodeId: String, body: JSONObject, versionId: String? = null, onSend: () -> Unit = {}): Granted<LinkView> =
+        write(if (versionId != null) "/nodes/$nodeId/versions/$versionId/links" else "/nodes/$nodeId/links", body, onSend = onSend)
+            .let { Granted(LinkView.from(it.getJSONObject("link")), it.changeSeq()) }
+
+    /* A share or link made, and the item's change number since: the grant moved it (OwnGrants). A server from before says none. */
+    class Granted<T>(val made: T, val changeSeq: Int?)
+    private fun JSONObject.changeSeq(): Int? = if (isNull("changeSeq")) null else getInt("changeSeq")
 
     /* A new password (sealed again on this device) and or end date for a link; its address stays the same. */
     fun updateLink(linkId: String, body: JSONObject): LinkView = LinkView.from(write("/links/$linkId", body, "PATCH").getJSONObject("link"))
@@ -515,8 +520,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
         get("/nodes/$nodeId/shares" + q("workspaceId" to workspaceId)).getJSONArray("shares").objects().map(OwnedShare::from)
 
     /* With `versionId`, for that version alone on its own route, as createLink. */
-    fun createShare(nodeId: String, body: JSONObject, versionId: String? = null, onSend: () -> Unit = {}): OwnedShare =
-        OwnedShare.from(write(if (versionId != null) "/nodes/$nodeId/versions/$versionId/shares" else "/nodes/$nodeId/shares", body, onSend = onSend).getJSONObject("share"))
+    fun createShare(nodeId: String, body: JSONObject, versionId: String? = null, onSend: () -> Unit = {}): Granted<OwnedShare> =
+        write(if (versionId != null) "/nodes/$nodeId/versions/$versionId/shares" else "/nodes/$nodeId/shares", body, onSend = onSend)
+            .let { Granted(OwnedShare.from(it.getJSONObject("share")), it.changeSeq()) }
 
     /*
      * Removes a file only while it is as it was made (a cleaned copy nobody was given): `versionId` its one version, current,

@@ -823,15 +823,34 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * A share or a link of `item` as it was shown. The server refuses one that names a row it has moved past (`changeSeq`).
-     * The item is then listed again, and sent once more only while its name and contents are still the ones shown: every
-     * share and every link moves the item's change number too, so a second one from the same sheet often names the last.
+     * The item is then listed again, and sent again only while its name and contents are still the ones shown: someone else
+     * sharing it, or a key change, moves the number too. A refusal that listing it again doesn't explain is the answer.
      */
-    private fun <T> asShown(item: Opened, send: (Opened) -> T): T = try { send(item) } catch (refused: ApiError) {
-        if (refused.status != 409 || refused.code != "stale") throw refused
-        list(item.node.parentId ?: item.id, item.node.workspaceId, fresh = true)
-        val now = nodes.row(item.node.workspaceId, item.id)
-        if (now == null || now.name != item.name || now.node.currentVersion?.id != item.node.currentVersion?.id) throw refused
-        send(now)
+    private fun <T> asShown(item: Opened, send: (Opened) -> T): T {
+        val ws = item.node.workspaceId
+        var now = item
+        var again = 3
+        while (true) {
+            try { return send(now) } catch (refused: ApiError) {
+                if (refused.status != 409 || refused.code != "stale" || again-- == 0) throw refused
+                // A family folder's next key opens only once the family was checked again, as a move's retry has it.
+                familyOf(ws)?.let { group -> catchUpFamily(group) }
+                list(item.node.parentId ?: item.id, ws, fresh = true)
+                val found = nodes.row(ws, item.id)
+                if (found == null || found.name != item.name || found.node.currentVersion?.id != item.node.currentVersion?.id ||
+                    (found.node.changeSeq == now.node.changeSeq && found.node.keyEpoch == now.node.keyEpoch)) throw refused
+                now = found
+            }
+        }
+    }
+
+    private val ownGrants = OwnGrants()
+
+    /* A share or a link sent naming the item's change number, as shown or as this account's own last one left it. */
+    private fun <T> grant(item: Opened, body: JSONObject, send: (JSONObject) -> DriveApi.Granted<T>): T {
+        val seq = ownGrants.seq(item.node)
+        seq?.let { body.put("changeSeq", it) }
+        return send(body).also { ownGrants.note(item.node, seq, it.changeSeq) }.made
     }
 
     private fun createLinkOnce(item: Opened, password: String?, expiresAt: Instant?, expectedVersionId: String?, onSend: () -> Unit): Pair<LinkView, String> {
@@ -849,11 +868,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
             .put("keyEpoch", item.node.keyEpoch.toLong()).put("linkEnvelope", created.linkEnvelope).put("linkSalt", created.linkSalt)
             .put("secretEnvelope", created.secretEnvelope).put("hasPassword", created.hasPassword)
             .put("expiresAt", expiresAt?.toString() ?: JSONObject.NULL)
-        item.node.changeSeq?.let { body.put("changeSeq", it) }
         record?.let { body.put("record", it.json()) }
         val url = linkUrl(api.session.origin, created.token, created.secret)
         val link = try {
-            api.createLink(item.id, body, expectedVersionId, onSend)
+            grant(item, body) { api.createLink(item.id, it, expectedVersionId, onSend) }
         } catch (refused: ApiError) {
             // The item's cap on links (1,000), in the person's words.
             throw com.hushos.app.data.families.familyShareRefusal(refused) ?: refused
@@ -1188,10 +1206,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // The server compares the record's grantee with this id as written: the same lowercase id on both.
         val body = JSONObject().put("workspaceId", item.node.workspaceId).put("granteeUserId", if (family) contact.userId.lowercase() else contact.userId).put("role", role)
             .put("keyEpoch", item.node.keyEpoch.toLong()).put("shareEnvelope", base64urlEncode(envelope))
-        item.node.changeSeq?.let { body.put("changeSeq", it) }
         record?.let { body.put("record", it.json()) }
         val share = try {
-            api.createShare(item.id, body, expectedVersionId, onSend)
+            grant(item, body) { api.createShare(item.id, it, expectedVersionId, onSend) }
         } catch (refused: ApiError) {
             // A family share's own refusals, in the person's words: someone in the family, or someone another member shared it with.
             throw com.hushos.app.data.families.familyShareRefusal(refused) ?: refused
@@ -3685,3 +3702,23 @@ class ChildUnreadable : Exception("An item in this folder can’t be read here."
 
 /* A strict listing (Compress) that files a row under another folder or workspace: nothing of it is opened or kept. */
 class ListingMismatch : Exception("HushOS was sent a list of a folder that doesn’t match it.")
+
+/*
+ * The change numbers this account's own shares and links took an item through here: `to` is the item as it was at `from`,
+ * shared. A sheet keeps the row it was opened on, so its next share or link names `to`. Anything else that changes the item
+ * gives it a number outside these.
+ */
+internal class OwnGrants {
+    private val moved = ConcurrentHashMap<String, Pair<Int, Int>>()
+    private fun key(node: NodeView) = node.workspaceId.lowercase() + "|" + node.id.lowercase()
+
+    fun seq(node: NodeView): Int? {
+        val seq = node.changeSeq ?: return null
+        return moved[key(node)]?.takeIf { (from, to) -> seq in from until to }?.second ?: seq
+    }
+
+    fun note(node: NodeView, named: Int?, to: Int?) {
+        if (named == null || to == null) return
+        moved.compute(key(node)) { _, own -> (own?.takeIf { it.second == named }?.first ?: named) to to }
+    }
+}

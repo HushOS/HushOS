@@ -780,7 +780,7 @@ See `docs/identity-pq-design.md`.
     - Rotation leaves out anyone who fails that and says who (`RotationOutcome.skipped`).
 - The upgrade pass re-seals any ledger share not in suite 4 once the grantee has a version 3 pin. It runs again right after a words check.
 - Link visitor routes send the token in `x-link-token`, never the path (`PublicAPI`).
-- A share or link names the item's change number (`changeSeq`) as the sheet showed it, and the server refuses another (409 `stale`). `Vault.asShown` then lists the item again and sends once more only while its name and contents are still the ones shown; otherwise it is said. Tests: `GrantSeenTests`.
+- A share or link names the item's change number (`changeSeq`) as the sheet showed it, and the server refuses another (409 `stale`). `Vault.asShown` then lists the item again (a family checked first, `lookAgain(_:changedIn:)`) and sends again, up to three times, only while its name and contents are still the ones shown; otherwise it is said. The answer gives the number the grant left, which the next from the same sheet names (`OwnGrants`). Tests: `GrantSeenTests`.
 - Writes land in the parent folder's workspace (a shared folder is the granter's).
 - The server copies within one workspace only. So the paste bar refuses a cross-drive paste, and pasting into another drive re-uploads (`copyAcross`).
 

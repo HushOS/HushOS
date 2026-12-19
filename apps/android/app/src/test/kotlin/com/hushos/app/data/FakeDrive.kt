@@ -814,13 +814,13 @@ class FakeDrive : AutoCloseable {
                 sharesMade.add(share)
                 before?.let { liveShares.remove(it) }
                 liveShares.add(segments[2] to JSONObject(share.toString()).put("record", body.optJSONObject("record") ?: JSONObject.NULL))
-                ok(JSONObject().put("share", share))
+                ok(JSONObject().put("share", share).put("changeSeq", node(segments[2]).changeSeq))
             }
             post && at("drive", "nodes", "*", "links") -> {
                 if (!seen(node(segments[2]), body)) return 409 to JSONObject().put("code", "stale").put("message", "This item changed since you last saw it.")
                 linksMade.add(body)
                 ok(JSONObject().put("link", JSONObject().put("id", body.getString("linkId")).put("keyEpoch", body.getLong("keyEpoch")).put("secretEnvelope", body.getString("secretEnvelope"))
-                    .put("hasPassword", body.getBoolean("hasPassword")).put("expiresAt", JSONObject.NULL).put("useCount", 0).put("createdAt", "2026-12-01T10:00:00Z").put("kdfVersion", 1)))
+                    .put("hasPassword", body.getBoolean("hasPassword")).put("expiresAt", JSONObject.NULL).put("useCount", 0).put("createdAt", "2026-12-01T10:00:00Z").put("kdfVersion", 1)).put("changeSeq", node(segments[2]).changeSeq))
             }
             get && at("drive", "nodes", "*", "shares") -> ok(JSONObject().put("shares", JSONArray(liveShares.filter { it.first == segments[2] }.map { it.second })))
             // A cleaned copy nobody was given (docs/editing-design.md): only while that version is its one version, it is where and as it was made, and nobody has it.

@@ -366,7 +366,8 @@ extension FamilyServer {
                 manage.linkedNodes.insert(parts[3])
                 return (201, ["link": ["id": sent["linkId"] as? String ?? "", "keyEpoch": sent["keyEpoch"] ?? 1, "secretEnvelope": sent["secretEnvelope"] ?? NSNull(),
                                        "hasPassword": sent["hasPassword"] ?? false, "expiresAt": sent["expiresAt"] ?? NSNull(), "useCount": 0,
-                                       "lastUsedAt": NSNull(), "createdAt": "2026-12-01T10:00:00.000Z", "kdfVersion": Int(linkKdfVersion())]])
+                                       "lastUsedAt": NSNull(), "createdAt": "2026-12-01T10:00:00.000Z", "kdfVersion": Int(linkKdfVersion())],
+                              "changeSeq": tree[parts[3]]?.changeSeq ?? NSNull()] as [String: Any])
             }
         }
         // GET /api/drive/workspaces/:id/rekeys: what is due and has no finished key change.
@@ -408,7 +409,7 @@ extension FamilyServer {
                 manage.nodeShares[nodeId, default: []].removeAll { ($0["grantee"] as? [String: Any])?["id"] as? String == grantee.lowercased() }
                 manage.nodeShares[nodeId, default: []].append(share)
                 if let record = sent["record"] as? [String: Any] { manage.recordHistory["\(nodeId)/\(grantee.lowercased())", default: []].append(record) }
-                return (201, ["share": share])
+                return (201, ["share": share, "changeSeq": tree[nodeId]?.changeSeq ?? NSNull()] as [String: Any])
             }
         }
         // GET /api/groups/:id/areas/:ws/root (route 29) and POST .../rotations (route 24, Replace keys).

@@ -50,15 +50,30 @@ class GrantSeenTest {
     private fun share() { vault.share(shown, vault.contacts().single(), "viewer") }
     private fun link() { vault.createLink(shown, null, null) }
 
-    /* Fails if the number is left out of either, or a second one from the same sheet isn't looked up and sent again. */
+    /* Fails if the number is left out of either, or a second one from the same sheet is refused first over this phone's own share. */
     @Test
-    fun eachNamesTheItemAsShownAndASecondFromTheSameSheetStillGoes() {
+    fun eachNamesTheItemAsShownAndASecondFromTheSameSheetNamesWhatTheFirstLeft() {
         val first = server.node(g).changeSeq
         share()
         val second = server.node(g).changeSeq
         link()
-        assertEquals(listOf<Int?>(first, first, second), server.grantsNamed.toList())
+        assertEquals(listOf<Int?>(first, second), server.grantsNamed.toList())
         assertEquals(1, server.sharesMade.size)
+        assertEquals(1, server.linksMade.size)
+    }
+
+    /* Someone else shares it at the same moment, again and again: theirs moves the number too. Fails if one refusal is the end, or there is none. */
+    @Test
+    fun othersSharingItAtOnceNeverReadsAsAChange() {
+        for ((others, goes) in listOf(3 to true, 4 to false)) {
+            val before = server.grantsNamed.size
+            var left = others
+            server.beforeAnswer = { method, path -> if (method == "POST" && path.endsWith("/links") && left-- > 0) server.touch(g) }
+            val refused = runCatching { link() }.exceptionOrNull()
+            server.beforeAnswer = null
+            assertEquals(if (goes) null else "stale", (refused as ApiError?)?.code)
+            assertEquals(4, server.grantsNamed.size - before)
+        }
         assertEquals(1, server.linksMade.size)
     }
 
