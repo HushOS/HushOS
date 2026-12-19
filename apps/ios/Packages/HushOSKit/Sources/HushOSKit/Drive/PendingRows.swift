@@ -274,12 +274,13 @@ public final class PendingUploads {
     }
 
     /*
-     * The landed files waiting with a node, and the folder each is drawn in: what a store asks the vault about (`settle`).
-     * Only landed ones: a file still on its way, or failed, has no row anywhere to stand.
+     * The files waiting with a node that may have landed, and the folder each is drawn in: what a store asks the vault about
+     * (`settle`). One still being completed too: the server may have it with its answer lost, and another device has moved or
+     * trashed it since. Not one still on its way, or failed: it has no row anywhere to stand.
      */
     public func awaiting(_ queue: [QueuedUpload]) -> [(id: UUID, folderId: String, node: NodeRef)] {
         waiting(queue).compactMap { upload in
-            guard upload.stage == .done, let folderId = upload.folderId, let node = upload.node else { return nil }
+            guard upload.stage == .done || upload.stage == .finishing, let folderId = upload.folderId, let node = upload.node else { return nil }
             return (upload.id, folderId, node)
         }
     }
@@ -324,29 +325,37 @@ public final class PendingUploads {
 }
 
 /*
- * Landings told to whoever draws them: an upload's that comes before anything listens (a background launch finishing it
- * before a drive is on screen) is kept and handed over when a listener comes, once.
+ * Landings told to the drive on screen: an upload's that comes while there is none (a background launch finishing it, or the
+ * moments between a session's end and the next one's screens) is kept, and handed over with the rest when a drive listens,
+ * once and all together, so however many landed ask for one look at the server.
  */
 @MainActor
 public final class LandingRelay {
     private var waiting: [Landing] = []
-    private var listener: (@MainActor (Landing) -> Void)?
+    /* The drive told, as long as it is there: one that went hears nothing, and is no reason to let a landing go. */
+    private weak var drive: AnyObject?
+    private var listener: (@MainActor ([Landing]) -> Void)?
 
     public init() {}
 
     public func land(_ landing: Landing) {
-        if let listener { return listener(landing) }
+        if drive != nil, let listener { return listener([landing]) }
         // A keep before any drive is on screen changes nothing a first listing won't show.
         if case .upload = landing { waiting.append(landing) }
     }
 
-    /* Listens from now on, after the landings that came before it. Nil stops listening (they are kept again). */
-    public func listen(_ listener: (@MainActor (Landing) -> Void)?) {
-        self.listener = listener
-        guard let listener, !waiting.isEmpty else { return }
+    /* `drive` listens from now on, after the landings that came before it. */
+    public func listen(for drive: AnyObject, _ listener: @escaping @MainActor ([Landing]) -> Void) {
+        (self.drive, self.listener) = (drive, listener)
+        guard !waiting.isEmpty else { return }
         let earlier = waiting
         waiting = []
-        for landing in earlier { listener(landing) }
+        listener(earlier)
+    }
+
+    /* `drive` is off the screens, though something of its own may hold it a moment longer. */
+    public func leave(_ drive: AnyObject) {
+        if self.drive === drive { (self.drive, listener) = (nil, nil) }
     }
 }
 
@@ -406,6 +415,13 @@ public struct ConfirmedFolders: Sendable {
 
     public func row(_ id: String) -> Opened? { held.first { $0.id == id } }
 
+    /* `pool` with what is held: a search finds a new folder before any listing has it. */
+    public func joined(to pool: [Opened]) -> [Opened] {
+        guard !held.isEmpty else { return pool }
+        let known = Set(pool.map(\.ref))
+        return pool + held.filter { !known.contains($0.ref) }
+    }
+
     public func rows(in parentId: String) -> [Opened] { held.filter { $0.node.parentId == parentId } }
 
     /*
@@ -436,9 +452,14 @@ public enum Landing: Sendable {
 
     /*
      * The folders to list again, of those listed and those whose first listing is under way (it may have read the folder
-     * before the file landed): never every folder for one file.
+     * before the file landed): never every folder for one file, and each once however many landed in it.
      */
-    public func folders(listed: some Collection<String>, loading: some Collection<String>) -> [String] {
+    public static func folders(of landings: [Landing], listed: some Collection<String>, loading: some Collection<String>) -> [String] {
+        var seen: Set<String> = []
+        return landings.flatMap { $0.folders(listed: listed, loading: loading) }.filter { seen.insert($0).inserted }
+    }
+
+    func folders(listed: some Collection<String>, loading: some Collection<String>) -> [String] {
         switch self {
         case .upload(let upload, _):
             guard let folderId = upload.folderId else { return [] }

@@ -435,6 +435,8 @@ final class AppModel {
         driveStore?.resetFamilies()
         // What was said of its files and people, notices that stay until read included.
         NoticeCenter.shared.clear()
+        // What lands from here on waits for the next drive on screen.
+        if let driveStore { BackgroundTransfers.shared.landings.leave(driveStore) }
         driveStore = nil
     }
 

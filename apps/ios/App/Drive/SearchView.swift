@@ -45,7 +45,7 @@ struct SearchView: View {
      * until then, only what this phone has listed. A family file is found by its own folder's tags.
      */
     private var pool: [Opened] {
-        store.catalogueReady ? Array(store.catalogue.values) + Array(store.familyIndexed.values) : store.everything
+        store.createdFolders.joined(to: store.catalogueReady ? Array(store.catalogue.values) + Array(store.familyIndexed.values) : store.everything)
     }
 
     private var familyHits: [Opened] { hits.filter { store.isFamily($0) } }

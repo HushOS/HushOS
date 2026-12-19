@@ -278,13 +278,73 @@ extension OnFakeDrive {
         let early = Self.upload("early.jpg", .done, node: "e")
         relay.land(.upload(early, opened: true))
         relay.land(.keep)
-        var heard: [String] = []
-        relay.listen { landing in
-            if case .upload(let upload, _) = landing { heard.append(upload.name) } else { heard.append("keep") }
-        }
-        #expect(heard == ["early.jpg"])
+        var heard: [[String]] = []
+        let drive = NSObject()
+        relay.listen(for: drive) { heard.append($0.map(Self.name)) }
+        #expect(heard == [["early.jpg"]])
         relay.land(.upload(Self.upload("late.jpg", .done, node: "l"), opened: true))
-        #expect(heard == ["early.jpg", "late.jpg"])
+        #expect(heard == [["early.jpg"], ["late.jpg"]])
+    }
+
+    static func name(_ landing: Landing) -> String { if case .upload(let upload, _) = landing { upload.name } else { "keep" } }
+
+    /*
+     * The session ends, its screens go, and an upload lands before the next ones are there: whether the last drive is gone or
+     * something still holds it, the file waits for the next drive. Fails if it is told to a drive nobody sees, and the next
+     * one draws no placeholder for it.
+     */
+    @Test(arguments: [true, false]) func aLandingBetweenTwoDrivesWaitsForTheNext(held: Bool) {
+        let relay = LandingRelay()
+        var last: NSObject? = NSObject()
+        var lastHeard = 0
+        relay.listen(for: last!) { _ in lastHeard += 1 }
+        if held { relay.leave(last!) } else { last = nil }
+        relay.land(.upload(Self.upload("between.jpg", .done, node: "b"), opened: true))
+        #expect(lastHeard == 0)
+        var heard: [[String]] = []
+        let next = NSObject()
+        relay.listen(for: next) { heard.append($0.map(Self.name)) }
+        #expect(heard == [["between.jpg"]])
+        // The last one leaving late takes nothing from the next.
+        if let last { relay.leave(last) }
+        relay.land(.upload(Self.upload("after.jpg", .done, node: "a"), opened: true))
+        #expect(heard.last == ["after.jpg"])
+        withExtendedLifetime((last, next)) {}
+    }
+
+    /*
+     * Forty files finished in a background launch: the drive hears of them together, and lists each of their folders on
+     * screen once. Fails if every file asks for its own look at the server.
+     */
+    @Test func landingsFromABackgroundLaunchAreHeardTogether() {
+        let relay = LandingRelay()
+        for number in 0 ..< 40 { relay.land(.upload(Self.upload("\(number).jpg", in: number % 2 == 0 ? "F" : "g", .done, node: "n\(number)"), opened: true)) }
+        var told = 0
+        var folders: [String] = []
+        let drive = NSObject()
+        relay.listen(for: drive) { landings in
+            told += 1
+            folders += Landing.folders(of: landings, listed: ["f", "other"], loading: ["g"])
+        }
+        #expect(told == 1)
+        #expect(folders == ["f", "g"])
+    }
+
+    /*
+     * The server took the file and its answer was lost, so the queue is still completing it, and another device moved it to
+     * the Trash or another folder. Its placeholder goes as soon as the vault says so. Fails if only a file the queue calls
+     * done is asked about (it span on until the queue's next try).
+     */
+    @Test(arguments: [true, false]) func aFileStillBeingCompletedIsLetGoOfOnceItIsElsewhere(trashed: Bool) {
+        let pending = PendingUploads(account: Self.me)
+        let queue = [Self.upload("a.jpg", .finishing, node: "a"), Self.upload("b.jpg", .finishing, node: "b")]
+        let awaiting = pending.awaiting(queue)
+        #expect(awaiting.map(\.node.nodeId) == ["a", "b"])
+        for (id, folder, node) in awaiting {
+            // B hasn't reached the server: nothing is known of it.
+            pending.settle(id, drawnIn: folder, standing: node.nodeId == "b" ? .absent : trashed ? .held : .live(Self.row("a", in: "elsewhere")))
+        }
+        #expect(pending.rows(in: "f", queue: queue).map(\.name) == ["b.jpg"])
     }
 
     /*
@@ -301,6 +361,9 @@ extension OnFakeDrive {
         held.confirm(made, parentListed: false)
         #expect(held.rows(in: "p").map(\.id) == ["made"])
         #expect(held.row("made") != nil)
+        // A search finds it before any listing has it, once.
+        #expect(held.joined(to: [Self.row("other", in: "p")]).map(\.id) == ["other", "made"])
+        #expect(held.joined(to: [made]).map(\.id) == ["made"])
         let landed = held.merge([Self.row("other", in: "p")], in: "p", standings: [:])
         #expect(landed.map(\.id) == ["other", "made"])
         #expect(held.rows(in: "p").isEmpty)

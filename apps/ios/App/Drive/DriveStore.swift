@@ -723,14 +723,14 @@ final class DriveStore {
         attachFamilies()
         incomingFiles.account = AccountOwner(vault.api.session)
         // Landings from before this drive was on screen are handed over first (LandingRelay).
-        BackgroundTransfers.shared.landings.listen { [weak self] landing in
+        BackgroundTransfers.shared.landings.listen(for: self) { [weak self] landings in
             // Kept only if it is this drive's account's (PendingUploads checks the owner it carries).
-            if case .upload(let upload, let opened) = landing { self?.incomingFiles.landed(upload, opened: opened) }
+            for case .upload(let upload, let opened) in landings { self?.incomingFiles.landed(upload, opened: opened) }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 // An upload lists its own folder again (which syncs first), on screen or with its first listing under way;
                 // a keep, every list for its kept mark.
-                let again = landing.folders(listed: Array(self.folders.keys), loading: Array(self.loading))
+                let again = Landing.folders(of: landings, listed: Array(self.folders.keys), loading: Array(self.loading))
                 if again.isEmpty { await self.sync() }
                 for id in again { await self.refresh(folder: id) }
                 self.offlineVersion += 1
@@ -1071,7 +1071,7 @@ final class DriveStore {
 
     /* Everything inside a folder at any depth, as far as this phone knows it: "Search in Lisbon 2026". */
     func items(under folderId: String) -> [Opened] {
-        let pool = catalogue[folderId] != nil ? Array(catalogue.values) : everything
+        let pool = createdFolders.joined(to: catalogue[folderId] != nil ? Array(catalogue.values) : everything)
         return pool.filter { item in
             var cursor = item.node.parentId
             var steps = 0
