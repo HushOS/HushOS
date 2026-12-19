@@ -14,6 +14,7 @@
         "./save-runs": "./src/save-runs.ts",
         "./save-runs-live": "./src/save-runs-live.ts",
         "./upload-feed": "./src/upload-feed.ts",
+        "./connection": "./src/connection.ts",
         "./journal": "./src/journal.ts",
         "./mirror": "./src/mirror.ts",
         "./catalogue": "./src/catalogue.ts",

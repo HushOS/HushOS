@@ -1,3 +1,4 @@
+import { databaseExists } from '@hushos/drive/connection';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { deleteDatabase } from '@/lib/account/device-data';
 
@@ -290,9 +291,13 @@ async function knownAreas() {
     }
 }
 
-/* The family folders with a mirror on this device, where the browser lists its databases; else none. */
-export async function areaMirrors() {
-    if (typeof indexedDB === 'undefined' || typeof indexedDB.databases !== 'function') return [];
+/* The family folders with a mirror on this device; of `named` only, where the browser doesn't list its databases. */
+export async function areaMirrors(named: readonly string[]) {
+    if (typeof indexedDB === 'undefined') return [];
+    if (typeof indexedDB.databases !== 'function') {
+        const there = await Promise.all(named.map((id) => databaseExists(AREA_MIRROR_PREFIX + id)));
+        return named.filter((_, index) => there[index]);
+    }
     return (await indexedDB.databases()).flatMap(({ name }) =>
         name?.startsWith(AREA_MIRROR_PREFIX) ? [name.slice(AREA_MIRROR_PREFIX.length)] : [],
     );

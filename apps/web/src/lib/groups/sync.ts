@@ -688,15 +688,15 @@ export function syncGroup(ctx: GroupContext, groupId: string, options: { state?:
  * the next pass.
  */
 async function heldFamilies(ctx: GroupContext): Promise<Set<string>> {
-    const [kept, pins, mirrored] = await Promise.all([
+    const [kept, pins] = await Promise.all([
         ctx.store.groups(ctx.userId).catch(() => []),
         ctx.settings.read().then(
             ({ settings }) => settings.groups ?? {},
             () => ({}),
         ),
-        ctx.mirrored?.().catch(() => []) ?? [],
     ]);
-    const onDisk = new Set(mirrored);
+    const named = Object.values(pins).flatMap((pin) => Object.keys(pin?.areas ?? {}));
+    const onDisk = new Set((await ctx.mirrored?.(named).catch(() => [])) ?? []);
     return new Set([
         ...kept,
         ...(ctx.rotations?.held?.() ?? []),

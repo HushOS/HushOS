@@ -531,7 +531,8 @@ describe('a family the server’s list leaves out, or shows as not joined yet', 
         h.ctx.mirrored = async () => [AREA_2];
         expect(await syncAll(h.ctx, [])).toEqual(new Map());
         expect(asked).toEqual([]);
-        h.ctx.mirrored = async () => [AREA, AREA_2];
+        // A browser that can't list its databases is asked of those the pins name.
+        h.ctx.mirrored = async (named) => named.filter((id) => id === AREA);
         expect((await syncAll(h.ctx, [])).get(GROUP)).toEqual({ status: 'wiped' });
         expect(h.mirrorsDeleted).toEqual([[AREA]]);
     });

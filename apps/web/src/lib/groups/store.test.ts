@@ -12,7 +12,15 @@ import {
     IDBTransaction,
     IDBVersionChangeEvent,
 } from 'fake-indexeddb';
-import { createIndexedDbGroupStore, createMemoryGroupStore, deleteGroupDevice } from './store';
+import {
+    AREA_MIRROR_PREFIX,
+    areaMirrors,
+    createIndexedDbGroupStore,
+    createMemoryGroupStore,
+    deleteAreaMirrors,
+    deleteGroupDevice,
+} from './store';
+import { createIndexedDbMirror } from '@hushos/drive/mirror';
 
 /*
  * Sign-out (the 1c plan, 1.3): membership is the social graph, so every
@@ -153,6 +161,16 @@ describe('the device record', () => {
             ...(await store.outbox('u', 'g')),
         ]).toEqual([null, null, null]);
         expect(await store.holds('u', 'other')).not.toBeNull();
+    });
+
+    test('a browser that lists no databases still says which folders have a mirror here, and gains none by being asked', async () => {
+        await createIndexedDbMirror(`${AREA_MIRROR_PREFIX}here`).database();
+        const databases = indexedDB.databases.bind(indexedDB);
+        (indexedDB as { databases?: unknown }).databases = undefined;
+        expect(await areaMirrors(['here', 'gone'])).toEqual(['here']);
+        expect((await databases()).map((db) => db.name)).toEqual([`${AREA_MIRROR_PREFIX}here`]);
+        await deleteAreaMirrors(['here']);
+        expect(await areaMirrors(['here', 'gone'])).toEqual([]);
     });
 
     /* The families a pass asks about when the server's list leaves them out (sync.ts heldFamilies). */
