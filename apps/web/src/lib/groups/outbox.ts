@@ -13,7 +13,7 @@ import { parseRoster } from '@hushos/crypto/groups';
 import { keyCommitment, type PinKeys } from '@hushos/crypto/pins';
 import { MAX_GRANTS_PER_CALL } from '@hushos/groups/protocol';
 import { GroupApiError, isNotMember, isRefusal, type ChainHead } from './api';
-import type { GroupContext, GroupNotice } from './context';
+import { sameSession, type GroupContext, type GroupNotice } from './context';
 import {
     fetchIdentities,
     openGroupKey,
@@ -143,12 +143,14 @@ const MAX_FIXES = 4;
 /* ------------------------------------------------------------------------ */
 
 async function persist(ctx: GroupContext, entry: OutboxEntry) {
+    const began = ctx.session?.();
     const { envelope } = await ctx.rpc('groupStoreSeal', {
         userId: ctx.userId,
         groupId: entry.groupId,
         store: 'outbox',
         value: entry,
     });
+    sameSession(ctx, began);
     await ctx.store.putOutbox({
         id: entry.id,
         userId: ctx.userId,

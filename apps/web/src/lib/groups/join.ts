@@ -1,5 +1,5 @@
 import type { RosterFork, ServedChain } from '@hushos/crypto';
-import type { GroupContext } from './context';
+import { sameSession, type GroupContext } from './context';
 import {
     afterAccept,
     fetchServed,
@@ -140,6 +140,7 @@ async function joinOnFirstUse(ctx: GroupContext, groupId: string): Promise<JoinO
         if (before) return before;
         const { served } = await fetchServed(ctx, groupId, 0);
         for (;;) {
+            const began = ctx.session?.();
             const record = (await ctx.store.chain(ctx.userId, groupId))?.envelope ?? null;
             const joined = await ctx.rpc('groupJoinFirstUse', {
                 userId: ctx.userId,
@@ -160,6 +161,7 @@ async function joinOnFirstUse(ctx: GroupContext, groupId: string): Promise<JoinO
                     return { status: 'fork', fork: joined.fork };
                 case 'first-use':
                     // Kept before acceptance: a reload between the two finishes from here.
+                    sameSession(ctx, began);
                     await ctx.store.putJoin({
                         userId: ctx.userId,
                         groupId,
@@ -216,6 +218,7 @@ async function acceptJoin(
         // The guard before the record (docs/optional-verification.md 2.8): a crash between the
         // two leaves the guard above the record, never below it.
         await keepGuard(ctx, groupId, result.guard, began);
+        sameSession(ctx, began);
         await ctx.store.putChain({
             userId: ctx.userId,
             groupId,
@@ -242,6 +245,7 @@ async function joinOnFirstUseLocked(
     groupId: string,
     served: ServedChain,
 ): Promise<JoinOutcome> {
+    const began = ctx.session?.();
     const joined = await ctx.rpc('groupJoinFirstUse', {
         userId: ctx.userId,
         groupId,
@@ -256,6 +260,7 @@ async function joinOnFirstUseLocked(
         await ctx.store.deleteChain(ctx.userId, groupId);
         throw new Error('This device’s saved check of the family could not be opened. Try again.');
     }
+    sameSession(ctx, began);
     await ctx.store.putJoin({ userId: ctx.userId, groupId, envelope: joined.joinsRecord });
     return acceptJoin(ctx, groupId, served, joined.joinsRecord);
 }

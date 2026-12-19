@@ -212,6 +212,16 @@ export type GroupContext = {
 };
 
 /*
+ * Right before anything the worker sealed is put on the device, with nothing awaited after: refused
+ * once the session it was sealed in (`began`, GroupContext.session) is over. The device store opens
+ * again for whoever signs in next, and a row of the last account's would land beside theirs.
+ */
+export function sameSession(ctx: Pick<GroupContext, 'session'>, began: number | undefined) {
+    if (began !== undefined && ctx.session?.() !== began)
+        throw new Error('Unlock your account first.');
+}
+
+/*
  * navigator.locks where there is one. Without it (an old browser, a test
  * environment) work for one group still runs one at a time in this tab.
  */

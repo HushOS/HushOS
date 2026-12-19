@@ -3,7 +3,9 @@ import { openDB } from 'idb';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { createDraftStore } from '@/lib/editor/drafts';
+import { sendChainCall } from '@/lib/groups/outbox';
 import { createIndexedDbGroupStore } from '@/lib/groups/store';
+import { GROUP as FAMILY, harness, noAnswer, rosterBody } from '@/lib/groups/test-harness';
 import { createIndexedDbContactGuard, createIndexedDbFamilyGuard } from '@/lib/trust/contact-guard';
 import { deleteDatabase } from './device-data';
 import { createDeviceSession } from './device-session';
@@ -113,13 +115,29 @@ const stores: [string, (name: string) => () => Promise<unknown>][] = [
     [
         'the families',
         (name) => {
-            const store = createIndexedDbGroupStore(name, session);
-            const row = { userId: ME, groupId: GROUP, envelope: 'e', rosterVersion: 1, areas: [] };
-            // Sealed by the worker before the store is asked for anything (sync.ts acceptServed).
+            const h = harness({ store: createIndexedDbGroupStore(name, session) });
+            h.ctx.session = () => session.unlocks();
+            const { rpc } = h.ctx;
+            h.ctx.rpc = async (operation, input) => {
+                if (operation === 'groupStoreSeal') await seal();
+                return rpc(operation, input);
+            };
+            // A change kept before it is sent (outbox.ts), after a read as every sync makes, and nobody
+            // answering it.
             return async () => {
-                await store.chain(ME, GROUP);
-                await seal();
-                await store.putChain(row);
+                await h.store.outbox(ME, FAMILY);
+                h.server.script = Array.from({ length: 9 }, () => noAnswer());
+                await sendChainCall(h.ctx, {
+                    v: 1,
+                    id: 'change',
+                    groupId: FAMILY,
+                    route: { kind: 'rosters' },
+                    body: rosterBody(),
+                    stagedEnvelope: 'staged',
+                    state: 'ready',
+                    attempts: 0,
+                    joinCode: null,
+                });
             };
         },
     ],
@@ -152,7 +170,7 @@ describe.each(stores)('%s, as another tab signs out', (_, make) => {
     });
 });
 
-describe.each(stores.slice(0, 3))('%s, once someone else has signed in', (_, make) => {
+describe.each(stores)('%s, once someone else has signed in', (_, make) => {
     test('a write begun before keeps nothing beside what is theirs', async () => {
         const name = `account-${Math.random()}`;
         const { reached, release } = holdSeal();
