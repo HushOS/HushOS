@@ -21,9 +21,13 @@ class NoticeQueue(private val show: (Notice?) -> Unit) {
         put(notice, untilRead = false)
     }
 
-    /* A notice that stays until it is read: shown now, or after those before it are read. */
+    /*
+     * A notice that stays until it is read: shown now, or after those before it are read. One with the words of another still
+     * unread says nothing new, unless reading it is itself kept (`Notice.read`).
+     */
     @Synchronized
     fun untilRead(notice: Notice) {
+        if (notice.read == null && (waiting + listOfNotNull(shown.takeIf { shownUntilRead })).any { it.text == notice.text && it.read == null }) return
         if (shownUntilRead) waiting.addLast(notice) else put(notice, untilRead = true)
     }
 

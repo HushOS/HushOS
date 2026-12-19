@@ -56,6 +56,27 @@ class NoticeQueueTest {
         assertEquals(listOf("first", "second"), read)
     }
 
+    /*
+     * Sharing is stopped for three people, and each one's key change fails the same way: the sheet's own notice covers the
+     * first, and each is said again behind it. One is to be read, then nothing. A notice whose reading is kept always comes.
+     * Fails if the person has to close the same words three times.
+     */
+    @Test
+    fun theSameWordsWaitToBeReadOnce() {
+        queue.untilRead(notice("unfinished"))
+        queue.passing(Notice(++next, "Stopped", null))
+        repeat(2) { queue.untilRead(notice("unfinished")) }
+        queue.dismiss()
+        assertEquals("unfinished", shown?.text)
+        queue.untilRead(notice("unfinished"))
+        queue.dismiss()
+        assertNull(shown)
+        val read = mutableListOf<Long>()
+        repeat(2) { id -> queue.untilRead(Notice(++next, "kept", {}, "OK") { read += id.toLong() }) }
+        repeat(2) { queue.dismiss() }
+        assertEquals(listOf(0L, 1L), read)
+    }
+
     @Test
     fun passingNoticesReplaceEachOtherAndAStaleExpiryChangesNothing() {
         val a = Notice(++next, "a", null, "Undo")

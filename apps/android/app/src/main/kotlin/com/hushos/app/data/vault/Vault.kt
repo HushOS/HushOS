@@ -1402,15 +1402,26 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * why. Recorded first and cleared once it finishes, so one that stops (no trust set, no network) is tried again at
      * the next Drive open rather than left half done.
      */
-    fun rotate(item: Opened, progress: (Int) -> Unit = {}): RotationResult {
-        refuseFamilyWrite(item.node.workspaceId)
+    fun rotate(item: Opened, progress: (Int) -> Unit = {}): RotationResult = rotateInTurn(item, progress, owedOnly = false)!!
+
+    /*
+     * In the catalogue's turns: a sync waits for the rotation, and the rotation for a batch opening, never one inside the
+     * other (Batch.kt). `syncLock` first, as a sync takes it before its batches take `openTurn`. The record is made in the
+     * turn too, and cleared only while it is the one made here: a stop of someone else's access meanwhile owes the item again,
+     * and what this run had sealed by then is still open to them. A phone too full to keep it changes the keys all the same.
+     * `owedOnly`: null, with nothing done, when another run finished the item before this one's turn.
+     */
+    private fun rotateInTurn(item: Opened, progress: (Int) -> Unit, owedOnly: Boolean): RotationResult? {
+        val ws = item.node.workspaceId
+        refuseFamilyWrite(ws)
         val pending = PendingRotations.of(context)
-        pending.add(item.node.workspaceId, item.id)
-        // In the catalogue's turns: a sync waits for the rotation, and the rotation for a batch opening, never one inside the
-        // other (Batch.kt). `syncLock` first, as a sync takes it before its batches take `openTurn`.
-        val result = synchronized(syncLock) { synchronized(openTurn) { rotateSubtree(item, progress) } }
-        pending.remove(item.node.workspaceId, item.id)
-        return result
+        return synchronized(syncLock) {
+            synchronized(openTurn) {
+                if (owedOnly && (ws to item.id) !in pending.all()) return null
+                val stamp = runCatching { pending.add(ws, item.id) }.getOrNull()
+                rotateSubtree(item, progress).also { if (stamp != null) runCatching { pending.remove(ws, item.id, stamp) } }
+            }
+        }
     }
 
     /* Rotations that stopped before they finished, tried again; one whose item is gone is forgotten. Returns how many finished. */
@@ -1429,9 +1440,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     if (nodeId !in trashedIds()) pending.remove(ws, nodeId)
                     continue
                 }
-                rotate(item)
-                finished++
+                if (rotateInTurn(item, {}, owedOnly = true) != null) finished++
             } catch (error: Exception) {
+                // In a folder in the Trash, which the server doesn't list (409 `trashed`): owed until it opens again.
+                if (error is ApiError && error.code == "trashed") continue
                 // One that can't finish (its item, or one below it, doesn't open here) stays owed and never holds up the rest.
                 if (error !is ItemUnreadable && error !is RotationStuck && error !is NewerFormat) throw error
                 stuck = stuck ?: error

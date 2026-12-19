@@ -456,9 +456,20 @@ class PendingRotations(private val file: java.io.File) {
         if (!next.renameTo(file)) { file.writeText(json.toString()); next.delete() }
     }
 
-    fun add(workspaceId: String, nodeId: String) = synchronized(LOCK) { write(read().put("$workspaceId/$nodeId", System.currentTimeMillis())) }
+    /* Owed from now, whatever was before: the entry's own stamp, later than every other's. */
+    fun add(workspaceId: String, nodeId: String): Long = synchronized(LOCK) {
+        val json = read()
+        val stamp = maxOf(System.currentTimeMillis(), (json.keys().asSequence().maxOfOrNull { json.optLong(it) } ?: 0L) + 1)
+        write(json.put("$workspaceId/$nodeId", stamp))
+        stamp
+    }
 
-    fun remove(workspaceId: String, nodeId: String) = synchronized(LOCK) { val json = read(); if (json.remove("$workspaceId/$nodeId") != null) write(json) }
+    /* Owed no more; with `stamp`, only while the entry is still that one (another stop may owe the item again since). */
+    fun remove(workspaceId: String, nodeId: String, stamp: Long? = null) = synchronized(LOCK) {
+        val json = read()
+        val key = "$workspaceId/$nodeId"
+        if (json.has(key) && (stamp == null || json.optLong(key) == stamp)) { json.remove(key); write(json) }
+    }
 
     /* (workspace, node) pairs, oldest first. */
     fun all(): List<Pair<String, String>> = synchronized(LOCK) {
