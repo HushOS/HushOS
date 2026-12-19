@@ -135,15 +135,19 @@ private fun Vault.file(rows: List<NodeView>, workspaceId: String, into: MutableM
 
 /*
  * The device's copy of the tree as the mirror holds it before the feed is pulled: its shape alone (Mirror.Shape), nothing
- * opened and no envelope read; `load` fetches the whole rows of the few that are opened.
+ * opened and no envelope read; `load` fetches the whole rows of the few that are opened, or says with null that the mirror
+ * is no longer the one this shape was read from (cleared meanwhile: a pull that had to start over).
  */
-internal class DeviceTree(shapes: List<Mirror.Shape>, private val load: (Collection<String>) -> List<NodeView>) {
+internal class DeviceTree(shapes: List<Mirror.Shape>, private val load: (Collection<String>) -> List<NodeView>?) {
     val byId: Map<String, Mirror.Shape> = shapes.associateBy { it.id }
     val children: Map<String, List<Mirror.Shape>> = shapes.filter { it.parentId != null }.groupBy { it.parentId!! }
 
-    /* The whole rows of these, in this order; one the mirror no longer holds, or that doesn't read, is left out. */
-    fun rows(ids: Collection<String>): List<NodeView> {
-        val found = load(ids).associateBy { it.id }
+    /*
+     * The whole rows of these, in this order; one the mirror no longer holds, or that doesn't read, is left out. Null once the
+     * mirror was cleared: what it still answers is a part, and a folder listed from it would miss the rest.
+     */
+    fun rows(ids: Collection<String>): List<NodeView>? {
+        val found = load(ids)?.associateBy { it.id } ?: return null
         return ids.mapNotNull { found[it] }
     }
 
@@ -196,7 +200,7 @@ fun Vault.openFromDevice(folderId: String): Boolean = earlyLock.withLock {
     val ws = workspaceId
     val at = mirror.state(ws)
     if (at.cursor == 0 || at.refilling) return false
-    val tree = mirror.shapes(ws)?.let { shapes -> DeviceTree(shapes) { ids -> mirror.rowsWith(ws, ids) } }
+    val tree = mirror.shapes(ws)?.let { shapes -> DeviceTree(shapes) { ids -> mirror.rowsWith(ws, ids).takeIf { mirror.generation(ws) == at.generation } } }
         // An SQLite without JSON functions: every row read and parsed here instead.
         ?: mirror.rows(ws).associateBy { it.id }.let { rows -> DeviceTree(rows.values.map(Mirror.Shape::of)) { ids -> ids.mapNotNull(rows::get) } }
     catalogueDevice = tree
@@ -268,7 +272,7 @@ fun Vault.openRecentFromDevice(limit: Int = 60, most: Int = RECENT_EARLY_MOST): 
         for ((row, _) in picked) for (step in tree.chain(row.id).orEmpty()) rows.add(step.id)
         // In parts, each in its own turn of the lock: a folder the person opens meanwhile (wantFolder) opens between two
         // parts, never after all of Recent's rows. The build may put the whole tree in place between them: then that answers.
-        for (part in tree.rows(rows).chunked(RECENT_PART)) earlyLock.withLock {
+        for (part in (tree.rows(rows) ?: return false).chunked(RECENT_PART)) earlyLock.withLock {
             if (catalogueDevice !== tree) return false
             openEarly(part, workspaceId)
         }
@@ -285,13 +289,14 @@ fun Vault.openRecentFromDevice(limit: Int = 60, most: Int = RECENT_EARLY_MOST): 
 /*
  * `folderId`'s chain and children opened from the device's copy ahead of the rest, so it lists before the whole tree has
  * opened (opening another folder puts it first). False when there is no such copy (the catalogue is whole, or was never
- * read from the device) or it doesn't hold the folder: then it lists as before, from the catalogue or the server.
+ * read from the device), it doesn't hold the folder, or the mirror was cleared since: then it lists as before, from the
+ * catalogue or the server.
  */
 fun Vault.wantFolder(folderId: String): Boolean = earlyLock.withLock {
     val tree = catalogueDevice ?: return false
     if (folderId in catalogueAnswers) return true
     val chain = tree.chain(folderId)?.takeIf { it.last().isFolder } ?: return false
-    openEarly(tree.rows((chain + tree.children[folderId].orEmpty()).map { it.id }), workspaceId)
+    openEarly(tree.rows((chain + tree.children[folderId].orEmpty()).map { it.id }) ?: return false, workspaceId)
     catalogueAnswers.add(folderId)
     true
 }

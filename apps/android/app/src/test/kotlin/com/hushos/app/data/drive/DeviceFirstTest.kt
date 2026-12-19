@@ -9,6 +9,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -345,6 +346,32 @@ class DeviceFirstTest {
         assertTrue(vault.catalogueAll().none { it.id == gone })
     }
 
+    /*
+     * The pull behind the first rows finds the phone too far behind and starts the mirror over, and the person opens a folder
+     * (Recent loads too) before the tree is whole again. Neither answers from the emptied mirror: both wait for the tree or the
+     * server, and the folder then lists whole. Fails if a full folder is drawn empty, or Recent as having nothing.
+     */
+    @Test
+    fun aFolderOpenedAfterTheMirrorStartedOverIsNotDrawnEmpty() {
+        val folder = server.folder(server.root, "Folder")
+        server.file(folder, "a.txt", "1".toByteArray())
+        lastStart()
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        assertTrue(vault.openFromDevice(server.root))
+        server.tombstonesDroppedThrough = Int.MAX_VALUE
+        // The feed's first answer says to start over; the next, the refill's, never comes.
+        var pages = 0
+        server.dropReply = { _, path -> path.contains("changes") && ++pages > 1 }
+        assertThrows(Exception::class.java) { vault.buildCatalogue() }
+        assertNull("not answered from what is left", names(vault, folder))
+        assertEquals("nor is Recent", false, vault.openRecentFromDevice())
+        server.dropReply = null
+        vault.buildCatalogue()
+        assertEquals(listOf("a.txt"), names(vault, folder))
+    }
+
+    /*
      * While the phone pulls the feed a page at a time, another device changes files whose first change an earlier page already
      * carried: one is moved on to a third folder, where it no longer opens here, and one is deleted for good. The later page
      * has the last word: the moved one is listed, as an item that doesn't open, only where it is now, and the deleted one
