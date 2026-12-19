@@ -29,6 +29,7 @@ import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.transfers.JobNames
+import com.hushos.app.ui.freshCompose
 import com.hushos.app.ui.HushOSTheme
 import com.hushos.app.ui.drive.DriveViewModel.Conflict
 import com.hushos.app.ui.drive.DriveViewModel.Outgoing
@@ -68,6 +69,7 @@ class PickedNamesTest {
     fun openTrips() {
         FamilyFixture.signIn(server, "picked-names-test")
         freshMirror()
+        freshCompose()
         WorkManagerTestInitHelper.initializeTestWorkManager(app)
         server.file(trips, "Menu.txt", "theirs".toByteArray())
         server.file(elsewhere, "Plan.txt", "theirs".toByteArray())

@@ -17,6 +17,7 @@ import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.ui.freshCompose
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -52,6 +53,7 @@ class DriveViewModelTest {
     fun signIn() {
         FamilyFixture.signIn(server, "drive-view-model-test")
         freshMirror()
+        freshCompose()
         val app = RuntimeEnvironment.getApplication()
         WorkManagerTestInitHelper.initializeTestWorkManager(app)
         model = DriveViewModel(app)
@@ -64,9 +66,6 @@ class DriveViewModelTest {
     @After
     fun close() {
         model.viewModelScope.cancel()
-        // What Compose posted for a state written last is run: left on a main thread about to be reset, it would stop every
-        // later test in this process from being told of a state's change.
-        main()
         server.close()
     }
 
