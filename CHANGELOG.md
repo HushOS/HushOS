@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.15.2](https://github.com/HushOS/HushOS/compare/v1.15.1...v1.15.2) (2026-12-19)
+
+
+### Bug fixes
+
+* **web:** forget a key change still owed at sign-out, or once refused for good ([#664](https://github.com/HushOS/HushOS/issues/664)) ([9751c26](https://github.com/HushOS/HushOS/commit/9751c263045f3154678993d9b1a1e16117d893d7))
+
 ## [1.15.1](https://github.com/HushOS/HushOS/compare/v1.15.0...v1.15.1) (2026-12-19)
 
 
