@@ -312,7 +312,7 @@ extension Vault {
                     if held { _ = try? await updateSettings { $0.ledger.addLink(link.id, node: item.id) } }
                 }
                 guard Self.endMayHaveLanded(error) else { throw error }
-                throw StopUnanswered(stopped: .link, name: item.name, kept: rotationsOwed.keeps([owed]))
+                throw StopUnanswered(stopped: .link, item: item.id, name: item.name, kept: rotationsOwed.keeps([owed]))
             }
         }
     }

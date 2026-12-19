@@ -398,7 +398,7 @@ struct SharedView: View {
                 }
             } catch let partly as any WholeSentence {
                 // Stopped, or it may be: it says what is left and whose that is.
-                store.notify(partly.localizedDescription, untilRead: true)
+                store.say(partly)
             } catch {
                 // A refusal in the server's words, as the share sheet says it; the connection only when nothing answered.
                 if let words = ErrorWords.say(error, otherwise: "Try again.") {

@@ -318,16 +318,16 @@ extension OnFakeDrive {
      * promised. Fails if the item is said to be closed to everyone, or if a change that can't succeed is promised.
      */
     @Test func whatIsSaidNamesWhatWasStoppedAndPromisesOnlyWhatMayHelp() {
-        func words(_ stopped: Stopped, _ reason: any Error) -> String { KeysStillToChange(stopped: stopped, name: "Trip", reason: reason, kept: true).localizedDescription }
+        func words(_ stopped: Stopped, _ reason: any Error) -> String { KeysStillToChange(stopped: stopped, item: "a", name: "Trip", reason: reason, kept: true).localizedDescription }
         #expect(words(.link, CatchingUp()).hasPrefix("The link to “Trip” is turned off") && words(.link, CatchingUp()).contains("tries again shortly"))
         // Short enough to read at a glance: the names, and at most ninety characters around them.
         for text in [words(.person("Maya"), CatchingUp()), words(.person("Maya"), RotationError.stuck), words(.person("Maya"), RotationError.blocked),
-                     StopUnanswered(stopped: .person("Maya"), name: "Trip", kept: true).localizedDescription] {
+                     StopUnanswered(stopped: .person("Maya"), item: "a", name: "Trip", kept: true).localizedDescription] {
             #expect(text.count - "MayaTrip".count <= 90, "\(text.count): \(text)")
         }
         #expect(words(.person("Maya"), CatchingUp()).hasPrefix("Maya can’t open “Trip” any more"))
         for reason in [RotationError.stuck, .blocked] { #expect(!words(.link, reason).contains("tries again")) }
-        #expect(StopUnanswered(stopped: .person("Maya"), name: "Trip", kept: true).localizedDescription.contains("Maya may still be able to open “Trip”"))
+        #expect(StopUnanswered(stopped: .person("Maya"), item: "a", name: "Trip", kept: true).localizedDescription.contains("Maya may still be able to open “Trip”"))
     }
 
     /*
@@ -573,6 +573,42 @@ extension OnFakeDrive {
         await #expect(throws: DriveAPIError.self) { try await first.value }
         #expect(changes.ending.isEmpty)
         #expect(sent.all == ["share-1", "share-2"])
+    }
+
+    /*
+     * "Maya may still be able to open it" is on screen when the change of keys that ends her share is made, by a later sync, by
+     * another stop of the same folder, or before it was even said. Each time the screens are told, once nothing is owed, and
+     * the sentence knows what to give way to. Fails if it goes on being said of someone who has no access, or goes while the
+     * change is still owed.
+     */
+    @Test @MainActor func whatIsSaidOfAccessGivesWayOnceTheKeysChanged() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        let changes = OwedKeyChanges()
+        var settled: [String] = []
+        changes.settled = { settled.append($0) }
+        let item = try #require(await vault.item(server.a))
+        let said = StopUnanswered(stopped: .person("Maya"), item: item.id, name: item.name, kept: true)
+        #expect(said.trueUntil == TrueUntil(.person("Maya"), item: server.a, name: "A") && said.trueUntil?.over == "Maya can’t open “A” any more.")
+
+        _ = await vault.rotationsOwed.add(server.a, in: server.workspace)
+        await changes.check(server.a, vault)
+        // A walk that stopped, and one for a session the screens left: still owed.
+        await changes.finish(vault, walk: { _ in .stopped(DriveAPIError.transport("offline"), sent: false, kept: true) }, say: { _ in })
+        await changes.finish(vault, walk: { _ in .nothing }, say: { _ in })
+        #expect(settled.isEmpty)
+        await changes.finish(vault, walk: { await vault.changeKeys(of: $0) }, say: { _ in })
+        #expect(settled == [server.a])
+
+        // Another stop of the folder, whose change answers for both.
+        _ = await vault.rotationsOwed.add(server.b, in: server.workspace)
+        try await changes.stop(.link, of: try #require(await vault.item(server.b)), end: {}, walk: { await vault.changeKeys(of: $0) })
+        #expect(settled == [server.a, server.b])
+        // Made before it was said.
+        await changes.check(server.a, vault)
+        #expect(settled == [server.a, server.b, server.a])
     }
 
     // MARK: With the account's settings

@@ -718,6 +718,7 @@ final class DriveStore {
     init(vault: Vault) {
         self.vault = vault
         sessionGate.session = { [weak self] in self?.vault }
+        keyChanges.settled = { NoticeCenter.shared.settled($0) }
         // The background queue shares this vault, and a landed transfer redraws the lists.
         BackgroundTransfers.shared.vault = vault
         attachFamilies()
@@ -1199,8 +1200,15 @@ final class DriveStore {
         let asked = vault
         await asked.finishReseals()
         await keyChanges.finish(asked, walk: { root in asked === vault ? await changeKeys(of: root, asked: false) : .nothing }) {
-            notify($0.localizedDescription, untilRead: true)
+            say($0)
         }
+    }
+
+    /* What is said of access or keys: until its OK, or until the change of keys it waits for is made. */
+    func say(_ sentence: any WholeSentence) {
+        NoticeCenter.shared.show(sentence.localizedDescription, untilRead: true, trueUntil: sentence.trueUntil)
+        guard let item = sentence.trueUntil?.item else { return }
+        Task { [vault] in await keyChanges.check(item, vault) }
     }
 
     /* The Unverified mark an item carries, or nil: verified, or not known yet (still loading). */

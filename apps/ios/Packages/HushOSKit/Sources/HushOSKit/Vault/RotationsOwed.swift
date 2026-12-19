@@ -160,15 +160,36 @@ public enum Stopped: Sendable, Equatable {
 }
 
 /* Says all there is to say, so a screen shows it as it is, never after "Couldn’t stop sharing". */
-public protocol WholeSentence: WordedError {}
+public protocol WholeSentence: WordedError {
+    /* What it is true until, when something still to come makes it untrue. */
+    var trueUntil: TrueUntil? { get }
+}
+
+extension WholeSentence {
+    public var trueUntil: TrueUntil? { nil }
+}
+
+/* True only while `item` owes a change of keys; then `over`, when what was stopped is known. */
+public struct TrueUntil: Sendable, Equatable {
+    public let item: String
+    public let over: String?
+
+    init(_ stopped: Stopped, item: String, name: String) {
+        self.item = item.lowercased()
+        over = stopped == .earlier ? nil : stopped.over(name) + "."
+    }
+}
 
 /* The server stopped it, and the keys under it couldn't all be changed yet. */
 public struct KeysStillToChange: WholeSentence {
     let stopped: Stopped
+    let item: String
     let name: String
     let reason: Error
     /* Whether the change is owed past this run of the app (`RotationsOwed.keeps`). */
     let kept: Bool
+
+    public var trueUntil: TrueUntil? { TrueUntil(stopped, item: item, name: name) }
 
     public var errorDescription: String? {
         let over = stopped.over(name)
@@ -187,8 +208,11 @@ private let notSaved = "Keep HushOS open: this couldn’t be saved on your phone
 /* The stop went out and no answer came: it may have landed. The change of keys it owes ends it either way. */
 public struct StopUnanswered: WholeSentence {
     let stopped: Stopped
+    let item: String
     let name: String
     let kept: Bool
+
+    public var trueUntil: TrueUntil? { TrueUntil(stopped, item: item, name: name) }
 
     public var errorDescription: String? {
         let may = switch stopped {
@@ -219,8 +243,15 @@ public enum KeyChange: Sendable {
     @ObservationIgnored private var retries: [String: OwedRetry] = [:]
     /* Said once each time the app runs. */
     @ObservationIgnored private var told: Set<String> = []
+    /* Told of an item that owes nothing any more: what was said of it until then (`TrueUntil`) isn't true now. */
+    @ObservationIgnored public var settled: (_ item: String) -> Void = { _ in }
 
     public init() {}
+
+    /* Tells `settled`, if `item` owes nothing: asked after a walk, and once something was said of it, which may be late already. */
+    public func check(_ item: String, _ vault: Vault) async {
+        if await !vault.keyChangesOwed().contains(where: { $0.id == item }) { settled(item) }
+    }
 
     /* Another session took over the same screens: everything owed is due, and said, afresh. */
     public func reset() { (retries, told) = ([:], []) }
@@ -239,10 +270,16 @@ public enum KeyChange: Sendable {
     public func stop(_ stopped: Stopped, of item: Opened, now: Date = Date(), end: () async throws -> Void, walk: (RekeyRoot) async -> KeyChange) async throws {
         try await end()
         let root = RekeyRoot(item)
-        guard case .stopped(let why, _, let kept) = await walk(root) else { return retries[root.id] = nil }
+        let change = await walk(root)
+        guard case .stopped(let why, _, let kept) = change else {
+            retries[root.id] = nil
+            // It answers for an earlier stop of the same item too.
+            if case .done = change { settled(root.id) }
+            return
+        }
         retries[root.id, default: OwedRetry()].failed(why, now)
         told.insert(root.id)
-        throw KeysStillToChange(stopped: stopped, name: item.name, reason: why, kept: kept)
+        throw KeysStillToChange(stopped: stopped, item: root.id, name: item.name, reason: why, kept: kept)
     }
 
     /* Whom to trust loaded after it couldn't be: what waited for that goes next. */
@@ -256,12 +293,13 @@ public enum KeyChange: Sendable {
         for root in await vault.keyChangesOwed() where retries[root.id, default: OwedRetry()].due(now) {
             guard case .stopped(let why, _, let kept) = await walk(root) else {
                 retries[root.id] = nil
+                await check(root.id, vault)
                 continue
             }
             retries[root.id, default: OwedRetry()].failed(why, now)
             // Out of reach: said when it was stopped, and another answer from the server tries it again.
             guard !OwedRetry.passes(why), let name = root.name, told.insert(root.id).inserted else { continue }
-            say(KeysStillToChange(stopped: .earlier, name: name, reason: why, kept: kept))
+            say(KeysStillToChange(stopped: .earlier, item: root.id, name: name, reason: why, kept: kept))
         }
     }
 }
