@@ -732,8 +732,9 @@ See `docs/identity-pq-design.md`.
     - saved when it verified as saved from a link;
     - re-sealed otherwise.
 - Without the trust set a rotation waits (`RotationError.untrusted`, run again once it loads) and the others refuse.
-- Stopping a share or a link writes the key change it owes down before its request goes (`RotationsOwed`, `state/rotations-owed.json`: ids alone); `Vault.rotate` crosses it off when done. One that couldn't be made (out of reach, no trust set, the app ended) is made after a later sync that reached the server (`DriveStore.finishOwed`, at `OwedRetry`'s pace), and the person hears `KeysStillToChange`, never that stopping failed.
-    - The server runs one key change at a time in a drive. Another item's that a device left unfinished is walked to its end first (`startedRotation`).
+- Stopping a share or a link writes the key change it owes down before its request goes (`RotationsOwed`, `state/rotations-owed.json`: ids alone); `Vault.changeKeys` crosses it off when done. One that couldn't be made (out of reach, no trust set, the app ended) is made after a later sync that reached the server (`OwedKeyChanges.finish`, one run at a time, each item at `OwedRetry`'s pace: what doesn't open here, or is blocked, waits for the next launch), and the person hears `KeysStillToChange`, never that stopping failed. A file that can't be read or written is never written over: the change is then owed from memory, and the person is told it ends with the app.
+    - The server runs one key change at a time in a drive. Another item's that a device left unfinished is walked to its end first, one never seen here or in the Trash included; when it can't be, this one is `blocked`.
+    - A walk lets the write's turn go between two batches when someone waits for it, and goes on from where the server is.
 - Shares a pass couldn't seal again for want of an answer are sealed by a later one (`Vault.finishReseals`, asked at the same time).
 
 ### Reading and marks

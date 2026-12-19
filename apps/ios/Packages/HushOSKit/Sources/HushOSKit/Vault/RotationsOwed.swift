@@ -5,6 +5,9 @@ import Foundation
  * stops it goes out, and crossed off when the change is done, so one the app couldn't make then (the server out of reach,
  * whom to trust not loaded, the app ended) is made later, never left half done and forgotten. Ids alone, in `state/`: out
  * of backups, and gone with the account at sign-out.
+ *
+ * A file that can't be read is never written over: what it holds may be an older stop's. What couldn't be written is owed
+ * from memory, for as long as this process lives (`Added.kept`, which the person is told).
  */
 struct RotationsOwed {
     struct Entry: Codable, Equatable {
@@ -14,66 +17,212 @@ struct RotationsOwed {
         let token: UUID
     }
 
+    /* What this process knows that the file doesn't: stops it couldn't write, and ones done that it couldn't cross off. */
+    final class Memory: @unchecked Sendable {
+        fileprivate let lock = NSLock()
+        fileprivate var unsaved: [Entry] = []
+        fileprivate var done: Set<UUID> = []
+        static let shared = Memory()
+    }
+
     static let file = "rotations-owed.json"
-    private static let lock = NSLock()
     /* Nothing is written once the account's session ended here: its sign-out took the file. */
     let session: CopySession
+    /* A test's own; `state/` otherwise. */
+    var folder: URL? = nil
+    var memory = Memory.shared
 
     /* Oldest first. */
     func entries(in workspaceId: String) -> [Entry] {
-        Self.lock.withLock { Self.read() }.filter { $0.workspaceId == workspaceId.lowercased() }
+        memory.lock.withLock {
+            ((read() ?? []) + memory.unsaved).filter { $0.workspaceId == workspaceId.lowercased() && !memory.done.contains($0.token) }
+        }
     }
 
+    /* Whether every stop among `tokens` outlives this process. */
+    func keeps(_ tokens: Set<UUID>) -> Bool { memory.lock.withLock { !memory.unsaved.contains { tokens.contains($0.token) } } }
+
     func add(_ nodeId: String, in workspaceId: String) -> UUID {
-        let token = UUID()
-        change { $0.append(Entry(workspaceId: workspaceId.lowercased(), nodeId: nodeId.lowercased(), token: token)) }
-        return token
+        let entry = Entry(workspaceId: workspaceId.lowercased(), nodeId: nodeId.lowercased(), token: UUID())
+        session.whileOpen {
+            memory.lock.withLock {
+                memory.unsaved.append(entry)
+                save()
+            }
+        }
+        return entry.token
     }
 
     func remove(_ tokens: Set<UUID>) {
         guard !tokens.isEmpty else { return }
-        change { $0.removeAll { tokens.contains($0.token) } }
-    }
-
-    private func change(_ edit: (inout [Entry]) -> Void) {
         session.whileOpen {
-            Self.lock.withLock {
-                var entries = Self.read()
-                edit(&entries)
-                Unbacked.write(entries.isEmpty ? nil : entries, Self.file)
+            memory.lock.withLock {
+                memory.unsaved.removeAll { tokens.contains($0.token) }
+                memory.done.formUnion(tokens)
+                save()
             }
         }
     }
 
-    private static func read() -> [Entry] { Unbacked.read([Entry].self, file) ?? [] }
+    /* The file with what this process knows besides; left as it was when it couldn't be read. */
+    private func save() {
+        guard let saved = read() else { return }
+        let next = (saved + memory.unsaved).filter { !memory.done.contains($0.token) }
+        guard Unbacked.write(next.isEmpty ? nil : next, Self.file, in: folder) else { return }
+        memory.unsaved = []
+        memory.done = []
+    }
+
+    /* None when there is no file; nil when there is one that can't be read. */
+    private func read() -> [Entry]? {
+        let url = (folder ?? Unbacked.state).appendingPathComponent(Self.file)
+        do { return try JSONDecoder().decode([Entry].self, from: try Data(contentsOf: url)) } catch CocoaError.fileReadNoSuchFile {
+            return []
+        } catch { return nil }
+    }
 }
 
 /*
  * When work this device owes is tried again: at once when the server next answers, then after the web's pauses
- * (rotation.ts RETRY_DELAYS_MS), the last one for as long as it stays owed.
+ * (rotation.ts RETRY_DELAYS_MS), the last one for as long as it stays owed. What an answer from the server won't mend gets
+ * one more try after the longest pause, and what doesn't open here none: both wait for the next launch then.
  */
 public struct OwedRetry: Sendable {
     static let pauses: [TimeInterval] = [0, 30, 120, 600]
     private var failures = 0
     private var next: Date?
+    private var waitsForTrust = false
 
     public init() {}
 
     public func due(_ now: Date = Date()) -> Bool { next.map { now >= $0 } ?? true }
 
-    public mutating func failed(_ now: Date = Date()) {
-        next = now.addingTimeInterval(Self.pauses[min(failures, Self.pauses.count - 1)])
+    /* Whether an answer, or whom to trust loading, may be all that is missing. */
+    static func passes(_ error: Error) -> Bool {
+        Resumable.retryable(error) || FamilySync.unanswered(error) || (error as? RotationError) == .untrusted
+    }
+
+    public mutating func failed(_ error: Error, _ now: Date = Date()) {
+        waitsForTrust = (error as? RotationError) == .untrusted
+        if Self.passes(error) {
+            next = now.addingTimeInterval(Self.pauses[min(failures, Self.pauses.count - 1)])
+        } else {
+            next = failures == 0 && (error as? RotationError) != .stuck ? now.addingTimeInterval(Self.pauses.last!) : .distantFuture
+        }
         failures += 1
     }
 
-    public mutating func done() { self = OwedRetry() }
+    public mutating func trustLoaded() { if waitsForTrust { self = OwedRetry() } }
 }
 
-/* A share or link was stopped, and the keys under it couldn't be changed yet: said in place of "Couldn't stop sharing", which it isn't. */
-public struct KeysStillToChange: WordedError {
+/* What a person just stopped, as what is said of it names it: the one link or person, as others may still open the item. */
+public enum Stopped: Sendable, Equatable {
+    case person(String)
+    case link
+    /* Stopped in an earlier run: what it was isn't written down. */
+    case earlier
+
+    func over(_ name: String) -> String {
+        switch self {
+        case .person(let who): "\(who) can’t open “\(name)” any more"
+        case .link: "The link to “\(name)” is turned off"
+        case .earlier: "A share or link of “\(name)” was stopped"
+        }
+    }
+}
+
+/* Says all there is to say, so a screen shows it as it is, never after "Couldn’t stop sharing". */
+public protocol WholeSentence: WordedError {}
+
+/* The server stopped it, and the keys under it couldn't all be changed yet. */
+public struct KeysStillToChange: WholeSentence {
+    let stopped: Stopped
     let name: String
-    public init(_ name: String) { self.name = name }
+    let reason: Error
+    /* Whether the change is owed past this run of the app (`RotationsOwed.keeps`). */
+    let kept: Bool
+
     public var errorDescription: String? {
-        "Access to “\(name)” is stopped, but changing its keys didn’t finish. HushOS tries again shortly, or the next time you open it."
+        let over = stopped.over(name)
+        // Nothing is promised that another try can't bring.
+        switch reason {
+        case RotationError.stuck: return "\(over), but something in it doesn’t open here, so not all of its keys could be changed."
+        case RotationError.blocked: return "\(over), but its keys can’t change until another key change in your drive is finished."
+        default: break
+        }
+        let then = kept ? "HushOS tries again shortly, or the next time you open it."
+            : "HushOS tries again while it’s open. This couldn’t be saved on your phone, so it isn’t tried after you close HushOS."
+        return "\(over), but changing its keys didn’t finish. \(then)"
+    }
+}
+
+/* The stop went out and no answer came: it may have landed. The change of keys it owes ends it either way. */
+public struct StopUnanswered: WholeSentence {
+    let stopped: Stopped
+    let name: String
+    let kept: Bool
+
+    public var errorDescription: String? {
+        let may = switch stopped {
+        case .person(let who): "\(who) may still be able to open “\(name)”"
+        case .link, .earlier: "the link to “\(name)” may still open it"
+        }
+        let then = kept ? "or the next time you open it" : "as long as it stays open"
+        return "No answer came back, so \(may). HushOS finishes stopping it once it’s connected, \(then)."
+    }
+}
+
+/* What became of a change of keys a stopped share or link owes. */
+public enum KeyChange: Sendable {
+    case done(RotationOutcome)
+    /* Owed nothing any more: another walk of it answered for every stop, or the stop was refused. */
+    case nothing
+    /* `sent`: some of it may be under new keys. `kept`: it is owed past this run of the app. */
+    case stopped(any Error, sent: Bool, kept: Bool)
+}
+
+/*
+ * The changes of keys that stopped shares and links owe, and when each is tried again: once at a time, each item at its own
+ * pace (`OwedRetry`). `walk` is the app's: `Vault.changeKeys`, and the lists that follow it.
+ */
+@MainActor public final class OwedKeyChanges {
+    private var finishing = false
+    private var retries: [String: OwedRetry] = [:]
+    /* Said once each time the app runs. */
+    private var told: Set<String> = []
+
+    public init() {}
+
+    /*
+     * `end`, then new keys for what it opened. Only a failure of `end` is one of stopping it: once it is over, keys that
+     * couldn't change yet are said as that, and changed by `finish`.
+     */
+    public func stop(_ stopped: Stopped, of item: Opened, now: Date = Date(), end: () async throws -> Void, walk: (RekeyRoot) async -> KeyChange) async throws {
+        try await end()
+        let root = RekeyRoot(item)
+        guard case .stopped(let why, _, let kept) = await walk(root) else { return retries[root.id] = nil }
+        retries[root.id, default: OwedRetry()].failed(why, now)
+        told.insert(root.id)
+        throw KeysStillToChange(stopped: stopped, name: item.name, reason: why, kept: kept)
+    }
+
+    /* Whom to trust loaded after it couldn't be: what waited for that goes next. */
+    public func trustLoaded() { for id in retries.keys { retries[id]?.trustLoaded() } }
+
+    /* What is owed and due, after the server answered. One run at a time: a call during one leaves it to that one. */
+    public func finish(_ vault: Vault, now: Date = Date(), walk: (RekeyRoot) async -> KeyChange, say: (KeysStillToChange) -> Void) async {
+        guard !finishing else { return }
+        finishing = true
+        defer { finishing = false }
+        for root in await vault.keyChangesOwed() where retries[root.id, default: OwedRetry()].due(now) {
+            guard case .stopped(let why, _, let kept) = await walk(root) else {
+                retries[root.id] = nil
+                continue
+            }
+            retries[root.id, default: OwedRetry()].failed(why, now)
+            // Out of reach: said when it was stopped, and another answer from the server tries it again.
+            guard !OwedRetry.passes(why), let name = root.name, told.insert(root.id).inserted else { continue }
+            say(KeysStillToChange(stopped: .earlier, name: name, reason: why, kept: kept))
+        }
     }
 }

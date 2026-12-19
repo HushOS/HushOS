@@ -385,12 +385,8 @@ final class DriveStore {
      */
     var contactFlow: ContactFlow?
     @ObservationIgnored private var verdicts = VerdictCache()
-    /* When the key changes still owed for stopped shares and links are tried again (`finishOwed`). */
-    @ObservationIgnored private var owedRotations = OwedRetry()
-    @ObservationIgnored private var finishingOwed = false
-    /* Shares and links being stopped now: each changes its own item's keys, so `finishOwed` leaves those alone. */
-    @ObservationIgnored private var stopping = 0
-    @ObservationIgnored private var toldOwed: Set<String> = []
+    /* The key changes still owed for stopped shares and links, and when each is tried again (HushOSKit). */
+    @ObservationIgnored private let keyChanges = OwedKeyChanges()
     @ObservationIgnored private var loadingSigners: Session?
     /*
      * Families (docs/groups-mobile-plan.md, iOS 1, read only): route 2's list (nil until it
@@ -1207,31 +1203,21 @@ final class DriveStore {
         await rejudgeFamilies(session: session)
         // Whom to trust is known again: a key change that stopped for want of it goes now.
         if case .loaded = next {
-            if case .failed = had { owedRotations.done() }
+            if case .failed = had { keyChanges.trustLoaded() }
             await finishOwed()
         }
     }
 
     /*
-     * What stopping a share or a link still owes, made once the server answers: the keys still to change (kept on this phone
-     * until they are, `Vault.rotationsToFinish`) and the shares still to be sealed again. After each sync that reached the
-     * server, and at its own pace (`OwedRetry`). A key change that still can't be made is said once each time the app runs.
+     * What stopping a share or a link still owes, made once the server answers: the shares still to be sealed again, and the
+     * keys still to change. After each sync that reached the server; what runs, and when, is HushOSKit's (`OwedKeyChanges`).
      */
     private func finishOwed() async {
-        await vault.finishReseals()
-        guard !finishingOwed, stopping == 0, owedRotations.due(), await vault.hasRotationsToFinish() else { return }
-        finishingOwed = true
-        defer { finishingOwed = false }
         let asked = vault
-        for item in (try? await asked.rotationsToFinish()) ?? [] {
-            guard asked === vault else { return }
-            do { try await rotateAfterRevoke(item) } catch {
-                // Out of reach: said as it was stopped, and the next answer from the server tries again.
-                if !Resumable.retryable(error), toldOwed.insert(item.id).inserted { notify(KeysStillToChange(item.name).localizedDescription, important: true) }
-            }
+        await asked.finishReseals()
+        await keyChanges.finish(asked, walk: { root in asked === vault ? await changeKeys(of: root, asked: false) : .nothing }) {
+            notify($0.localizedDescription, important: true)
         }
-        guard asked === vault else { return }
-        if await asked.hasRotationsToFinish() { owedRotations.failed() } else { owedRotations.done() }
     }
 
     /* The Unverified mark an item carries, or nil: verified, or not known yet (still loading). */
@@ -2354,29 +2340,18 @@ final class DriveStore {
 
     /* Revokes a share and, as the web does, rotates the subtree so the old key opens nothing new. */
     func revokeAndRotate(_ share: ShareView, for item: Opened) async throws {
-        try await stop(item) { try await $0.revokeShare(share, for: item) }
+        try await stop(.person(share.grantee.name.isEmpty ? share.grantee.email : share.grantee.name), item) { try await $0.revokeShare(share, for: item) }
     }
 
     /* Turns a link off and rotates the same way: whoever kept the link's key opens nothing changed after. */
     func turnOffLink(_ link: LinkView, for item: Opened) async throws {
-        try await stop(item) { try await $0.revokeLink(link, for: item) }
+        try await stop(.link, item) { try await $0.revokeLink(link, for: item) }
     }
 
-    /*
-     * `end`, then new keys for what it opened. Only a failure of `end` is one of stopping it: once the server ended it, keys
-     * that couldn't change yet are said as that (`KeysStillToChange`), and changed as soon as they can be (`finishOwed`).
-     */
-    private func stop(_ item: Opened, _ end: (Vault) async throws -> Void) async throws {
-        stopping += 1
-        defer { stopping -= 1 }
-        try await end(vault)
+    private func stop(_ stopped: Stopped, _ item: Opened, _ end: (Vault) async throws -> Void) async throws {
         // A family folder's keys change only by the family's key change: ending a share there replaces no key (design 4).
-        if isFamily(item) { return }
-        do { try await rotateAfterRevoke(item) } catch {
-            owedRotations.failed()
-            toldOwed.insert(item.id)
-            throw KeysStillToChange(item.name)
-        }
+        if isFamily(item) { return try await end(vault) }
+        try await keyChanges.stop(stopped, of: item, end: { try await end(vault) }, walk: { await changeKeys(of: $0, asked: true) })
     }
 
     /* Not a transfer any more (the board): the work runs quietly and a failure comes back to the caller. */
@@ -2386,38 +2361,37 @@ final class DriveStore {
      * every folder on hand inside the subtree, and the one holding it, loads again.
      * (It used to empty every folder and reload only the parent, which left any
      * other folder on screen, the shared one itself included, loading forever.)
+     * One that stopped before anything of it was sent changed nothing, and no list. `asked`: someone just stopped a share or
+     * link, and waits for it.
      */
-    private func rotateAfterRevoke(_ item: Opened) async throws {
+    private func changeKeys(of root: RekeyRoot, asked: Bool) async -> KeyChange {
         holdBackground()
         defer { releaseBackground() }
-        let stale = Set(folders.keys.filter { $0 == item.id || isInside($0, item.id) } + [item.node.parentId].compactMap { $0 })
-        let work = Task { @MainActor in try await self.vault.rotate(item) { _ in } }
-        rotation = Task { _ = try? await work.value }
-        defer { rotation = nil }
-        do {
-            let outcome = try await work.value
+        let stale = Set(folders.keys.filter { $0 == root.id || isInside($0, root.id) } + [root.parentId].compactMap { $0 })
+        let work = Task { [vault] in await vault.changeKeys(of: root) }
+        let walking = Task { _ = await work.value }
+        rotation = walking
+        let change = await work.value
+        // Another item's walk may have begun meanwhile: listings wait for that one.
+        if rotation == walking { rotation = nil }
+        switch change {
+        case .done(let outcome):
             // Someone whose share was left out (their words not checked, no post-quantum key) lost access: say who, and why.
             if let first = outcome.skipped.first {
                 let more = outcome.skipped.count > 1 ? " And \(outcome.skipped.count - 1) more not shared again." : ""
                 notify("Not shared again: " + first + more, important: true)
             }
-        } catch let error where error is CatchingUp || (error as? RotationError) == .untrusted {
-            // Nothing started, so nothing on screen changed: the keys change once the server answers, or whom to trust loads.
-            rotation = nil
-            throw error
-        } catch RotationError.stuck {
-            // Everything that opens here has its new keys; what doesn't keeps the change open, and hides no folder.
-            rotation = nil
             await afterRotation(stale)
-            throw RotationError.stuck
-        } catch {
-            rotation = nil
-            // Half-rotated: what is on screen may not open any more, so those folders say so with Try again.
-            for id in stale { folders[id] = nil; folderProblems[id] = .failed }
-            throw error
+        case .nothing, .stopped(_, sent: false, _): break
+        case .stopped(RotationError.stuck, _, _):
+            // Everything that opens here has its new keys; what doesn't keeps the change open, and hides no folder.
+            await afterRotation(stale)
+        case .stopped:
+            // Half-rotated: what is on screen may not open any more, so those folders say so with Try again. Behind someone
+            // doing something else, they are listed again instead, and keep their rows until they are.
+            if asked { for id in stale { folders[id] = nil; folderProblems[id] = .failed } } else { await afterRotation(stale) }
         }
-        rotation = nil
-        await afterRotation(stale)
+        return change
     }
 
     private func afterRotation(_ stale: Set<String>) async {

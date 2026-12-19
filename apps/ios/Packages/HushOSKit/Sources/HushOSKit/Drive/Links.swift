@@ -302,13 +302,17 @@ extension Vault {
             let owed = rotationsOwed.add(item.id, in: item.node.workspaceId)
             do {
                 try await api.revokeLink(link.id, workspaceId: item.node.workspaceId)
+            } catch DriveAPIError.notFound {
+                // Over already, stopped by another device (or a server from before it said so): that one may have left the keys
+                // as they were, so the change is owed all the same.
             } catch {
                 // Refused, so it still opens: back in, as a share is.
                 if !Self.endMayHaveLanded(error) {
                     rotationsOwed.remove([owed])
                     if held { _ = try? await updateSettings { $0.ledger.addLink(link.id, node: item.id) } }
                 }
-                throw error
+                guard Self.endMayHaveLanded(error) else { throw error }
+                throw StopUnanswered(stopped: .link, name: item.name, kept: rotationsOwed.keeps([owed]))
             }
         }
     }

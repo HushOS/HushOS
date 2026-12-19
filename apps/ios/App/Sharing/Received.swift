@@ -394,10 +394,8 @@ struct SharedView: View {
                     try await store.turnOffLink(link, for: item)
                     store.notify("Link turned off")
                 }
-            } catch let partly as KeysStillToChange {
-                // Stopped on the server; what is left is this phone's to finish.
-                store.notify(partly.localizedDescription, important: true)
-            } catch let partly as FamilyEndUnlisted {
+            } catch let partly as any WholeSentence {
+                // Stopped, or it may be: it says what is left and whose that is.
                 store.notify(partly.localizedDescription, important: true)
             } catch {
                 // A refusal in the server's words, as the share sheet says it; the connection only when nothing answered.

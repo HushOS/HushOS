@@ -61,6 +61,7 @@ extension OnFakeDrive {
         #expect(syncs.all.count == 1)
         #expect(outcome.rotated == 2)
         await syncs.all.first?.value
+        _ = try await vault.sync()
         #expect(await vault.catalogueState == .ready)
     }
 
@@ -80,12 +81,11 @@ extension OnFakeDrive {
 
         let next = try await self.vault(feed)
         #expect(await next.buildCatalogue())
-        #expect(await next.hasRotationsToFinish())
-        let owed = try await next.rotationsToFinish()
-        #expect(owed.map(\.id) == [server.a])
-        for item in owed { _ = try await next.rotate(item) }
+        let owed = await next.keyChangesOwed()
+        #expect(owed.map(\.id) == [server.a] && owed.first?.name == "A")
+        for root in owed { #expect(await next.changeKeys(of: root).rotated == 2) }
         #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[server.f]?.keyEpoch == 2)
-        #expect(await !next.hasRotationsToFinish())
+        #expect(await next.keyChangesOwed().isEmpty)
     }
 
     /*
@@ -107,32 +107,285 @@ extension OnFakeDrive {
         #expect(owed.entries(in: server.workspace).isEmpty)
     }
 
-    /* An item deleted for good owes nothing; one in the trash, which may come back, still does. */
-    @Test func onlyAnItemDeletedForGoodIsLetGoOf() async throws {
+    /*
+     * An item deleted for good owes nothing, also at a launch that never saw it and has no catalogue; one in the Trash, which
+     * may come back, gets its new keys where it is. Fails if a deleted item is asked about at every launch for good, or if a
+     * folder in the Trash waits for someone to restore it.
+     */
+    @Test func anItemDeletedForGoodOwesNothingAndOneInTheTrashIsReKeyedThere() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        let owed = await vault.rotationsOwed
+        _ = owed.add(server.g, in: server.workspace)
+        feed.purge(server.g, tombstone: 0)
+        server.nodes[server.g] = nil
+        #expect(await vault.changeKeys(of: try #require(await vault.keyChangesOwed().first)).rotated == 0)
+        #expect(owed.entries(in: server.workspace).isEmpty)
+
+        #expect(await vault.buildCatalogue())
+        _ = owed.add(server.a, in: server.workspace)
+        server.trashed.insert(server.a)
+        feed.trash(server.a, at: 8)
+        _ = try await vault.sync()
+        #expect(await vault.changeKeys(of: try #require(await vault.keyChangesOwed().first)).rotated == 2)
+        #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[server.f]?.keyEpoch == 2)
+        #expect(owed.entries(in: server.workspace).isEmpty)
+    }
+
+    /*
+     * Two syncs end at once at a launch, and each asks for what is owed; someone stops another link of the folder while the
+     * first walks. The folder's keys change once for the stops there were. Fails if an overlapping run walks the same item
+     * again, and every key under it is changed twice.
+     */
+    @Test func overlappingRunsChangeTheSameKeysOnce() async throws {
         let feed = try FeedServer()
         let server = feed.drive
         let vault = try await vault(feed)
         #expect(await vault.buildCatalogue())
-        let owed = await vault.rotationsOwed
-        _ = owed.add(server.f, in: server.workspace)
-        _ = owed.add(server.g, in: server.workspace)
-        feed.bury(server.f, at: 7)
-        feed.trash(server.g, at: 8)
-        _ = try await vault.sync()
-        _ = try await vault.rotationsToFinish()
-        #expect(owed.entries(in: server.workspace).map(\.nodeId) == [server.g])
+        _ = await vault.rotationsOwed.add(server.a, in: server.workspace)
+        let root = try #require(await vault.keyChangesOwed().first)
+        async let first = vault.changeKeys(of: root)
+        async let second = vault.changeKeys(of: root)
+        // Whichever batches each took, every item got one new key.
+        #expect(await [first.rotated, second.rotated].compactMap { $0 }.reduce(0, +) == 2)
+        #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[server.f]?.keyEpoch == 2)
+        #expect(await vault.keyChangesOwed().isEmpty)
+
+        // Asked twice at once, before either has looked at what is owed: one run.
+        let changes = await OwedKeyChanges()
+        _ = await vault.rotationsOwed.add(server.b, in: server.workspace)
+        let walks = HookLog<String>()
+        func finish() async {
+            await changes.finish(vault, walk: { root in
+                walks.add(root.id)
+                return .nothing
+            }, say: { _ in })
+        }
+        async let one: Void = finish()
+        async let other: Void = finish()
+        _ = await (one, other)
+        #expect(walks.all == [server.b])
+        await vault.rotationsOwed.remove(Set(vault.rotationsOwed.entries(in: server.workspace).map(\.token)))
+    }
+
+    /*
+     * Someone makes a folder while the keys of another change: it goes after the batch under way, and the change then goes on
+     * to its end. Fails if a long change holds every other write until it is over, or ends where it let go.
+     */
+    @Test func aWriteGoesBetweenTwoBatchesOfAKeyChange() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        server.batchSize = 1
+        let made = HookLog<Task<Opened, Error>>()
+        let sends = HookLog<Int>()
+        server.onRequest = { request in if request.httpMethod == "POST", request.url?.lastPathComponent == "folders" { sends.add(server.rotationBatches.count) } }
+        await vault.setBeforeGate { _ in
+            guard server.rotationStarted, server.rotationBatches.isEmpty, made.all.isEmpty else { return }
+            made.add(Task.detached { try await vault.createFolder(in: server.b, name: "Meanwhile") })
+            while await vault.feedWaiting.isEmpty { await Task.yield() }
+        }
+        let outcome = try await vault.rotate(try #require(await vault.item(server.a)))
+        #expect(outcome.rotated == 2)
+        #expect(sends.all == [1], "the folder went after \(sends.all) batches")
+        #expect(try await made.all.first?.value.name == "Meanwhile")
+        #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[server.f]?.keyEpoch == 2)
+        #expect(try server.record(server.f) == "f.txt")
+        #expect(await vault.previousKeysKept(in: server.workspace) == 0)
+    }
+
+    /*
+     * What the lists do after a change that stopped hangs on whether anything of it was sent. Fails if one the server never
+     * heard of says it may have changed something (the folder and the one above it went off the screen at every try).
+     */
+    @Test func aChangeSaysWhetherAnythingOfItWasSent() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await behind(feed)
+        _ = await vault.rotationsOwed.add(server.a, in: server.workspace)
+        let root = try #require(await vault.keyChangesOwed().first)
+        feed.failing = [feed.asked.count + 1]
+        guard case .stopped(_, sent: false, kept: true) = await vault.changeKeys(of: root) else { Issue.record("out of reach"); return }
+        server.intercept = { method, parts, _ in if method == "GET", parts.last == "work" { throw URLError(.networkConnectionLost) } else { nil } }
+        guard case .stopped(_, sent: false, _) = await vault.changeKeys(of: root) else { Issue.record("begun, nothing sent"); return }
+        server.intercept = nil
+        server.failRotationSends = [1]
+        guard case .stopped(_, sent: true, _) = await vault.changeKeys(of: root) else { Issue.record("sent, answer lost"); return }
+        #expect(await vault.changeKeys(of: root).rotated == 2)
+    }
+
+    /*
+     * When each change that can't be made is tried again, by what stopped it, and what is said. Fails if one that can't
+     * succeed here is walked every ten minutes for ever, if one out of reach is given up, or if a person is told again and
+     * again.
+     */
+    @Test func aChangeIsTriedAgainOnlyWhileThatMayHelp() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        let token = await vault.rotationsOwed.add(server.a, in: server.workspace)
+        let start = Date(timeIntervalSince1970: 0)
+        /* When a sync every ten seconds for two hours found it due, and what was said. */
+        func tries(_ error: any Error) async -> (at: [Int], said: [String]) {
+            let changes = await OwedKeyChanges()
+            let at = HookLog<Int>(), said = HookLog<String>()
+            for second in stride(from: 0, to: 7200, by: 10) {
+                await changes.finish(vault, now: start.addingTimeInterval(Double(second)), walk: { _ in
+                    at.add(second)
+                    return .stopped(error, sent: false, kept: true)
+                }, say: { said.add($0.localizedDescription) })
+            }
+            return (at.all, said.all)
+        }
+        let offline = await tries(DriveAPIError.transport("offline"))
+        #expect(Array(offline.at.prefix(5)) == [0, 10, 40, 160, 760] && offline.at.count == 15)
+        #expect(offline.said.isEmpty)
+        let stuck = await tries(RotationError.stuck)
+        #expect(stuck.at == [0] && stuck.said.count == 1)
+        let blocked = await tries(RotationError.blocked)
+        #expect(blocked.at == [0, 600] && blocked.said.count == 1)
+
+        // Whom to trust not loaded: tried as soon as it is, not ten minutes on. Nothing else is hurried by it.
+        let changes = await OwedKeyChanges()
+        let walks = HookLog<Int>()
+        func finish(_ second: Double, _ error: any Error) async {
+            await changes.finish(vault, now: start.addingTimeInterval(second), walk: { _ in
+                walks.add(Int(second))
+                return .stopped(error, sent: false, kept: true)
+            }, say: { _ in })
+        }
+        for second in [0.0, 1, 40, 200] { await finish(second, RotationError.untrusted) }
+        await finish(210, RotationError.untrusted)
+        #expect(walks.all == [0, 1, 40, 200])
+        await changes.trustLoaded()
+        await finish(220, RotationError.blocked)
+        await changes.trustLoaded()
+        await finish(230, RotationError.blocked)
+        #expect(walks.all == [0, 1, 40, 200, 220])
+        await vault.rotationsOwed.remove([token])
+    }
+
+    /*
+     * The phone can't keep what is owed: the file is there and can't be read, or can't be written. What it holds is left
+     * alone, the change is owed while the app runs, and the person isn't promised more. Fails if an older stop is written
+     * over, or a retry after the app closes is promised and never comes.
+     */
+    @Test(arguments: ["unreadable", "full"]) func whatCannotBeSavedIsSaidAndNothingIsWrittenOver(disk: String) async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("owed-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        // Full: a file stands where the folder would be made.
+        let folder = disk == "full" ? home.appendingPathComponent("taken/state") : home
+        let url = folder.appendingPathComponent(RotationsOwed.file)
+        let held = Data("from a newer HushOS".utf8)
+        try held.write(to: disk == "full" ? home.appendingPathComponent("taken") : url)
+        let store = RotationsOwed(session: await vault.copySession, folder: folder, memory: .init())
+        await vault.keep(owed: store)
+
+        let item = try #require(await vault.item(server.a))
+        let changes = await OwedKeyChanges()
+        do {
+            try await changes.stop(.person("Maya"), of: item, end: { _ = store.add(item.id, in: server.workspace) }, walk: { root in
+                feed.failing = [feed.asked.count + 1]
+                try? await fallBehind(vault, feed)
+                feed.failing = [feed.asked.count + 1]
+                return await vault.changeKeys(of: root)
+            })
+            Issue.record("said done")
+        } catch {
+            #expect(error.localizedDescription.contains("couldn’t be saved on your phone"), "\(error.localizedDescription)")
+        }
+        if disk == "unreadable" { #expect(try Data(contentsOf: url) == held) }
+        // Owed all the same while the app runs, and crossed off once made.
+        #expect(await vault.changeKeys(of: try #require(await vault.keyChangesOwed().first)).rotated == 2)
+        #expect(await vault.keyChangesOwed().isEmpty)
+        // Room again: the next stop is kept, and what was crossed off stays so.
+        try FileManager.default.removeItem(at: disk == "full" ? home.appendingPathComponent("taken") : url)
+        let next = store.add(server.b, in: server.workspace)
+        #expect(store.keeps([next]))
+        #expect(RotationsOwed(session: await vault.copySession, folder: folder, memory: .init()).entries(in: server.workspace).map(\.nodeId) == [server.b])
+    }
+
+    /*
+     * One link of several, or one person of several, was stopped: that is what is named, and only a try that may help is
+     * promised. Fails if the item is said to be closed to everyone, or if a change that can't succeed is promised.
+     */
+    @Test func whatIsSaidNamesWhatWasStoppedAndPromisesOnlyWhatMayHelp() {
+        func words(_ stopped: Stopped, _ reason: any Error) -> String { KeysStillToChange(stopped: stopped, name: "Trip", reason: reason, kept: true).localizedDescription }
+        #expect(words(.link, CatchingUp()).hasPrefix("The link to “Trip” is turned off") && words(.link, CatchingUp()).contains("tries again shortly"))
+        #expect(words(.person("Maya"), CatchingUp()).hasPrefix("Maya can’t open “Trip” any more"))
+        for reason in [RotationError.stuck, .blocked] { #expect(!words(.link, reason).contains("tries again")) }
+        #expect(StopUnanswered(stopped: .person("Maya"), name: "Trip", kept: true).localizedDescription.contains("Maya may still be able to open “Trip”"))
+    }
+
+    /*
+     * A sync was cut off between two batches after the catalogue took in folder D's new key, and nothing has built it since.
+     * A move of D pulls by itself, opens D as the server has it, and wraps the key D has now. Fails if a write after a
+     * stopped build goes out on a row from before it.
+     */
+    @Test func aWriteAfterAStoppedBuildUsesTheServersRows() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        let old = try #require(await vault.heldKey(server.a))
+        try server.locked { try server.rekeyHeld(server.a) }
+        feed.show(server.a, at: 7)
+        feed.show(server.g, at: 8)
+        feed.show(server.b, at: 9)
+        struct CutOff: Error {}
+        await vault.setWhileOpeningAway(nil)
+        // The tree has the page; its rows haven't opened when the next page fails.
+        feed.failing = [feed.asked.count + 2]
+        await #expect(throws: (any Error).self) { try await vault.sync() }
+        await vault.stopCatalogue()
+        _ = try await vault.move(server.a, to: server.b)
+        #expect(await vault.catalogueState != .ready, "no build came between")
+        let now = await vault.heldKey(server.a)
+        #expect(now != old && now == server.currentKey(server.a))
+        let other = try await self.vault(feed)
+        #expect(try await other.children(of: server.b).map(\.id).contains(server.a))
     }
 
     /*
      * Another device began folder B's key change and never came back; the server runs one at a time, so A's is refused. A's
-     * stop walks B's to its end first, then its own. Fails if a change left by a device that is gone keeps every later one
-     * waiting.
+     * stop walks B's to its end first, then its own, wherever B is: listed here, in the Trash, or never seen by this device.
+     * Fails if a change left by a device that is gone keeps every later one waiting.
      */
-    @Test func aKeyChangeLeftByAnotherDeviceIsFinishedFirst() async throws {
+    @Test(arguments: ["listed", "trashed", "never seen", "never seen, half done"]) func aKeyChangeLeftByAnotherDeviceIsFinishedFirst(place: String) async throws {
         let feed = try FeedServer()
         let server = feed.drive
         let vault = try await vault(feed)
-        #expect(await vault.buildCatalogue())
+        if place.hasPrefix("never") {
+            try await vault.openFolderChain(server.a, in: server.workspace)
+            #expect(await vault.item(server.b) == nil)
+        } else {
+            #expect(await vault.buildCatalogue())
+            if place == "trashed" {
+                server.trashed.insert(server.b)
+                feed.trash(server.b, at: 7)
+                _ = try await vault.sync()
+            }
+        }
+        let other = try await self.vault(feed)
+        if place.contains("half") {
+            // The other device re-keyed B itself, and stopped before what it holds.
+            _ = try await other.listChildren(of: server.root)
+            server.batchSize = 1
+            server.failRotationSends = [2]
+            await #expect(throws: DriveAPIError.self) { try await other.rotate(try #require(await other.openedItem(server.b))) }
+            #expect(server.nodes[server.b]?.keyEpoch == 2 && server.nodes[server.g]?.keyEpoch == 1)
+            server.batchSize = nil
+        } else {
+            _ = try await other.api.startRotation(workspaceId: server.workspace, nodeId: server.b)
+        }
         server.intercept = { method, parts, _ in
             let left = (server.nodes[server.b]?.keyEpoch ?? 0) < 2 || (server.nodes[server.g]?.keyEpoch ?? 0) < 2
             if method == "POST", parts.suffix(3) == ["nodes", server.a, "rotation"], left {
@@ -144,9 +397,64 @@ extension OnFakeDrive {
             }
             return nil
         }
-        let outcome = try await vault.rotate(try #require(await vault.item(server.a)))
+        let outcome = try await vault.rotate(try #require(await vault.openedItem(server.a)))
         #expect(outcome.rotated == 2)
         #expect([server.a, server.f, server.b, server.g].allSatisfy { server.nodes[$0]?.keyEpoch == 2 })
+    }
+
+    /*
+     * Another item's key change that can't be finished here (something in it doesn't open, or the server goes on naming it once
+     * it is done) blocks this one, and is said as that. Fails if the walk goes round for ever, or if this item is said to be
+     * the one that doesn't open.
+     */
+    @Test(arguments: ["damaged", "named for ever"]) func aKeyChangeThatCannotBeFinishedHereBlocksTheNext(why: String) async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        _ = try await vault.api.startRotation(workspaceId: server.workspace, nodeId: server.b)
+        if why == "damaged" { server.damage(server.g) }
+        server.intercept = { method, parts, _ in
+            if method == "POST", parts.suffix(3) == ["nodes", server.a, "rotation"] { return (409, ["code": "rotating", "message": "Another."]) }
+            if method == "GET", parts == ["api", "drive", "workspace"] {
+                return (200, ["workspaceId": server.workspace, "changeSeq": 6, "grant": NSNull(), "root": NSNull(),
+                              "rotation": ["id": "r", "nodeId": server.b, "targetEpoch": 2]])
+            }
+            return nil
+        }
+        await #expect(throws: RotationError.blocked) { _ = try await vault.rotate(try #require(await vault.item(server.a))) }
+        #expect(server.nodes[server.b]?.keyEpoch == 2 && server.nodes[server.a]?.keyEpoch == 1)
+    }
+
+    /*
+     * Another device re-keyed the file while its sheet was open here, and the link's own pull is what brings the new key in: the
+     * sheet's row names the old epoch. The link goes under the key the file has now. Fails if it is refused as changed, or
+     * made under an epoch the key isn't of.
+     */
+    @Test func aLinkWhosePullFindsANewKeyGoesUnderIt() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await behind(feed)
+        let shown = try #require(await vault.item(server.f))
+        try server.locked { try server.rekeyHeld(server.f) }
+        server.nodes[server.f] = server.nodes[server.f]?.sequenced(7)
+        feed.show(server.f, at: 7)
+        let named = HookLog<UInt64>()
+        server.intercept = { method, parts, sent in
+            guard method == "POST", parts.last == "links" else { return nil }
+            let epoch = (sent["keyEpoch"] as? NSNumber)?.uint64Value ?? 0
+            named.add(epoch)
+            guard epoch == 2, (sent["changeSeq"] as? NSNumber)?.intValue == 7 else { return (409, ["code": "stale", "message": "This item changed."]) }
+            return (200, ["link": ["id": sent["linkId"] ?? "", "keyEpoch": epoch, "hasPassword": false, "expiresAt": NSNull(), "useCount": 0,
+                                   "createdAt": "2026-12-02T00:00:00.000Z", "secretEnvelope": sent["secretEnvelope"] ?? NSNull(), "kdfVersion": Int(linkKdfVersion())],
+                          "changeSeq": 8] as [String: Any])
+        }
+        // The settings can't be read here, so a link that was made says it wasn't noted.
+        do { _ = try await vault.createLink(for: shown, password: nil, expiresAt: nil) } catch let made as GrantUnrecorded<MadeLink> {
+            let owner = try await vault.resolve(server.f)
+            #expect(try await vault.linkURL(made.granted.link, for: owner) == made.granted.url, "sealed under the key the file has now")
+        }
+        #expect(named.all == [1, 2])
     }
 
     /*
@@ -276,10 +584,11 @@ extension OnFakeDrive {
     /*
      * Stopping a share while the last sync had broken off: it waits for its pull and goes, and the key change it owes is on
      * disk before the request is, so an app that ends right after still makes it. One the server refuses leaves the share as
-     * it was, owing nothing; one whose answer was lost may have landed, and stays owed. Fails if a stop is refused at once,
+     * it was, owing nothing; one whose answer was lost may have landed, stays owed, and is said so. One another device stopped
+     * already (said as that, or by an older server as not found) owes its keys too: that device may have left them. Fails if a stop is refused at once,
      * if the keys it owes are forgotten with the app, or if a refused one re-keys a folder still shared.
      */
-    @Test(arguments: ["ended", "refused", "lost"]) func stoppingAShareOwesItsKeysFromBeforeItIsSent(answer: String) async throws {
+    @Test(arguments: ["stopped", "ended", "gone", "refused", "lost"]) func stoppingAShareOwesItsKeysFromBeforeItIsSent(answer: String) async throws {
         defer { done() }
         let account = try await account()
         let server = account.feed.drive
@@ -291,7 +600,9 @@ extension OnFakeDrive {
             guard method == "DELETE", parts.suffix(2) == ["shares", "share-1"] else { return nil }
             atSend.add(owed.entries(in: server.workspace).map(\.nodeId))
             switch answer {
-            case "ended": return (200, ["revoked": true])
+            case "stopped": return (200, ["revoked": true])
+            case "ended": return (404, ["code": "ended", "message": "This share no longer exists."])
+            case "gone": return (404, ["code": "not-found", "message": "This share no longer exists."])
             case "refused": return (409, ["code": "conflict", "message": "Shared again since."])
             default: throw URLError(.networkConnectionLost)
             }
@@ -299,8 +610,10 @@ extension OnFakeDrive {
         let share = ShareView(id: "share-1", role: "viewer", keyEpoch: 1, createdAt: "2026-12-01T00:00:00Z", suite: 4,
                               grantee: ShareView.Grantee(id: account.maya, name: "Maya Lind", email: "maya@example.com"))
         let item = try #require(await vault.item(server.a))
-        if answer == "ended" { try await vault.revokeShare(share, for: item) } else {
-            await #expect(throws: (any Error).self) { try await vault.revokeShare(share, for: item) }
+        switch answer {
+        case "refused": await #expect(throws: DriveAPIError.self) { try await vault.revokeShare(share, for: item) }
+        case "lost": await #expect(throws: StopUnanswered.self) { try await vault.revokeShare(share, for: item) }
+        default: try await vault.revokeShare(share, for: item)
         }
         #expect(atSend.all == [[server.a]])
         #expect(owed.entries(in: server.workspace).map(\.nodeId) == (answer == "refused" ? [] : [server.a]))
@@ -346,10 +659,22 @@ extension OnFakeDrive {
         // Elsewhere, meanwhile: the folder got a new key.
         try server.locked { try server.rekeyHeld(server.a) }
         account.feed.show(server.a, at: 7)
-        await vault.finishReseals()
-        #expect(sent.all == [2])
+        // Asked by two syncs at once, and again after: sealed once.
+        async let first: Void = vault.finishReseals()
+        async let second: Void = vault.finishReseals()
+        _ = await (first, second)
         await vault.finishReseals()
         #expect(sent.all == [2])
     }
 }
+}
+
+private extension KeyChange {
+    /* How many items got new keys; nil when nothing was owed, or it stopped. */
+    var rotated: Int? { if case .done(let outcome) = self { outcome.rotated } else { nil } }
+}
+
+private extension Vault {
+    func keep(owed store: RotationsOwed) { owedStore = store }
+    func stopCatalogue() { catalogueState = .failed("stopped") }
 }

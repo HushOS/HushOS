@@ -876,6 +876,7 @@ final class FakeDrive: @unchecked Sendable {
             nodes[id] = renamed
             return (200, ["node": try json(renamed)])
         case ("POST", ["rotation"]):
+            guard nodes[id] != nil else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
             rotationStarted = true
             target = running[id] ?? (nodes[id]?.keyEpoch ?? 1) + 1
             running[id] = target

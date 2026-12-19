@@ -229,10 +229,10 @@ extension Vault {
     public func upgradeShares() async throws -> RotationOutcome {
         do {
             let (outcome, owed) = try await sealSharesAgain()
-            if owed { resealsOwed = true; resealRetry.failed() } else { resealsOwed = false; resealRetry.done() }
+            if let owed { resealsOwed = true; resealRetry.failed(owed) } else { resealsOwed = false; resealRetry = OwedRetry() }
             return outcome
         } catch {
-            if Self.triesResealAgain(error) { resealsOwed = true; resealRetry.failed() }
+            if Self.triesResealAgain(error) { resealsOwed = true; resealRetry.failed(error) }
             throw error
         }
     }
@@ -240,6 +240,8 @@ extension Vault {
     /* The pass again, when the last one couldn't finish and its pause is over: asked after each sync that reached the server. */
     public func finishReseals(now: Date = Date()) async {
         guard resealsOwed, resealRetry.due(now) else { return }
+        // Taken by this pass, which owes it again if it doesn't finish: asked twice at once, it runs once.
+        resealsOwed = false
         _ = try? await upgradeShares()
     }
 
@@ -249,8 +251,8 @@ extension Vault {
         return Resumable.retryable(error) || FamilySync.unanswered(error)
     }
 
-    private func sealSharesAgain() async throws -> (RotationOutcome, owed: Bool) {
-        var owedAgain = false
+    private func sealSharesAgain() async throws -> (RotationOutcome, owed: (any Error)?) {
+        var owedAgain: (any Error)?
         var outcome = RotationOutcome()
         // The re-seals asked for so far: only these are acknowledged at the end, never one asked for while this pass ran.
         let requested = ResealTo.requests
@@ -263,7 +265,7 @@ extension Vault {
         // when one is on its way, and the settings a looking reader holds will do: a share missed is found next time.
         let owed = pending || !requested.isEmpty
         let reply = try await sharedByMeAnswer(join: !owed)
-        if reply.shares.isEmpty && requested.isEmpty { ResealPending.clear(for: keys.signingPublicKey); return (outcome, false) }
+        if reply.shares.isEmpty && requested.isEmpty { ResealPending.clear(for: keys.signingPublicKey); return (outcome, nil) }
         let settings = owed ? try await loadSettings() : try await settingsToLook()
         let ledger = settings.ledger
         var looked: [String: Contact] = [:]
@@ -319,7 +321,7 @@ extension Vault {
                 failedFor.insert(grantee)
             } catch {
                 unfinished = true
-                if Self.triesResealAgain(error) { owedAgain = true }
+                if Self.triesResealAgain(error) { owedAgain = error }
                 failedFor.insert(grantee)
                 outcome.note(error)
             }

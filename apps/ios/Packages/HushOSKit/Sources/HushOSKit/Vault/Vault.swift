@@ -216,7 +216,9 @@ public actor Vault {
     var resealsOwed = false
     var resealRetry = OwedRetry()
     /* Items whose keys are still to change since a share or link of theirs was stopped. */
-    var rotationsOwed: RotationsOwed { RotationsOwed(session: copySession) }
+    var rotationsOwed: RotationsOwed { owedStore ?? RotationsOwed(session: copySession) }
+    /* A test's own place for them. */
+    var owedStore: RotationsOwed?
     /* What builds over a built catalogue found different, until a sync returns it (Vault+Catalogue `takeOwed`). */
     var catalogueOwed: Set<String> = []
     public var catalogueState: CatalogueState = .idle {

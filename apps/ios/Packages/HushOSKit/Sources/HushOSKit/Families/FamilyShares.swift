@@ -408,7 +408,7 @@ enum FamilyGrantee {
 }
 
 /* A share or link the server ended whose digest is still on its folder's list: kept and tried again. */
-public struct FamilyEndUnlisted: Error, WordedError {
+public struct FamilyEndUnlisted: WholeSentence {
     public var errorDescription: String? { FamilySharingWords.endUnlisted }
 }
 

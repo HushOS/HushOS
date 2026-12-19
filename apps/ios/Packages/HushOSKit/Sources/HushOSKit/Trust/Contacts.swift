@@ -550,13 +550,17 @@ extension Vault {
             let owed = rotationsOwed.add(item.id, in: item.node.workspaceId)
             do {
                 try await api.revokeShare(share.id, workspaceId: item.node.workspaceId)
+            } catch DriveAPIError.notFound {
+                // Over already, stopped by another device (or a server from before it said so): that one may have left the keys
+                // as they were, so the change is owed all the same.
             } catch {
                 // Refused, so nothing ended (made again since, 409 `conflict`): back in, or the live share would end at the next key change.
                 if !Self.endMayHaveLanded(error) {
                     rotationsOwed.remove([owed])
                     if held { _ = try? await updateSettings { $0.ledger.addShare(node: item.id, grantee: share.grantee.id) } }
                 }
-                throw error
+                guard Self.endMayHaveLanded(error) else { throw error }
+                throw StopUnanswered(stopped: .person(share.grantee.name.isEmpty ? share.grantee.email : share.grantee.name), name: item.name, kept: rotationsOwed.keeps([owed]))
             }
         }
     }

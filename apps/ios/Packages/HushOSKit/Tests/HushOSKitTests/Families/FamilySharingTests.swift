@@ -2193,8 +2193,8 @@ extension OnFakeDrive {
             }
             #expect(try await vault.savedLedger() == SharingLedger(shares: [item.id: ["sam"]], links: [link.id: item.id]))
             m.server.lock.withLock { m.server.manage.endRefusal = (503, ["message": "Down."]) }
-            await #expect(throws: DriveAPIError.self) { try await vault.revokeShare(share("sam"), for: item) }
-            await #expect(throws: DriveAPIError.self) { try await vault.revokeLink(link, for: item) }
+            await #expect(throws: StopUnanswered.self) { try await vault.revokeShare(share("sam"), for: item) }
+            await #expect(throws: StopUnanswered.self) { try await vault.revokeLink(link, for: item) }
             #expect(try await vault.savedLedger() == SharingLedger())
         }
 
