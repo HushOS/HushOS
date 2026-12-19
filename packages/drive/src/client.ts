@@ -1211,6 +1211,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!userId) throw new Error('Open Drive first.');
         const startedIn = session;
         const round = confirmations;
+        // Asked before the server is, so its answer is kept only where no sign-out came between.
+        const database = options.mirror?.database();
+        database?.catch(() => {});
         let view: WorkspaceView;
         try {
             view = await server.workspace();
@@ -1290,7 +1293,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // Where the server's feed stood as it answered: writes wait until this catalogue has filed it.
         if (confirmed.workspaceId === catalogueWorkspace) owe(confirmed.changeSeq);
         kept = undefined;
-        void options.mirror?.keepWorkspace?.(userId, confirmed).catch(() => {});
+        void database
+            ?.then((at) => options.mirror?.keepWorkspace?.(userId, confirmed, at))
+            .catch(() => {});
         if (drawn && !sameDrive(drawn, confirmed)) redraw(confirmed);
         return confirmed;
     }
@@ -1466,7 +1471,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * mirror was cleared), `refile` tells the catalogue to refile from the mirror's rows.
      *
      * A close() in between stops it before the next write: signing out clears the mirror, and
-     * a pull still on its way must not write the tree back.
+     * a pull still on its way must not write the tree back. Where another tab signed out and this
+     * one hasn't heard, the write is refused and the pull fails (TreeMirror.apply).
      */
     function pullFeed(workspaceId: string, from?: number) {
         const mirror = options.mirror!;
@@ -1475,6 +1481,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const arrived: NodeChange[] = [];
             let refile = false;
             if (generation !== startedIn) return { arrived, cursor: 0, refile };
+            // The one mirror this whole pull is for: deleted meanwhile, the pull ends there.
+            const database = await mirror.database();
             let mirrored = await mirror.cursor(workspaceId);
             // Another tab's pull put the device's copy past what this catalogue filed: what it
             // brought may re-key what this tab's worker holds, so writes wait until it is filed.
@@ -1515,7 +1523,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 }
                 for (const change of page.changes)
                     if (change.kind === 'node') remember([change.node]);
-                if (!(await mirror.apply(workspaceId, cursor, page.changes, page.nextCursor))) {
+                if (
+                    !(await mirror.apply(
+                        workspaceId,
+                        cursor,
+                        page.changes,
+                        page.nextCursor,
+                        database,
+                    ))
+                ) {
                     cursor = Math.min(cursor, await mirror.cursor(workspaceId));
                     if (cursor === 0 && from) refile = true;
                     continue;

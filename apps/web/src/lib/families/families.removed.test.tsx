@@ -84,6 +84,7 @@ test('its clients, mirrors, listings, tags, thumbnails, uploads and drafts go, a
     expect(await mirrors()).toContain(AREA_MIRROR_PREFIX + AREA);
     // Another tab, with a page of the folder's changes on its way.
     const elsewhere = createIndexedDbMirror(AREA_MIRROR_PREFIX + AREA);
+    const asked = await elsewhere.database();
     expect(await elsewhere.cursor(AREA)).toBe(4);
 
     const queries = new QueryClient();
@@ -146,9 +147,9 @@ test('its clients, mirrors, listings, tags, thumbnails, uploads and drafts go, a
     // Never the personal client, which would judge the family's files by personal rules.
     expect(() => clientFor(AREA)).toThrow(FOLDER_GONE);
     expect(await mirrors()).not.toContain(AREA_MIRROR_PREFIX + AREA);
-    // That page comes in: refused, since the mirror made again is another.
-    expect(await elsewhere.apply(AREA, 0, [], 9)).toBe(false);
-    expect(await elsewhere.cursor(AREA)).toBe(0);
+    // That page comes in: refused, and no mirror is made again for it, whose name is the folder's id.
+    await expect(elsewhere.apply(AREA, 0, [], 9, asked)).rejects.toThrow('deleted');
+    expect(await mirrors()).not.toContain(AREA_MIRROR_PREFIX + AREA);
     expect(
         queries
             .getQueryCache()
