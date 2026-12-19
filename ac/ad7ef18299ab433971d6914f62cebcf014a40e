@@ -1,0 +1,25 @@
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_adef0f1018d664 91
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_d1a5cec2702e52 449,452-458,573-574,578,586,593
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AccountWipe.swift
+  s_4677cab5ae2f49::t_127a2380c2afad 73-86
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/AccountWipeTests.swift
+  s_4677cab5ae2f49::t_c5965e74b85219 104-132
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "acad7ef18299ab433971d6914f62cebcf014a40e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
