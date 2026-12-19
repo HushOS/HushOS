@@ -1213,6 +1213,9 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         return admits(states[groupId])
     }
 
+    /* Whether this folder is no family's, or one's that is admitted here now (or not looked at yet). */
+    fun admitsFolder(folderId: String): Boolean = groupOfFolder(folderId)?.let { admits(states[it]) } ?: true
+
     fun isFamilyItem(item: Opened): Boolean = folders.groupOfWorkspace(item.node.workspaceId) != null || model.currentVault?.familyAreas?.containsKey(item.node.workspaceId.lowercase()) == true
     fun familyOf(item: Opened): String? = folders.groupOfWorkspace(item.node.workspaceId)
     fun name(groupId: String): String = list?.firstOrNull { it.id == groupId }?.name ?: names[groupId] ?: "Family"
@@ -2037,10 +2040,9 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
      * A family folder listed: its family checked first when the last check is a few minutes old. A folder of a family the
      * server says this account was removed from stays said as such (asked again first, on a pull), and a removal that
      * lands while the listing is out wins over its answer. Everything after a suspension checks the session it began in.
-     * True when its listing was accepted and drawn; false for one that failed, was refused, overtaken or dropped.
      */
-    suspend fun refreshFolder(id: String, session: FamilySession? = null): Boolean {
-        val s = session ?: begin() ?: return false
+    suspend fun refreshFolder(id: String, session: FamilySession? = null) {
+        val s = session ?: begin() ?: return
         val vault = s.owner
         fun removed(): Boolean {
             val groupId = groupOfFolder(id) ?: return false
@@ -2058,13 +2060,13 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             if (problems[id] == null) problems[id] = FamilyProblem.Words(FamilySync.checkWordsOf(state))
             return true
         }
-        if (!gate.current(s)) return false
+        if (!gate.current(s)) return
         if (removed()) {
             refreshFamilies(force = true, session = s)
-            if (!gate.current(s) || removed()) return false
+            if (!gate.current(s) || removed()) return
         }
         refreshIfStale(id, 180_000, s)
-        if (!gate.current(s) || removed() || refused()) return false
+        if (!gate.current(s) || removed() || refused()) return
         model.updateState { it.copy(loading = it.loading + id, failedFolders = it.failedFolders - id) }
         // The folder's family invalidation before listing: a fork, a refusal or a removal that lands while the listing is
         // out wins over what it opened, so its words stay and its rows don't come back.
@@ -2076,17 +2078,17 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val since = com.hushos.app.ui.drive.DriveState.stamp()
         val result = gate.run(s) { vault.list(id, workspace) } ?: run {
             if (gate.current(s)) model.updateState { it.copy(loading = it.loading - id) }
-            return false
+            return
         }
-        if (removed() || refused()) return false
+        if (removed() || refused()) return
         if (listing < (listed[id.lowercase()] ?: 0L)) {
             model.updateState { it.copy(loading = it.loading - id) }
-            return false
+            return
         }
         listed[id.lowercase()] = listing
         if (workspace != null && vault.familyEpoch(workspace) != epoch) {
             model.updateState { it.copy(loading = it.loading - id) }
-            return false
+            return
         }
         result.onSuccess { listed ->
             folders.listed(id, listed.rows, ::workspaceOf)
@@ -2101,10 +2103,9 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 // No answer: the folder's own Try again, as any folder's.
                 FamilySync.unanswered(error) -> model.updateState { it.copy(unreachable = true, failedFolders = if (it.folders.containsKey(id)) it.failedFolders else it.failedFolders + id) }
                 // A family folder's refusal is said in the families' words, never as an empty folder.
-                else -> { model.updateState { it.copy(folders = it.folders - id, ahead = it.ahead - id) }; problems[id] = FamilyProblem.Words(FamilyWords.error(error)) }
+                else -> { model.updateState { it.without(mapOf(id to since)) }; problems[id] = FamilyProblem.Words(FamilyWords.error(error)) }
             }
         }
-        return result.isSuccess
     }
 
     /* Try again on a family folder that couldn't be opened: the family checked again, then the folder, in one session. */
@@ -2157,18 +2158,6 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
      * A redraw's or a write's relist (DriveViewModel): every family folder among `folderIds` goes through refreshFolder
      * (its session, ordering, epoch and refusal guards), never a plain listing merged blindly. The rest, for the drive.
      */
-    /* These family folders listed again, one session for all: the ones whose listing was accepted and drawn. */
-    suspend fun relistAccepted(folderIds: Collection<String>): Set<String> {
-        if (folderIds.isEmpty()) return emptySet()
-        val s = begin() ?: return emptySet()
-        val accepted = HashSet<String>()
-        for (id in folderIds) {
-            if (!gate.current(s)) break
-            if (refreshFolder(id, s)) accepted.add(id)
-        }
-        return accepted
-    }
-
     suspend fun relist(folderIds: Collection<String>): List<String> {
         val (family, plain) = folderIds.partition { isFamilyFolder(it) }
         if (family.isNotEmpty()) {

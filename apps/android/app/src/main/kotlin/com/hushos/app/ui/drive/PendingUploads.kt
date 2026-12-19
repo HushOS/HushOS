@@ -10,13 +10,14 @@ import java.util.UUID
  * dropped with it: never rebuilt from what the panel shows or WorkManager still holds, so clearing the panel or a prune
  * takes none away. A row is made at the job's first look, whatever that finds (a fast job seen first as landed too), learns
  * its node from the job (its output once landed, its progress before), and goes on a failure or a cancel, or once the
- * drive accounts for the file it made (DriveViewModel.settleLanded). A job's row, once gone, is never made again.
+ * drive accounts for the file it made (`accounted`). A job's row, once gone, is never made again.
  */
 internal class PendingUploads {
-    private class Entry(var row: PendingRow, val workspace: String?, var landed: Boolean)
-
-    /* One landed row: its job, the row, and the workspace of the folder it went into (null when unknown here). */
-    data class Landed(val job: UUID, val row: PendingRow, val workspace: String?)
+    /*
+     * `landedAt`: when the job was first seen landed (DriveState.stamp), null before. `pulledAt`: when the first pull of the
+     * feed asked for after that had answered. A folder's listing begun after it holds the file, or the file isn't there.
+     */
+    private class Entry(var row: PendingRow, var landedAt: Long? = null, var pulledAt: Long? = null)
 
     private val entries = LinkedHashMap<UUID, Entry>()
     private val retired = HashSet<UUID>()
@@ -32,7 +33,7 @@ internal class PendingUploads {
      * This account's queue as it is now (`infos`, its own jobs only). Returns the rows it retired: a job that failed or was
      * cancelled, or one gone from the queue without being seen to land (pruned, swept), which can land no more here.
      */
-    fun follow(infos: List<WorkInfo>, name: (WorkInfo) -> String, workspaceOf: (String) -> String?): List<PendingRow> {
+    fun follow(infos: List<WorkInfo>, name: (WorkInfo) -> String): List<PendingRow> {
         val gone = ArrayList<PendingRow>()
         val seen = HashSet<UUID>()
         for (info in infos) {
@@ -45,23 +46,38 @@ internal class PendingUploads {
             }
             // The landed node is the job's answer; a run's progress may name an earlier attempt's node.
             val node = info.outputData.getString(UploadOutput.NODE) ?: info.progress.getString(UploadOutput.NODE)
-            val landed = info.state == WorkInfo.State.SUCCEEDED
-            val held = entries[info.id]
-            if (held == null) {
-                entries[info.id] = Entry(PendingRow("upload:${info.id}", into, name(info), folder = false, node = node), workspaceOf(into), landed)
-            } else {
-                if (node != null && node != held.row.node) held.row = held.row.copy(node = node)
-                if (landed) held.landed = true
-            }
+            val held = entries.getOrPut(info.id) { Entry(PendingRow("upload:${info.id}", into, name(info), folder = false, node = node)) }
+            if (node != null && node != held.row.node) held.row = held.row.copy(node = node)
+            if (info.state == WorkInfo.State.SUCCEEDED && held.landedAt == null) held.landedAt = DriveState.stamp()
         }
-        for (job in entries.keys.toList()) if (job !in seen && entries[job]?.landed == false) retire(job)?.let(gone::add)
+        for ((job, entry) in entries.toList()) if (job !in seen && entry.landedAt == null) retire(job)?.let(gone::add)
         return gone
     }
 
-    fun retire(job: UUID): PendingRow? {
+    private fun retire(job: UUID): PendingRow? {
         retired.add(job)
         return entries.remove(job)?.row
     }
 
-    fun landed(): List<Landed> = entries.filter { it.value.landed }.map { (job, entry) -> Landed(job, entry.row, entry.workspace) }
+    /* A pull of the feed asked for at `asked` (DriveState.stamp) has answered. */
+    fun pulled(asked: Long) {
+        for (entry in entries.values) if (entry.pulledAt == null && (entry.landedAt ?: continue) < asked) entry.pulledAt = DriveState.stamp()
+    }
+
+    /*
+     * The landed rows `state` accounts for, retired: their node is drawn in their folder, or that folder's newest answer (a
+     * listing, or that it is gone) was asked for after a pull that followed the landing, so a file it doesn't hold was
+     * moved, trashed or deleted since, or the row never learned its node; or `refused` says their folder is a family's that
+     * isn't admitted here now. A listing that failed, one begun too early, and a folder not listed yet keep the row.
+     */
+    fun accounted(state: DriveState, refused: (String) -> Boolean): List<PendingRow> =
+        entries.filterValues { it.landedAt != null }.filterValues { entry ->
+            val (row, pulledAt) = entry.row to entry.pulledAt
+            (pulledAt != null && (state.listedSince[row.parent] ?: Long.MIN_VALUE) > pulledAt) ||
+                (row.node != null && state.folders[row.parent].orEmpty().any { it.id == row.node }) || refused(row.parent)
+        }.keys.mapNotNull(::retire)
+
+    /* The folders drawn that a landed row still waits on though the feed was pulled since: their listing failed, or none was made. */
+    fun waitingOn(state: DriveState): Set<String> =
+        entries.values.filter { it.pulledAt != null }.map { it.row.parent }.filterTo(HashSet()) { it in state.folders }
 }

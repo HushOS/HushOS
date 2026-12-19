@@ -71,6 +71,7 @@ class WritesShownTest {
     @After
     fun close() {
         server.beforeAnswer = null
+        server.dropReply = null
         server.extraRoutes = null
         model.viewModelScope.cancel()
         server.close()
@@ -593,5 +594,131 @@ class WritesShownTest {
         server.beforeAnswer = null
         model.refresh(trips)
         eventually("its row gone after a listing that followed an answered pull") { model.state.value.adding.isEmpty() }
+    }
+
+    /*
+     * Another device deletes the new file for good and moves Trips to the trash before this phone heard of any of it: the row
+     * goes with the next sync. Fails if it waits for a listing that shows the file, which can never come.
+     */
+    @Test
+    fun aRowGoesWithItsFolder() {
+        model.refresh(trips)
+        eventually("Trips is listed") { model.state.value.folders.containsKey(trips) }
+        val (_, down) = landedWhileOffline()
+        server.purgeAs(model.state.value.adding.single().node!!)
+        server.trash(trips)
+        down.set(false)
+        server.beforeAnswer = null
+        model.viewModelScope.launch { model.liveSync() }
+        eventually("its row gone") { model.state.value.adding.isEmpty() }
+        assertFalse("Notes.txt" in names(trips))
+    }
+
+    /*
+     * The server makes a folder and its answer is lost; while the app sends the create again, a live sync brings the folder.
+     * It is drawn once, as itself. Fails if the pending row stands beside it under the same name.
+     */
+    @Test
+    fun aFolderTheSyncBringsBeforeItsAnswerIsDrawnOnce() {
+        val sent = java.util.concurrent.atomic.AtomicInteger()
+        val again = CountDownLatch(1)
+        server.beforeAnswer = { method, path -> if (method == "POST" && path == "drive/folders" && sent.incrementAndGet() == 2) again.await(30, TimeUnit.SECONDS) }
+        server.dropReply = { method, path -> method == "POST" && path == "drive/folders" && sent.get() == 1 }
+        try {
+            model.createFolder("Plans", server.root)
+            eventually("sent again") { sent.get() == 2 }
+            assertEquals(listOf("Plans"), pending(server.root))
+            model.viewModelScope.launch { model.liveSync() }
+            eventually("brought by the sync") { "Plans" in names(server.root) }
+            assertEquals("the create is still unanswered", 1L, again.count)
+            assertEquals(emptyList<String>(), pending(server.root))
+        } finally {
+            again.countDown()
+            server.beforeAnswer = null
+            server.dropReply = null
+        }
+        eventually("the write finished") { !model.state.value.busy && model.state.value.creating.isEmpty() }
+        assertEquals(listOf("Plans"), names(server.root).filter { it == "Plans" })
+    }
+
+    /* A folder made in Elsewhere, not listed yet, while the pull after it is held: drawn over Elsewhere's loading rows. */
+    private fun madeOverLoadingRows(then: () -> Unit) {
+        val created = AtomicBoolean(false)
+        val held = CountDownLatch(1)
+        server.beforeAnswer = { method, path ->
+            if (method == "POST" && path == "drive/folders") created.set(true)
+            else if (created.get() && path.endsWith("/changes")) held.await(30, TimeUnit.SECONDS)
+        }
+        try {
+            model.createFolder("Plans", elsewhere)
+            eventually("drawn over the loading rows") { model.state.value.aheadOfFirst(elsewhere).map { it.name } == listOf("Plans") }
+            then()
+        } finally {
+            held.countDown()
+            server.beforeAnswer = null
+        }
+    }
+
+    /*
+     * A folder drawn over its folder's loading rows is moved to the trash there and then: it goes at once, as from any list.
+     * Fails if it stands, to be opened, until the folder is listed.
+     */
+    @Test
+    fun aRowOverTheLoadingRowsGoesWhenItIsTrashed() = madeOverLoadingRows {
+        model.trash(model.state.value.aheadOfFirst(elsewhere).single())
+        eventually("gone once trashed") { model.state.value.aheadOfFirst(elsewhere).isEmpty() }
+        assertFalse("not by a listing", model.state.value.folders.containsKey(elsewhere))
+    }
+
+    /*
+     * Another session opens while a new folder, and another still being made, are drawn ahead of their folder's listing:
+     * neither name is left in what the next session draws from. Fails if either outlives its session.
+     */
+    @Test
+    fun aNewSessionKeepsNoRowDrawnAheadOfTheServer() = madeOverLoadingRows {
+        server.extraRoutes = { method, segments, _, _ -> if (method == "POST" && segments == listOf("drive", "folders")) throw java.io.IOException("dropped") else null }
+        model.createFolder("Maps", elsewhere)
+        eventually("drawn pending") { pending(elsewhere) == listOf("Maps") }
+        signInAgain()
+        assertEquals(emptyMap<String, List<DriveState.Ahead>>(), model.state.value.ahead)
+        assertEquals(emptyList<PendingRow>(), model.state.value.creating)
+        server.extraRoutes = null
+    }
+
+    /*
+     * A session ends and the same account signs in again with an upload still waiting for a network: its row is drawn again,
+     * though the queue has nothing new to say. Fails if the row is missing until the upload moves.
+     */
+    @Test
+    fun aWaitingUploadsRowComesBackWithItsAccount() {
+        model.refresh(trips)
+        eventually("Trips is listed") { model.state.value.folders.containsKey(trips) }
+        queue("Notes.txt")
+        eventually("drawn pending in Trips") { pending(trips) == listOf("Notes.txt") }
+        repeat(10) { main(); Thread.sleep(20) }
+        signInAgain()
+        eventually("drawn pending again") { pending(trips) == listOf("Notes.txt") }
+    }
+
+    /*
+     * When a listing says a landed file isn't in its folder: only once it was asked for after a pull that was itself asked
+     * for after the landing. Fails if a pull or a listing already under way when the file landed takes its row.
+     */
+    @Test
+    fun onlyAListingAskedForAfterALaterPullSettlesALandedRow() {
+        val uploads = PendingUploads()
+        val job = java.util.UUID.randomUUID()
+        fun info(state: WorkInfo.State) = WorkInfo(job, state, setOf(TransferQueue.TAG, TransferQueue.ADDING, TransferQueue.INTO + trips))
+        fun settled(listedAt: Long) = uploads.accounted(DriveState(folders = mapOf(trips to emptyList()), listedSince = mapOf(trips to listedAt))) { false }.size
+        uploads.follow(listOf(info(WorkInfo.State.RUNNING)), { "Notes.txt" })
+        val early = DriveState.stamp()
+        uploads.follow(listOf(info(WorkInfo.State.SUCCEEDED)), { "Notes.txt" })
+        uploads.pulled(early)
+        assertEquals("the pull was asked for before it landed", 0, settled(DriveState.stamp()))
+        val before = DriveState.stamp()
+        uploads.pulled(DriveState.stamp())
+        assertEquals("the listing was asked for before the pull answered", 0, settled(before))
+        assertEquals(1, settled(DriveState.stamp()))
+        assertEquals(emptyList<PendingRow>(), uploads.rows)
     }
 }
