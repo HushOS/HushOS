@@ -14,10 +14,14 @@ import SQLite3
  *
  * Nothing fetched is written once what it is of went from the phone: a document or a thumbnail is kept through the gate
  * taken before it was asked for (`Vault.copyGate`), under the lock a sign-out, another account's sign-in and a family's
- * let-go move under, and the feed's batches the same way (`CopySession.whileOpen`).
+ * let-go move under, and the feed's batches the same way (`CopySession.whileOpen`). Those locks are the process's own. Between
+ * processes the store says it: a wipe moves its generation in the transaction that empties it, and every write first reads, in
+ * its own transaction, that nobody wiped it since this mirror was opened (`writing`).
  */
 final class Mirror {
     private var db: OpaquePointer?
+    /* The wipes the store had seen as this mirror was opened. */
+    private var opened = 0
 
     init?(url: URL) {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -28,6 +32,7 @@ final class Mirror {
         exec("PRAGMA journal_mode = WAL")
         // The Files extension writes here too (thumbnails, documents): a write waits its turn rather than failing at once.
         sqlite3_busy_timeout(db, 1000)
+        opened = number("user_version")
         // The mirror before the shared crate kept rows without their shape and folders deleted for good apart: gone, and the
         // tree fetched again once (docs/client-design.md section 3). Its thumbnails and documents stay.
         exec("DROP TABLE IF EXISTS nodes")
@@ -64,7 +69,23 @@ final class Mirror {
 
     /* Refused once the session it was asked for in ended. */
     func putDocument(_ key: String, _ json: Data, gate: FamilyCopyGate) throws {
-        try gate.perform { _ = run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, json]) }
+        try gate.perform { try writing { run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, json]) } }
+    }
+
+    /* A number kept in the database's header, which a transaction reads and moves with its rows. */
+    private func number(_ pragma: String) -> Int { query("PRAGMA \(pragma)") { Int(sqlite3_column_int64($0, 0)) }.first ?? -1 }
+
+    /* `body` in one transaction; refused once any process wiped the store since this mirror was opened. */
+    private func writing(_ body: () throws -> Bool) throws {
+        guard exec("BEGIN IMMEDIATE") else { return }
+        do {
+            guard number("user_version") == opened else { throw CancellationError() }
+            if try body(), exec("COMMIT") { return }
+        } catch {
+            exec("ROLLBACK")
+            throw error
+        }
+        exec("ROLLBACK")
     }
 
     deinit { sqlite3_close(db) }
@@ -167,7 +188,8 @@ final class Mirror {
     func commit(_ workspaceId: String, _ batch: MirrorBatch) -> Committed {
         // The write lock from the start: a transaction that reads first can't become a writer once another process has written.
         guard exec("BEGIN IMMEDIATE") else { return .failed }
-        guard let held = state(workspaceId) else {
+        // And nothing once another process wiped the store: no feed of the session that ended fills it again.
+        guard number("user_version") == opened, let held = state(workspaceId) else {
             exec("ROLLBACK")
             return .failed
         }
@@ -308,24 +330,23 @@ final class Mirror {
 
     private static func kind(_ number: Int64) -> RowKind { number == 0 ? .folder : number == 1 ? .file : .gone }
 
-    /* Forgets everything about `workspaceId`, or every workspace when none is named. */
-    func clear(_ workspaceId: String? = nil) {
+    /* Forgets everything about `workspaceId`. */
+    func clear(_ workspaceId: String) {
         exec("BEGIN")
-        if let workspaceId {
-            run("DELETE FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId])
-            run("DELETE FROM feed_states WHERE workspace_id = ?", bind: [workspaceId])
-        } else {
-            exec("DELETE FROM feed_rows")
-            exec("DELETE FROM feed_states")
-            exec("DELETE FROM thumbnails")
-            exec("DELETE FROM documents")
-        }
+        run("DELETE FROM feed_rows WHERE workspace_id = ?", bind: [workspaceId])
+        run("DELETE FROM feed_states WHERE workspace_id = ?", bind: [workspaceId])
         exec("COMMIT")
     }
 
-    /* An account leaving the phone: every row goes, and the file is compacted so none lingers in free pages or the WAL. */
+    /*
+     * An account leaving the phone: every row goes, and no mirror opened before, in any process, writes again (`writing`). The
+     * file is compacted so none lingers in free pages or the WAL.
+     */
     func wipe() {
-        clear()
+        exec("BEGIN IMMEDIATE")
+        for table in ["feed_rows", "feed_states", "thumbnails", "documents"] { exec("DELETE FROM \(table)") }
+        exec("PRAGMA user_version = \(number("user_version") + 1)")
+        exec("COMMIT")
         exec("VACUUM")
         exec("PRAGMA wal_checkpoint(TRUNCATE)")
     }
@@ -339,15 +360,27 @@ final class Mirror {
         query("SELECT bytes FROM thumbnails WHERE version_id = ?", bind: [versionId]) { blob($0, 0) }.first
     }
 
-    /* Refused once the session it was asked for in ended, or the family whose folder `workspaceId` is was let go of. */
-    func putThumbnail(_ versionId: String, of workspaceId: String, _ sealed: Data, gate: FamilyCopyGate) throws {
+    /* Moved in every let-go's own transaction, in any process. */
+    var letGoes: Int { number("application_id") }
+
+    /*
+     * Refused once the session it was asked for in ended, or the family whose folder `workspaceId` is was let go of. `asked`:
+     * `letGoes` from before it was: another process let go of a family since, maybe this one, and it isn't kept.
+     */
+    func putThumbnail(_ versionId: String, of workspaceId: String, _ sealed: Data, gate: FamilyCopyGate, asked: Int) throws {
         try gate.perform {
-            _ = run("INSERT OR REPLACE INTO thumbnails (version_id, bytes, workspace_id) VALUES (?, ?, ?)", bind: [versionId, sealed, workspaceId.lowercased()])
+            try writing {
+                guard letGoes == asked else { return false }
+                return run("INSERT OR REPLACE INTO thumbnails (version_id, bytes, workspace_id) VALUES (?, ?, ?)", bind: [versionId, sealed, workspaceId.lowercased()])
+            }
         }
     }
 
     /* Every thumbnail kept of these workspaces, whichever run of the app kept it: a family's folders let go of. */
     func dropThumbnails(of workspaces: Set<String>) {
-        for id in workspaces { run("DELETE FROM thumbnails WHERE workspace_id = ? OR workspace_id IS NULL", bind: [id.lowercased()]) }
+        try? writing {
+            for id in workspaces { run("DELETE FROM thumbnails WHERE workspace_id = ? OR workspace_id IS NULL", bind: [id.lowercased()]) }
+            return exec("PRAGMA application_id = \(letGoes + 1)")
+        }
     }
 }

@@ -94,6 +94,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
     - A wipe put off (no lock, no time, the keychain not answering) or cut short stays owed. The app ends it at the next launch or return to the front, before anything opens; the Files extension ends the data's part (`AccountWipe.finishOwed`) when it is refused a session; a sign-in does it as it claims the phone. Never clear `local/wipe-owed.json` anywhere else.
     - A sign-in claims the phone and stores its device memory and session in one step under the lock (`Auth.land`). The Files sheet that can't have it within 15 seconds stores nothing (`SessionBusy`); the app goes on without it.
     - The lock is held only in time the system granted (`Hold`), 30 seconds at most, and never across a request to the server: iOS kills a process it suspends holding one (0xdead10cc). A wait on the system under it goes through `Hold.whileStanding`, which gives up when the time is over.
+- What this process kept for a session is guarded by `CopySession`, and the mirror between processes by its own generation (`Mirror.writing`): a wipe moves it in the transaction that empties the store, and a mirror opened before writes nothing more.
 
 ### The app group
 
