@@ -1,0 +1,19 @@
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_6a19c5da49a7ec 1143-1144
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "22c6bbf33fbe4b3a289a1a64a70746cb4c853584",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
