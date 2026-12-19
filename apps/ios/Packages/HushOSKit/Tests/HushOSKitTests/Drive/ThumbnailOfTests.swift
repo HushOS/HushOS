@@ -157,7 +157,7 @@ extension OnFakeDrive {
             #expect(try await before.vault.thumbnail(of: row) != nil)
             let mirror = try #require(Mirror(url: file))
             #expect(mirror.thumbnail(version) != nil)
-            try mirror.putThumbnail("mine", of: family.personal, Data([1]), gate: TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch()))
+            try mirror.putThumbnail("mine", of: family.personal, Data([1]), gate: TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch()), asked: mirror.letGoes)
 
             let phone = try await family.phone(server, records: before.records, guards: before.guards)
             await phone.vault.useMirror(try #require(Mirror(url: file)), page: 2)

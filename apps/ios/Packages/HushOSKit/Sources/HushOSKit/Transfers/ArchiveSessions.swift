@@ -91,10 +91,10 @@ public enum ArchiveSessions {
         var kept: Offline.Hold?
     }
 
-    /* Under the lock: nil while `scope` stands, else why not. */
-    private static func refusalLocked(_ scope: Scope) -> ArchiveFailure? {
+    /* Under the lock: nil while `scope` stands, else why not. `out`: whether its session is (`FamilyCopyGate.isOut`), read before the lock. */
+    private static func refusalLocked(_ scope: Scope, out: Bool) -> ArchiveFailure? {
         if let gate = scope.gate {
-            do { try gate.checkLocked() } catch {
+            do { try gate.checkLocked(out: out) } catch {
                 if let family = error as? FamilyFailure { return ArchiveFailure(code: nil, message: family.message) }
                 return ArchiveFailure.closed
             }
@@ -117,8 +117,9 @@ public enum ArchiveSessions {
      * marked), one after finds the archive by its workspace (or, with none, its node) and closes it.
      */
     static func admit(archive id: UUID, _ scope: Scope) -> ArchiveFailure? {
-        lock.withLock {
-            if let refused = refusalLocked(scope) { return refused }
+        let out = scope.gate?.isOut ?? false
+        return lock.withLock {
+            if let refused = refusalLocked(scope, out: out) { return refused }
             guard live.archives[id] != nil else { return nil }
             if let kept = scope.kept { live.kept[id] = kept }
             if scope.kept != nil, !scope.family {
@@ -167,7 +168,10 @@ public enum ArchiveSessions {
     }
 
     /* Whether `scope` stands now (a call's start and end, `serves`). */
-    static func refusal(_ scope: Scope) -> ArchiveFailure? { lock.withLock { refusalLocked(scope) } }
+    static func refusal(_ scope: Scope) -> ArchiveFailure? {
+        let out = scope.gate?.isOut ?? false
+        return lock.withLock { refusalLocked(scope, out: out) }
+    }
 
     /*
      * `body` (a downloaded piece written out) while the archive stands: checked under the registry's
@@ -180,8 +184,9 @@ public enum ArchiveSessions {
      */
     static func whileStanding<T>(archive id: UUID, registered: Bool, _ scope: Scope, writing: NSLock, _ body: () throws -> T) throws -> T {
         try writing.withLock {
+            let out = scope.gate?.isOut ?? false
             try lock.withLock {
-                if let refused = refusalLocked(scope) { throw refused }
+                if let refused = refusalLocked(scope, out: out) { throw refused }
                 if registered, live.archives[id] == nil { throw ArchiveFailure.closed }
             }
             return try body()

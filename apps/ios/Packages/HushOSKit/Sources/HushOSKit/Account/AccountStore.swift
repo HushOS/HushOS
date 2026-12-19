@@ -18,8 +18,10 @@ public struct AccountStore: Sendable {
     let root: URL
     /* This process's temporary folder. */
     let temporary: URL
-    /* What lives outside files: preferences, the keychain, SQLite. */
+    /* What lives outside files: preferences, the keychain. */
     let forgetStores: @Sendable () -> Void
+    /* The tree mirror, emptied: whether it was (another process may be writing in it). */
+    let emptyMirror: @Sendable () -> Bool
     /* What this process raised of the rollback marks: the process's own in the app, a store's own in a test. */
     let marksFloor: MarkFloor
     /* Moved by every wipe: a guard write begun before it keeps nothing (the process's own in the app, a store's own in a test). */
@@ -42,10 +44,18 @@ public struct AccountStore: Sendable {
     ]
 
     private var ownerFile: URL { root.appendingPathComponent("local/account-owner") }
+    /* Not among the account's files: it outlives the wipe it is for (`OwedWipe`). */
+    private var owedFile: URL { root.appendingPathComponent("local/wipe-owed.json") }
+
+    /* Written before anything goes, and gone once everything went, or the next sign-in claimed the phone. */
+    @discardableResult
+    public func owe(_ wipe: OwedWipe) -> Bool { put(wipe, in: owedFile) }
+    public func owed() -> OwedWipe? { (try? Data(contentsOf: owedFile)).flatMap { try? JSONDecoder().decode(OwedWipe.self, from: $0) } }
+    func settle() { try? FileManager.default.removeItem(at: owedFile) }
 
     init(root: URL, temporary: URL, marksFloor: MarkFloor = MarkFloor(), guardGeneration: GuardGeneration = GuardGeneration(),
          copies: CopyEpoch = CopyEpoch(), tools: ToolWork = ToolWork(), archives: String = UUID().uuidString,
-         forgetStores: @escaping @Sendable () -> Void = {}) {
+         forgetStores: @escaping @Sendable () -> Void = {}, emptyMirror: @escaping @Sendable () -> Bool = { true }) {
         self.root = root
         self.temporary = temporary
         self.marksFloor = marksFloor
@@ -53,6 +63,7 @@ public struct AccountStore: Sendable {
         self.copies = copies
         self.tools = tools
         self.archives = archives
+        self.emptyMirror = emptyMirror
         self.forgetStores = forgetStores
     }
 
@@ -80,15 +91,23 @@ public struct AccountStore: Sendable {
      * Before `owner` signs in: another account's data (another user, or the same user id on
      * another server), or data nobody is recorded as owning (kept before this store existed,
      * or recorded without its server), is removed first. The same account signing in again
-     * (after its session ended) keeps what it kept. Returns whether anything was removed.
+     * (after its session ended) keeps what it kept, unless a wipe of it is still owed, which
+     * this is then. Returns whether anything was removed.
      */
     @discardableResult
-    public func claim(_ owner: AccountOwner) -> Bool {
-        let other = recorded() != .owner(owner)
-        if other { wipe() }
-        record(owner)
+    public func claim(_ owner: AccountOwner) -> Bool { (try? claim(owner, whole: false)) ?? true }
+
+    /* `whole`: nothing is claimed (`SessionBusy`) while something of the last account wouldn't go. */
+    @discardableResult
+    func claim(_ owner: AccountOwner, whole: Bool) throws -> Bool {
+        let other = wouldWipe(owner)
+        if other, !wipe(), whole { throw SessionBusy() }
+        put(owner, in: ownerFile)
+        settle()
         return other
     }
+
+    func wouldWipe(_ owner: AccountOwner) -> Bool { recorded() != .owner(owner) || owed() != nil }
 
     /*
      * A session already signed in when this store first runs: its data is its own, and an
@@ -98,9 +117,9 @@ public struct AccountStore: Sendable {
     public func adopt(_ owner: AccountOwner) {
         switch recorded() {
         case .none:
-            record(owner)
+            put(owner, in: ownerFile)
         case let .legacy(userId) where userId == owner.userId:
-            record(owner)
+            put(owner, in: ownerFile)
         case let .owner(existing) where existing == owner:
             break
         default:
@@ -113,9 +132,11 @@ public struct AccountStore: Sendable {
      * decrypted or not, and the owner. The families' join checks (`local/groups/<user>_<group>.holds`)
      * go too, as the web's do (owner, 2026-10-28): kept, their names said which account and family
      * used the phone. The cost, recorded and accepted: a server that falsely answers "removed" resets
-     * a join's escalation on this phone (docs/groups-mobile-plan.md).
+     * a join's escalation on this phone (docs/groups-mobile-plan.md). Whether everything went: when the
+     * mirror didn't, the owner stays on record, so what is left is still known for theirs and is wiped again.
      */
-    public func wipe() {
+    @discardableResult
+    public func wipe() -> Bool {
         // No file tool goes on reading the account's files, and none starts.
         tools.end()
         let files = FileManager.default
@@ -142,15 +163,19 @@ public struct AccountStore: Sendable {
         }
         for name in Self.accountFiles { try? files.removeItem(at: root.appendingPathComponent(name)) }
         forgetStores()
+        guard emptyMirror() else { return false }
         try? files.removeItem(at: ownerFile)
+        return true
     }
 
     /* The server says this phone was removed from the account: the same as a sign-out. */
     public func wipeAfterRemoval() { wipe() }
 
-    private func record(_ owner: AccountOwner) {
-        try? FileManager.default.createDirectory(at: ownerFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONEncoder().encode(owner).write(to: ownerFile, options: .atomic)
+    /* Whether it reached the disk. */
+    @discardableResult
+    private func put(_ value: some Encodable, in file: URL) -> Bool {
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return (try? JSONEncoder().encode(value).write(to: file, options: .atomic)) != nil
     }
 
     /* This app's (or extension's) store: the group container, its temporary folder, and the stores behind them. */
@@ -158,11 +183,9 @@ public struct AccountStore: Sendable {
         let group = AppGroup.container
             ?? AppGroup.temporary.appendingPathComponent("group", isDirectory: true)
         return AccountStore(root: group, temporary: AppGroup.temporary, marksFloor: .process, guardGeneration: .process,
-                            copies: .process, tools: .process, archives: "") {
+                            copies: .process, tools: .process, archives: "", forgetStores: {
             Offline.forgetAll()
             Places.forget()
-            // Emptied and vacuumed, so ids and sealed rows don't linger in free pages or the WAL.
-            Mirror(url: Unbacked.local.appendingPathComponent("mirror.sqlite"))?.wipe()
             // The remembered device opens this account's key; the next account makes its own.
             SharedKeychain.delete(SharedKeychain.deviceAccount)
             // The device key belongs to this account's device row; another account makes its own.
@@ -177,6 +200,9 @@ public struct AccountStore: Sendable {
             // What an earlier version kept in the defaults: recent searches and the address the sign-in screen offers.
             UserDefaults.standard.removeObject(forKey: "search.recent")
             UserDefaults.standard.removeObject(forKey: "lastEmail")
-        }
+        }, emptyMirror: {
+            // Emptied and vacuumed, so ids and sealed rows don't linger in free pages or the WAL.
+            Mirror(url: Unbacked.local.appendingPathComponent("mirror.sqlite"))?.wipe() ?? false
+        })
     }
 }

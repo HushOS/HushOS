@@ -883,7 +883,12 @@ final class BackgroundTransfers {
             return
         }
         let message = record(id)?.kind == .keep ? TransferWords.keepReason(error) : TransferWords.reason(error)
-        if let sealed = records.first(where: { $0.id == id })?.sealed, let vault = currentVault() {
+        // Another account may have signed in since (from the Files sheet, before the app followed it): nothing of this one's
+        // is sent, or written down, under that one's session.
+        // One an older version queued without an owner is the account's whose vault the queue held, when it held one.
+        let owner = record(id)?.owner ?? self.vault.map { AccountOwner($0.api.session) }
+        let vault = currentVault().flatMap { owner == nil || owner == AccountOwner($0.api.session) ? $0 : nil }
+        if let sealed = records.first(where: { $0.id == id })?.sealed, let vault {
             Task { await vault.abortUpload(sealed) }
         }
         update(id) { $0.state = .failed; $0.message = message; $0.noRoom = message == TransferWords.noRoom }
@@ -892,7 +897,7 @@ final class BackgroundTransfers {
         // file kept on its own, whose folder's feed would ask for its new version again at every look.
         if let record = record(id), let nodeId = record.nodeId {
             let at = record.familyKeep?.keptID ?? Offline.KeptID(id: nodeId, workspaceId: nil)
-            if record.group != nil || (record.family != nil && Offline.isKept(at)), let vault = currentVault() {
+            if record.group != nil || (record.family != nil && Offline.isKept(at)), let vault {
                 Task {
                     await Offline.apart { vault.recordKeepFailure(at, folder: record.group ?? "", reason: message, keep: record.familyKeep) }
                     if record.group != nil { landings.land(.keep) }

@@ -348,11 +348,14 @@ public actor Vault {
     /* Made in this order in the process: a vault made earlier never takes a later one's place (FamilySync.shared). */
     nonisolated let serial: UInt64
 
-    /* `account`: the copies' session epoch the vault keeps to (the process's; a test's own in a test). */
-    public init(api: DriveAPI, session: SharedKeychain.Session, account: CopyEpoch = .process) {
+    /*
+     * `account`: the copies' session epoch the vault keeps to (the process's; a test's own in a test). `copies`: the epoch
+     * taken before `session` was read, for a caller that read it (`fromKeychain`).
+     */
+    public init(api: DriveAPI, session: SharedKeychain.Session, account: CopyEpoch = .process, copies: CopySession? = nil) {
         self.api = api
         self.session = session
-        copySession = TemporaryCopies.session(account)
+        copySession = copies ?? TemporaryCopies.session(account)
         serial = Self.made.next()
         defer { api.writeGate.set { [weak self] workspaceId in try await self?.finalGate(workspaceId) } }
         // Copies an earlier version left flat, a share's among them, whose workspace nothing records: gone before any opens.
@@ -362,7 +365,8 @@ public actor Vault {
         index = container.map { ParentIndex(file: $0.appendingPathComponent("files-parents.json")) }
         indexRead = index?.version()
         parents = index?.read() ?? [:]
-        mirror = container.flatMap { Mirror(url: $0.appendingPathComponent("mirror.sqlite")) }
+        // Of a session no longer stored it writes nothing: its wipe may have been before the mirror was opened.
+        mirror = container.flatMap { Mirror(url: $0.appendingPathComponent("mirror.sqlite"), stands: { SharedKeychain.session == session }) }
     }
 
     #if DEBUG
@@ -381,10 +385,7 @@ public actor Vault {
      * queued family upload would no longer take turns per family.
      */
     /* None under a session that is over or suspended, whichever process heard so. */
-    public static func fromKeychain() -> Vault? {
-        guard let session = SharedKeychain.sessionInUse else { return nil }
-        return current.vault(for: session)
-    }
+    public static func fromKeychain() -> Vault? { current.vault { SharedKeychain.sessionInUse } }
 
     /* A copy of an item, kept to this vault's session (and a family folder's forget generation): FamilyCopyGate. */
     public nonisolated func copyGate(familyWorkspace: String?) -> FamilyCopyGate {
@@ -413,11 +414,23 @@ public actor Vault {
         private let lock = NSLock()
         private var held: Vault?
 
-        func vault(for session: SharedKeychain.Session) -> Vault {
+        /*
+         * The epoch first, then the session: one read just before a sign-out, whose vault was made just after it, got the next
+         * session's epoch and wrote as it. Moved since: what is stored now is read again.
+         */
+        func vault(stored: () -> SharedKeychain.Session?, account: CopyEpoch = .process) -> Vault? {
+            while true {
+                let copies = TemporaryCopies.session(account)
+                guard let session = stored() else { return nil }
+                if copies.stands { return vault(for: session, copies: copies) }
+            }
+        }
+
+        func vault(for session: SharedKeychain.Session, copies: CopySession? = nil) -> Vault {
             lock.withLock {
                 // A vault whose session ended (a sign-out or sign-in since) is never handed out again, whatever it holds.
                 if let held, held.session == session, held.copySession.stands { return held }
-                let made = Vault(api: DriveAPI(session: session), session: session)
+                let made = Vault(api: DriveAPI(session: session), session: session, copies: copies)
                 held = made
                 return made
             }

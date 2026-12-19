@@ -89,6 +89,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         Unbacked.apply()
         // Copies of family folders no record names any more (let go of while this process was away) go before anything is answered.
         FamilyFilesDomains.shared.sweepUnrecorded()
+        Self.finishOwedWipe()
         // Decrypted downloads (and partials) Files never took, older than a day.
         TemporaryCopies.sweep()
         #if os(macOS)
@@ -115,13 +116,19 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         FamilyFilesDomains.shared.sweepUnrecorded()
     }
 
+    /* An account's wipe the app put off, or was stopped in: its data goes here too, off whichever thread Files called on. */
+    private static func finishOwedWipe() { Task.detached { await AccountWipe.finishOwed() } }
+
     static func translate(_ error: Error, domain: NSFileProviderDomainIdentifier = FilesDomain.identifier) -> Error {
         // An error's text can carry decrypted names and paths: only its type is public.
         log.error("\(String(describing: type(of: error)), privacy: .public) \(String(describing: error), privacy: .private)")
         switch error {
         case let refused as NSFileProviderError:
             // The gate's refusal (signed out, or another account's location) reaches Files as it is.
-            if refused.code == .notAuthenticated { SignInPrompt.ask(domain) }
+            if refused.code == .notAuthenticated {
+                finishOwedWipe()
+                SignInPrompt.ask(domain)
+            }
             return refused
         case DriveAPIError.notAuthenticated where !endsSession(error, current: SharedKeychain.session):
             // A late 401 of a session no longer stored (signed in again meanwhile): nothing to sign in to; Files tries again.

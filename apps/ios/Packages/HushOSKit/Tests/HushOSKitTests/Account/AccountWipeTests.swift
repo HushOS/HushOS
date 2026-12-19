@@ -1,0 +1,289 @@
+import Foundation
+import SQLite3
+import Testing
+@testable import HushOSKit
+
+/*
+ * An account's wipe in the app against a sign-in in the Files sheet, another process. Two opens of the lock file in one process
+ * exclude each other as two processes' do, so the processes are tasks here, and they wait on each other, never on the clock.
+ */
+@Suite final class AccountWipeTests: Sendable {
+    static let user = "0b7f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    let ended = SharedKeychain.Session(origin: "https://hush.example", token: "old", userId: user)
+    let again = SharedKeychain.Session(origin: "https://hush.example", token: "new", userId: user)
+    let someoneElse = SharedKeychain.Session(origin: "https://hush.example", token: "other", userId: "9d0e1f2a-3b4c-4d5e-8f60-718293a4b5c6")
+
+    /* The keychain every process reads, and the account's data in the group's container. */
+    final class Phone: @unchecked Sendable {
+        private let lock = NSLock()
+        private var keychain: SharedKeychain.Lookup<SharedKeychain.Session>
+        let folder: URL
+        let store: AccountStore
+
+        init(_ session: SharedKeychain.Session) {
+            folder = FileManager.default.temporaryDirectory.appendingPathComponent("account-wipe-\(UUID().uuidString)", isDirectory: true)
+            keychain = .read(session)
+            let mirror = folder.appendingPathComponent("mirror.sqlite")
+            store = AccountStore(root: folder.appendingPathComponent("group"), temporary: folder.appendingPathComponent("tmp"),
+                                 emptyMirror: { Mirror(url: mirror)?.wipe() ?? false })
+            store.claim(AccountOwner(session))
+            keep("old")
+        }
+
+        var kept: URL { folder.appendingPathComponent("group/offline/kept") }
+        func keep(_ text: String) {
+            try? FileManager.default.createDirectory(at: kept.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data(text.utf8).write(to: kept)
+        }
+        var data: String? { try? String(contentsOf: kept, encoding: .utf8) }
+        var stored: SharedKeychain.Lookup<SharedKeychain.Session> {
+            get { lock.withLock { keychain } }
+            set { lock.withLock { keychain = newValue } }
+        }
+        var session: SharedKeychain.Session? { if case .read(let session) = stored { session } else { nil } }
+
+        func wipe() -> Bool {
+            stored = .read(nil)
+            return store.wipe()
+        }
+        func signIn(_ session: SharedKeychain.Session, waits: Bool = true, patience: Duration = .seconds(600)) async throws {
+            try await Auth.land(AccountOwner(session), in: store, waits: waits, patience: patience, deleteSession: { self.stored = .read(nil) }) {
+                self.keep("new")
+                self.stored = .read(session)
+            }
+        }
+    }
+
+    final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var set = false
+        func raise() { lock.withLock { set = true } }
+        var isSet: Bool { lock.withLock { set } }
+    }
+
+    struct NeverHappened: Error {}
+    static func until(_ condition: @Sendable () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(600)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { throw NeverHappened() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    let phone: Phone
+    let tried = Flag()
+    var file: String { phone.folder.appendingPathComponent("session.lock").path }
+    init() {
+        phone = Phone(ended)
+        phone.store.owe(OwedWipe(ended))
+    }
+    deinit { try? FileManager.default.removeItem(at: phone.folder) }
+
+    func locked<T>(isolation: isolated (any Actor)? = #isolation, ask: @escaping @Sendable (Hold) -> Void = { $0.grant() }, _ body: () async throws -> T) async rethrows -> T {
+        _ = isolation
+        let tried = tried
+        return try await SessionLock.$file.withValue(file) {
+            try await SessionLock.$ask.withValue(ask) {
+                try await SessionLock.$tried.withValue({ tried.raise() }) { try await body() }
+            }
+        }
+    }
+
+    @MainActor func wipe(patience: Duration = .seconds(600), locations: @escaping @Sendable (_ still: @escaping @Sendable () -> Bool) async -> Bool = { $0() }) async -> AccountWipe.Outcome {
+        let phone = phone
+        return await AccountWipe.run(OwedWipe(ended), store: phone.store, stored: { phone.stored }, patience: patience, locations: locations) { phone.wipe() }
+    }
+
+    /* The process holding the lock, as another one would. */
+    func holder() throws -> Int32 {
+        let descriptor = open(file, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        try #require(flock(descriptor, LOCK_EX | LOCK_NB) == 0)
+        return descriptor
+    }
+
+    /* Fails without the lock: the wipe looked before the sign-in stored its session, and erased what it had claimed. */
+    @Test(arguments: [false, true]) @MainActor func aSignInUnderWayStopsTheWipe(another: Bool) async throws {
+        try await locked {
+            let (phone, tried) = (phone, tried)
+            let next = another ? someoneElse : again
+            let claimed = Flag()
+            let signIn = Task {
+                try await SessionLock.hold(patience: .seconds(600)) { _ in
+                    phone.store.claim(AccountOwner(next))
+                    phone.keep("new")
+                    claimed.raise()
+                    try await Self.until { tried.isSet || phone.data == nil }
+                    phone.stored = .read(next)
+                }
+            }
+            try await Self.until { claimed.isSet }
+            #expect(await wipe() == .replaced)
+            _ = try await signIn.value
+            #expect(phone.session == next && phone.data == "new" && phone.store.owner() == AccountOwner(next))
+        }
+    }
+
+    /* Fails without the lock in a sign-in: it landed while the system removed the Files locations, in the middle of the wipe. */
+    @Test @MainActor func aSignInDuringTheWipeLandsAfterIt() async throws {
+        try await locked {
+            let (phone, tried, again) = (phone, tried, again)
+            let landed = Flag()
+            let outcome = await wipe { _ in
+                Task {
+                    try await phone.signIn(again)
+                    landed.raise()
+                }
+                return (try? await Self.until { tried.isSet || landed.isSet }) != nil && !landed.isSet
+            }
+            #expect(outcome == .wiped)
+            try await Self.until { landed.isSet }
+            #expect(phone.session == again && phone.data == "new" && phone.store.owner() == AccountOwner(again))
+        }
+    }
+
+    /*
+     * Put off (no time from the system, or the keychain not answering) while the session is already gone: nothing but the owed
+     * wipe says there is anything left, and the next try finishes it. Fails if it isn't kept, or is dropped before the end.
+     */
+    @Test(arguments: [true, false]) @MainActor func aWipePutOffWithoutASessionIsFinishedLater(refused: Bool) async throws {
+        phone.stored = refused ? .read(nil) : .failed
+        #expect(await locked(ask: { refused ? $0.refuse() : { $0.grant() }($0) }) { await wipe() } == .deferred)
+        #expect(phone.data == "old" && phone.store.owed() == OwedWipe(ended))
+        phone.stored = .read(nil)
+        #expect(await locked { await wipe() } == .wiped)
+        #expect(phone.data == nil && phone.store.owner() == nil && phone.store.owed() == nil)
+    }
+
+    /* Fails if a location the system kept holds the data back, or is forgotten with it. */
+    @Test @MainActor func aLocationThatStaysLeavesTheWipeOwedButNoData() async throws {
+        #expect(await locked { await wipe { _ in false } } == .wiped)
+        #expect(phone.data == nil && phone.session == nil && phone.store.owed() != nil)
+        #expect(await locked { await wipe() } == .wiped)
+        #expect(phone.store.owed() == nil)
+    }
+
+    /*
+     * The Files extension writes in the mirror for longer than the wipe waits. The rows stay, all of them, and so does what says
+     * so: the wipe is owed and the data still its owner's, for the extension and the app to finish; a sign-in in the Files sheet
+     * claims nothing over them. Fails if a refused wipe passes for done, or is half done.
+     */
+    @Test @MainActor func aMirrorAnotherProcessHoldsLeavesTheWipeOwed() async throws {
+        let phone = phone
+        let file = phone.folder.appendingPathComponent("mirror.sqlite")
+        let gate = TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch())
+        let files = try #require(Mirror(url: file))
+        try files.putDocument("tags", Data([1]), gate: gate)
+        var other: OpaquePointer?
+        try #require(sqlite3_open(file.path, &other) == SQLITE_OK && sqlite3_exec(other, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+        defer { sqlite3_close(other) }
+        #expect(await locked { await wipe() } == .wiped)
+        #expect(phone.session == nil && phone.data == nil && files.document("tags") != nil)
+        #expect(phone.store.owed() == OwedWipe(ended) && phone.store.owner() == AccountOwner(ended))
+        await #expect(throws: SessionBusy.self) { try await locked { try await phone.signIn(someoneElse) } }
+        #expect(phone.session == nil && phone.store.owner() == AccountOwner(ended))
+        try #require(sqlite3_exec(other, "COMMIT", nil, nil, nil) == SQLITE_OK)
+        await locked { await AccountWipe.finishOwed(store: phone.store, stored: { phone.stored }, deleteSession: {}) }
+        #expect(files.document("tags") == nil && phone.store.owner() == nil)
+        #expect(throws: CancellationError.self) { try files.putDocument("tags", Data([1]), gate: gate) }
+        #expect(await locked { await wipe() } == .wiped)
+        #expect(phone.store.owed() == nil)
+    }
+
+    /*
+     * The system never answers for a location, and wants its time back: the lock goes at once (held on, the process is killed),
+     * and what was asked for starts nothing more once it answers. Fails if the wait is sat out, or goes on after it.
+     */
+    @Test @MainActor func timeRunningOutInAWaitOnTheSystemLetsTheLockGo() async throws {
+        let (answered, wentOn, over) = (Flag(), Flag(), Flag())
+        let asked = AsyncStream.makeStream(of: Hold.self)
+        try await locked(ask: { $0.grant(); asked.continuation.yield($0) }) {
+            let outcome = await wipe { still in
+                for await hold in asked.stream { hold.expire(); break }
+                // Answered only once the wipe is over: a wipe that sits this out never is.
+                if (try? await Self.until { answered.isSet }) == nil || still() { wentOn.raise() }
+                over.raise()
+                return true
+            }
+            #expect(outcome == .deferred && phone.data == "old")
+            close(try holder())
+            answered.raise()
+            try await Self.until { over.isSet }
+            #expect(!wentOn.isSet)
+        }
+    }
+
+    /*
+     * The lock held by another process until after the wait is over. The Files sheet stores nothing and says so; the app, whose
+     * sign-in has spent its code, goes on. Fails if the sheet goes on regardless, or gets in overdue, or the app is turned away.
+     */
+    @Test func aSignInThatCantHaveTheLock() async throws {
+        let held = try holder()
+        try await SessionLock.$file.withValue(file) {
+            await SessionLock.$tried.withValue({ close(held) }) {
+                await #expect(throws: SessionBusy.self) { try await phone.signIn(someoneElse, patience: .zero) }
+            }
+            #expect(phone.session == ended && phone.data == "old" && phone.store.owner() == AccountOwner(ended))
+            let still = try holder()
+            defer { close(still) }
+            try await phone.signIn(someoneElse, waits: false, patience: .zero)
+            #expect(phone.session == someoneElse && phone.store.owner() == AccountOwner(someoneElse))
+        }
+    }
+
+    /* Fails if signing in again over a sign-out that was cut short keeps what it was to remove, or leaves it owed (and the new session's data to it). */
+    @Test func signingInAgainDoesTheWipeStillOwed() async throws {
+        let left = phone.kept.deletingLastPathComponent().appendingPathComponent("left")
+        try Data().write(to: left)
+        try await locked { try await phone.signIn(again) }
+        #expect(!FileManager.default.fileExists(atPath: left.path) && phone.data == "new" && phone.store.owed() == nil)
+        // Nothing owed any more: the same account keeps what it kept.
+        try Data().write(to: left)
+        try await locked { try await phone.signIn(ended) }
+        #expect(FileManager.default.fileExists(atPath: left.path))
+    }
+
+    /*
+     * The Files extension finishes the data of an owed wipe with nobody signed in, and leaves it owed for the app (the
+     * locations). Fails if it touches a session stored since, or waits for a lock the app holds.
+     */
+    @Test func theExtensionWipesWhatIsOwed() async throws {
+        let phone = phone
+        let finish = { await AccountWipe.finishOwed(store: phone.store, stored: { phone.stored }, deleteSession: { phone.stored = .read(nil) }) }
+        try await locked {
+            phone.stored = .read(again)
+            await finish()
+            #expect(phone.data == "old", "a session stored since lost its data")
+            phone.stored = .read(nil)
+            let held = try holder()
+            await finish()
+            #expect(phone.data == "old", "it went ahead beside the process holding the lock")
+            close(held)
+            await finish()
+            #expect(phone.data == nil && phone.store.owner() == nil && phone.store.owed() == OwedWipe(ended))
+        }
+    }
+
+    /*
+     * Files signs the same account in again while the system removes a location: no other goes, and the drive's record, which
+     * now names the new session's location, stays. Fails if the removal goes by a look from before its wait.
+     */
+    @Test(arguments: ["a family's", "the drive's"]) func aRemovalStopsAtASignIn(during: String) async throws {
+        let (phone, again, ended) = (phone, again, ended)
+        let manager = TestFamilyDomains()
+        for _ in 0 ..< 2 { manager.put(FamilyFileIds.domain(UUID().uuidString.lowercased()), name: "Family") }
+        let families = FamilyFilesDomains(records: FamilyDomainRecords(folder: phone.folder.appendingPathComponent("domains"), activity: .expired), manager: manager)
+        let record = FilesDomainOwner(file: phone.folder.appendingPathComponent("files-domain-owner.json"))
+        try record.write(AccountOwner(ended))
+        if during == "a family's" { manager.duringRemove = { phone.stored = .read(again) } }
+        let dropped = Flag()
+        let all = await FilesDomain.remove(record: record, families: families, while: {
+            AccountWipe.look(OwedWipe(ended), stored: phone.stored, owner: nil) == nil
+        }) {
+            dropped.raise()
+            phone.stored = .read(again)
+            return true
+        }
+        #expect(!all && record.read() == AccountOwner(again))
+        #expect(manager.names.count == (during == "a family's" ? 1 : 0) && dropped.isSet == (during == "the drive's"))
+    }
+}
