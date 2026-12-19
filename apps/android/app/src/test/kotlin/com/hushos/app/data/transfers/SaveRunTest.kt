@@ -604,8 +604,8 @@ class SaveRunTest {
             Triple("only the run's own", SaveCleanup.DELETED) {},
             Triple("theirs in it", SaveCleanup.KEPT_IN_TRASH) { it.places["theirs"] = "made-Archive" },
             Triple("theirs in a folder inside it", SaveCleanup.KEPT_IN_TRASH) { it.places["theirs"] = "made-Photos" },
-            Triple("no answer", SaveCleanup.KEPT_IN_TRASH) { it.feeding = { throw Unreachable() } },
-            Triple("the server doesn't speak of it", SaveCleanup.KEPT_IN_TRASH) { it.feeding = { it.live -= "made-Archive"; it.trashed -= "made-Archive"; it.places -= "made-Archive" } },
+            Triple("no answer", SaveCleanup.UNCHECKED_IN_TRASH) { it.feeding = { throw Unreachable() } },
+            Triple("the server doesn't speak of it", SaveCleanup.UNCHECKED_IN_TRASH) { it.feeding = { it.live -= "made-Archive"; it.trashed -= "made-Archive"; it.places -= "made-Archive" } },
         )
         for ((what, cleanup, meanwhile) in cases) {
             val writer = FakeWriter()
@@ -619,8 +619,11 @@ class SaveRunTest {
             val stopped = run.cancel()
             assertEquals(what, cleanup, stopped.cleanup)
             assertEquals(what, if (cleanup == SaveCleanup.DELETED) setOf("made-Archive", "node-2") else setOf("node-2"), writer.purged)
-            assertEquals(what, if (cleanup == SaveCleanup.DELETED) SaveRuns.CANCELLED
-                else "Cancelled. What was made is in the Trash, not deleted, since something else may be in it.", stopped.message)
+            assertEquals(what, when (cleanup) {
+                SaveCleanup.DELETED -> SaveRuns.CANCELLED
+                SaveCleanup.KEPT_IN_TRASH -> "Cancelled. What was made is in the Trash, not deleted, since something else may be in it."
+                else -> "Cancelled. What was made is in the Trash, not deleted, since HushOS couldn’t check what’s in it."
+            }, stopped.message)
             assertTrue(what, rows.list().isEmpty())
             // Asked from where this device had read the feed to as the run started, not from its beginning.
             assertEquals(what, listOf(41), writer.lookedSince)
@@ -1112,7 +1115,7 @@ class SaveRunTest {
         writer.live += writer.later
         assertEquals(SaveCleanup.LEFT, stopped.cleanup)
         assertFalse(stopped.message.orEmpty().contains("Nothing was saved"))
-        assertTrue(stopped.message.orEmpty().contains("You’ll be asked about it next time."))
+        assertTrue(stopped.message.orEmpty().contains("Delete it yourself"))
         val row = rows.list().single()
         assertEquals(listOf("made-Out"), row.nodeIds)
         assertEquals(SaveCleanup.DELETED, SaveRuns.cleanUp(row, writer, rows))
@@ -1343,7 +1346,7 @@ class SaveRunTest {
         writer.held = true
         val stopped = run.cancel()
         assertEquals(SaveCleanup.LEFT, stopped.cleanup)
-        assertEquals("Cancelled. Changes are paused in this family, so what was made is still there. You’ll be asked about it next time.", stopped.message)
+        assertEquals("Cancelled. Changes are paused in this family, so what was made is still there. You can delete it once changes are allowed again.", stopped.message)
         assertTrue("node-1" in writer.live)
         val row = rows.list().single()
         assertEquals(SaveCleanup.LEFT, SaveRuns.cleanUp(row, writer, rows))
@@ -1505,7 +1508,7 @@ class SaveRunTest {
         writer.refuse += "node-1"
         val stopped = run.cancel()
         assertEquals(SaveCleanup.LEFT, stopped.cleanup)
-        assertEquals("Cancelled. Some of what was made may still be there. You’ll be asked about it next time.", stopped.message)
+        assertEquals("Cancelled. Some of what was made may still be there or in the Trash. Delete it yourself if you don’t want it.", stopped.message)
     }
 
     /* The network went while a version's parts went up: its completion was never sent, so it isn't said to maybe be saved. */
@@ -1685,7 +1688,7 @@ class SaveRunTest {
             assertFalse(stopper.isAlive)
             assertTrue(stillInterrupted)
             assertEquals(SaveCleanup.LEFT, stopped?.cleanup)
-            assertTrue(stopped?.message.orEmpty(), stopped?.message.orEmpty().contains("asked about it next time"))
+            assertTrue(stopped?.message.orEmpty(), stopped?.message.orEmpty().contains("Delete it yourself"))
             // Later calls return the settled outcome instead of waiting on it.
             val later = pool.submit<SaveRunStopped> { run.cancel() }
             assertEquals(stopped, later.get(5, TimeUnit.SECONDS))
@@ -1745,11 +1748,11 @@ class SaveRunTest {
     }
 
     /*
-     * A stop cut short while a version's completion had gone out says that version may have been saved, and promises no
-     * prompt next time: a row with only uploads is settled quietly, never offered.
+     * A stop cut short while a version's completion had gone out says that version may have been saved, and tells
+     * nobody to delete what it made: nothing new was.
      */
     @Test
-    fun aStopCutShortAfterAVersionsCompletionSaysItMayHaveLandedAndPromisesNoPrompt() {
+    fun aStopCutShortAfterAVersionsCompletionSaysItMayHaveLandedAndNamesNothingToDelete() {
         val landing = CountDownLatch(1)
         val go = CountDownLatch(1)
         val pausing = CountDownLatch(1)
@@ -1768,7 +1771,7 @@ class SaveRunTest {
             stopper.interrupt()
             stopper.join(5_000)
             assertEquals(1, stopped?.uncertainVersions)
-            assertFalse(stopped?.message.orEmpty(), stopped?.message.orEmpty().contains("next time"))
+            assertFalse(stopped?.message.orEmpty(), stopped?.message.orEmpty().contains("Delete it yourself"))
             assertTrue(stopped?.message.orEmpty(), stopped?.message.orEmpty().contains("may have been saved"))
             writer.abortPause = null
             go.countDown()

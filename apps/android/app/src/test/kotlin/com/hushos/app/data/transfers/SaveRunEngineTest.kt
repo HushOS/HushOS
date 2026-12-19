@@ -330,7 +330,7 @@ class SaveRunEngineTest {
         val published = published(s)
         val signedOut = s.world.signedOut
         val message = if (outcome is Outcome.Stopped && !dead) outcome.stopped.message.orEmpty() else null
-        // "You'll be asked about it next time" promises a row; only "can no longer remove it", and a sign-out's "may still be
+        // What a stop left has a row; only "can no longer remove it", and a sign-out's "may still be
         // there" (its journal went with the account), excuse an unnamed node.
         val excused = message != null && ("can no longer remove it" in message || (signedOut && "may still be there" in message))
         if (outcome is Outcome.Stopped && message != null) {

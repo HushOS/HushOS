@@ -448,7 +448,7 @@ final class RunBox: @unchecked Sendable {
         func said(_ id: String) -> Bool { excused || (inTrashSaid && world.inTrash(id)) }
         if case .stopped(let stopped) = played.outcome, !dead {
             let message = stopped.message
-            // "You'll be asked about it next time" promises a row; only "can no longer remove it", and a sign-out's
+            // What a stop left has a row; only "can no longer remove it", and a sign-out's
             // "may still be there", excuse an unnamed node.
             excused = message.contains("can no longer remove it") || (signedOut && message.contains("may still be there"))
             inTrashSaid = message.contains("is in the Trash")

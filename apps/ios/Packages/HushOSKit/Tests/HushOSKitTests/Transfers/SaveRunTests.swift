@@ -853,8 +853,8 @@ let own = SaveSources.ownWriting
             ("only the run's own", .deleted, { _ in }),
             ("theirs in it", .keptInTrash, { await $0.put("theirs", in: "made-Archive") }),
             ("theirs in a folder inside it", .keptInTrash, { await $0.put("theirs", in: "made-Photos") }),
-            ("no answer", .keptInTrash, { await $0.set(feeding: { throw DriveAPIError.transport("The network connection was lost.") }) }),
-            ("the server doesn't speak of it", .keptInTrash, { await $0.leaveOut("made-Archive") }),
+            ("no answer", .uncheckedInTrash, { await $0.set(feeding: { throw DriveAPIError.transport("The network connection was lost.") }) }),
+            ("the server doesn't speak of it", .uncheckedInTrash, { await $0.leaveOut("made-Archive") }),
         ]
         for (what, cleanup, meanwhile) in cases {
             let writer = FakeWriter()
@@ -868,8 +868,10 @@ let own = SaveSources.ownWriting
             let stopped = await run.cancel()
             #expect(stopped.cleanup == cleanup, "\(what)")
             #expect(await writer.purged == (cleanup == .deleted ? ["made-Archive", "node-2"] : ["node-2"]), "\(what)")
-            #expect(stopped.message == (cleanup == .deleted ? SaveRuns.cancelled
-                                        : "Cancelled. What was made is in the Trash, not deleted, since something else may be in it."), "\(what)")
+            let said = cleanup == .deleted ? SaveRuns.cancelled
+                : cleanup == .keptInTrash ? "Cancelled. What was made is in the Trash, not deleted, since something else may be in it."
+                : "Cancelled. What was made is in the Trash, not deleted, since HushOS couldn’t check what’s in it."
+            #expect(stopped.message == said, "\(what)")
             #expect(rows.list().isEmpty, "\(what)")
             // Asked from where this device had read the feed to as the run started, not from its beginning.
             #expect(await writer.lookedSince == [41], "\(what)")
@@ -1324,7 +1326,7 @@ let own = SaveSources.ownWriting
         await writer.makeLater()
         #expect(stopped?.cleanup == .left)
         #expect(stopped?.message.contains("Nothing was saved") == false)
-        #expect(stopped?.message.contains("You’ll be asked about it next time.") == true)
+        #expect(stopped?.message.contains("Delete it yourself") == true)
         let row = try #require(rows.list().first)
         #expect(row.nodeIds == ["made-Out"])
         #expect(await SaveRuns.cleanUp(row, writer: writer, journal: rows) == .deleted)
@@ -1595,7 +1597,7 @@ let own = SaveSources.ownWriting
         await writer.set(held: true)
         let stopped = await run.cancel()
         #expect(stopped.cleanup == .left)
-        #expect(stopped.message == "Cancelled. Changes are paused in this family, so what was made is still there. You’ll be asked about it next time.")
+        #expect(stopped.message == "Cancelled. Changes are paused in this family, so what was made is still there. You can delete it once changes are allowed again.")
         #expect(await writer.live.contains("node-1"))
         let row = try #require(rows.list().first)
         #expect(await SaveRuns.cleanUp(row, writer: writer, journal: rows) == .left)
@@ -1951,7 +1953,7 @@ let own = SaveSources.ownWriting
         await writer.refuse("node-1")
         let stopped = await run.cancel()
         #expect(stopped.cleanup == .left)
-        #expect(stopped.message == "Cancelled. Some of what was made may still be there. You’ll be asked about it next time.")
+        #expect(stopped.message == "Cancelled. Some of what was made may still be there or in the Trash. Delete it yourself if you don’t want it.")
     }
 
     /* The network went while a version's parts went up: its completion was never sent, so it isn't said to maybe be saved. */

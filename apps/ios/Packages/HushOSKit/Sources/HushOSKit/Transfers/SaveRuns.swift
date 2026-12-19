@@ -533,15 +533,17 @@ public protocol SaveRunWriter: Sendable {
 /*
  * What a clean-up did with what the run made; `left` when it couldn't finish (no
  * answer, an item refused), and the row stays; `noAccess` when the space is no
- * longer the person's, and the row goes. `keptInTrash`: a folder the run made holds,
- * or may hold, something it didn't put there, so it is left in the Trash, to be put
- * back from there, and never deleted forever (the row goes; the web's `kept-in-trash`).
+ * longer the person's, and the row goes. `keptInTrash`: a folder the run made holds
+ * something it didn't put there, so it is left in the Trash, to be put back from there,
+ * and never deleted forever (the row goes; the web's `kept-in-trash`). `uncheckedInTrash`:
+ * left there the same, since the server didn't say what it holds.
  */
 public enum SaveCleanup: Sendable, Equatable {
-    case deleted, trashed, nothing, left, noAccess, kept, keptInTrash
+    case deleted, trashed, nothing, left, noAccess, kept, keptInTrash, uncheckedInTrash
 
     /* Something of it is still somewhere: said beside a failure's own words. */
-    var leavesSome: Bool { self == .left || self == .keptInTrash }
+    var leavesSome: Bool { self == .left || inTrash }
+    var inTrash: Bool { self == .keptInTrash || self == .uncheckedInTrash }
 }
 
 /* What Keep did: kept (now, or already, perhaps from another screen), gone (deleted meanwhile), or signed out first. */
@@ -653,14 +655,16 @@ public enum SaveRuns {
     /* What a stopped run says: never "nothing was saved" once a new version landed, or while one may (the web's stoppedWords). */
     static func words(_ reason: SaveRunStopped.Reason, shared: Bool, failure: String?, kept: Int, uncertain: Int = 0,
                       remains: SaveCleanup? = nil, held: Bool = false) -> String {
-        // New files or folders that may still be there: the row kept for the next launch (`left`), or out of reach.
+        // New files or folders that may still be there (`left`), or out of reach. The row is kept, but no screen of the app
+        // asks about it yet (interrupted): what was made stays until the person deletes it, and that is what is said.
         // `.nothing` here: after a sign-out, what may stay with nothing more to ask. A family manager's pause kept the
-        // clean-up from them: said as such, the row kept.
-        let left = held && remains == .left ? " Changes are paused in this family, so what was made is still there. You’ll be asked about it next time."
-            : remains == .left ? " Some of what was made may still be there. You’ll be asked about it next time."
+        // clean-up from them: said as such.
+        let left = held && remains == .left ? " Changes are paused in this family, so what was made is still there. You can delete it once changes are allowed again."
+            : remains == .left ? " Some of what was made may still be there or in the Trash. Delete it yourself if you don’t want it."
             : remains == .noAccess ? " Some of what was made may still be there, and you can no longer remove it."
             : remains == .nothing ? " Some of what was made may still be there."
-            : remains == .keptInTrash ? " What was made is in the Trash, not deleted, since something else may be in it." : ""
+            : remains == .keptInTrash ? " What was made is in the Trash, not deleted, since something else may be in it."
+            : remains == .uncheckedInTrash ? " What was made is in the Trash, not deleted, since HushOS couldn’t check what’s in it." : ""
         let opening: String
         switch reason {
         case .cancelled: opening = "Cancelled."
@@ -720,7 +724,9 @@ public enum SaveRuns {
      * never after the network. Never offered, and settled in the background (settleQuietly): a row with nothing made,
      * only reservations to let go (a finished run's stale version, or a version run that ended mid-upload: each aborted,
      * the row gone once none is left without an answer), and one the person already answered "delete" for that waits for
-     * a folder that may still land (only looked for: one found is offered again, never deleted unasked).
+     * a folder that may still land (only looked for: one found is offered again, never deleted unasked). Nothing in the app
+     * calls this, cleanUp or keep yet (only the web asks): until a screen does, what an interrupted run made stays where it
+     * is, and no run promises a question (words).
      */
     public static func interrupted(writer: SaveRunWriter, journal: SaveRunJournal = SaveRunJournal(), now: Date = Date()) async -> [SaveRunRow] {
         await interrupted(writer: writer, journal: journal, now: now, launch: launch)
@@ -832,7 +838,7 @@ public enum SaveRuns {
     public static let creationSettle: TimeInterval = 60 * 60
 
     /*
-     * Removes what an interrupted run made, as a cancel would have, then its row. A folder the row still holds
+     * No caller in the app yet (interrupted). Removes what an interrupted run made, as a cancel would have, then its row. A folder the row still holds
      * uncertain, not found, may still be made: the row stays until a later open finds it or creationSettle has passed.
      */
     public static func cleanUp(_ row: SaveRunRow, writer: SaveRunWriter, journal: SaveRunJournal = SaveRunJournal(),
@@ -1008,7 +1014,7 @@ public enum SaveRuns {
         let discarded = await discard(row.nodeIds, in: row.workspaceId, writer: writer, notFound: notFound, stillOn: stillOn, held: held,
                                       published: published, destinations: row.destinations ?? [], folders: everything ? [] : folders,
                                       since: row.since ?? 0)
-        removed = discarded == .deleted || discarded == .nothing || discarded == .keptInTrash
+        removed = discarded == .deleted || discarded == .nothing || discarded.inTrash
         guard stillOn() else { return signedOutNow() }
         // A folder whose creation got no answer, not found now: the server may still be making it. The row stays.
         let waitingOn = mayExist.intersection(notFound.ids).sorted()
@@ -1029,7 +1035,7 @@ public enum SaveRuns {
         // Said by whether anything may remain: a pause that kept only a reservation (a version never published) keeps
         // the row for later but says nothing remains.
         let pausedHere = held.isHeld && cleanup == .left && someRemain
-        let remains: SaveCleanup? = pausedHere ? .left : someRemain ? (cleanup == .left ? .left : .noAccess) : discarded == .keptInTrash ? .keptInTrash : nil
+        let remains: SaveCleanup? = pausedHere ? .left : someRemain ? (cleanup == .left ? .left : .noAccess) : discarded.inTrash ? discarded : nil
         return (cleanup, kept, uncertain, remains, waiting, onlyWaitingOn, pausedHere)
     }
 
@@ -1069,21 +1075,20 @@ public enum SaveRuns {
             // A folder is deleted forever with everything in it, so the server is asked what is inside first: what someone put
             // there meanwhile is theirs. In the Trash already, nothing more can be put in. No answer: it stays there.
             let looked = inTrash.filter { folders?.contains($0) ?? true }
-            var stays: Set<String> = []
-            if !looked.isEmpty {
-                let changed = try? await writer.changedSince(since, in: workspaceId, while: stillOn)
-                stays = changed.map { staysInTrash(looked, ours: Set(ids).union(published ?? []), $0) } ?? Set(looked)
-            }
+            let changed = looked.isEmpty ? ChangedItems() : try? await writer.changedSince(since, in: workspaceId, while: stillOn)
+            let stays = changed.map { staysInTrash(looked, ours: Set(ids).union(published ?? []), $0) } ?? Set(looked)
+            // Something found inside one, or only no word of what is.
+            let keptAs: SaveCleanup = looked.contains { stays.contains($0) && changed?.parents[$0] != nil } ? .keptInTrash : .uncheckedInTrash
             let going = inTrash.filter { !stays.contains($0) }
             guard stillOn() else { return .left }
-            if going.isEmpty { return .keptInTrash }
+            if going.isEmpty { return keptAs }
             let purged = try await writer.purge(going, in: workspaceId, while: stillOn)
             if going.contains(where: { purged[$0] == .held }) {
                 held?.hold()
                 return .left
             }
             guard going.allSatisfy({ purged[$0] == .done || purged[$0] == .gone }) else { return .left }
-            return going.count < inTrash.count ? .keptInTrash : .deleted
+            return going.count < inTrash.count ? keptAs : .deleted
         } catch {
             return .left
         }

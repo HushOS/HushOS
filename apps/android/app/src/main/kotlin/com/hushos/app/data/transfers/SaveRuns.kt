@@ -413,14 +413,16 @@ sealed interface FolderCount {
 
 /*
  * What a clean-up did; LEFT when it couldn't finish (the row stays), NO_ACCESS when the space is no longer the person's (the
- * row goes). KEPT_IN_TRASH: a folder the run made holds, or may hold, something it didn't put there, so it is left in the
- * Trash, to be put back from there, and never deleted forever (the row goes; the web's `kept-in-trash`).
+ * row goes). KEPT_IN_TRASH: a folder the run made holds something it didn't put there, so it is left in the Trash, to be put
+ * back from there, and never deleted forever (the row goes; the web's `kept-in-trash`). UNCHECKED_IN_TRASH: left there the
+ * same, since the server didn't say what it holds.
  */
 enum class SaveCleanup {
-    DELETED, TRASHED, NOTHING, LEFT, NO_ACCESS, KEPT, KEPT_IN_TRASH;
+    DELETED, TRASHED, NOTHING, LEFT, NO_ACCESS, KEPT, KEPT_IN_TRASH, UNCHECKED_IN_TRASH;
 
     /* Something of it is still somewhere: said beside a failure's own words. */
-    val leavesSome get() = this == LEFT || this == KEPT_IN_TRASH
+    val leavesSome get() = this == LEFT || inTrash
+    val inTrash get() = this == KEPT_IN_TRASH || this == UNCHECKED_IN_TRASH
 }
 
 /* What Keep did: KEPT (now, or already, perhaps from another screen), GONE (deleted meanwhile), SIGNED_OUT. */
@@ -493,15 +495,17 @@ object SaveRuns {
     /* What a stopped run says: never "nothing was saved" once a new version landed, or while one may (the web's stoppedWords). */
     fun words(reason: SaveRunStopped.Reason, shared: Boolean, failure: String?, kept: Int, uncertain: Int = 0, remains: SaveCleanup? = null,
               held: Boolean = false): String {
-        // New files or folders that may still be there: the row kept for the next launch (LEFT), or out of reach. A family
-        // manager's pause kept the clean-up from them: said as such, the row kept.
-        val left = if (held && remains == SaveCleanup.LEFT) " Changes are paused in this family, so what was made is still there. You’ll be asked about it next time."
+        // New files or folders that may still be there (LEFT), or out of reach. The row is kept, but no screen of the app asks
+        // about it yet (interrupted): what was made stays until the person deletes it, and that is what is said. A family
+        // manager's pause kept the clean-up from them: said as such.
+        val left = if (held && remains == SaveCleanup.LEFT) " Changes are paused in this family, so what was made is still there. You can delete it once changes are allowed again."
         else when (remains) {
-            SaveCleanup.LEFT -> " Some of what was made may still be there. You’ll be asked about it next time."
+            SaveCleanup.LEFT -> " Some of what was made may still be there or in the Trash. Delete it yourself if you don’t want it."
             SaveCleanup.NO_ACCESS -> " Some of what was made may still be there, and you can no longer remove it."
             // After a sign-out: what may stay with nothing more to ask.
             SaveCleanup.NOTHING -> " Some of what was made may still be there."
             SaveCleanup.KEPT_IN_TRASH -> " What was made is in the Trash, not deleted, since something else may be in it."
+            SaveCleanup.UNCHECKED_IN_TRASH -> " What was made is in the Trash, not deleted, since HushOS couldn’t check what’s in it."
             else -> ""
         }
         val opening = when (reason) {
@@ -567,7 +571,8 @@ object SaveRuns {
      * Runs another launch left behind, for the next open to offer to delete or keep what they made. Never offered: a row with
      * nothing made (it goes; its uploads are the reservations ledger's, which lets them go: Reservations), and one the person
      * already answered "delete" for that waits for a folder that may still land (only looked for, on a quiet thread of its
-     * own: lookAgain). Call it off the main thread: it reads and writes the journal on disk. It never waits on the network.
+     * own: lookAgain). Nothing in the app calls this, cleanUp or keep yet (only the web asks): until a screen does, what an
+     * interrupted run made stays where it is, and no run promises a question (words). Call it off the main thread: it reads and writes the journal on disk. It never waits on the network.
      */
     fun interrupted(journal: SaveRunJournal, writer: SaveRunWriter, now: Long = System.currentTimeMillis()): List<SaveRunRow> {
         // Only the signed-in account's rows: another's are never touched at all.
@@ -650,7 +655,7 @@ object SaveRuns {
     const val CREATION_SETTLE_MS = 60 * 60 * 1000L
 
     /*
-     * Removes what an interrupted run made, as a cancel would have, then its row. A folder the row still holds uncertain,
+     * No caller in the app yet (interrupted). Removes what an interrupted run made, as a cancel would have, then its row. A folder the row still holds uncertain,
      * not found, may still be made: the row stays until a later launch finds it or CREATION_SETTLE_MS has passed.
      */
     fun cleanUp(row: SaveRunRow, writer: SaveRunWriter, journal: SaveRunJournal, now: Long = System.currentTimeMillis()): SaveCleanup =
@@ -723,7 +728,7 @@ object SaveRuns {
 
     /*
      * What a clean-up did, how many new versions it found landed, how many may have, and whether new files or folders may
-     * still be there (`remains`: LEFT with the row kept, NO_ACCESS out of reach, KEPT_IN_TRASH in the Trash).
+     * still be there (`remains`: LEFT with the row kept, NO_ACCESS out of reach, or left in the Trash).
      */
     internal data class Cleaned(val cleanup: SaveCleanup, val kept: Int, val uncertain: Int, val remains: SaveCleanup? = null, val waiting: Boolean = false,
                                 val onlyWaitingOn: List<String>? = null, val held: Boolean = false)
@@ -797,7 +802,7 @@ object SaveRuns {
         if (!stillOn()) return signedOutNow()
         val discarded = discard(row.nodeIds, row.workspaceId, writer, notFound, stillOn, { held = true }, published, row.destinations,
             if (everything) emptySet() else folders, row.since)
-        removed = discarded == SaveCleanup.DELETED || discarded == SaveCleanup.NOTHING || discarded == SaveCleanup.KEPT_IN_TRASH
+        removed = discarded == SaveCleanup.DELETED || discarded == SaveCleanup.NOTHING || discarded.inTrash
         if (!stillOn()) return signedOutNow()
         // A folder whose creation got no answer, not found now: the server may still be making it. The row stays.
         val waitingOn = mayExist.filter { it in notFound }
@@ -817,7 +822,7 @@ object SaveRuns {
         // row for later but says nothing remains.
         val pausedHere = held && cleanup == SaveCleanup.LEFT && someRemain
         val remains = if (pausedHere) SaveCleanup.LEFT
-        else if (!someRemain) discarded.takeIf { it == SaveCleanup.KEPT_IN_TRASH } else if (cleanup == SaveCleanup.LEFT) SaveCleanup.LEFT else SaveCleanup.NO_ACCESS
+        else if (!someRemain) discarded.takeIf { it.inTrash } else if (cleanup == SaveCleanup.LEFT) SaveCleanup.LEFT else SaveCleanup.NO_ACCESS
         return Cleaned(cleanup, kept, uncertain, remains, waiting, onlyWaitingOn, pausedHere)
     }
 
@@ -853,15 +858,17 @@ object SaveRuns {
             // A folder is deleted forever with everything in it, so the server is asked what is inside first: what someone put
             // there meanwhile is theirs. In the Trash already, nothing more can be put in. No answer: it stays there.
             val looked = inTrash.filter { folders?.contains(it) ?: true }
-            val stays = if (looked.isEmpty()) emptySet() else orUnknown { writer.changedSince(workspaceId, since) }
-                ?.let { staysInTrash(looked, ids + published.orEmpty(), it) } ?: looked.toSet()
+            val changed = if (looked.isEmpty()) ChangedItems(emptyMap()) else orUnknown { writer.changedSince(workspaceId, since) }
+            val stays = changed?.let { staysInTrash(looked, ids + published.orEmpty(), it) } ?: looked.toSet()
+            // Something found inside one, or only no word of what is.
+            val keptAs = if (looked.any { it in stays && changed?.parents?.containsKey(it) == true }) SaveCleanup.KEPT_IN_TRASH else SaveCleanup.UNCHECKED_IN_TRASH
             val going = inTrash - stays
             if (!stillOn()) return SaveCleanup.LEFT
-            if (going.isEmpty()) return SaveCleanup.KEPT_IN_TRASH
+            if (going.isEmpty()) return keptAs
             val purged = writer.purge(going, workspaceId)
             if (going.any { purged[it] == SaveItemFate.HELD }) { onHeld(); return SaveCleanup.LEFT }
             if (going.any { purged[it] != SaveItemFate.DONE && purged[it] != SaveItemFate.GONE }) return SaveCleanup.LEFT
-            if (going.size < inTrash.size) SaveCleanup.KEPT_IN_TRASH else SaveCleanup.DELETED
+            if (going.size < inTrash.size) keptAs else SaveCleanup.DELETED
         } catch (interrupted: InterruptedException) {
             throw interrupted
         } catch (error: Exception) {
@@ -1509,8 +1516,8 @@ class SaveRun private constructor(
 
     /* A stop that couldn't finish its clean-up: the row is kept for the next launch, and what may remain is said so. */
     /*
-     * Said from what the run sent: versions whose completion went out may have been saved; "asked about it next time" only
-     * when a node the next launch offers may be there (an upload-only row is settled quietly, never offered).
+     * Said from what the run sent: versions whose completion went out may have been saved; "may still be there" only
+     * when a new file or folder may be there (an upload-only row leaves nothing to delete).
      */
     private fun leftForLater(reason: SaveRunStopped.Reason, failure: String?): SaveRunStopped = synchronized(lock) {
         val uncertain = row.uploadIds.count { it in completing && it in versionUploads }
