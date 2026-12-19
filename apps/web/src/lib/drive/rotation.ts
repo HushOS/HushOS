@@ -42,31 +42,40 @@ const RETRY_DELAYS_MS = [30_000, 2 * 60_000, 10 * 60_000];
  * said, once, since it is tried again on its own. Each finished rotation is
  * counted on the document, so a test can wait for the door to shut.
  *
- * Once the session it was tried in is over (a lock or a sign-out), one the server holds is not
- * tried again from here: opening Drive resumes it, and both would re-key everything twice. One that
- * never reached the server is known to nobody else, so the same account's later sessions go on.
+ * Once the session it was tried in is over (a lock or a sign-out) it is not tried again from here:
+ * opening Drive resumes one the server holds, and both would re-key everything twice. One that
+ * never reached the server is known to nobody else: it waits (`unsent`) for this account's next
+ * opening, however long that is.
  */
 type KeyChange = {
-    /* The item it began at, said when it fails; null for one resumed. */
-    name: string | null;
+    /* The item it began at, named when it fails; null for one resumed. */
+    node: DriveNode | null;
+    /* Whose it is. */
+    account: string | null;
     work: () => Promise<{ rotated: number } | null>;
+    /* Whether the server said it holds it. */
     held: () => boolean;
+    /* Whether the session of its last try is still the one here. */
+    stands: () => boolean;
 };
+const unsent = new Set<KeyChange>();
+const here = () => authClient.store.getState().unlockedUserId;
 async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0): Promise<void> {
-    const { name } = change;
-    const stands = sessionNow();
-    const account = authClient.store.getState().unlockedUserId;
+    const name = change.node?.name;
+    const stands = (change.stands = sessionNow());
+    unsent.delete(change);
     try {
         await change.work();
         countFinishedRotation();
     } catch (error) {
-        if (!stands() && change.held()) {
+        if (!change.held()) unsent.add(change);
+        if (!stands()) {
             // Drive may have opened again while this held the queue, and resumed nothing then.
             void rotationSettled().then(() => resumePendingRotation(queryClient));
             return;
         }
         const last = attempt >= RETRY_DELAYS_MS.length;
-        if (stands() && (attempt === 0 || last))
+        if (attempt === 0 || last)
             toast.add({
                 type: 'error',
                 title: name
@@ -80,9 +89,7 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
             });
         if (!last)
             setTimeout(() => {
-                if (!account || authClient.store.getState().unlockedUserId !== account) return;
-                if (stands() || !change.held())
-                    void enqueue(() => quietly(queryClient, change, attempt + 1));
+                if (stands()) void enqueue(() => quietly(queryClient, change, attempt + 1));
             }, RETRY_DELAYS_MS[attempt]);
     } finally {
         // Every envelope under the root changed: listings and shares are stale.
@@ -101,7 +108,8 @@ export function rotateAfterRevoke(queryClient: QueryClient, node: DriveNode) {
     // Starting again learns of the rotation the server already holds for the node.
     let started = false;
     const work = () => driveClient.rotate(node, undefined, () => (started = true));
-    return enqueue(() => quietly(queryClient, { name: node.name, work, held: () => started }));
+    const change = { node, account: here(), work, held: () => started, stands: sessionNow() };
+    return enqueue(() => quietly(queryClient, change));
 }
 
 export const CHANGED_SINCE_SHOWN =
@@ -133,9 +141,23 @@ export async function currentNode(queryClient: QueryClient, node: DriveNode): Pr
     return now;
 }
 
-/* On opening Drive: a rotation left unfinished, by this tab or another device. */
+/*
+ * On opening Drive: a rotation left unfinished, by this tab or another device, then those of this
+ * account's that this tab could never tell the server of. One the server turns out to hold (its
+ * answer was lost) is the one resumed, never started over.
+ */
 export function resumePendingRotation(queryClient: QueryClient) {
-    if (!driveClient.pendingRotation() || running) return;
-    const work = () => driveClient.resumeRotation();
-    void enqueue(() => quietly(queryClient, { name: null, work, held: () => true }));
+    const account = here();
+    if (!account || !driveClient.workspace) return;
+    const pending = driveClient.pendingRotation();
+    const left = [...unsent].filter((change) => change.account === account && !change.stands());
+    for (const change of left) unsent.delete(change);
+    const resumed = pending && !running ? pending.nodeId : null;
+    if (resumed) {
+        const work = () => driveClient.resumeRotation();
+        const change = { node: null, account, work, held: () => true, stands: sessionNow() };
+        void enqueue(() => quietly(queryClient, change));
+    }
+    for (const change of left)
+        if (change.node?.id !== resumed) void enqueue(() => quietly(queryClient, change));
 }
