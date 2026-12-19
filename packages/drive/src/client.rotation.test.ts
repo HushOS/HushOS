@@ -6,7 +6,7 @@ import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
 import type { DriveApi, NodeView, RotateNodeWire, RotationWorkNode, UploadNodeInput } from './api';
 import { DriveApiError } from './api';
 import { createDriveClient, type DriveNode, type Rpc } from './client';
-import { createWriteGate, ROW_UNSETTLED } from './write-gate';
+import { createWriteGate, NOT_CAUGHT_UP } from './write-gate';
 import { createMemoryMirror } from './mirror';
 import { createTransferManager } from './transfers';
 
@@ -873,10 +873,10 @@ describe('the device’s copy beside a rotation', () => {
             snapshot: async (ws) => (await copyRead, mirror.snapshot(ws)),
         });
         const building = client.buildCatalogue(WS);
-        await expect.poll(() => client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+        await expect.poll(() => client.writeRefusal(WS, null)).toBe(NOT_CAUGHT_UP);
 
         // Rule 9: a rotation wraps keys under what the worker holds, which may be the device's.
-        await expect(client.rotate(h.row(S) as never)).rejects.toThrow(ROW_UNSETTLED);
+        await expect(client.rotate(h.row(S) as never)).rejects.toThrow(NOT_CAUGHT_UP);
         for (const id of [S, P, Q, C, D]) expect(h.row(id).keyEpoch).not.toBe(TARGET);
         readCopy();
         await building;
@@ -903,7 +903,7 @@ describe('the device’s copy beside a rotation', () => {
         expect(client.writeRefusal(WS, null)).toBeNull();
         const rotating = client.rotate(h.row(S) as never);
         await expect.poll(() => sent).toBe(true);
-        expect(client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+        expect(client.writeRefusal(WS, null)).toBe(NOT_CAUGHT_UP);
         answer();
         await rotating;
         expect(client.writeRefusal(WS, null)).toBeNull();
@@ -985,7 +985,7 @@ describe('the device’s copy beside a rotation', () => {
         const into = client.localListing(ROOT)!.children.find((node) => node.id === M)!;
         expect(dragged.keyEpoch).toBe(3);
         // Not at the head: refused before anything is sealed or sent (docs/fast-open-design.md, rule 9).
-        await expect(client.move(dragged, into)).rejects.toThrow(ROW_UNSETTLED);
+        await expect(client.move(dragged, into)).rejects.toThrow(NOT_CAUGHT_UP);
         release();
         await building;
         // Asked again with the same row once the feed is in: the worker now holds P's key as it

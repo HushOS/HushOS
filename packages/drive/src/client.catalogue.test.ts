@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { deleteDB, openDB } from 'idb';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
     DriveApiError,
     type ChangeFeed,
@@ -11,7 +11,13 @@ import {
 import { createDriveClient, type Rpc } from './client';
 import { createIndexedDbMirror, createMemoryMirror, type TreeMirror } from './mirror';
 import { CHUNK, fakeFile, harness, node as transferNode } from './transfers.harness';
-import { createWriteGate, DRIVE_CLOSED, ROW_UNSETTLED, type WriteGate } from './write-gate';
+import {
+    createWriteGate,
+    DRIVE_CLOSED,
+    NOT_CAUGHT_UP,
+    ROW_UNSETTLED,
+    type WriteGate,
+} from './write-gate';
 import { integrityIssues, PENDING, shownIntegrity } from './trust';
 
 /*
@@ -1947,7 +1953,7 @@ describe('the write gate', () => {
             throw new Error('Failed to fetch');
         };
         await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
-        await expect(api.trash(WS, 'b.md')).rejects.toThrow(ROW_UNSETTLED);
+        await expect(api.trash(WS, 'b.md')).rejects.toThrow(NOT_CAUGHT_UP);
         expect(sent).toEqual(['trash a.md']);
 
         base.changes = changes;
@@ -2163,7 +2169,7 @@ describe('the write gate', () => {
 
         moving.on = true;
         await client.catchUp();
-        await expect(api.trash(WS, 'b.md')).rejects.toThrow(ROW_UNSETTLED);
+        await expect(api.trash(WS, 'b.md')).rejects.toThrow(NOT_CAUGHT_UP);
         // Nothing of the moving mirror was filed.
         expect(client.search('renamed')).toEqual([]);
         expect(client.search('a.md').map((hit) => hit.node.id)).toEqual(['a.md']);
@@ -2249,7 +2255,7 @@ describe('the write gate', () => {
             throw new Error('Failed to fetch');
         };
         await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
-        expect(client.writeRefusal(WS, { items: ['made'] })).toBe(ROW_UNSETTLED);
+        expect(client.writeRefusal(WS, { items: ['made'] })).toBe(NOT_CAUGHT_UP);
     });
 
     test('a build’s refile that finds another tab ahead pulls on through it before filing', async () => {
@@ -2310,7 +2316,7 @@ describe('the write gate', () => {
         await building;
 
         expect(client.catalogueState.phase).toBe('ready');
-        await expect(api.trash(WS, 'a.md')).rejects.toThrow(ROW_UNSETTLED);
+        await expect(api.trash(WS, 'a.md')).rejects.toThrow(NOT_CAUGHT_UP);
         moving.on = false;
         await client.changesSince(WS, await head(s));
         await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
@@ -2340,7 +2346,7 @@ describe('the write gate', () => {
         client.want({ folder: 'docs' });
         const building = client.buildCatalogue(WS);
         await expect.poll(() => client.catalogueState.opened).toBeGreaterThan(0);
-        await expect(api.trash(WS, 'b.md')).rejects.toThrow(ROW_UNSETTLED);
+        await expect(api.trash(WS, 'b.md')).rejects.toThrow(NOT_CAUGHT_UP);
 
         feed.release();
         feedHeard.release();
@@ -2385,13 +2391,53 @@ describe('the write gate', () => {
         // Nothing new is wrapped under what it made: the feed may have re-keyed it meanwhile.
         await expect(
             api.createFolders(WS, [{ id: 'inner', parentId: 'made' }] as never),
-        ).rejects.toThrow(ROW_UNSETTLED);
-        await expect(api.trashBatch(WS, ['made', 'a.md'])).rejects.toThrow(ROW_UNSETTLED);
-        await expect(api.trash(WS, 'a.md')).rejects.toThrow(ROW_UNSETTLED);
+        ).rejects.toThrow(NOT_CAUGHT_UP);
+        await expect(api.trashBatch(WS, ['made', 'a.md'])).rejects.toThrow(NOT_CAUGHT_UP);
+        await expect(api.trash(WS, 'a.md')).rejects.toThrow(NOT_CAUGHT_UP);
         await expect(
             api.createFolders(WS, [{ id: 'beside', parentId: 'root' }] as never),
-        ).rejects.toThrow(ROW_UNSETTLED);
+        ).rejects.toThrow(NOT_CAUGHT_UP);
         expect(sent).toHaveLength(3);
+    });
+
+    test('queued work behind after one failed poll catches the feed up itself, with no other poll (a hidden tab)', async () => {
+        const s = shelves();
+        const { client, base } = await builtTab(s, { graceMs: 60_000 });
+        const changes = base.changes.bind(base);
+        base.changes = async () => {
+            throw new Error('Failed to fetch');
+        };
+        await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+        base.changes = changes;
+        s.rename('a.md', 'a-renamed.md');
+        await client.admitWrite(WS);
+        expect(client.writeRefusal(WS, null)).toBeNull();
+        expect(client.search('renamed').map((hit) => hit.node.id)).toEqual(['a.md']);
+    });
+
+    test('queued work through an outage asks again a few times, then says the connection, never another device', async () => {
+        const s = shelves();
+        const { client, base } = await builtTab(s, { graceMs: 15_000 });
+        vi.useFakeTimers();
+        try {
+            let asked = 0;
+            base.changes = async () => {
+                asked++;
+                throw new Error('Failed to fetch');
+            };
+            await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
+            asked = 0;
+            const waiting = [1, 2, 3, 4, 5, 6].map(() =>
+                client.admitWrite(WS).catch((error: Error) => error.message),
+            );
+            await vi.advanceTimersByTimeAsync(15_000);
+            expect(await Promise.all(waiting)).toEqual(waiting.map(() => NOT_CAUGHT_UP));
+            // Again after the first, but six uploads waiting don't each hammer the server.
+            expect(asked).toBeGreaterThan(2);
+            expect(asked).toBeLessThan(15);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     test('queued work waiting for the feed when its client closes is refused as that place’s, never let through', async () => {
@@ -2463,7 +2509,7 @@ describe('the write gate', () => {
         const building = client.buildCatalogue(WS);
         await expect.poll(() => holding.reached).toBe(true);
         // The pull is in, the rows are opening again: not yet.
-        expect(client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+        expect(client.writeRefusal(WS, null)).toBe(NOT_CAUGHT_UP);
         reopened.release();
         await building;
         expect(client.catalogueState.phase).toBe('ready');
@@ -2541,7 +2587,7 @@ describe('the write gate', () => {
         };
         await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
         expect(client.writeRefusal(WS, { items: ['sibling'] })).toBeNull();
-        expect(client.writeRefusal(WS, { items: ['u2'] })).toBe(ROW_UNSETTLED);
+        expect(client.writeRefusal(WS, { items: ['u2'] })).toBe(NOT_CAUGHT_UP);
     });
 
     test('a creation answered after a lock exempts nothing in the next session', async () => {
@@ -2561,7 +2607,7 @@ describe('the write gate', () => {
             throw new Error('Failed to fetch');
         };
         await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
-        expect(client.writeRefusal(WS, { items: ['late'] })).toBe(ROW_UNSETTLED);
+        expect(client.writeRefusal(WS, { items: ['late'] })).toBe(NOT_CAUGHT_UP);
     });
 
     test('a cold build whose copy another tab cleared before it was read takes the tree in again', async () => {
@@ -2786,7 +2832,7 @@ describe('the write gate', () => {
         failing.on = true;
         await client.buildCatalogue(WS).catch(() => {});
         failing.on = false;
-        expect(client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+        expect(client.writeRefusal(WS, null)).toBe(NOT_CAUGHT_UP);
         s.rename('a.md', 'a-renamed.md');
         await client.changesSince(WS, 0);
         await expect.poll(() => client.catalogueState.phase).toBe('ready');
@@ -2894,7 +2940,7 @@ describe('the write gate', () => {
             throw new Error('Failed to fetch');
         };
         await expect(client.changesSince(WS, 0)).rejects.toThrow('Failed to fetch');
-        expect(client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+        expect(client.writeRefusal(WS, null)).toBe(NOT_CAUGHT_UP);
         expect(shown()).toEqual(before);
     });
 });

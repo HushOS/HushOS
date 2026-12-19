@@ -9,7 +9,7 @@ import { DriveApiError, type ChangeFeed, type DriveApi, type NodeView } from './
 import { createDriveClient, type DriveClientOptions, type DriveNode, type Rpc } from './client';
 import { createIndexedDbMirror, createMemoryMirror, type TreeMirror } from './mirror';
 import { emptyRegistry } from './tags';
-import { createWriteGate, ROW_UNSETTLED } from './write-gate';
+import { createWriteGate, NOT_CAUGHT_UP, ROW_UNSETTLED } from './write-gate';
 
 /*
  * A reload draws from the workspace this device kept, before the server answers
@@ -999,9 +999,9 @@ describe('sharing through the write gate', () => {
 
         await expect(
             h.client.revokeShare(notes, { id: 's1', grantee: { id: 'sam' } } as never),
-        ).rejects.toThrow(ROW_UNSETTLED);
+        ).rejects.toThrow(NOT_CAUGHT_UP);
         await expect(h.client.revokeLink(notes, { id: 'l1' } as never)).rejects.toThrow(
-            ROW_UNSETTLED,
+            NOT_CAUGHT_UP,
         );
         expect(shares).toEqual({ notes: ['sam'] });
         expect(links).toEqual({ l1: 'notes' });
@@ -1080,7 +1080,7 @@ describe('sharing through the write gate', () => {
                 granteeUserId: 'sam',
                 record: null,
             }),
-        ).rejects.toThrow(ROW_UNSETTLED);
+        ).rejects.toThrow(NOT_CAUGHT_UP);
         expect(pending).toEqual([]);
         expect(h.sent).toEqual([]);
     });

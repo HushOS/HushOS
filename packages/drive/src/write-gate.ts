@@ -10,6 +10,9 @@ import type { DriveApi } from './api';
 
 /* What a refused write says. Asked again once the feed has caught up, it goes. */
 export const ROW_UNSETTLED = 'This folder changed on another device. Try again in a moment.';
+/* The same when no such change was heard of: the feed is out of reach, or the folder still opening. */
+export const NOT_CAUGHT_UP =
+    'HushOS hasn’t caught up with this folder yet. Check your connection and try again.';
 
 /*
  * What queued work waiting for the feed says when its place's client closes first: that place's

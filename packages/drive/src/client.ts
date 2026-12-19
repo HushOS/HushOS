@@ -76,6 +76,7 @@ import {
     isUnsent,
     markUnsent,
     DRIVE_CLOSED,
+    NOT_CAUGHT_UP,
     ROW_UNSETTLED,
     WriteRefused,
     type Naming,
@@ -1838,6 +1839,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
     async function withdrawNow(workspaceId: string, error: unknown) {
         const pulling = feedChain;
+        withdrawn = true;
         // This account's own drive: neither its confirmation nor one on its way stands any more.
         if (ownDrive && (workspace ?? kept)?.workspaceId === workspaceId) {
             retired.add(workspaceId);
@@ -1881,6 +1883,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         setCatalogueState(state);
     }
 
+    /* The server refused this account the workspace: nothing builds it again until a page asks. */
+    let withdrawn = false;
     /* A withdrawal still clearing the device's copy: a build waits for it. */
     let withdrawing: Promise<void> | null = null;
     /* A poll's news that came while a build ran: taken in before the build says it is ready. */
@@ -2020,7 +2024,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const ours = (id: string) => here.made.get(id)?.every((seq) => here.seqs.has(seq));
             if (naming.items.every(ours)) return null;
         }
-        return ROW_UNSETTLED;
+        // Another device is blamed only for what was heard of it, never for a feed out of reach.
+        const unheard = buildPending || clearedFail < failSeq || keyChanges > 0;
+        return unheard ? NOT_CAUGHT_UP : ROW_UNSETTLED;
     }
     function noteMade(workspaceId: string, made: { items: readonly string[]; upload?: string }) {
         const here = ownIn(workspaceId);
@@ -2055,7 +2061,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /*
      * Lets queued work start now, or once the feed has caught up: the transfer manager's `writable`,
      * before it mints or seals, and a rotation between two batches. Never asked inside an operation,
-     * whose own checks would go stale meanwhile. One that can't catch up within the grace (the feed
+     * whose own checks would go stale meanwhile. It brings the feed in itself, at once and then at
+     * longer and longer intervals: the app's own poll stops while its tab is hidden. One that can't catch up within the grace (the feed
      * out of reach, a catch-up that keeps failing) is refused, with nothing sealed or sent. Closed
      * meanwhile (a lock, a family folder let go of): refused as this place's, never as a lock of
      * everything (`DRIVE_CLOSED`).
@@ -2074,6 +2081,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 await new Promise<void>((resolve, reject) => {
                     headWaiters.add((waiter = { resolve, reject }));
                     timer = setTimeout(resolve, left);
+                    void bringIn(workspaceId);
                 });
             } finally {
                 clearTimeout(timer);
@@ -2082,6 +2090,22 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // Closed meanwhile: refused, whatever the gate says of the next session.
             if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
         }
+    }
+    /* One for everything that waits, so six uploads don't each ask the server again. */
+    let bringing = false;
+    async function bringIn(workspaceId: string) {
+        if (bringing) return;
+        bringing = true;
+        for (let pause = 1_000; headWaiters.size; pause = Math.min(2 * pause, 4_000)) {
+            // Not while a build runs, which catches up itself, nor for a key change alone.
+            if (!building && !settledNow())
+                await (
+                    standing || withdrawn ? ingest(workspaceId) : buildCatalogue(workspaceId)
+                ).catch(() => {});
+            if (settledNow()) break;
+            await new Promise((resolve) => setTimeout(resolve, pause));
+        }
+        bringing = false;
     }
     /*
      * Rows of the device's copy as a build or refile files them: each one's key epoch is the
@@ -2207,6 +2231,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (catalogueWorkspace === workspaceId && catalogueState.phase === 'ready')
             return Promise.resolve();
         const startedIn = generation;
+        withdrawn = false;
         building = (async () => {
             try {
                 // One workspace per device: another account's tree is not kept beside this one.
