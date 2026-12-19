@@ -64,6 +64,9 @@ class DriveViewModelTest {
     @After
     fun close() {
         model.viewModelScope.cancel()
+        // What Compose posted for a state written last is run: left on a main thread about to be reset, it would stop every
+        // later test in this process from being told of a state's change.
+        main()
         server.close()
     }
 
