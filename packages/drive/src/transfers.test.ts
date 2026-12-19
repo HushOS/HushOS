@@ -644,6 +644,92 @@ describe('transfer manager', () => {
         expect(h.journal.entries.size).toBe(0);
     });
 
+    test.each([false, true])(
+        'a cancel while any step of it waits for the drive has the worker make and open nothing after (a conflict to attach: %s)',
+        async (conflict) => {
+            const sealing = [
+                'driveCreateNodes',
+                'driveUploadPrepare',
+                'driveUploadReopen',
+                'driveUploadRewrap',
+            ];
+            let held = 0;
+            for (let nth = 1; ; nth++) {
+                let waits = 0;
+                let release: (() => void) | undefined;
+                const h = harness({
+                    conflict,
+                    writable: async () => {
+                        if (++waits === nth) await new Promise<void>((done) => (release = done));
+                    },
+                });
+                const [id] = h.manager.enqueue([
+                    { file: fakeFile(CHUNK), parent: node('root', null) },
+                ]);
+                await settle(2_000);
+                // Every wait of it was held once.
+                if (!release) break;
+                held++;
+                await h.manager.cancel(id!);
+                const after = h.calls.length;
+                expect(h.calls).toContain('driveUploadForget');
+                release();
+                await settle(2_000);
+                // Held in the worker from here on, nothing would have it forget the key.
+                expect(h.calls.slice(after).filter((call) => sealing.includes(call))).toEqual([]);
+                expect(h.item(id!).status).toBe('cancelled');
+            }
+            expect(held).toBeGreaterThan(conflict ? 5 : 2);
+        },
+    );
+
+    test.each(['resume', 'retry'] as const)(
+        'a cancel while a %s after a lock waits for the drive stays a cancel',
+        async (how) => {
+            let release: (() => void) | undefined;
+            let waiting = false;
+            let locking = false;
+            const h = harness({
+                writable: async () => {
+                    if (waiting) await new Promise<void>((done) => (release = done));
+                },
+                send: async (_objectId, index) => {
+                    if (locking) throw new Error('Your account was locked. Please try again.');
+                    return { ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 };
+                },
+            });
+            const file = () => ({ file: fakeFile(CHUNK), parent: node('root', null) });
+            // To be tried again: its completion refused, then the keys gone with another's lock.
+            if (how === 'retry')
+                h.api.completeUpload = async () => {
+                    throw new DriveApiError('Nope.', 'invalid', 400);
+                };
+            else locking = true;
+            const [id] = h.manager.enqueue([file()]);
+            await settle(2_000);
+            if (how === 'retry') {
+                expect(h.item(id!).status).toBe('failed');
+                locking = true;
+                h.manager.enqueue([file()]);
+                await settle(2_000);
+            } else expect(h.item(id!).status).toBe('paused');
+            locking = false;
+            waiting = true;
+            const begun = h.server.uploads.size;
+            const again = h.manager[how](id!);
+            await settle(10);
+            expect(release).toBeDefined();
+            await h.manager.cancel(id!);
+            waiting = false;
+            release!();
+            await again;
+            await settle(2_000);
+            expect(h.item(id!).status).toBe('cancelled');
+            expect(h.calls).not.toContain('driveUploadReopen');
+            expect(h.server.uploads.size).toBe(begun);
+        },
+    );
+
     test('a cancel whose worker steps outlast a sign-out sends no abort for that session', async () => {
         let open = true;
         let generation = 1;
