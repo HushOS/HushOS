@@ -1,0 +1,47 @@
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_b87be85a0d156c 215
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_94a0e560c59fda 58,840,922,925-926,929-933,1062,1400,1403,1413-1414,1861-1864,1881,2501-2502
+apps/ios/App/Drive/FolderPlaces.swift
+  s_4677cab5ae2f49::t_16f0b4ae3d52b6 11-13
+apps/ios/App/Drive/NodeActions.swift
+  s_4677cab5ae2f49::t_9790943804982f 53,64,66,68,177,230,232,249
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/FolderCapabilities.swift
+  s_4677cab5ae2f49::t_ed010e7b07d642 226-229
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/FolderRelist.swift
+  s_4677cab5ae2f49::t_ab3e9071556743 11-13,15-19,21-26,28-36,38,40-70,102-103,105-112
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/PendingRows.swift
+  s_4677cab5ae2f49::t_a01c8df7ed0061 411-416
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Shares.swift
+  s_4677cab5ae2f49::t_0fadfba28cc24a 17-18
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/UnreadableItem.swift
+  s_4677cab5ae2f49::t_751630272aa902 34-35,37-38
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Catalogue.swift
+  s_4677cab5ae2f49::t_bf708ade639ded 763,769
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_b94a3f2bcbc0b4 1221-1222,1227,1244
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  s_4677cab5ae2f49::t_a3810d3caf4661 472-474,476,489-506
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/FolderRelistTests.swift
+  s_4677cab5ae2f49::t_bb0a9225345578 16-19,29,35-41,43,51,57-59,69-89,91-95,98-112,114-145
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/MoveRecoveryTests.swift
+  s_4677cab5ae2f49::t_ef812596e72dcc 47-51
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/PendingWritesTests.swift
+  s_4677cab5ae2f49::t_83b7f54c8e0f91 304,307,312,386
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9cf4e1542f1c0adfda16f8a9bc728dd24b338644",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
