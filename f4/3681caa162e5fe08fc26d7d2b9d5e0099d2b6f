@@ -1,0 +1,14 @@
+packages/crypto/fuzz/seeds.ts
+  h_f7ba60a6997566 847-850
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f43681caa162e5fe08fc26d7d2b9d5e0099d2b6f",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
