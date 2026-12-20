@@ -112,11 +112,13 @@ The owner's device (in a family, a manager's) may **park** an item only when its
 
 ## 7. Pull requests
 
-1. **Keep what a move, restore or rename replaces:** server and all three clients. The documents' fix follows on its own.
-2. **The web's walk goes past broken items**, as the phones do.
-3. **The record:** server only.
-4. **Acting on it:** web, iPhone and Android together.
-5. **Parking:** server and all three clients.
+Reordered 2026-12-20: one item whose name alone doesn't open holds up every later change in the drive, so section 4 comes before the record.
+
+1. **Keep what a move, restore or rename replaces:** the server first, then all three clients. The documents' fix follows on its own.
+2. **The walk goes past broken items:** done, on the web (#667) and Android (#666).
+3. **Carry and park** (section 4): server and all three clients.
+4. **The record:** server only.
+5. **Acting on it:** web, iPhone and Android together.
 
 ## 8. Tests
 
@@ -131,10 +133,12 @@ The owner's device (in a family, a manager's) may **park** an item only when its
 - A network error in the walk parks nothing; 200 planted items park, keep their rows, and another item's change runs.
 - A grantee's replies carry no kept row, mark or `keysDue`.
 
-## 9. Questions for the owner
+## 9. Decided
 
-1. Repair a broken move without asking? _Yes, and say so on the item._
-2. Should moving an item out of a share change its keys? _Not now: every move would cost a change._
-3. Should a link reaching its end date owe one? _No._
-4. May a phone do another device's change on mobile data? _No._
-5. Say nothing about keys while a change is owed? _Yes: only the phones' present words when no answer came._
+By the owner, 2026-12-20:
+
+1. **A broken move is repaired without asking,** and the item says so.
+2. **Moving an item out of a share doesn't change its keys,** for now: every move would cost a change.
+3. **A link reaching its end date owes nothing.** It can still be extended; turning it off owes one.
+4. **A phone finishes another device's change on any connection,** mobile data included. It doesn't wait for Wi-Fi.
+5. **Nothing is said about keys while a change is owed,** beyond the phones' words when no answer came, and an item in the way that only the person can clear.
