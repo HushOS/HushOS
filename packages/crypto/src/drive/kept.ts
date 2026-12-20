@@ -74,9 +74,9 @@ export type KeptVerdict = { id: string; changeSeq: number } & (
     | {
           do: 'repair';
           /*
-           * Its present key isn't the right one. `back`: the right one is put back, by a move. False
-           * in a family folder, when a key that was taken away leads to it: then only the key change
-           * opens with it. `from`: the folders it was kept from. `out`: the folder it is in now will
+           * Its present key isn't the right one, or doesn't open. `back`: the right one is put back,
+           * by a move. False when nothing says which is right, or, in a family folder, when a key
+           * that was taken away leads to it: the key change opens what is there with each. `from`: the folders it was kept from. `out`: the folder it is in now will
            * never open, so it goes back to one of those, or to the top one.
            */
           key: { back: boolean; from: string[]; out: boolean } | null;
@@ -89,25 +89,30 @@ export type KeptVerdict = { id: string; changeSeq: number } & (
       }
     /*
      * Not now: a folder above it is repaired first; a key change has to finish; it is in the Trash;
-     * or it is sealed in a format this client doesn't read.
+     * it is sealed in a format this client doesn't read; or the page was too much, and the item has
+     * to be asked for by itself.
      */
-    | { do: 'wait'; for: 'folder' | 'key-change' | 'trash' | 'format' }
-    /* Nothing here says which key is right, or no name opens. */
+    | { do: 'wait'; for: 'folder' | 'key-change' | 'trash' | 'format' | 'alone' }
+    /* Nothing here opens it, or its name. What is kept stays. */
     | { do: 'stuck'; what: 'key' | 'name' }
 );
 /* A key of an item or a folder, as opened. `writes`: in a family folder, whether it may be put back. */
 export type KeptKey = { key: Uint8Array; writes: boolean };
 export type KeptOpened = {
     verdicts: KeptVerdict[];
-    /* The right key of each item whose key goes back, and the name of each whose name does. */
+    /* The key to wrap or seal a name with for each repair that does either, and each name to seal. */
     right: Map<string, KeptKey>;
     names: Map<string, NodeMetadata>;
     /* Every key any of the items and folders above them has had, by `keptRef`: a key change tries each. */
     keys: Map<string, KeptKey[]>;
 };
 
-/* About a second of work on a phone. A page of honest moves takes one for each wrapped key on it. */
+/*
+ * About a second of work on a phone; ten for an item asked for by itself. A page of honest moves takes
+ * one for each wrapped key on it.
+ */
 export const KEPT_TRIES = 20_000;
+export const KEPT_TRIES_ALONE = 200_000;
 const SUITE = 1;
 
 export const keptRef = (nodeId: string, keyEpoch: number) => `${nodeId}:${keyEpoch}`;
@@ -134,7 +139,7 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
     const wraps: Wrap[] = [];
     const under = new Map<string, Wrap[]>();
     const of = new Map<string, Wrap[]>();
-    let left = input.tries ?? KEPT_TRIES;
+    let left = input.tries ?? (page.items.length > 1 ? KEPT_TRIES : KEPT_TRIES_ALONE);
     let cut = page.cut;
 
     function wrap(
@@ -331,9 +336,7 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
      * folder with no key at all, or with a wrap that didn't open under such a folder.
      */
     const closed = new Set<string>();
-    for (const at of new Set([...under.keys(), ...of.keys()]))
-        if (!keys.get(at) || (cut && of.get(at)?.some((each) => !each.opened.length)))
-            closed.add(at);
+    for (const at of new Set([...under.keys(), ...of.keys()])) if (!keys.get(at)) closed.add(at);
     for (let before = -1; before !== closed.size;) {
         before = closed.size;
         for (const each of wraps)
@@ -377,12 +380,24 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
     }
     /*
      * Which of an item's keys is the one it was made with, or last given by a key change: the one its
-     * oldest name is under. The first name replaced at an epoch is always kept, so whoever swapped
-     * the key and renamed the item left that one behind. With no name to go by, the only key there is.
+     * oldest name at this epoch is under. Nobody but the owner can choose that one. Whoever made the
+     * item, or changed its keys, sealed the name and the key together, and the first rename after that
+     * leaves it kept, whoever sends it: the owner's device is let off only while the item has no
+     * kept key, and then its key is the one it always had.
+     *
+     * Where that name doesn't open, no later one is asked: whoever swapped the key may have written
+     * it. One key is then the only one there is, and of several none is called right.
      */
     async function rightKey(item: KeptItem) {
         const held = keys.get(keptRef(item.node.id, item.node.keyEpoch)) ?? [];
-        return (await namesOf(item))[0]?.under ?? (held.length === 1 ? held[0]! : null);
+        const oldest = Math.min(
+            item.node.metadataVersion,
+            ...item.names
+                .filter((name) => name.keyEpoch === item.node.keyEpoch)
+                .map((name) => name.metadataVersion),
+        );
+        const witness = (await namesOf(item)).find(({ version }) => version === oldest);
+        return witness?.under ?? (held.length === 1 ? held[0]! : null);
     }
 
     /* How it stands with the folder an item is in, from the top: the first one that isn't as it should be. */
@@ -402,9 +417,13 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
             else {
                 const key = live.get(nodeId)!.get(item.node.keyEpoch);
                 const right = await rightKey(item);
-                // The top folder has nowhere to move anything out to.
-                if (right ? key !== right : !key)
-                    now = right || !item.node.parentId ? 'repaired-first' : 'never-opens';
+                // It has no key to be repaired with, for certain. And the top folder has nowhere to
+                // move anything out to.
+                const never =
+                    !keys.get(keptRef(nodeId, item.node.keyEpoch)) &&
+                    !cut &&
+                    item.node.parentId !== null;
+                if (right ? key !== right : !key) now = never ? 'never-opens' : 'repaired-first';
                 else if (item.node.trashedAt) now = 'trash';
             }
         standings.set(nodeId, now);
@@ -423,11 +442,12 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
         const own = rows.filter(({ wrap: row }) => row.keyEpoch === node.keyEpoch);
         const held = keys.get(keptRef(node.id, node.keyEpoch)) ?? [];
         const now = live.get(node.id)!.get(node.keyEpoch);
-        const unknown = own.some(
-            ({ wrap: row }) =>
-                !row.opened.length &&
-                (cut || closed.has(keptRef(row.parentId, row.parentKeyEpoch))),
-        );
+        const unknown =
+            cut ||
+            own.some(
+                ({ wrap: row }) =>
+                    !row.opened.length && closed.has(keptRef(row.parentId, row.parentKeyEpoch)),
+            );
         const opened = await namesOf(item);
         const goes = opened.at(-1);
         const named = goes?.version === node.metadataVersion;
@@ -439,16 +459,22 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
         if (folder === 'format') return { ...id, do: 'wait', for: 'format' };
         if (folder === 'repaired-first') return { ...id, do: 'wait', for: 'folder' };
         if (folder === 'trash' || node.trashedAt) return { ...id, do: 'wait', for: 'trash' };
+        if (!held.length) return { ...id, do: 'stuck', what: 'key' };
         const good = await rightKey(item);
-        if (!good) return { ...id, do: 'stuck', what: 'key' };
         const out = folder === 'never-opens';
-        const wrong = out || now !== good;
-        if (out && !good.writes) return { ...id, do: 'stuck', what: 'key' };
-        if (!goes && (!wrong || !good.writes)) return { ...id, do: 'stuck', what: 'name' };
-        const renamed = goes && !(named && goes.under === good) ? goes : null;
-        if (wrong) right.set(node.id, good);
+        const back = good !== null && good.writes && (out || now !== good);
+        // Out of there it needs a key to take along, and nothing says which.
+        if (out && !back) return { ...id, do: 'stuck', what: 'key' };
+        // What a name is sealed under: the item's key as it will be, or is.
+        const under = back ? good : now;
+        // A present name under another of its keys is opened by the key change, its writer kept.
+        const renamed = named && (!back || goes.under === good) ? null : goes;
+        if (renamed === undefined ? !back : renamed && !under)
+            return { ...id, do: 'stuck', what: 'name' };
+        if (under) right.set(node.id, under);
         if (renamed) names.set(node.id, renamed.metadata);
         const otherKeys = held.length > 1 || unknown || item.needsNewKeys;
+        const wrong = back || !now || (good !== null && now !== good);
         const people = new Set(
             wrong || otherKeys ? own.map(({ by }) => by) : [node.metadataSigner?.id ?? null],
         );
@@ -457,12 +483,12 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
             do: 'repair',
             key: wrong
                 ? {
-                      back: good.writes,
+                      back,
                       from: [
                           ...new Set(
                               own
                                   .filter(({ wrap: row }) =>
-                                      row.opened.some(({ to }) => to === good),
+                                      row.opened.some(({ to }) => !good || to === good),
                                   )
                                   .map(({ wrap: row }) => row.parentId),
                           ),
@@ -476,6 +502,17 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
         };
     }
     const verdicts: KeptVerdict[] = [];
-    for (const item of page.items) verdicts.push(await judge(item));
+    // Nothing is confirmed, or repaired, from part of what is kept: each item is asked for by itself.
+    for (const item of page.items)
+        verdicts.push(
+            cut && page.items.length > 1
+                ? {
+                      id: item.node.id,
+                      changeSeq: item.node.changeSeq ?? 0,
+                      do: 'wait',
+                      for: 'alone',
+                  }
+                : await judge(item),
+        );
     return { verdicts, right, names, keys };
 }

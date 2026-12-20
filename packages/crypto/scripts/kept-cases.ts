@@ -102,7 +102,7 @@ const keptFrom = (from: KeptDriveNode[]) => from.map((folder) => folder.id).sort
 const back = (...from: KeptDriveNode[]) => ({
     key: { back: true, from: keptFrom(from), out: false },
 });
-/* The key change alone puts it right: the key was reached through one that is no longer to be used. */
+/* The key change alone puts it right: no key is put back. */
 const changed = (...from: KeptDriveNode[]) => ({
     key: { back: false, from: keptFrom(from), out: false },
 });
@@ -327,6 +327,41 @@ await add('a name that never opened', async ({ root, make, rename }) => {
     await rename(item, { by: DAVE, envelope: garbage('and since') });
     return [{ item, verdict: { do: 'stuck', what: 'name' }, keys: [item.key] }];
 });
+await add(
+    'swapped and renamed, the name before it never opened: no key is called right',
+    async (d) => {
+        const photos = await d.make('photos', d.root);
+        const item = await d.make('item', photos);
+        item.metadataEnvelope = garbage('before any of it');
+        const other = keyOf('with no witness');
+        await d.move(item, d.root, { key: other });
+        await d.rename(item, { name: 'Their name' });
+        // Nothing goes back: the key change opens what is inside with both.
+        return [{ item, verdict: repair({}), keys: [item.key, other] }];
+    },
+);
+await add('the same, with a present key that opens for nobody', async (drive) => {
+    const { root, make, move, rename } = drive;
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    item.metadataEnvelope = garbage('before all of it');
+    const other = keyOf('with no witness either');
+    await move(item, root, { key: other });
+    await rename(item, { name: 'Their name' });
+    await move(item, photos, { envelope: garbage('over both') });
+    return [{ item, verdict: repair(changed(photos, root)), keys: [item.key, other] }];
+});
+await add('the same, in a folder that opens for nobody', async (drive) => {
+    const { root, make, move, rename } = drive;
+    const shut = await make('shut', root, { by: CAROL, envelope: garbage('a folder') });
+    const item = await make('item', root);
+    item.metadataEnvelope = garbage('before that');
+    const other = keyOf('with no witness, left in there');
+    await move(item, root, { key: other });
+    await rename(item, { name: 'Their name' });
+    await move(item, shut);
+    return [{ item, verdict: { do: 'stuck', what: 'key' }, keys: [item.key, other] }];
+});
 await add('a key that never opened', async ({ root, make, move }) => {
     const item = await make('item', root, { envelope: garbage('never') });
     await move(item, root, { envelope: garbage('nor since') });
@@ -369,6 +404,45 @@ await add('in a format from later than this client', async ({ root, make, move }
         { item: inside, verdict, keys: [inside.key] },
     ];
 });
+const cutShort = (input: KeptInput) => ({ ...input, page: { ...input.page, cut: true } });
+await add('steps the server left out, of more than one item', async ({ root, make, move }) => {
+    const [item, other] = [await make('item', root), await make('other', root)];
+    await move(item, root);
+    await move(other, root, { envelope: garbage('cut, one of two') });
+    const verdict = { do: 'wait', for: 'alone' } as const;
+    return {
+        expected: [item, other].map((each) => ({ item: each, verdict, keys: [each.key] })),
+        change: cutShort,
+    };
+});
+await add('steps the server left out, of an honest move by itself', async (drive) => {
+    const item = await drive.make('item', drive.root);
+    await drive.move(item, drive.root);
+    // Never a confirm: new keys settle it.
+    return { expected: [{ item, verdict: repair({}), keys: [item.key] }], change: cutShort };
+});
+await add('steps the server left out, the folder’s own key among them', async (drive) => {
+    const { root, make, move } = drive;
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    await move(photos, root, { envelope: garbage('a folder, cut') });
+    await move(item, photos, { envelope: garbage('in it, cut') });
+    return {
+        expected: [{ item, verdict: { do: 'wait', for: 'folder' }, keys: [] }],
+        change: ({ page, ...input }) => ({
+            ...input,
+            page: {
+                items: page.items.filter(({ node }) => node.id === item.id),
+                above: page.items
+                    .filter(({ node }) => node.id === photos.id)
+                    .map((folder) => ({ ...folder, keys: [] }))
+                    .concat(page.above),
+                steps: page.steps.filter((step) => step.nodeId !== photos.id),
+                cut: true,
+            },
+        }),
+    };
+});
 await add('steps the server left out', async ({ root, make, move }) => {
     const photos = await make('photos', root);
     const item = await make('item', photos);
@@ -377,7 +451,7 @@ await add('steps the server left out', async ({ root, make, move }) => {
     await move(item, root);
     return {
         expected: [{ item, verdict: repair({}), keys: [item.key] }],
-        change: (input) => ({ ...input, page: { ...input.page, cut: true } }),
+        change: cutShort,
     };
 });
 await add('more to try than one page may take', async ({ root, make, move }) => {
