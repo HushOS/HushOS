@@ -1,131 +1,128 @@
-# Key changes still owed
+# Key changes still owed, and envelopes worth keeping
 
-Proposed 2026-12-20. Nothing here is built.
+Proposed 2026-12-20, revised after review. Nothing is built, and the gaps come from reading the code, not from reproducing them.
 
-When a share or link is stopped, the server refuses that person at once. Then an owner's device gives the item, and everything in it, new keys. In a personal drive the server keeps no record that this second step is owed, so a closed tab or a lost phone can lose it.
+Two gaps in a personal drive:
 
-**Proposal:** use the record families already have (`family_rekeys_due`) for personal drives too.
+- **Data loss:** one move by an editor can shut the owner out of a folder for good.
+- **A lost key change:** after a share is stopped, an owner's device gives the item new keys. The server keeps no record that this is owed, so a closed tab or a lost phone loses it.
 
-## 1. What families do today
+## 1. Writes that replace an envelope the owner needs
 
-- **Set:** ending a share or link writes one row (folder, item, time) in the same transaction (`rekeyDue`).
-- **Worked by:** the device that ended it, at once; later any manager's device, after a family check (`GET /drive/workspaces/:id/rekeys`). A top folder waits for Replace keys. All three clients do this.
-- **Cleared:** by `rotateNodeIn`, in the transaction that stores that item's own new key.
+| Write                                   | Who                   | What the owner can recover today                                                              |
+| --------------------------------------- | --------------------- | --------------------------------------------------------------------------------------------- |
+| Move                                    | Editor, family member | **Nothing.** The item's only wrapped key is overwritten. So is the way into everything inside |
+| Rename (name, colour, other attributes) | Editor, family member | Not the name. The contents' keys are safe, but the item reads as broken                       |
+| New version                             | Editor, family member | The version before, for 30 days. A second upload or a discard ends it                         |
+| Restore to the top folder               | Family member         | Nothing, as a move                                                                            |
+| Key-change batch                        | Family member         | Previous envelopes, only until the change finishes                                            |
 
-## 2. The rule
+The server can't tell a good envelope from garbage. An honest phone up to 1.15.0, which doesn't name the key's epoch, can do the same by wrapping an old key.
 
-`revokeShare` and `revokeLink` write the row for personal drives too.
+New versions and batches stay as they are: an editor may replace a file's contents anyway, and a family member may delete forever.
 
-**A key change answers for every stop that committed before the transaction storing that item's new key, and for none after it.** Both lock the workspace row first, so one always precedes the other.
+### The fix
 
-- **A stop before it:** the new key is never stored for that person, since only live shares are updated. Links need the same check: `rotateNodeIn` updates ended ones too.
-- **A stop after it:** writes the row again, which outlives the running change. This closes the "joined" case.
-- **Not the rotation's start:** someone stopped between it and the item's turn would cost a second change for nothing.
-- **Not the top's batch:** the item may lie deeper.
-- **No change number:** the lock already gives the order. One row per item is enough.
+Before a move, restore or rename overwrites, the server keeps what was there in a new table, one row per item, unless the owner is writing and names the key's epoch.
 
-## 3. What owes a change
+- **A key:** kept with every wrapped key above it, up to the top folder. At each step it takes the envelope the child is wrapped under, or that folder's own kept row. The drive's key alone opens this path, even if the old folder is later re-keyed, moved or deleted forever.
+- **A name:** kept with its version, signer and signature.
+- **First one wins.** Later writes never replace a kept row, so garbage sent twice can't push out the good one.
 
-| What ended access                                | Owed?                                                                                             |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| Share stopped or link turned off, by any client  | Yes                                                                                               |
-| Link past its end date                           | No. The owner can still extend it, and a key change seals it again. Turning it off later owes one |
-| Contact removed                                  | No. Their shares stand; the item's next key change ends them as it stores the new key             |
-| Recipient deleted their account                  | No. Nobody stopped them, and nobody can sign in as them                                           |
-| Recipient left                                   | No such route exists. One added later should owe                                                  |
-| Key change ended a grant it couldn't seal        | No. The new key is stored in that transaction                                                     |
-| Operator removed the item                        | No. It can't be restored                                                                          |
-| Item moved out of a share; link password changed | Not today, nor here (question 2)                                                                  |
+The owner's device, meeting an item with a kept row, opens both:
 
-## 4. Who does it
+- **Same key, and the name opens:** it confirms, naming the item's change number, and the server drops the row.
+- **Otherwise:** it puts the kept key back under the folder the item is in, through the ordinary move. If that folder doesn't open, the item returns to its old folder, or the top one. A name goes back through the ordinary rename. The item then says “Restored after Carol's change”.
+- **A different key that opens** is broken too, since what was inside wouldn't open. Anything added under it meanwhile is wrapped again under the kept key first.
 
-- `GET /drive/workspace` and every page of the change feed gain `keysDue`: there is key work nobody is doing. That means a row over two minutes old, or a running change that has changed nothing for two minutes (new column `drive_rotations.last_batch_at`).
-- The device that stopped the share doesn't wait for it. It starts when the sharing sheet closes, or ten seconds after the last stop.
-- Any other unlocked device of the owner finishes the running change first, then works the `/rekeys` list, outermost first. Phones do another device's work only on an unmetered network.
-- **Several devices:** for the same item, the second is handed the same change, and its batches come back `stale` or `already`. The result is right but the work is doubled, which the two minutes prevent. For another item it gets 409 `rotating` and waits.
-- Retries use the web's pauses (30 seconds, 2 minutes, 10 minutes). What can't finish here is tried once per launch.
+In families only a manager's device confirms or repairs, and does so before Replace keys.
 
-**The phones' files stay, as a fallback only.** An entry is still written before the stop goes out, and erased when the reply says the server wrote the row (`recorded: true`, new). With no answer, or an older server, it remains and the phone changes the keys itself. That also ends a share whose stop never arrived. The web's in-tab list goes.
+- **Kept** until confirmed, repaired or deleted forever, with no time limit.
+- **Served** only to the owner or a family's manager, never through a share or link.
+- **Key changes:** the walk opens a broken item through its kept row and gives it new keys. Nothing new is sealed under the kept key, so a stopped person's key doesn't live on. The row goes once nothing is wrapped under it.
+- **Released clients** show the item as broken, as today, until one of the owner's newer devices repairs it. Items broken before this ships stay broken.
+- **The server** remembers an item's last place and who changed it until then.
 
-## 5. Meanwhile
+## 2. The record of an owed change
 
-- **Deleted forever:** the row goes too.
-- **In the Trash, or in a folder there:** kept but not listed, since nobody else can open it. Restoring lists it again.
-- **Something moved out of an owed item:** the stopped person may hold its key, and the owed change no longer reaches it. So that move, or a restore to the top folder, writes a row for it. Families have this gap today.
-- **Shared again:** still owed, as the row doesn't say who was stopped. The change seals the new share.
+Families have one (`family_rekeys_due`): written as a share or link ends, worked by whoever ended it or a manager, cleared as the item's new key is stored. Personal drives use the same table.
 
-### Items that don't open
+**Families' clearing rule isn't enough here.** A change with target 51 is running. Carol, in a folder not yet reached, makes a subfolder at epoch 10,000, then is stopped. The walk re-keys her folder but only re-wraps the subfolder, whose epoch is above 51. She keeps a key that opens what is in it. Family folders refuse such a subfolder while a change runs; personal drives don't.
 
-Today one such item keeps its change running for good, which blocks every other change in the drive.
+**The rule: a row records the drive's epoch counter at the stop, and only a change whose target is above it clears the row.** A second stop raises the number. Both kinds of folder use it.
 
-An editor can cause this on purpose before being stopped, since the server can't tell a broken envelope from a good one. On the web a full page of them (200) also hides everything after it; the phones go past. This comes from reading the code, not from running it.
+- **Joined or resumed changes** drew their target before the stop, so they never clear it.
+- **A folder made before the change began** can't be above its target: making it raised the counter, and the target is drawn above that, under the same lock.
+- **Comparing `due_since` with `started_at` isn't enough.** Both say when a transaction began, not when it got the lock, so a stop that waited can look older than a change it followed.
 
-The fix keeps the old key, wrapped under the new one, so nothing is lost and a later app can still read the item:
+**The server should not refuse epochs it never gave out.** That would show a grantee the counter, and released apps may draw up to 10,000. The rule makes them harmless.
 
-- **Its key opens but its name or a version doesn't:** it and everything in it get new keys. Otherwise one broken name on a folder would shield all its contents.
-- **Its key doesn't open:** it is set aside with what is in it, and the change finishes. Nothing new may be put in it, and the next change tries it again.
+Ended links must also stop receiving new envelopes in `rotateNodeIn`, as ended shares do.
 
-## 6. What people are told
+### What owes one
 
-- **Stopped:** that the person can't open it any more, as now. Nothing about keys while the server holds the record.
-- **No answer came:** the phones' present words.
-- **An item set aside:** once, “Something in “Trip” doesn’t open, so its keys couldn’t change.”
+- **Yes:** a share stopped or link turned off by any client; anything moved out of an owed item, since the change no longer reaches it.
+- **No:** a link past its end date (it can be extended); a contact removed (their shares stand until the next change); a recipient's deleted account; an operator's removal. Recipients can't leave a share today.
 
-## 7. Cost
+## 3. Who does it
 
-- **Many stops:** thirty people stopped on one folder is one change, or two if some came after its turn; the web makes thirty today. Separate items take one each, except those inside another.
-- **50,000 files:** 250 batches, at least 500 requests, and roughly 50 MB sent, more received (worked out from envelope sizes, not measured). Every other device then reads 50,000 changed rows, and moves out of the folder are refused until it ends. That is so today.
+- The workspace reply and the owner's change feed gain `keysDue`. `/drive/shares/:id/changes` never does.
+- **True** when a listed row is over two minutes old and no change is running, or when a running change has changed nothing for two minutes (`last_batch_at`, new).
+- It and `/rekeys` share one predicate: what this account can work now. Trashed and parked items are out. A family's top folder is listed for managers, as released apps need, but never sets `keysDue`.
+- The stopping device starts when the sharing sheet closes, or ten seconds after the last stop. Any other unlocked device of the owner acts on `keysDue`, outermost items first. Nobody joins a change that is still moving. What can't finish here is tried once per launch.
+- **Phones' files stay as a fallback.** An entry holds the grant's id and the item's epoch, and goes when the reply says `recorded`. With no answer, the phone sends the same stop again. On an older server it changes the keys itself, unless the item's epoch is already higher. The web's in-tab list goes.
 
-## 8. Versions and privacy
+Deleting forever clears the row. An item in the Trash keeps it, unlisted until restored.
 
-- **Apps up to 1.15.1** ignore `keysDue`. Their stops write the row and their changes clear it correctly, because the server does both. If one joins too late, the row waits for a newer one.
-- **Older server, newer app:** phones behave as now. The web ships with its server.
-- **Migration:** add `last_batch_at`, and two columns on `drive_nodes` for section 5. The table keeps its SQL name, since renaming it would break the old server during a deploy. Shares stopped before the upgrade get no row.
-- **What the server learns:** nothing. It already holds when each share ended, its key epoch and the item's. The row names no person.
-- **Kept** until the keys change or the item is deleted forever. Account deletion takes it with the workspace.
-- **It assumes an honest server**, as stopping a share already does.
+## 4. Items that still don't open
 
-## 9. Families
+One broken item keeps its change open and blocks every other change in the drive. An editor can plant one on purpose. On the web, 200 of them also hide everything after them.
 
-One mechanism. Who may do the work, and Replace keys for a top folder, stay as they are. Families gain the rest: moved items, the order, and items that don't open.
+The owner's device (in a family, a manager's) may **park** an item only when its envelope fails authentication under a parent key it has proved by opening something else with it. No other error parks: not the network, missing trust or a newer format.
 
-## 10. Invariants
+- The change closes around it. The previous envelopes above it are saved as a kept path (section 1).
+- **It gets an owed row of its own, marked parked,** since it and what is inside still have their old keys. It is tried again only when it changes, another change covers it, or the person asks.
+- **If its key opens and only its name or a version fails,** it isn't parked. It and its contents get new keys, and the broken part is carried as it is.
+- Anything inside with a kept row is taken out and repaired first.
+- The owner sees it in its folder and on the Shared page: “Doesn't open. Its keys couldn't be changed.”, with Try again and Delete forever. Shares, links and their feeds never carry the mark.
 
-1. A stop and its row commit together.
-2. Only storing the item's own new key, or deleting it forever, clears the row.
-3. No new key is stored for a grant already ended.
-4. What leaves an owed item is owed itself.
-5. Any unlocked device of the owner can finish without having seen the stop.
-6. No item can hold up another's change.
+## 5. Cost and versions
 
-## 11. Pull requests
+- Thirty people stopped on one folder is one change, or two if some came after it began. A folder of 50,000 files sends roughly 50 MB (calculated), as today.
+- **Apps up to 1.15.1:** their stops write the row and their own new change clears it. One they joined leaves it for a newer device.
+- **Migration:** counter and parked columns on the owed table, `last_batch_at`, and the kept table. Old rows clear as before. Past stops get none.
+- Deleting the account takes all of it.
 
-1. **Web goes past items that don't open**, as the phones do.
-2. **Server:** rows, moves, deletion, list order, `keysDue`, ended links. Released apps see no difference.
-3. **Web, iPhone and Android together:** act on `keysDue`, the pause, the smaller phone file, the words. The Mac app has no sharing.
-4. **Items that don't open:** core, server and all three clients. Until then, one still blocks later changes.
+## 6. Invariants
 
-## 12. Tests
+1. No one but the owner can make the last good key or name unreachable by a move or rename.
+2. A stop and its row commit together.
+3. Only new keys from a target above the stop's counter, or deletion, clear a row.
+4. An item that wasn't re-keyed keeps a row.
+5. No planted item can hold up another's change.
 
-| Way of losing it                          | Test                                                       |
-| ----------------------------------------- | ---------------------------------------------------------- |
-| Tab closed or account locked              | A second client that never saw the stop finishes           |
-| Change left part done                     | After two minutes another client finishes                  |
-| Stopped after the item's turn             | The row outlives the running change; the key changes twice |
-| Stopped before its turn                   | One change, and no envelope stored for them                |
-| Old client or lost phone                  | Stop by the route alone; a new client finishes             |
-| Batch refused                             | The row stays                                              |
-| Child moved out first                     | It gets a new key                                          |
-| Trashed, then restored                    | Not listed, then listed                                    |
-| Answer lost                               | The phone's entry stays, and its change ends the share     |
-| 200 broken items, or a broken folder name | The rest gets new keys, and another item's change runs     |
+## 7. Pull requests
 
-A 1.15.1 client's own change must also clear the row.
+1. **Keep what a move, restore or rename replaces:** server and all three clients.
+2. **The web's walk goes past broken items**, as the phones do.
+3. **The record:** server only.
+4. **Acting on it:** web, iPhone and Android together.
+5. **Parking:** server and all three clients.
 
-## 13. Questions for the owner
+## 8. Tests
 
-1. Set aside an item that doesn't open, or make the person delete it first? _Set it aside, or an editor can block key changes on purpose._
-2. Should moving an item out of a share change its keys? _Not now, though keys the person kept still fit it: every move would cost a change._
-3. Should a link reaching its end date owe a change? _No, it can still be extended._
-4. May a phone do another device's change on mobile data? _No, wait for an unmetered network._
-5. Say nothing about keys while a change is owed? _Yes: there is nothing to do about it._
+- A garbage move, twice, then the old folder deleted forever: the owner opens everything. The same with a different valid key, and a garbage name.
+- A garbage move racing a confirm keeps the row.
+- Carol's subfolder at epoch 10,000, with the change started, joined and resumed: her key opens nothing afterwards.
+- A stop that waited on the lock behind a starting change keeps its row.
+- Client gone, moved out, trashed and restored, answer lost: each ends with new keys.
+- A network error in the walk parks nothing; 200 planted items park, keep their rows, and another item's change runs.
+- A grantee's replies carry no kept row, mark or `keysDue`.
+
+## 9. Questions for the owner
+
+1. Repair a broken move without asking? _Yes, and say so on the item._
+2. Should moving an item out of a share change its keys? _Not now: every move would cost a change._
+3. Should a link reaching its end date owe one? _No._
+4. May a phone do another device's change on mobile data? _No._
+5. Say nothing about keys while a change is owed? _Yes: only the phones' present words when no answer came._
