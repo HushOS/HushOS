@@ -729,8 +729,10 @@ function HomeName({
         className: cn('truncate hover:underline', node.openError && 'text-muted-foreground italic'),
         onClick: (event: MouseEvent) => {
             event.stopPropagation();
+            // Into a new tab or window: this one hasn't shown it.
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             restoredSeen(node.id);
-            if (!(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) onOpen();
+            onOpen();
         },
         onDoubleClick: (event: MouseEvent) => event.stopPropagation(),
         children: node.name,

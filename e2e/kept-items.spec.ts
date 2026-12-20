@@ -120,6 +120,26 @@ test('a folder an editor broke opens again for its owner, with new keys, and say
     await expect.poll(takesFocus).toBe(true);
     await owner.keyboard.press('Escape');
 
+    // Opened in a new tab, this one hasn't shown it.
+    // The page has had the click by then, and no tab opens (drive.spec.ts says why none may): heard
+    // on the document, behind React's own.
+    const clicked = owner.evaluate(
+        () =>
+            new Promise<void>((resolve) =>
+                document.addEventListener(
+                    'click',
+                    (event) => {
+                        event.preventDefault();
+                        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+                    },
+                    { once: true },
+                ),
+            ),
+    );
+    await album.getByRole('link', { name: 'Album' }).click({ modifiers: ['ControlOrMeta'] });
+    await clicked;
+    await expect(restored).toBeVisible();
+
     // Opened from the row that says it, it has been seen.
     await openFolder(owner, 'Album');
     await row(owner, 'notes.md').getByRole('link', { name: 'notes.md' }).click();
