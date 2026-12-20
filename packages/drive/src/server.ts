@@ -518,17 +518,6 @@ function recordView(
           }
         : null;
 }
-/*
- * A move or rename by someone else, of an item with KEPT_MAX keys or names waiting for its owner's
- * device (packages/db/src/kept.ts). `forbidden`, as every released app shows this message for it and
- * tries no more by itself.
- */
-const keptFull = () =>
-    new DriveError(
-        'forbidden',
-        'This can’t be moved or renamed again until its owner or a family manager opens the latest HushOS.',
-        403,
-    );
 const trashed = () =>
     new DriveError('trashed', 'This item is in the trash. Restore it first.', 409);
 const topFolderPurge = () => new DriveError('invalid', 'The top folder cannot be deleted.', 409);
@@ -789,7 +778,6 @@ export async function renameNode(
     if (result.status === 'trashed') throw trashed();
     if (result.status === 'not-manager') throw notManagerToName();
     if (result.status === 'bad-signature') throw badSignature();
-    if (result.status === 'kept-full') throw keptFull();
     if (result.status === 'stale') throw stale({ node: view(result.node) });
     return { node: view(result.node) };
 }
@@ -831,8 +819,6 @@ export async function moveNode(
     switch (result.status) {
         case 'ok':
             return { node: view(result.node) };
-        case 'kept-full':
-            throw keptFull();
         case 'not-found':
             throw notFound();
         case 'root':
@@ -1058,8 +1044,6 @@ export async function restoreNode(
     switch (result.status) {
         case 'ok':
             return { node: nodeView(result.node) };
-        case 'kept-full':
-            throw keptFull();
         case 'not-found':
             throw notFound();
         case 'not-trashed':

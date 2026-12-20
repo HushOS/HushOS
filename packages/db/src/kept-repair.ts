@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { db } from './client';
 import { inBatch, lockWorkspace, MAX_NODE_BATCH, selectNodes, walkAll, type Tx } from './drive';
-import { dropKept, isHolder } from './kept';
+import { dropKept, isHolder, NO_JIT } from './kept';
 
 /*
  * What the owner's device (in a family folder, a manager's) does with kept envelopes (kept.ts):
@@ -10,16 +10,57 @@ import { dropKept, isHolder } from './kept';
  * stranger: what is kept is never theirs to know of.
  */
 
-/* Items in one page of listKept. */
+/*
+ * A page of listKept: at most so many items, and no more of them once it has so many rows. An item
+ * comes whole, however many rows it has, since its device compares every key.
+ */
 export const KEPT_PAGE = 200;
+export const KEPT_PAGE_ROWS = 1000;
 
-/* Whether anything in the workspace is kept, for someone who may read it; false for anyone else. */
+/*
+ * The next items with anything kept, by id. Those inside a folder deleted forever, which only wait
+ * for the worker, are passed over: nothing can be done with them.
+ */
+async function keptPage(tx: Tx, workspaceId: string, after: string | undefined) {
+    const from = after ? sql`and node_id > ${after}::uuid` : sql``;
+    const side = (table: string) => sql`
+        (select node_id, count(*)::int as n from ${sql.raw(table)}
+         where workspace_id = ${workspaceId} ${from}
+         group by node_id order by node_id limit ${KEPT_PAGE + 1})`;
+    const { rows } = await tx.execute<{ node_id: string; n: number }>(sql`
+        select node_id, sum(n)::int as n
+        from (${side('drive_kept_keys')} union all ${side('drive_kept_names')}) t
+        group by node_id order by node_id limit ${KEPT_PAGE + 1}
+    `);
+    const page: string[] = [];
+    let total = 0;
+    for (const row of rows) {
+        if (page.length === KEPT_PAGE || (page.length > 0 && total + row.n > KEPT_PAGE_ROWS)) break;
+        page.push(row.node_id);
+        total += row.n;
+    }
+    const walks = await walkAll(tx, page);
+    return {
+        there: page.filter((id) => walks.get(id)?.purged === false),
+        nextCursor: rows.length > page.length ? page.at(-1)! : null,
+    };
+}
+
+/* Whether listKept has anything, for someone who may read it; false for anyone else. */
 export async function anyKept(workspaceId: string, userId: string) {
     const found = await db.execute<{ any: boolean }>(sql`
         select exists (select 1 from drive_kept_keys where workspace_id = ${workspaceId})
             or exists (select 1 from drive_kept_names where workspace_id = ${workspaceId}) as any
     `);
-    return found.rows[0]!.any && (await isHolder(db, workspaceId, userId));
+    if (!found.rows[0]!.any || !(await isHolder(db, workspaceId, userId))) return false;
+    return db.transaction(async (tx) => {
+        for (let after: string | undefined; ;) {
+            const page = await keptPage(tx, workspaceId, after);
+            if (page.there.length) return true;
+            if (!page.nextCursor) return false;
+            after = page.nextCursor;
+        }
+    });
 }
 
 export type KeptKeyRow = {
@@ -56,8 +97,7 @@ export type KeptNameRow = {
 /*
  * A page of the items with anything kept, by id, each as it is now with its kept keys and names, and
  * every step above the page's kept keys, once. All of one moment, so an item's change number is that
- * of the envelopes beside it. Items in the Trash are in it; those inside a folder deleted forever,
- * which only wait for the worker, are not.
+ * of the envelopes beside it. Items in the Trash are in it.
  */
 export async function listKept(input: { workspaceId: string; userId: string; after?: string }) {
     const { workspaceId, userId } = input;
@@ -65,23 +105,8 @@ export async function listKept(input: { workspaceId: string; userId: string; aft
         async (tx) => {
             if (!(await isHolder(tx, workspaceId, userId)))
                 return { status: 'not-holder' as const };
-            const after = input.after ? sql`and node_id > ${input.after}::uuid` : sql``;
-            const side = (table: string) => sql`
-                (select distinct node_id from ${sql.raw(table)}
-                 where workspace_id = ${workspaceId} ${after}
-                 order by node_id limit ${KEPT_PAGE + 1})`;
-            const ids = (
-                await tx.execute<{ node_id: string }>(sql`
-                    ${side('drive_kept_keys')} union ${side('drive_kept_names')}
-                    order by node_id limit ${KEPT_PAGE + 1}
-                `)
-            ).rows.map((row) => row.node_id);
-            const page = ids.slice(0, KEPT_PAGE);
-            const nextCursor = ids.length > KEPT_PAGE ? page.at(-1)! : null;
-            if (!page.length)
-                return { status: 'ok' as const, items: [], steps: [], nextCursor: null };
-            const walks = await walkAll(tx, page);
-            const there = page.filter((id) => walks.get(id)?.purged === false);
+            const { there, nextCursor } = await keptPage(tx, workspaceId, input.after);
+            if (!there.length) return { status: 'ok' as const, items: [], steps: [], nextCursor };
             const nodes = new Map((await selectNodes(tx, there)).map((node) => [node.id, node]));
             const among = sql`string_to_array(${there.join(',')}, ',')::uuid[]`;
             const keys = (
@@ -96,6 +121,7 @@ export async function listKept(input: { workspaceId: string; userId: string; aft
                     sql`select * from drive_kept_names where node_id = any(${among})`,
                 )
             ).rows;
+            await tx.execute(NO_JIT);
             const steps = (
                 await tx.execute<KeptStepRow>(sql`
                     with recursive up as (

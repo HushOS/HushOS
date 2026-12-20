@@ -1,3 +1,10 @@
+-- What a move, a restore to the top folder or a rename replaced, until the owner's device has checked
+-- the item (docs/drive-design.md, "Envelopes kept after a move or a rename"): three empty tables.
+-- Hand-edited: the comments and lock_timeout.
+-- Locks: the foreign keys lock "drive_nodes" and "workspaces" against writes until the run commits:
+-- milliseconds, as there is nothing to check. lock_timeout bounds each wait, so a long transaction
+-- ahead can't queue every write in Drive behind this migration: it fails and is run again instead.
+SET LOCAL lock_timeout = '5s';--> statement-breakpoint
 CREATE TABLE "drive_kept_keys" (
 	"node_id" uuid,
 	"replaced_seq" bigint,
@@ -32,14 +39,14 @@ CREATE TABLE "drive_kept_names" (
 );
 --> statement-breakpoint
 CREATE TABLE "drive_kept_steps" (
-	"workspace_id" uuid,
-	"node_id" uuid,
-	"key_epoch" integer,
-	"key_envelope" bytea,
+	"workspace_id" uuid NOT NULL,
+	"node_id" uuid NOT NULL,
+	"key_epoch" integer NOT NULL,
+	"key_envelope" bytea NOT NULL,
 	"parent_id" uuid,
 	"parent_key_epoch" integer NOT NULL,
 	"previous" boolean NOT NULL,
-	CONSTRAINT "drive_kept_steps_pkey" PRIMARY KEY("workspace_id","node_id","key_epoch","key_envelope"),
+	CONSTRAINT "drive_kept_steps_wrap" UNIQUE NULLS NOT DISTINCT("workspace_id","node_id","key_epoch","key_envelope","parent_id","parent_key_epoch"),
 	CONSTRAINT "drive_kept_steps_valid" CHECK (octet_length("key_envelope") = 72 and "key_epoch" >= 1 and "parent_key_epoch" >= 1)
 );
 --> statement-breakpoint

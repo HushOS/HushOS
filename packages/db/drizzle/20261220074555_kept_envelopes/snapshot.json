@@ -2,7 +2,7 @@
     "type": "diff",
     "version": "10",
     "dialect": "postgres",
-    "id": "120c5fc6-c86a-4ce7-85b4-5fb4690713cf",
+    "id": "616ac336-d0e1-468d-82d5-7c53707f3777",
     "prevIds": ["62619089-1f89-46c0-add0-e1227c164ae4"],
     "footprints": [
         {
@@ -40,7 +40,7 @@
                 "e|tbl|public.drive_kept_steps",
                 "n|rel|public.drive_kept_steps",
                 "n|type|public.drive_kept_steps",
-                "n|rel|public.drive_kept_steps_pkey"
+                "n|rel|public.drive_kept_steps_wrap"
             ],
             "reads": ["n|sch|public"]
         },
@@ -954,10 +954,18 @@
             "row": {
                 "schema": "public",
                 "table": "drive_kept_steps",
-                "name": "drive_kept_steps_pkey",
-                "columns": ["workspace_id", "node_id", "key_epoch", "key_envelope"],
-                "nameExplicit": false,
-                "entityType": "pks"
+                "name": "drive_kept_steps_wrap",
+                "nameExplicit": true,
+                "columns": [
+                    "workspace_id",
+                    "node_id",
+                    "key_epoch",
+                    "key_envelope",
+                    "parent_id",
+                    "parent_key_epoch"
+                ],
+                "nullsNotDistinct": true,
+                "entityType": "uniques"
             }
         },
         {

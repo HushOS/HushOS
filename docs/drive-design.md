@@ -760,14 +760,14 @@ An editor of a shared folder can send a move or a rename whose envelope opens fo
 
 - **A key**: every one that someone other than the owner replaces. Nothing is asked of what was written under it: a swapped key opens, and a device that saw it can go on writing under it long after it was replaced.
 - **The path above a key**: the wrapped keys of the folders above, copied up to the top folder, so the workspace's key alone opens it even once those folders are re-keyed, moved or deleted forever. For each folder the path has its present envelope at that epoch, its previous one while a key change runs, and every key kept for it at that epoch. A swapped key has the same epoch as the one it replaced, so a device finds the right one by trying each; their order means nothing. Items moved out of one folder share its steps.
-- **A name**: the first replaced at the item's epoch, and any later one the owner wrote.
+- **A name**, with its colour and attributes: the first replaced at the item's epoch, and any later one that someone other than the writer gave.
 - **Nothing**, when the owner's device names the item's change number and the item has no kept key. The server checks the number under its lock (409 `stale` if it moved on), so the device knows what it replaces. The key's epoch alone exempts nobody: a swapped key and the one put back over it have the same.
 - **Whatever the owner replaces** on an item that has a kept key already: the owner may be putting a kept key back.
 - So a released app of the owner's, which names no number, leaves a row for each item it moves or renames, until a newer device confirms it. No rule lets the server drop a row sooner by itself: it can't tell that what replaced it opens.
 
 In a family folder, anyone who manages the family counts as the owner here, in that family's folders only.
 
-**At most 100 keys or names that other people's writes left wait on one item.** Past that only the owner moves or renames it (403 `forbidden`, for anyone else). None is dropped to make room.
+**No limit is enforced yet.** A row says whether someone else's write made it, for a limit per item. It has to wait for apps that can settle an item: until then the limit would let one editor lock everyone else out of moving it. An editor can add rows as fast as the server takes moves, as they can add folders today.
 
 **The owner's device** reads them page by page at `workspaces/:id/kept`; the change feed's `kept` says when there are any. Nobody else is served them: not a family member who doesn't manage it, and never through a share, a link or their feeds.
 
@@ -777,6 +777,8 @@ In a family folder, anyone who manages the family counts as the owner here, in t
 - Before a device calls anything in an item broken it tries every kept key. What a stale device wrote under a swapped key opens only with the kept copy, and the key change doesn't finish while any of it is left.
 
 **Why a confirm loses nothing.** Nobody but the owner replaces a key without its being kept. So if the item ever had another key at this epoch, that key is among the kept ones, and the device finds it different from the present one and doesn't confirm. A kept envelope that opens for nobody doesn't stand in the way: no device ever got a key from it, so nothing can be sealed under one. Garbage over a key that a phone remembers doesn't hide that key either, since the garbage replaced it and it was kept then. So whatever anyone sealed under the item's key, before the confirm or after it, opens with the present one. An envelope is garbage only once it was tried under every key its folder has in the path: if the folder's key itself can't be opened, the device doesn't know, and doesn't confirm.
+
+**One exception, in families.** An ended family share owes its item new keys, and a member who doesn't manage the family may run that key change. It drops the kept rows of what it re-keys, names at once and keys as it finishes, though no manager has looked at them. That member can delete the item forever as well, so nothing is added against it.
 
 A confirm is also refused `rotating` while a key change has re-keyed the item and isn't finished.
 

@@ -194,6 +194,8 @@ export type SeenChange = number;
  * an envelope that opens from one that doesn't, nor the right key from another: the device opens
  * things to find out.
  *
+ * A page ends at 200 items, or sooner once it has about 1,000 rows. An item is always whole.
+ *
  * - `keys`: an item's former wrapped keys: every one that someone other than the owner replaced since
  *   the item was last confirmed or given new keys. Their order means nothing: a swapped key has the
  *   epoch of the one it replaced, so a device tries each by opening what it needs.
@@ -232,6 +234,22 @@ export type SeenChange = number;
  * change, a device that still has a swapped key writes under it with the right epoch: such a child or
  * version opens only with the kept copy of that key, and is wrapped again under the new one, never
  * passed over. The key change isn't finished by the server while any of it is left.
+ *
+ * A confirm refused `stale` again and again, because someone keeps uploading versions of the item or
+ * renaming it: the device reads the item and its kept keys again and tries a few times, then leaves it
+ * for its next look. Waiting loses nothing: the kept rows stay, and more come only with more moves.
+ * An upload into a folder isn't a change of the folder and refuses nothing.
+ *
+ * What the clients' tests must prove:
+ *
+ * - `changeSeq` is that of the row whose key envelope was opened, not of a row read later;
+ * - every kept key is tried under every key its folder has in `steps`, and keys are compared as
+ *   opened, never by their envelopes: the same bytes under another folder are another wrap;
+ * - a folder in `steps` that doesn't open blocks the confirm, rather than making what is under it
+ *   garbage;
+ * - `sameKey` is never said when a kept key is put back;
+ * - a key change tries the kept keys of an item before it calls anything inside broken;
+ * - steps open from the top down, through folders that lead round in a circle.
  */
 export type KeptPage = {
     items: {

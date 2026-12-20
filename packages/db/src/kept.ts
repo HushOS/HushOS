@@ -1,6 +1,7 @@
-import { sql } from 'drizzle-orm';
+import { inArray, sql } from 'drizzle-orm';
 import type { db } from './client';
 import type { Tx } from './drive';
+import { driveKeptSteps, driveNodes } from './schema';
 
 /*
  * Keeping what a move, a restore to the top folder or a rename replaces (docs/drive-design.md,
@@ -13,13 +14,6 @@ import type { Tx } from './drive';
  * writes to a workspace's tree take: nothing can be sealed under a key between the look at what
  * was and the write that replaces it.
  */
-
-/*
- * How many keys, or names, other people's writes may leave waiting on one item for its owner's
- * device. Past it only the owner or a manager moves or renames the item: a kept one is never
- * dropped to make room. Every move by an editor adds one until that device has looked at the item.
- */
-export const KEPT_MAX = 100;
 
 /*
  * Who may look at kept envelopes, confirm and repair, and whose own writes need none kept: the owner
@@ -65,32 +59,27 @@ type Replacing = {
  * it replaces is kept like any other. Unless it says `sameKey`, that is what it is taken to do
  * (`repaired`): the key put back has the epoch of the one it replaces, so only new keys refuse the
  * devices that still have the other, and confirmKept waits for them.
- *
- * 'full' refuses the write (KEPT_MAX), for anyone but them.
  */
 export async function keepKey(
     tx: Tx,
-    input: Replacing & { sameKey?: boolean; changeSeq: number },
-): Promise<'ok' | 'full'> {
+    input: Replacing & {
+        /* The folders above the item before this write, root first. */
+        above: readonly string[];
+        sameKey?: boolean;
+        changeSeq: number;
+    },
+): Promise<void> {
     const { workspaceId, nodeId, changeSeq } = input;
     const writer = input.writer ?? null;
-    const state = await tx.execute<{
-        holder: boolean;
-        keys: number;
-        names: number;
-        any: boolean;
-    }>(sql`
+    const state = await tx.execute<{ holder: boolean; any: boolean }>(sql`
         select ${holder(workspaceId, writer)} as holder,
-               (select count(*)::int from drive_kept_keys where node_id = n.id and by_other) as keys,
-               (select count(*)::int from drive_kept_names where node_id = n.id and by_other) as names,
                exists (select 1 from drive_kept_keys k
                        where k.node_id = n.id and k.key_epoch = n.key_epoch) as any
         from drive_nodes n where n.id = ${nodeId}
     `);
-    const { holder: theirs, keys, names, any } = state.rows[0]!;
-    if (theirs && input.seen && !any) return 'ok';
-    if (!theirs && (keys >= KEPT_MAX || names >= KEPT_MAX)) return 'full';
-    await keepSteps(tx, workspaceId, nodeId);
+    const { holder: theirs, any } = state.rows[0]!;
+    if (theirs && input.seen && !any) return;
+    await keepSteps(tx, workspaceId, nodeId, input.above);
     // A released app's write names no number: it only moved the item, and put nothing back.
     const repaired = theirs && input.seen && !input.sameKey;
     await tx.execute(sql`
@@ -101,102 +90,109 @@ export async function keepKey(
                parent_key_epoch, ${writer}::uuid, ${!theirs}, ${repaired}
         from drive_nodes where id = ${nodeId}
     `);
-    return 'ok';
 }
 
 /*
- * The wrapped keys above an item, copied up to the top folder in one statement. For each folder, at
- * the epoch its child names: its envelope of that epoch, the present one or, while a key change
- * runs, the previous; and every key kept for it at that epoch, since a swapped key has the same
- * epoch as the one it replaced and only opening the child tells which it was. The walk ends at an
- * envelope that is copied already, with all above it, and at a kept key, whose own path was
- * copied when it was kept.
+ * The wrapped keys above an item, copied up to the top folder. For each folder, at the epoch its
+ * child names: its envelope of that epoch, the present one or, while a key change runs, the
+ * previous; and every key kept for it at that epoch, since a swapped key has the same epoch as the
+ * one it replaced and only opening the child tells which it was.
+ *
+ * Every present envelope is followed all the way up, even when its step is here already: someone can
+ * put a wrap in place before the key it opens under, so what stood above it then may not be what
+ * opens it now. A kept key's own path was copied when it was kept.
+ *
+ * Read by id and followed here: as one recursive statement its cost was guessed from the kept rows
+ * there are, and Postgres now and then compiled it for longer than it ran, under the workspace's lock.
  */
-async function keepSteps(tx: Tx, workspaceId: string, nodeId: string) {
-    const step = (id: string, epoch: string) => sql`
-        select f.id as node_id, ${sql.raw(epoch)} as key_epoch, c.*
-        from drive_nodes f cross join lateral (
-            select f.key_envelope, f.parent_id, f.parent_key_epoch, false as previous, true as climb
-            where f.key_epoch = ${sql.raw(epoch)}
-            union all
-            select f.prev_key_envelope, f.parent_id, f.prev_parent_key_epoch, true, true
-            where f.prev_key_epoch = ${sql.raw(epoch)}
-            union all
-            select k.key_envelope, k.parent_id, k.parent_key_epoch, false, false
-            from drive_kept_keys k
-            where k.node_id = f.id and k.key_epoch = ${sql.raw(epoch)}
-        ) c
-        where f.id = ${sql.raw(id)} and c.key_envelope is not null
-          and not exists (
-              select 1 from drive_kept_steps s
-              where s.workspace_id = f.workspace_id and s.node_id = f.id
-                and s.key_epoch = ${sql.raw(epoch)} and s.key_envelope = c.key_envelope)`;
+async function keepSteps(
+    tx: Tx,
+    workspaceId: string,
+    nodeId: string,
+    /* The folders above it, root first. */
+    above: readonly string[],
+) {
+    const ids = [...above, nodeId];
+    const rows = await tx
+        .select({
+            id: driveNodes.id,
+            parentId: driveNodes.parentId,
+            keyEnvelope: driveNodes.keyEnvelope,
+            keyEpoch: driveNodes.keyEpoch,
+            parentKeyEpoch: driveNodes.parentKeyEpoch,
+            prevKeyEnvelope: driveNodes.prevKeyEnvelope,
+            prevKeyEpoch: driveNodes.prevKeyEpoch,
+            prevParentKeyEpoch: driveNodes.prevParentKeyEpoch,
+        })
+        .from(driveNodes)
+        .where(inArray(driveNodes.id, ids));
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const steps: (typeof driveKeptSteps.$inferInsert)[] = [];
+    const groups: { id: string; epoch: number }[] = [];
+    let epochs = new Set([byId.get(nodeId)!.parentKeyEpoch]);
+    for (const id of [...above].reverse()) {
+        const folder = byId.get(id)!;
+        const { parentId } = folder;
+        const named = new Set<number>();
+        const step = { workspaceId, nodeId: id, parentId };
+        if (epochs.has(folder.keyEpoch)) {
+            const { keyEpoch, parentKeyEpoch } = folder;
+            const keyEnvelope = folder.keyEnvelope!;
+            steps.push({ ...step, keyEpoch, keyEnvelope, parentKeyEpoch, previous: false });
+            named.add(parentKeyEpoch);
+        }
+        if (folder.prevKeyEnvelope && epochs.has(folder.prevKeyEpoch!)) {
+            const keyEpoch = folder.prevKeyEpoch!;
+            const parentKeyEpoch = folder.prevParentKeyEpoch!;
+            const keyEnvelope = folder.prevKeyEnvelope;
+            steps.push({ ...step, keyEpoch, keyEnvelope, parentKeyEpoch, previous: true });
+            named.add(parentKeyEpoch);
+        }
+        for (const epoch of epochs) groups.push({ id, epoch });
+        epochs = named;
+    }
+    if (steps.length) await tx.insert(driveKeptSteps).values(steps).onConflictDoNothing();
+    // Copied where they are: a folder may have more than one request's worth of parameters.
     await tx.execute(sql`
-        with recursive path as (
-            select s.* from drive_nodes n
-            cross join lateral (${step('n.parent_id', 'n.parent_key_epoch')}) s
-            where n.id = ${nodeId}
-            union
-            select s.* from path p
-            cross join lateral (${step('p.parent_id', 'p.parent_key_epoch')}) s
-            where p.climb and p.parent_id is not null
-        )
         insert into drive_kept_steps
             (workspace_id, node_id, key_epoch, key_envelope, parent_id, parent_key_epoch, previous)
-        select ${workspaceId}::uuid, node_id, key_epoch, key_envelope, parent_id, parent_key_epoch,
-               previous
-        from path
+        select k.workspace_id, k.node_id, k.key_epoch, k.key_envelope, k.parent_id,
+               k.parent_key_epoch, false
+        from unnest(${uuids(groups.map((group) => group.id))},
+                    string_to_array(${groups.map((group) => group.epoch).join(',')}, ',')::int[])
+                 as g(id, epoch)
+        join drive_kept_keys k on k.node_id = g.id and k.key_epoch = g.epoch
         on conflict do nothing
     `);
 }
 
 /*
- * Before a rename replaces an item's name (the whole metadata envelope). Keeps the first at the
- * item's epoch, and any later one the owner or a manager wrote, or that nobody is named for. A rename
- * by the owner or a manager who has seen the item as it is keeps nothing. 'full' as for a key.
+ * Before a rename replaces an item's name (the whole metadata envelope, its colour and attributes
+ * with it). Keeps the first at the item's epoch, and any later one that someone other than the
+ * writer gave: only what a person writes over a name of their own goes. A rename by the owner or a
+ * manager who has seen the item as it is keeps nothing.
  */
-export async function keepName(tx: Tx, input: Replacing): Promise<'ok' | 'full'> {
+export async function keepName(tx: Tx, input: Replacing) {
     const { workspaceId, nodeId } = input;
-    const state = await tx.execute<{
-        holder: boolean;
-        keys: number;
-        names: number;
-        keep: boolean;
-    }>(sql`
-        select ${holder(workspaceId, input.writer ?? null)} as holder,
-               (select count(*)::int from drive_kept_keys where node_id = n.id and by_other) as keys,
-               (select count(*)::int from drive_kept_names where node_id = n.id and by_other) as names,
-               (n.metadata_signer is null
-                or not exists (select 1 from drive_kept_names k
-                               where k.node_id = n.id and k.key_epoch = n.key_epoch)
-                or exists (
-                    select 1 from workspaces w
-                    left join personal_workspaces pw on pw.workspace_id = w.id
-                    left join group_memberships gm
-                        on gm.group_id = w.group_id and gm.user_id = n.metadata_signer
-                    where w.id = n.workspace_id
-                      and (pw.user_id = n.metadata_signer
-                           or (gm.state = 'active' and 'members' = any(gm.roles))))) as keep
-        from drive_nodes n where n.id = ${nodeId}
+    const writer = input.writer ?? null;
+    const theirs = holder(workspaceId, writer);
+    await tx.execute(sql`
+        insert into drive_kept_names
+            (node_id, metadata_version, workspace_id, key_epoch, metadata_envelope,
+             metadata_signer, metadata_signature, metadata_origin_envelope,
+             metadata_origin_key_envelope, metadata_origin_signer, metadata_origin_signature,
+             metadata_rekey_signature, by_other)
+        select n.id, n.metadata_version, n.workspace_id, n.key_epoch, n.metadata_envelope,
+               n.metadata_signer, n.metadata_signature, n.metadata_origin_envelope,
+               n.metadata_origin_key_envelope, n.metadata_origin_signer, n.metadata_origin_signature,
+               n.metadata_rekey_signature, not ${theirs}
+        from drive_nodes n
+        where n.id = ${nodeId} and not (${input.seen} and ${theirs})
+          and (n.metadata_signer is distinct from ${writer}::uuid
+               or not exists (select 1 from drive_kept_names k
+                              where k.node_id = n.id and k.key_epoch = n.key_epoch))
+        on conflict do nothing
     `);
-    const { holder: theirs, keys, names, keep } = state.rows[0]!;
-    if (theirs && input.seen) return 'ok';
-    if (!theirs && (keys >= KEPT_MAX || names >= KEPT_MAX)) return 'full';
-    if (keep)
-        await tx.execute(sql`
-            insert into drive_kept_names
-                (node_id, metadata_version, workspace_id, key_epoch, metadata_envelope,
-                 metadata_signer, metadata_signature, metadata_origin_envelope,
-                 metadata_origin_key_envelope, metadata_origin_signer, metadata_origin_signature,
-                 metadata_rekey_signature, by_other)
-            select id, metadata_version, workspace_id, key_epoch, metadata_envelope,
-                   metadata_signer, metadata_signature, metadata_origin_envelope,
-                   metadata_origin_key_envelope, metadata_origin_signer, metadata_origin_signature,
-                   metadata_rekey_signature, ${!theirs}
-            from drive_nodes where id = ${nodeId}
-            on conflict do nothing
-        `);
-    return 'ok';
 }
 
 /* An id list as one parameter. */
@@ -217,6 +213,9 @@ export async function dropKept(tx: Tx, workspaceId: string, nodeIds: readonly st
  * An item just given a new key by a key change (never one only wrapped again): its kept names are
  * under a key it no longer has, and go. Its kept keys stay until the change finishes: what is still
  * to be re-keyed inside may open only through one.
+ *
+ * In a family folder a member who doesn't manage the family may run the key change an ended share
+ * owes, and so drops what was kept, unchecked by a manager. They may delete the item forever as well.
  */
 export async function dropKeptNames(tx: Tx, nodeId: string) {
     await tx.execute(sql`delete from drive_kept_names where node_id = ${nodeId}`);
@@ -232,6 +231,12 @@ export async function dropReplacedKeys(tx: Tx, workspaceId: string, nodeIds: rea
     await dropSteps(tx, workspaceId, gone.rows);
 }
 
+/*
+ * Before a recursive statement over the steps, until the transaction ends. Its cost is guessed far
+ * too high when many items share a path, and compiling it for that takes longer than running it.
+ */
+export const NO_JIT = sql`set local jit = off`;
+
 type StepRef = { parent_id: string; parent_key_epoch: number };
 
 /*
@@ -245,6 +250,7 @@ async function dropSteps(tx: Tx, workspaceId: string, refs: readonly StepRef[]) 
     const distinct = [
         ...new Map(refs.map((ref) => [`${ref.parent_id}:${ref.parent_key_epoch}`, ref])).values(),
     ];
+    await tx.execute(NO_JIT);
     await tx.execute(sql`
         with recursive freed as (
             select * from unnest(

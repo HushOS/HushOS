@@ -1151,9 +1151,7 @@ export async function renameNode(input: {
             return { status: 'stale' as const, node: current! };
         }
         const { workspaceId, nodeId, userId: writer } = input;
-        const seen = input.changeSeq !== undefined;
-        if ((await keepName(tx, { workspaceId, nodeId, writer, seen })) === 'full')
-            return { status: 'kept-full' as const };
+        await keepName(tx, { workspaceId, nodeId, writer, seen: input.changeSeq !== undefined });
         const [updated] = await tx
             .update(driveNodes)
             .set({
@@ -1246,15 +1244,15 @@ export async function moveNode(input: {
             const [current] = await selectNodes(tx, [input.parentId]);
             return { status: 'stale' as const, node: current! };
         }
-        const kept = await keepKey(tx, {
+        await keepKey(tx, {
             workspaceId: input.workspaceId,
             nodeId: input.nodeId,
             writer: input.writer,
+            above: chain.ancestors.map((ancestor) => ancestor.id),
             seen: input.changeSeq !== undefined,
             sameKey: input.sameKey,
             changeSeq,
         });
-        if (kept === 'full') return { status: 'kept-full' as const };
         const [moved] = await tx
             .update(driveNodes)
             .set({
@@ -1614,15 +1612,15 @@ export async function restoreNode(input: {
                 return { status: 'stale' as const, node: current! };
             }
             if (1 + chain.node.height_bound > MAX_DEPTH) return { status: 'too-deep' as const };
-            const kept = await keepKey(tx, {
+            await keepKey(tx, {
                 workspaceId: input.workspaceId,
                 nodeId: input.nodeId,
                 writer: input.writer,
+                above: chain.ancestors.map((ancestor) => ancestor.id),
                 seen: input.toRoot.changeSeq !== undefined,
                 sameKey: input.toRoot.sameKey,
                 changeSeq,
             });
-            if (kept === 'full') return { status: 'kept-full' as const };
             set.parentId = chain.rootId;
             set.parentKeyEpoch = input.toRoot.parentKeyEpoch;
             set.keyEnvelope = input.toRoot.keyEnvelope;

@@ -629,7 +629,8 @@ export const driveKeptKeys = pgTable(
         parentKeyEpoch: integer('parent_key_epoch').notNull(),
         // Whose write that was. A plain id, as an origin's signer is: the row outlives the account.
         replacedBy: uuid('replaced_by'),
-        // Kept for a write of someone other than the owner (or a manager): counts towards KEPT_MAX.
+        // That someone was not the owner (or a manager): what a limit on an item's kept rows would
+        // count. None is enforced yet.
         byOther: boolean('by_other').notNull(),
         // Replaced by the owner's device putting another kept key back. A device that still has
         // this one passes every check of the epoch, so only new keys settle the item.
@@ -652,8 +653,9 @@ export const driveKeptKeys = pgTable(
  * parent's at another, up to the top folder, whose parent is null and whose `parent_key_epoch` is the
  * workspace key's version. The workspace's key alone opens the path, whatever becomes of those
  * folders later, so nothing here references them. A folder has several rows for one epoch when its
- * key was swapped or it was moved: a reader tries each. Shared by every item moved out of a folder,
- * and gone when no kept key leads through it.
+ * key was swapped or it was moved: a reader tries each. A wrap is its bytes and the folder it is
+ * under: the same bytes sent under another folder are garbage there, and a row of their own here.
+ * Shared by every item moved out of a folder, and gone when no kept key leads through it.
  */
 export const driveKeptSteps = pgTable(
     'drive_kept_steps',
@@ -671,9 +673,16 @@ export const driveKeptSteps = pgTable(
         previous: boolean().notNull(),
     },
     (table) => [
-        primaryKey({
-            columns: [table.workspaceId, table.nodeId, table.keyEpoch, table.keyEnvelope],
-        }),
+        unique('drive_kept_steps_wrap')
+            .on(
+                table.workspaceId,
+                table.nodeId,
+                table.keyEpoch,
+                table.keyEnvelope,
+                table.parentId,
+                table.parentKeyEpoch,
+            )
+            .nullsNotDistinct(), // the top folder has no parent
         index('drive_kept_steps_parent_idx').on(table.parentId, table.parentKeyEpoch),
         check(
             'drive_kept_steps_valid',

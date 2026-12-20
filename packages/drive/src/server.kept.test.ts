@@ -6,6 +6,7 @@ import { metadataStatement } from '../../db/src/signatures';
 import { closeDatabase, createTestFamily, resetDatabase, signerFor } from '../../db/test/helpers';
 import { file, folder, keysOf, link, member, root, share, type Account } from '../test/fixtures';
 import type { KeptConfirmation } from './api';
+import { KEPT_CONFIRMS_PER_MINUTE } from './protocol';
 import * as server from './server';
 
 /*
@@ -143,23 +144,15 @@ test('a grantee can’t find the owner’s change number out by naming it', asyn
     expect(done.node.parentId).toBe(top.id);
 });
 
-test('an editor is refused with words they can act on once too much waits for the owner', async () => {
+test('one account confirms only so many times a minute', async () => {
     const doc = await folder(owner, shared);
-    await move(carol, doc.id, shared);
-    await db.$client.query(
-        `insert into drive_kept_keys
-         select node_id, -n, workspace_id, key_envelope, key_epoch, parent_id, parent_key_epoch,
-                null, true, false
-         from drive_kept_keys, generate_series(1, 99) n`,
-    );
-    const refused = {
-        code: 'forbidden',
-        status: 403,
-        message: expect.stringContaining('until its owner or a family manager opens'),
-    };
-    await expect(move(carol, doc.id, shared)).rejects.toMatchObject(refused);
-    await expect(rename(carol, doc)).rejects.toMatchObject(refused);
-    expect((await rename(owner, doc)).node.metadataVersion).toBe(2);
+    const confirm = () =>
+        server.confirmKept(owner.userId, owner.workspaceId, [
+            { id: doc.id, changeSeq: doc.changeSeq!, everyKeptKeyIsThePresentOne: true },
+        ]);
+    for (let sent = 0; sent < KEPT_CONFIRMS_PER_MINUTE; sent++)
+        expect((await confirm()).results[0]!.status).toBe('confirmed');
+    await expect(confirm()).rejects.toMatchObject({ status: 429 });
 });
 
 describe('in a family’s folder', () => {
