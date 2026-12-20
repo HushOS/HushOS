@@ -1,0 +1,53 @@
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_64d940849ddce6 341,388
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_299b415923b072 768,813
+apps/web/src/lib/api/drive.server.ts
+  s_4677cab5ae2f49::t_4fc06b5a01e7fa 140-143,412,442
+docs/drive-design.md
+  s_4677cab5ae2f49::t_44217b867e6e2e 764-766,770,774-779
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_dd0a5aed16a071 2575,2578
+packages/db/drizzle/20261220062541_kept_envelopes/migration.sql
+  s_4677cab5ae2f49::t_8535073a2b1820 10-11,29
+packages/db/drizzle/20261220062541_kept_envelopes/snapshot.json
+  s_4677cab5ae2f49::t_55b46456691267 5,423-454,647-662
+packages/db/src/drive.kept.test.ts
+  s_4677cab5ae2f49::t_9d020f395b32f3 67-138,307-308,322-332,355-356,370-388,403-453,639
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_b35f889f43243b 28,1209-1210,1253,1572,1579,1622
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_62bc56f99e2e21 19
+packages/db/src/kept-repair.ts
+  s_4677cab5ae2f49::t_1ffeb71c3c197b 32,89-90,120-132,141,156-157,168-170,179-184,195-196,200-201,203-205,207-208,211-216,218-229,231-240
+packages/db/src/kept.ts
+  s_4677cab5ae2f49::t_beb445e39a0dab 1,18-21,52,62,79-81,90-93,100,115-116,122,124,133,140-142,146,148,214-215,238,242
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_c74e776b2bd975 14
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_efb9e3d09c3c4c 635-639,712
+packages/db/test/kept-device.ts
+  s_4677cab5ae2f49::t_0b5bca24bc481c 14,220,235,352-353,356,365-366,369-389,418
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_1d7f8c7b537696 176-182,185-195,198,213-215,219-234,240,272,277-281,804,817
+packages/drive/src/server.kept.test.ts
+  s_4677cab5ae2f49::t_49b6f396ef15b0 148-149
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_a12afe7d8bfadb 11,809,830,1021,1035,3412
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "30d117a93fc691cea50bc8cf7434b80992b967b6",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
