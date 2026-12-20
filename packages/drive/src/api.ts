@@ -201,8 +201,9 @@ export type SeenChange = number;
  *   the item was last confirmed or given new keys. Their order means nothing: a swapped key has the
  *   epoch of the one it replaced, so a device tries each by opening what it needs.
  * - `above`: every folder above the items as it is now, with what is kept for it, so the page and the
- *   workspace's key decide everything with nothing else asked for. One that is an item itself is only
- *   among the items.
+ *   workspace's key decide everything with nothing else asked for. Also the folders the items' kept keys
+ *   are under, while they still have the key they had then, and those above them. One that is an item
+ *   itself is only among the items.
  * - A key opens under its folder's key (`parentId` at `parentKeyEpoch`), and `steps` lead up from
  *   there to the workspace's key: every row with that `nodeId` and `keyEpoch` is tried, again in no
  *   order, and one of them opens. The top folder's has a null `parentId`, and its `parentKeyEpoch` is
@@ -210,7 +211,7 @@ export type SeenChange = number;
  *   envelope during a key change: a family's top folder seals that one as openPreviousRootKey reads.
  *   Folders named by steps may be deleted since.
  * - `cut`: an item asked for alone, or alone on its page, had more than 20,000 rows around it, and the
- *   farthest were left out. Nothing is confirmed from such a page.
+ *   farthest were left out. Nothing is confirmed from such a page, and nothing kept goes.
  * - In a family whose own key changed since, a step of the top folder under the old one opens for
  *   nobody who has only the new. While that key change runs, the top folder's own previous envelope
  *   holds the same key.

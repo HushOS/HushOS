@@ -415,6 +415,45 @@ await add('inside a folder whose own key has to go back first', async ({ root, m
         { item: loose, verdict: wait, keys: [loose.key] },
     ];
 });
+await add('a key and a name lost, and no name that ever opened', async (drive) => {
+    const { root, make, move, rename } = drive;
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    item.metadataEnvelope = garbage('no name at all');
+    await rename(item, { envelope: garbage('nor after') });
+    await move(item, root, { envelope: garbage('and the key') });
+    // Its key goes back, so it can be renamed by hand. A key change couldn't finish before that.
+    return [{ item, verdict: repair({ ...back(photos), newKeys: false }), keys: [item.key] }];
+});
+for (const [name, metadata] of [
+    ['a name that opens to text that is none', 'not a name'],
+    ['a name that opens to no object', '[]'],
+    ['a name that opens to a key said twice', '{"name":"a","name":"b"}'],
+] as const)
+    await add(`${name}: the one before goes back`, async ({ root, make, named, rename }) => {
+        const item = await make('item', root);
+        await rename(item, { envelope: await named(item.id, item.key, 2, { text: metadata }) });
+        return [{ item, verdict: repair({ name: 1, newKeys: false }), keys: [item.key] }];
+    });
+await add(
+    'a name with attributes of a later app stays, and nothing is confirmed',
+    async (drive) => {
+        const { root, make, named, rename } = drive;
+        const item = await make('item', root);
+        const later = JSON.stringify({ name: 'later', attributes: { 'Not yet': 'ours' } });
+        await rename(item, { envelope: await named(item.id, item.key, 2, { text: later }) });
+        return [{ item, verdict: { do: 'wait', for: 'format' }, keys: [item.key] }];
+    },
+);
+await add('and its key still goes back, with no new ones', async (drive) => {
+    const { root, make, move, named, rename } = drive;
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    const later = JSON.stringify({ name: 'later', attributes: { 'Not yet': 'ours' } });
+    await rename(item, { envelope: await named(item.id, item.key, 2, { text: later }) });
+    await move(item, root, { envelope: garbage('beside a later name') });
+    return [{ item, verdict: repair({ ...back(photos), newKeys: false }), keys: [item.key] }];
+});
 await add('in the Trash', async ({ root, make, move }) => {
     const photos = await make('photos', root);
     const [item, broken] = [await make('item', photos), await make('broken', photos)];
@@ -455,6 +494,30 @@ await add('steps the server left out, of an honest move by itself', async (drive
     // Never a confirm: new keys settle it.
     return { expected: [{ item, verdict: repair({}), keys: [item.key] }], change: cutShort };
 });
+await add(
+    'steps the server left out, the right key under one: the one found isn’t called right',
+    async (d) => {
+        const photos = await d.make('photos', d.root);
+        const item = await d.make('item', photos);
+        const other = keyOf('the only one found');
+        await d.move(item, d.root, { key: other });
+        await d.rename(item, { name: 'Her name' });
+        d.remove(photos);
+        await d.move(item, d.root, { envelope: garbage('after a cut') });
+        // Its oldest name opens under the key that is out of reach, so this one isn't put back.
+        return {
+            expected: [{ item, verdict: repair(changed(d.root)), keys: [other] }],
+            change: (input) =>
+                cutShort({
+                    ...input,
+                    page: {
+                        ...input.page,
+                        steps: input.page.steps.filter(({ nodeId }) => nodeId !== photos.id),
+                    },
+                }),
+        };
+    },
+);
 await add('steps the server left out, the folder’s own key among them', async (drive) => {
     const { root, make, move } = drive;
     const photos = await make('photos', root);
@@ -488,14 +551,25 @@ await add('steps the server left out', async ({ root, make, move }) => {
         change: cutShort,
     };
 });
+await add('tries that run out among an item’s own kept keys', async ({ root, make, move }) => {
+    const item = await make('item', root);
+    const found = [item.key, keyOf('first'), keyOf('second')];
+    for (const key of [found[1]!, found[2]!, keyOf('third'), keyOf('fourth')])
+        await move(item, root, { key });
+    // The top folder and the item as they are, the top folder's step, then kept keys in their order.
+    return {
+        expected: [{ item, verdict: repair(back(root)), keys: [...found, keyOf('fourth')] }],
+        change: (input) => ({ ...input, tries: 6 }),
+    };
+});
 await add('more to try than one page may take', async ({ root, make, move }) => {
     const photos = await make('photos', root);
     const item = await make('item', photos);
     await move(item, root);
-    // The top folder and the item as it is, and nothing of what was kept.
+    // The two folders and the item as they are, and nothing of what was kept.
     return {
         expected: [{ item, verdict: repair({}), keys: [item.key] }],
-        change: (input) => ({ ...input, tries: 2 }),
+        change: (input) => ({ ...input, tries: 3 }),
     };
 });
 await add(
@@ -535,6 +609,41 @@ await add(
         await rekey(photos);
         await move(item, root, { envelope: garbage('out mid change') });
         return [{ item, verdict: repair(changed(june)), keys: [item.key] }];
+    },
+    { family: true },
+);
+await add(
+    'in a family, kept under a folder that has had new keys since',
+    async ({ root, make, move, change }) => {
+        const photos = await make('photos', root);
+        const item = await make('item', photos);
+        await move(item, root, { envelope: garbage('from before its keys changed') });
+        await change(photos);
+        // Whoever was in that folder before knows the key it had: only the key change opens with it.
+        return [{ item, verdict: repair(changed(photos)), keys: [item.key] }];
+    },
+    { family: true },
+);
+await add(
+    'in a family, kept under a folder deleted forever since',
+    async ({ root, make, move, remove }) => {
+        const photos = await make('photos', root);
+        const item = await make('item', photos);
+        await move(item, root, { envelope: garbage('from one that is gone') });
+        remove(photos);
+        return [{ item, verdict: repair(changed(photos)), keys: [item.key] }];
+    },
+    { family: true },
+);
+await add(
+    'in a family, left in a folder that opens for nobody',
+    async ({ root, make, move }) => {
+        const photos = await make('photos', root);
+        const shut = await make('shut', root, { by: CAROL, envelope: garbage('a family folder') });
+        const item = await make('item', photos);
+        await move(item, shut);
+        const key = { back: true, from: [photos.id], out: true };
+        return [{ item, verdict: repair({ key }), keys: [item.key] }];
     },
     { family: true },
 );

@@ -121,7 +121,8 @@ export type KeptNameRow = {
 
 /*
  * A page of the items with anything kept, by id, or one `item` alone: each as it is now with its kept
- * keys and names, every folder above them likewise, and every step above any of those keys, once.
+ * keys and names, every folder above them likewise (and those their kept keys are under, while they
+ * still have that key), and every step above any of those keys, once.
  * All of one moment, so an item's change number is that of the envelopes beside it. Items in the Trash
  * are in it.
  */
@@ -173,8 +174,26 @@ async function aroundItems(tx: Tx, workspaceId: string, page: Page, most: number
     const there = thereOf(page);
     if (!there.length) return { items: [], above: [], steps: [], cut: false };
     const items = new Set(there);
+    // The folders their kept keys are under, where they still have the key they had: in a family folder
+    // a key is put back only where its folder is seen to be as it was.
+    const { rows: from } = await tx.execute<{ id: string }>(sql`
+        select distinct n.id from drive_kept_keys k
+        join drive_nodes n on n.id = k.parent_id and n.workspace_id = ${workspaceId}
+                          and n.key_epoch = k.parent_key_epoch and n.purged_at is null
+        where k.node_id = any(string_to_array(${there.join(',')}, ',')::uuid[])`);
+    const former = from.map(({ id }) => id);
+    const walks = await walkAll(
+        tx,
+        former.filter((id) => !page.walks.has(id)),
+    );
     const above = [
-        ...new Set(there.flatMap((id) => page.walks.get(id)!.ancestors.map((each) => each.id))),
+        ...new Set([
+            ...there.flatMap((id) => page.walks.get(id)!.ancestors.map((each) => each.id)),
+            ...former.flatMap((id) => {
+                const walk = walks.get(id) ?? page.walks.get(id);
+                return walk?.purged === false ? [...walk.ancestors.map((each) => each.id), id] : [];
+            }),
+        ]),
     ].filter((id) => !items.has(id));
     if (above.length > most && there.length > 1)
         return { items: [], above: [], steps: [], cut: true };
@@ -207,7 +226,8 @@ async function aroundItems(tx: Tx, workspaceId: string, page: Page, most: number
             keys.map((key) => [`${key.parent_id}:${key.parent_key_epoch}`, key] as const),
         ).values(),
     ];
-    // Limited inside as well, where the rows come one by one, the nearest first.
+    // Limited inside as well, where the rows come one by one: the folders the kept keys are under, then
+    // those above, level by level, and kept in that order, so what is left out is the farthest.
     const steps = refs.length
         ? (
               await tx.execute<KeptStepRow>(sql`
@@ -223,12 +243,13 @@ async function aroundItems(tx: Tx, workspaceId: string, page: Page, most: number
                          and s.key_epoch = up.key_epoch
                       where s.parent_id is not null
                   ),
-                  near as (select * from up limit ${most + 1})
+                  near as (select *, row_number() over () as at from up limit ${most + 1})
                   select s.node_id, s.key_epoch, s.key_envelope, s.parent_id, s.parent_key_epoch,
                          s.previous
                   from near join drive_kept_steps s
                       on s.workspace_id = ${workspaceId} and s.node_id = near.node_id
                      and s.key_epoch = near.key_epoch
+                  order by near.at
                   limit ${most + 1}
               `)
           ).rows

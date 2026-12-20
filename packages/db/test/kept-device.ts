@@ -409,6 +409,8 @@ export function driveOf(workspaceId: string, owner: string) {
     return {
         workspaceId,
         owner,
+        /* The workspace's key. */
+        top,
         root,
         folder,
         upload,

@@ -1,7 +1,8 @@
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { sha256 } from '@noble/hashes/sha2.js';
+import { encryptKey } from '../primitives/aead';
 import { encode } from '../primitives/keys';
-import { sealMetadata, wrapNodeKey, wrapPreviousRootKey } from './drive';
+import { metadataContext, sealMetadata, wrapNodeKey, wrapPreviousRootKey } from './drive';
 import type { KeptInput, KeptItem } from './kept';
 
 /*
@@ -83,14 +84,23 @@ export async function keptDrive(label: string, options: { family?: boolean } = {
                 keyEpoch: node.keyEpoch,
             }),
         );
-    const named = async (id: string, key: Uint8Array, metadataVersion: number, name: string) =>
-        encode(
-            await sealMetadata({ name, mime: null, size: null, modified: null }, key, {
-                workspaceId,
-                nodeId: id,
-                metadataVersion,
-            }),
-        );
+    /* A name sealed as every app seals it, or `text` as it is, which another app could have written. */
+    const named = async (
+        id: string,
+        key: Uint8Array,
+        metadataVersion: number,
+        name: string | { text: string },
+    ) => {
+        const context = { workspaceId, nodeId: id, metadataVersion };
+        if (typeof name === 'string')
+            return encode(
+                await sealMetadata({ name, mime: null, size: null, modified: null }, key, context),
+            );
+        const nonce = crypto.getRandomValues(new Uint8Array(24));
+        const text = new TextEncoder().encode(name.text.padEnd(64));
+        const sealed = await encryptKey(text, key, nonce, metadataContext(context));
+        return encode(Uint8Array.of(...nonce, ...sealed));
+    };
     const parentOf = (node: Held) => (node.parentId ? nodes.get(node.parentId)! : null);
 
     async function make(
@@ -305,9 +315,17 @@ export async function keptDrive(label: string, options: { family?: boolean } = {
     function read(): KeptInput {
         const items = [...nodes.values()].filter((node) => node.keys.length || node.names.length);
         const above = new Set<Held>();
-        for (const item of items)
-            for (let folder = parentOf(item); folder; folder = parentOf(folder))
+        const upFrom = (from: Held | null) => {
+            for (let folder = from; folder; folder = parentOf(folder))
                 if (!items.includes(folder)) above.add(folder);
+        };
+        for (const item of items) {
+            upFrom(parentOf(item));
+            for (const key of item.keys) {
+                const folder = nodes.get(key.parentId);
+                if (folder?.keyEpoch === key.parentKeyEpoch) upFrom(folder);
+            }
+        }
         // Of the steps, those the items' kept keys and the folders' lead through.
         const there = new Set(
             [...items, ...above]

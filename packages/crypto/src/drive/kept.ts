@@ -1,4 +1,4 @@
-import { CryptoError } from '../primitives/errors';
+import { CryptoError, UnopenedError } from '../primitives/errors';
 import { decode } from '../primitives/keys';
 import { openMetadata, openNodeKey, openPreviousRootKey, type NodeMetadata } from './drive';
 
@@ -53,7 +53,10 @@ export type KeptInput = {
     family: { version: number; topKey: Uint8Array } | null;
     page: {
         items: readonly KeptItem[];
-        /* Every folder above the items as it is now, each with what is kept for it. */
+        /*
+         * Every folder above the items as it is now, each with what is kept for it; and those the
+         * items' kept keys are under, where they still have the key they had, with the ones above.
+         */
         above: readonly KeptItem[];
         steps: readonly {
             nodeId: string;
@@ -75,9 +78,10 @@ export type KeptVerdict = { id: string; changeSeq: number } & (
           do: 'repair';
           /*
            * Its present key isn't the right one, or doesn't open. `back`: the right one is put back,
-           * by a move. False when nothing says which is right, or, in a family folder, when a key
-           * that was taken away leads to it: the key change opens what is there with each. `from`: the folders it was kept from. `out`: the folder it is in now will
-           * never open, so it goes back to one of those, or to the top one.
+           * by a move. False when nothing says which is right, or, in a family folder, when only a key
+           * that was taken away leads to it: the key change opens what is there with each. `out`: the
+           * folder it is in now will never open, so it goes to the top one. `from`: the folders it was
+           * kept from, which may be shared with other people by now.
            */
           key: { back: boolean; from: string[]; out: boolean } | null;
           /* The metadata version of the name to seal again, when the present one doesn't open. */
@@ -350,34 +354,44 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
         for (const each of under.get(next.at) ?? []) await open(each, next.key);
 
     /*
-     * Which keys a write may use in a family folder: those that lead up to its member list's top key,
-     * through no key that a key change took away. Someone removed, with the server's help, could
-     * plant anything under one of those.
+     * Which keys a write may use in a family folder. A folder's, only as it is now: its present wrap,
+     * at its folder's present epoch, up to the key its member list names for the top one. An item's
+     * own, present or kept, only when it opened under such a key. Nothing a step alone says counts:
+     * someone whose access ended knows the key a folder had then, and with the server's help could
+     * have made up what was kept under it.
      */
     if (!family) for (const held of keys.values()) for (const key of held) key.writes = true;
     else {
-        const below = new Map<KeptKey, KeptKey[]>();
-        for (const each of wraps)
-            if (!each.previous)
-                for (const { under: parent, to } of each.opened)
-                    below.set(parent, [...(below.get(parent) ?? []), to]);
-        const replaced = new Set<KeptKey>();
-        for (const each of wraps) {
-            const now = nodes.get(each.nodeId)?.node;
-            if (now && now.keyEpoch !== each.keyEpoch)
-                for (const { to } of each.opened) replaced.add(to);
+        const folderKeys = new Map<string, KeptKey | null>();
+        const folderKey = (id: string): KeptKey | null => {
+            const done = folderKeys.get(id);
+            if (done !== undefined) return done;
+            folderKeys.set(id, null);
+            const node = nodes.get(id)?.node;
+            const wrapped = node && present.get(id)?.now;
+            if (!wrapped) return null;
+            const parent =
+                node.parentId === null
+                    ? (keys.get(keptRef(workspaceId, family.version))?.[0] ?? null)
+                    : folderKey(node.parentId);
+            const epoch =
+                node.parentId === null ? family.version : nodes.get(node.parentId)?.node.keyEpoch;
+            const to =
+                parent && epoch === node.parentKeyEpoch
+                    ? wrapped.opened.find(({ under: by }) => by === parent)?.to
+                    : undefined;
+            if (to) folderKeys.set(id, to);
+            return to ?? null;
+        };
+        for (const { node } of nodes.values()) {
+            const own = folderKey(node.id);
+            if (own) own.writes = true;
         }
-        const top = keys.get(keptRef(workspaceId, family.version))?.[0];
-        const rising = top ? [top] : [];
-        for (let next = rising.pop(); next; next = rising.pop()) {
-            next.writes = true;
-            for (const key of below.get(next) ?? [])
-                if (
-                    !key.writes &&
-                    !replaced.has(key) &&
-                    (next !== top || same(key.key, family.topKey))
-                )
-                    rising.push(key);
+        // A key is found at one epoch of its folder, so one opened under the present is at that epoch.
+        for (const each of wraps) {
+            const parent = nodes.has(each.parentId) ? folderKey(each.parentId) : null;
+            if (!parent) continue;
+            for (const { under: by, to } of each.opened) if (by === parent) to.writes = true;
         }
     }
 
@@ -402,13 +416,15 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
                 metadataVersion: version,
             });
         } catch (error) {
-            // Nothing this client reads, whatever the reason: a later format has a suite of its own.
-            if (error instanceof CryptoError) return null;
+            // Under another key, or bytes that are no name at all. Anything else this client refuses
+            // is a name it can't read (attributes of a later app's): there, and never written over.
+            if (error instanceof UnopenedError) return null;
+            if (error instanceof CryptoError) return 'unread' as const;
             throw error;
         }
     };
     /* An item's names under its present epoch, its own last, each with the key that opens it. */
-    type Name = { version: number; under: KeptKey; metadata: NodeMetadata };
+    type Name = { version: number; under: KeptKey; metadata: NodeMetadata | 'unread' };
     const namesRead = new Map<string, Name[]>();
     async function namesOf({ node, names: former }: KeptItem) {
         const done = namesRead.get(node.id);
@@ -436,7 +452,8 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
      * kept key, and then its key is the one it always had.
      *
      * Where that name doesn't open, no later one is asked: whoever swapped the key may have written
-     * it. One key is then the only one there is, and of several none is called right.
+     * it. One key is then the only one there is, and of several none is called right. Nor is the one
+     * there is, when the page was cut: the right one may be among what was left out.
      */
     async function rightKey(item: KeptItem) {
         const held = keys.get(keptRef(item.node.id, item.node.keyEpoch)) ?? [];
@@ -447,7 +464,7 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
                 .map((name) => name.metadataVersion),
         );
         const witness = (await namesOf(item)).find(({ version }) => version === oldest);
-        return witness?.under ?? (held.length === 1 ? held[0]! : null);
+        return witness?.under ?? (held.length === 1 && !cut ? held[0]! : null);
     }
 
     /* How it stands with the folder an item is in, from the top: the first one that isn't as it should be. */
@@ -499,7 +516,9 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
                     !row.opened.length && closed.has(keptRef(row.parentId, row.parentKeyEpoch)),
             );
         const opened = await namesOf(item);
-        const goes = opened.at(-1);
+        const newest = opened.at(-1);
+        const unread = newest?.metadata === 'unread';
+        const goes = unread ? undefined : newest;
         const named = goes?.version === node.metadataVersion;
         // The present key opens, every kept one that opens is the same key, and so does the name.
         if (now && held.length === 1 && !unknown && !item.needsNewKeys && named)
@@ -520,9 +539,11 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
         // A present name under another of its keys is opened by the key change, its writer kept.
         const renamed = named && (!back || goes.under === good) ? null : goes;
         if (renamed === undefined ? !back : renamed && !under)
-            return { ...id, do: 'stuck', what: 'name' };
+            return unread
+                ? { ...id, do: 'wait', for: 'format' }
+                : { ...id, do: 'stuck', what: 'name' };
         if (under) right.set(node.id, under);
-        if (renamed) names.set(node.id, renamed.metadata);
+        if (renamed) names.set(node.id, renamed.metadata as NodeMetadata);
         const otherKeys = held.length > 1 || unknown || item.needsNewKeys;
         const wrong = back || !now || (good !== null && now !== good);
         const people = new Set(
@@ -547,7 +568,8 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
                   }
                 : null,
             name: renamed?.version ?? null,
-            newKeys: wrong || otherKeys,
+            // With no name to seal again a key change couldn't finish, and would hold up every other.
+            newKeys: goes !== undefined && (wrong || otherKeys),
             by: people.size === 1 ? [...people][0]! : null,
         };
     }

@@ -759,6 +759,32 @@ describe('reading', () => {
         for (const { steps } of alone) expect(steps.length).toBeLessThanOrEqual(most + 1);
     }, 60_000);
 
+    test('of a path too long to send, the nearest steps are there and the farthest are not', async () => {
+        const near = await my.folder(shared, 'Near');
+        const item = await my.folder(near);
+        await spoil(item, shared);
+        await stepsFor(root, 1, keptRepair.KEPT_ALONE_AROUND + 10);
+        const { cut, steps } = await page({ item: item.id });
+        expect(cut).toBe(true);
+        const at = steps.map((step) => step.node_id);
+        expect(at.slice(0, 2)).toEqual([near.id, shared.id]);
+        expect(new Set(at.slice(2))).toEqual(new Set([root.id]));
+    }, 60_000);
+
+    test('a folder an item came from is above it too, for as long as it has the key it had', async () => {
+        const outer = await my.folder(shared, 'Outer');
+        const from = await my.folder(outer, 'From');
+        const item = await my.folder(from);
+        await spoil(item, root, owner.userId);
+        const above = async () =>
+            new Set((await page({ item: item.id })).above.map(({ node }) => node.id));
+        expect(await above()).toEqual(new Set([root.id, shared.id, outer.id, from.id]));
+        const change = await start(from);
+        await change.rekey(from, outer);
+        await change.finish();
+        expect(await above()).toEqual(new Set([root.id]));
+    });
+
     test('passes over, and isn’t announced for, what is inside a folder deleted forever', async () => {
         const gone = await my.folder(shared, 'Gone');
         const inside = await my.folder(gone);
