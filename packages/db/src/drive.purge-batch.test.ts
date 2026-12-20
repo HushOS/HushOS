@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { CREATED_METADATA_VERSION, madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import pg from 'pg';
-import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
     closeDatabase,
     createTestAccount,
@@ -221,33 +221,14 @@ async function holdingLock(workspaceId = owner.workspaceId) {
         await done;
     };
 }
-/*
- * `work` against a database `ms` slower to answer every statement, as one across
- * a network is: each statement the driver sends waits that long first. `delayed`
- * counts the statements held back, so a driver that stops calling this method
- * shows up as none rather than as a fast database passing quietly.
- */
-async function slowDatabase<T>(ms: number, work: () => Promise<T>) {
-    const proto = pg.Client.prototype;
-    const query = Object.getOwnPropertyDescriptor(proto, 'query')!;
-    const original = query.value as (this: pg.Client, ...args: unknown[]) => unknown;
-    const late = setTimeout as (resolve: () => void, ms: number) => unknown;
-    let delayed = 0;
-    Object.defineProperty(proto, 'query', {
-        ...query,
-        value: function (this: pg.Client, ...args: unknown[]) {
-            delayed++;
-            const send = () => original.apply(this, args);
-            if (typeof args.at(-1) === 'function') return void late(() => void send(), ms);
-            return new Promise<void>((resolve) => late(resolve, ms)).then(send);
-        },
-    });
+/* How many statements `work` sends the database. */
+async function statements(work: () => Promise<unknown>) {
+    const sent = vi.spyOn(pg.Client.prototype, 'query');
     try {
-        const started = performance.now();
-        const value = await work();
-        return { value, delayed, took: performance.now() - started };
+        await work();
+        return sent.mock.calls.length;
     } finally {
-        Object.defineProperty(proto, 'query', query);
+        sent.mockRestore();
     }
 }
 const within = <T>(pending: Promise<T>, ms: number) =>
@@ -433,45 +414,47 @@ describe('deleting a selection forever', () => {
         for (const ms of took) expect(ms).toBeLessThan(drive.BATCH_HOLD_MS);
     }, 120_000);
 
+    /*
+     * One a node, on a database across a network, would spend the budget before anything is purged: each
+     * request would then delete one item, however many it named.
+     */
     test.each([
         ['the walks cost', false],
         ['asking what was made costs', true],
-    ])(
-        'on a slow database %s one statement, not one a node, so a request still purges more than the first',
-        async (_what, asked) => {
-            const ids = (await folders(root, 60)).map((node) => node.id);
-            const trashed = await drive.trashNodes({
-                workspaceId: owner.workspaceId,
-                nodeIds: ids,
-                writer: owner.userId,
-            });
-            const made = new Map(
-                trashed.map((outcome) => {
-                    if (outcome.status !== 'trashed') throw new Error(outcome.status);
-                    const { id, trashedAt } = outcome;
-                    const item = { id, parentId: root.id, metadataVersion: 1, versionId: null };
-                    return [id, { ...madeWith(nothingMade(), item), trashedAt }];
-                }),
-            );
-            // 10 ms a statement: a walk a node alone would spend 600 ms, past this budget.
-            const slow = await slowDatabase(10, () =>
+    ])('%s as many statements for sixty items as for one', async (_what, asked) => {
+        const ids = (await folders(root, 61)).map((node) => node.id);
+        const trashed = await drive.trashNodes({
+            workspaceId: owner.workspaceId,
+            nodeIds: ids,
+            writer: owner.userId,
+        });
+        const made = new Map(
+            trashed.map((outcome) => {
+                if (outcome.status !== 'trashed') throw new Error(outcome.status);
+                const { id, trashedAt } = outcome;
+                const item = { id, parentId: root.id, metadataVersion: 1, versionId: null };
+                return [id, { ...madeWith(nothingMade(), item), trashedAt }];
+            }),
+        );
+        // No time at all: one item is purged each time, so all that differs is what is asked before.
+        const sent = async (nodeIds: string[]) => {
+            const before = await purgedCount();
+            const count = await statements(() =>
                 drive.purgeNodes({
                     workspaceId: owner.workspaceId,
-                    nodeIds: ids,
+                    nodeIds,
                     writer: owner.userId,
-                    budgetMs: 500,
+                    budgetMs: 0,
                     ...(asked ? { made } : {}),
                 }),
             );
-            // The database really was slow: every statement it sent waited its 10 ms.
-            expect(slow.delayed).toBeGreaterThan(0);
-            expect(slow.took).toBeGreaterThanOrEqual(slow.delayed * 10 - 5);
-            const purged = slow.value.filter((outcome) => outcome.status === 'purged').length;
-            expect(purged).toBeGreaterThan(1);
-            expect(await purgedCount()).toBe(purged);
-        },
-        30_000,
-    );
+            expect(await purgedCount()).toBe(before + 1);
+            return count;
+        };
+        const one = await sent(ids.slice(0, 1));
+        expect(one).toBeGreaterThan(0);
+        expect(await sent(ids.slice(1))).toBe(one);
+    });
 
     test('out of time, it keeps what it purged and answers the rest busy, with what they cover', async () => {
         const [first, second] = await folders(root, 2);
