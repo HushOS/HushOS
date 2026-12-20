@@ -111,7 +111,9 @@ async function into(p: Page, name: string) {
 async function openCompress(p: Page, name: string) {
     const clear = p.getByRole('button', { name: 'Clear finished' });
     if (await clear.isVisible()) await clear.click();
-    // Nothing else selected: the menu then acts on this row alone.
+    // Nothing else selected: the menu then acts on this row alone. Not while the menu that opened the
+    // last dialog still fades: it takes the focus back as that dialog closes, and the Escape with it.
+    await expect(p.locator('[role=menu]')).toHaveCount(0);
     await p.keyboard.press('Escape');
     await rightClick(row(p, name), grip);
     await p.getByRole('menuitem', { name: 'Compress' }).click();
