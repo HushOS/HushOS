@@ -86,9 +86,41 @@ test('a folder an editor broke opens again for its owner, with new keys, and say
     await expect.poll(() => rotationsDone(owner), { timeout: 120_000 }).toBeGreaterThan(0);
     await expect(album).toBeVisible();
 
-    // Still said after a reload, until it is opened.
-    await owner.reload();
+    // Still said after a reload, and after the folder is reached by its address, which showed nothing.
+    const trips = folderUrl(owner);
+    const albumId = await album.getAttribute('data-node-id');
+    await owner.goto(`/app/drive/f/${albumId}`);
+    await expect(row(owner, 'notes.md')).toBeVisible({ timeout: 60_000 });
+    await owner.goto(trips);
     await expect(restored).toBeVisible({ timeout: 60_000 });
+
+    // Beside a tag, the line keeps its place; a tag with no room is out of sight and out of reach.
+    await album.locator('button').first().click(grip);
+    await owner.keyboard.press('t');
+    await dialog(owner).getByPlaceholder('Find or add a tag').fill('Summer with everyone');
+    await owner.keyboard.press('Enter');
+    await expect(
+        dialog(owner).getByRole('checkbox', { name: 'Summer with everyone' }),
+    ).toBeChecked();
+    await dialog(owner)
+        .getByRole('button', { name: /save tags/i })
+        .click();
+    const tag = album.getByRole('link', { name: 'Tag Summer with everyone' });
+    await expect(tag).toBeVisible();
+    const wide = owner.viewportSize()!;
+    await owner.setViewportSize({ width: 360, height: 800 });
+    const takesFocus = () =>
+        tag.evaluate((link: HTMLElement) => {
+            link.focus();
+            return document.activeElement === link;
+        });
+    await expect.poll(takesFocus).toBe(false);
+    await expect(restored).toBeVisible();
+    await owner.setViewportSize(wide);
+    await expect.poll(takesFocus).toBe(true);
+    await owner.keyboard.press('Escape');
+
+    // Opened from the row that says it, it has been seen.
     await openFolder(owner, 'Album');
     await row(owner, 'notes.md').getByRole('link', { name: 'notes.md' }).click();
     await expect(dialog(owner).locator('.rt-markdown')).toContainText('Notes', { timeout: 60_000 });

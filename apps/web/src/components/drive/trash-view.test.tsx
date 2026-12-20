@@ -16,7 +16,7 @@ vi.mock('@/components/ui/toast', () => ({
 }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
 vi.mock('@/components/drive/restored-line', () => ({
-    RestoredLine: () => null,
+    RestoredLineWith: () => null,
     useRestoredLine: () => ({ restored: null, id: undefined }),
 }));
 vi.mock('@/lib/viewers/thumbnails', () => ({ useThumbnail: () => null }));

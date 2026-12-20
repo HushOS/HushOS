@@ -703,6 +703,29 @@ describe('an editor puts another key in the place of the right one', () => {
         },
     );
 
+    test('what a look found still opens it after a later look that was told less', async () => {
+        const [album] = await folders(photos, ['Album']);
+        await file(album!, 'before.jpg');
+        await hers(album!, trips, { key: generateKey() });
+        const call = await unlocked();
+        // Nothing kept is served from here on: the keys found by then are all there are.
+        const { client } = await browser(call, async (what, send) =>
+            what === 'kept'
+                ? { items: [], above: [], steps: [], cut: false, nextCursor: null }
+                : send(),
+        );
+        const workspaceId = owner.workspaceId;
+        const { items, ...page } = await server.kept(owner.userId, workspaceId);
+        await call('driveJudgeKept', { workspaceId, page: { ...page, items } });
+        const less = items.map((item) => ({ ...item, keys: [], names: [] }));
+        await call('driveJudgeKept', { workspaceId, page: { ...page, items: less } });
+        const [row] = (await client.listFolder(shared.id)).children.filter(
+            (n) => n.id === trips.id,
+        );
+        expect(await client.rotate(row!)).toMatchObject({ rotated: 3 });
+        expect(await tree(trips)).toEqual({ Album: 'folder', 'Album/before.jpg': '1234 bytes' });
+    });
+
     test('a key change finds what is in it under either key, with no look at it before', async () => {
         const [album] = await folders(photos, ['Album']);
         await file(album!, 'before.jpg');

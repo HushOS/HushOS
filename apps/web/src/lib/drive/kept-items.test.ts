@@ -9,10 +9,14 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
  */
 const world = vi.hoisted(() => ({
     said: null as ((ws: string, kept: { waiting: boolean; head: number }) => void) | null,
+    forgotten: null as ((ws: string) => void) | null,
+    family: null as string | null,
+    marksOf: [] as string[],
     open: true,
     phase: 'ready',
     user: 'maya',
     passes: [] as KeptOptions[],
+    walk: (async () => 'rekeyed') as () => Promise<string>,
     answer: (async () => ({})) as (options: KeptOptions) => Promise<Partial<KeptPass>>,
 }));
 vi.mock('@/lib/account/device-session', () => ({
@@ -23,28 +27,42 @@ vi.mock('@/lib/auth/auth-client', () => ({
     authClient: { store: { getState: () => ({ unlockedUserId: world.user }) } },
 }));
 vi.mock('@/lib/auth/auth-view', () => ({ isLeaving: () => false }));
-vi.mock('@/lib/drive/restored', () => ({ noteRestored: () => {} }));
-vi.mock('@/lib/drive/rotation', () => ({ changeKeysInTurn: (work: () => unknown) => work() }));
+vi.mock('@/lib/drive/restored', () => ({
+    noteRestored: () => {},
+    forgetRestoredIn: (ws: string) => void world.marksOf.push(ws),
+}));
+vi.mock('@/lib/drive/rotation', () => ({
+    changeKeysInTurn: (work: () => unknown) => work(),
+    countFinishedRotation: () => {},
+}));
 vi.mock('@/lib/drive/drive', () => ({
     driveKeys: { all: ['drive'] },
     onKeptSaid: (listener: typeof world.said) => {
         world.said = listener;
         return () => (world.said = null);
     },
+    onSpaceForgotten: (listener: typeof world.forgotten) => {
+        world.forgotten = listener;
+        return () => {};
+    },
+    groupOfSpace: () => world.family,
     clientFor: () => ({
+        changeKeptKeys: () => world.walk(),
         get catalogueState() {
             return { phase: world.phase };
         },
         settleKept: async (_: string, options: KeptOptions) => {
             world.passes.push(options);
             const none = { confirmed: 0, rekeyed: 0, restored: 0, left: 0, more: false };
-            return { ...none, next: undefined, ...(await world.answer(options)) };
+            const leftAt = new Map<string, number>();
+            return { ...none, leftAt, next: undefined, ...(await world.answer(options)) };
         },
     }),
 }));
 
 const invalidated = vi.fn();
 let held: Set<string>;
+let queues: Map<string, Promise<unknown>>;
 /* The module as a tab has it: a reload forgets what it held, and not what the browser keeps. */
 async function tab() {
     vi.resetModules();
@@ -63,18 +81,23 @@ beforeEach(async () => {
     localStorage.clear();
     ws = `drive-${++nth}`;
     held = new Set();
-    Object.assign(world, { open: true, phase: 'ready', passes: [], answer: async () => ({}) });
+    queues = new Map();
+    Object.assign(world, { open: true, phase: 'ready', passes: [], marksOf: [], family: null });
+    world.answer = async () => ({});
     invalidated.mockClear();
     vi.stubGlobal('navigator', {
         locks: {
-            request: async (
-                name: string,
-                _: unknown,
-                work: (lock: object | null) => Promise<void>,
-            ) => {
-                if (held.has(name)) return work(null);
-                held.add(name);
-                await work({}).finally(() => held.delete(name));
+            request: async (name: string, ...rest: unknown[]) => {
+                const work = rest.at(-1) as (lock: object | null) => Promise<unknown>;
+                if (rest.length > 1 && held.has(name)) return work(null);
+                const before = queues.get(name);
+                const turn = (async () => {
+                    await before?.catch(() => {});
+                    held.add(name);
+                    return work({}).finally(() => held.delete(name));
+                })();
+                queues.set(name, turn);
+                return turn;
             },
         },
     });
@@ -137,6 +160,89 @@ test('what it can do nothing about is left until the drive changes, across reloa
     say(8);
     await settle();
     expect(world.passes).toHaveLength(2);
+});
+
+test('looks that come to nothing are further and further apart, and close together again once one does', async () => {
+    world.answer = async () => ({ left: 1 });
+    let head = 0;
+    /* One change every eight seconds, as in a busy drive: how many looks in so many minutes. */
+    const looksIn = async (minutes: number) => {
+        const before = world.passes.length;
+        for (let at = 0; at < minutes * 60_000; at += 8_000) {
+            say(++head);
+            await settle(8_000);
+        }
+        return world.passes.length - before;
+    };
+    expect(await looksIn(60)).toBeLessThanOrEqual(12);
+    // Never given up on, either.
+    expect(await looksIn(30)).toBeGreaterThanOrEqual(2);
+    world.answer = async () => ({ confirmed: 1 });
+    await looksIn(11);
+    expect(await looksIn(10)).toBeGreaterThanOrEqual(10);
+});
+
+test('what was left is handed to the next look with the number it stood at, and dropped once it is gone', async () => {
+    const known = () => Object.fromEntries(world.passes.at(-1)!.known!);
+    const numbers = [
+        { a: 4, b: 5 },
+        { b: 9, c: 2 },
+    ];
+    let nthPass = 0;
+    world.answer = async () => {
+        const at = numbers[nthPass++];
+        if (!at) return {};
+        return { left: 2, leftAt: new Map(Object.entries(at)), more: nthPass === 1, next: 'p' };
+    };
+    say(1);
+    await settle(5_000);
+    // The second pass of that look was told what the first one found.
+    expect(known()).toEqual({ a: 4, b: 9, c: 2 });
+    await settle(120_000);
+    await tab();
+    say(2);
+    await settle();
+    expect(known()).toEqual({ a: 4, b: 9, c: 2 });
+    // That look found none of them: they are settled.
+    await settle(120_000);
+    say(3);
+    await settle();
+    expect(known()).toEqual({});
+});
+
+test('a family folder that is gone takes with it all that was remembered of it', async () => {
+    world.answer = async () => ({ left: 1, leftAt: new Map([['a', 4]]) });
+    say(1);
+    await settle();
+    expect(localStorage.length).toBe(1);
+    world.forgotten!(ws);
+    expect([localStorage.length, world.marksOf]).toEqual([0, [ws]]);
+});
+
+test('in a family folder, waits for the walk this browser has running there', async () => {
+    world.family = 'holm';
+    const order: string[] = [];
+    world.walk = async () => {
+        order.push('item');
+        return 'rekeyed';
+    };
+    const { folderWalkLock } = await import('./folder-walk-lock');
+    let walked!: () => void;
+    const walking = folderWalkLock(ws, async () => {
+        await new Promise<void>((resolve) => (walked = resolve));
+        order.push('folder');
+    });
+    world.answer = async ({ changeKeys }) => {
+        await changeKeys({ id: 'a', workspaceId: ws } as never);
+        return { rekeyed: 1 };
+    };
+    say(1);
+    await settle(5_000);
+    expect(order).toEqual([]);
+    walked();
+    await walking;
+    await settle();
+    expect(order).toEqual(['folder', 'item']);
 });
 
 test('a pass that moved something is followed by another, whatever it left', async () => {

@@ -45,7 +45,7 @@ export async function changeKeysInTurn<T>(work: () => Promise<T>): Promise<T> {
     await enqueue(async () => {
         outcome = await work();
     });
-    countFinishedRotation();
+    if (outcome === 'rekeyed') countFinishedRotation();
     return outcome;
 }
 

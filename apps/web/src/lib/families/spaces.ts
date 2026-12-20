@@ -32,6 +32,7 @@ import {
     registerSpace,
     saidKept,
 } from '@/lib/drive/drive';
+import { folderWalkLock } from '@/lib/drive/folder-walk-lock';
 import { FOLDER_GONE } from '@/lib/drive/space-registry';
 import { driveApi, writeGate } from '@/lib/drive/drive-api';
 import { familyContext, type FamilyDetail } from '@/lib/families/families';
@@ -456,12 +457,6 @@ export function useFamilyWalks(groupId: string) {
     return useMemo(() => all.filter((walk) => walk.groupId === groupId), [all, groupId]);
 }
 
-function areaWalkLock<T>(workspaceId: string, work: () => Promise<T>): Promise<T> {
-    if (typeof navigator !== 'undefined' && navigator.locks)
-        return navigator.locks.request(`hushos-area-walk:${workspaceId}`, work) as Promise<T>;
-    return work();
-}
-
 /*
  * Walks the key change running in one family folder to its end, with the family's trust; one
  * that ended meanwhile (another tab, another device) answers 404 and is done. The folder's
@@ -487,7 +482,7 @@ function walkFolder(
         else walkState.delete(workspaceId);
         publishWalks();
     };
-    const run = areaWalkLock(workspaceId, async () => {
+    const run = folderWalkLock(workspaceId, async () => {
         // This walk's own count from its first step: one that fails before it re-keys anything
         // (the folder not open, a sync refused) shows and reports nothing re-keyed.
         walkAttempts.set(workspaceId, attempt);

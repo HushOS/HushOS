@@ -63,6 +63,7 @@ import { useUploadsInto } from '@/lib/drive/transfers/transfers';
 import { nodeTarget } from '@/lib/drive/everywhere';
 import { usePaletteOpen } from '@/lib/drive/palette';
 import { placeTagsQueryOptions, tagsQueryOptions } from '@/lib/drive/tags';
+import { restoredSeen } from '@/lib/drive/restored';
 import { useFamilyIndex } from '@/lib/families/family-index';
 
 /*
@@ -226,6 +227,7 @@ export function HomeView() {
         } else void navigate({ to: '/app', search: {}, replace: true });
     }
     function open(node: DriveNode) {
+        restoredSeen(node.id);
         if (inFamily(node)) {
             const target = nodeTarget(node, { rootId, family: true });
             if (target) void navigate(target);
@@ -727,6 +729,7 @@ function HomeName({
         className: cn('truncate hover:underline', node.openError && 'text-muted-foreground italic'),
         onClick: (event: MouseEvent) => {
             event.stopPropagation();
+            restoredSeen(node.id);
             if (!(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) onOpen();
         },
         onDoubleClick: (event: MouseEvent) => event.stopPropagation(),

@@ -5,11 +5,11 @@ import { authClient } from '@/lib/auth/auth-client';
 
 /*
  * Items this browser gave a lost key or name back (kept-items.ts), which say so until someone has
- * seen it: by opening the item, or its Info. `hushos.restored:<userId>` holds each one's id, whose
- * change it was and when; in the clear while locked, as the tree mirror holds the same ids, and deleted
+ * seen it: by opening the item from a row that says it, or its Info. `hushos.restored:<userId>` holds
+ * each one's id and drive, whose change it was and when; in the clear while locked, as the tree mirror holds the same ids, and deleted
  * at sign-out (lib/account/device-data.ts). It stays on the device that did it.
  */
-export type Restored = { by: string | null; at: number };
+export type Restored = { by: string | null; at: number; in: string };
 type Marks = Readonly<Record<string, Restored>>;
 
 const KEY = 'hushos.restored:';
@@ -69,10 +69,21 @@ export function noteRestored(item: RestoredItem) {
         .filter(([id]) => !insideOf.get(id)?.includes(item.id))
         .sort(([, a], [, b]) => b.at - a.at)
         .slice(0, MOST - 1);
-    write({ ...Object.fromEntries(kept), [item.id]: { by: item.by, at: Date.now() } });
+    write({
+        ...Object.fromEntries(kept),
+        [item.id]: { by: item.by, at: Date.now(), in: item.workspaceId },
+    });
 }
-/* Opened, or its Info closed, or deleted forever. */
-export const restoredSeen = (...ids: string[]) => without(ids);
+/*
+ * Seen: the row that says so was opened, or its Info closed. Or the item was deleted forever. A folder
+ * reached some other way (a search, its address) showed nothing, and still says so on its row.
+ */
+export const restoredSeen = (id: string) => without([id]);
+/* A family folder this device no longer has. */
+export function forgetRestoredIn(workspaceId: string) {
+    const now = current();
+    without(Object.keys(now).filter((id) => now[id]!.in === workspaceId));
+}
 
 deviceSession.onSignedOut(() => {
     marks = null;

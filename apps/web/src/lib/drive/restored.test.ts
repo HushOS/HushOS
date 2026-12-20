@@ -25,11 +25,13 @@ vi.mock('@/lib/auth/auth-client', () => ({
 const DAY = 24 * 60 * 60_000;
 async function page() {
     vi.resetModules();
-    const { noteRestored, restoredSeen, useRestored } = await import('./restored');
+    const { forgetRestoredIn, noteRestored, restoredSeen, useRestored } =
+        await import('./restored');
     const says = (id: string) => renderHook(() => useRestored(id)).result.current !== null;
-    const note = (id: string, inside: string[] = [], by: string | null = 'carol') =>
-        act(() => noteRestored({ id, workspaceId: 'w', by, inside }));
-    return { note, seen: (id: string) => act(() => restoredSeen(id)), says, useRestored };
+    const note = (id: string, inside: string[] = [], workspaceId = 'w') =>
+        act(() => noteRestored({ id, workspaceId, by: 'carol', inside }));
+    const leave = (workspaceId: string) => act(() => forgetRestoredIn(workspaceId));
+    return { note, leave, seen: (id: string) => act(() => restoredSeen(id)), says, useRestored };
 }
 beforeEach(() => {
     vi.useRealTimers();
@@ -98,4 +100,13 @@ test('says nothing to another account, and nothing is written once a sign-out be
     for (const told of session.out) told();
     note('photo');
     expect(localStorage.length).toBe(0);
+});
+
+test('a folder’s items stop saying so once this device no longer has the folder', async () => {
+    const { note, leave, says } = await page();
+    note('mine');
+    note('theirs', [], 'family');
+    leave('family');
+    expect([says('mine'), says('theirs')]).toEqual([true, false]);
+    expect((await page()).says('theirs')).toBe(false);
 });

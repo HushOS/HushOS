@@ -249,6 +249,7 @@ function NodeName({
         className: `truncate hover:underline ${node.openError ? 'text-muted-foreground italic' : ''}`,
         onClick: (event: MouseEvent) => {
             event.stopPropagation();
+            restoredSeen(node.id);
             if (!(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) onOpen();
         },
         onDoubleClick: (event: MouseEvent) => event.stopPropagation(),
@@ -656,11 +657,6 @@ export function FolderView({ folderId }: { folderId: string }) {
     const router = useRouter();
     const search = useSearch({ strict: false }) as { preview?: string };
     const pushedPreview = useRef(false);
-    // Opened, the folder or a file in it: what its row said of being restored has been seen.
-    useEffect(
-        () => restoredSeen(folderId, ...(search.preview ? [search.preview] : [])),
-        [folderId, search.preview],
-    );
     /* The folder row or breadcrumb a drag is hovering, for its highlight. */
     const [dropOver, setDropOver] = useState<string | null>(null);
     // List or grid, remembered on this device. The view only mounts after unlock,
@@ -744,6 +740,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         else if (selection.length === 1) showInfo(selection[0]!);
     }
     function open(node: DriveNode) {
+        restoredSeen(node.id);
         if (node.kind === 'folder') void navigate(folderLink(here, node.id));
         else showPreview(node);
     }

@@ -1,6 +1,6 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { cn } from 'cn';
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { firstName } from '@/components/drive/sharing/add-someone';
 import { useSignerNames } from '@/components/drive/sharing/unverified-mark';
 import { useAuthView } from '@/lib/auth/auth-view';
@@ -38,6 +38,49 @@ export function RestoredLine({
             className={cn('block truncate text-xs text-muted-foreground', className)}
         >
             {words}
+        </span>
+    );
+}
+
+/*
+ * A row's second line while it says so, its tags after it. Tags that don't fit wrap out of sight whole,
+ * and are then out of reach too: not a stop for Tab, nor read out.
+ */
+export function RestoredLineWith({
+    restored,
+    id,
+    tags,
+}: {
+    restored: Restored;
+    id?: string | undefined;
+    tags?: ReactNode;
+}) {
+    const place = useRef<HTMLSpanElement>(null);
+    const [hidden, setHidden] = useState(false);
+    const tagged = Boolean(tags);
+    useLayoutEffect(() => {
+        const span = place.current;
+        const line = span?.parentElement;
+        if (!span || !line) return;
+        const measure = () => setHidden(span.offsetTop - line.offsetTop >= line.offsetHeight);
+        measure();
+        const watch = new ResizeObserver(measure);
+        watch.observe(line);
+        watch.observe(span);
+        return () => watch.disconnect();
+    }, [tagged]);
+    return (
+        <span className="flex h-[18px] min-w-0 flex-wrap content-start items-center gap-x-1.5 overflow-hidden">
+            <RestoredLine
+                restored={restored}
+                id={id}
+                className="max-w-full shrink-0 leading-[18px]"
+            />
+            {tags && (
+                <span ref={place} inert={hidden} className="inline-flex min-w-0">
+                    {tags}
+                </span>
+            )}
         </span>
     );
 }

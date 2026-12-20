@@ -93,7 +93,7 @@ vi.mock('@/components/drive/node-actions', () => ({
 vi.mock('@/components/drive/sharing/unverified-mark', () => ({ UnverifiedMark: () => null }));
 vi.mock('@/components/drive/add-menu', () => ({ AddMenu: () => null }));
 vi.mock('@/components/drive/restored-line', () => ({
-    RestoredLine: () => null,
+    RestoredLineWith: () => null,
     useRestoredLine: () => ({ restored: null, id: undefined }),
 }));
 vi.mock('@/components/drive/details-panel', () => ({ DetailsPanel: () => null }));
