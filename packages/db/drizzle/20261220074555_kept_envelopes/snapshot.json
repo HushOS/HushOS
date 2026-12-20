@@ -1,0 +1,1002 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "616ac336-d0e1-468d-82d5-7c53707f3777",
+    "prevIds": ["62619089-1f89-46c0-add0-e1227c164ae4"],
+    "footprints": [
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "drive_kept_keys"],
+            "writes": [
+                "s|tbl|public.drive_kept_keys",
+                "n|tbl|public.drive_kept_keys",
+                "e|tbl|public.drive_kept_keys",
+                "n|rel|public.drive_kept_keys",
+                "n|type|public.drive_kept_keys",
+                "n|rel|public.drive_kept_keys_pkey"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "drive_kept_names"],
+            "writes": [
+                "s|tbl|public.drive_kept_names",
+                "n|tbl|public.drive_kept_names",
+                "e|tbl|public.drive_kept_names",
+                "n|rel|public.drive_kept_names",
+                "n|type|public.drive_kept_names",
+                "n|rel|public.drive_kept_names_pkey"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "drive_kept_steps"],
+            "writes": [
+                "s|tbl|public.drive_kept_steps",
+                "n|tbl|public.drive_kept_steps",
+                "e|tbl|public.drive_kept_steps",
+                "n|rel|public.drive_kept_steps",
+                "n|type|public.drive_kept_steps",
+                "n|rel|public.drive_kept_steps_wrap"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "drive_kept_keys",
+                "drive_kept_keys_workspace_idx"
+            ],
+            "writes": [
+                "s|idx|public.drive_kept_keys_workspace_idx",
+                "n|idx|public.drive_kept_keys_workspace_idx",
+                "e|idx|public.drive_kept_keys_workspace_idx",
+                "n|rel|public.drive_kept_keys_workspace_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_kept_keys",
+                "n|sch|public",
+                "n|col|public.drive_kept_keys.workspace_id",
+                "n|col|public.drive_kept_keys.node_id"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": ["index", "public", "drive_kept_keys", "drive_kept_keys_parent_idx"],
+            "writes": [
+                "s|idx|public.drive_kept_keys_parent_idx",
+                "n|idx|public.drive_kept_keys_parent_idx",
+                "e|idx|public.drive_kept_keys_parent_idx",
+                "n|rel|public.drive_kept_keys_parent_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_kept_keys",
+                "n|sch|public",
+                "n|col|public.drive_kept_keys.parent_id",
+                "n|col|public.drive_kept_keys.parent_key_epoch"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "drive_kept_names",
+                "drive_kept_names_workspace_idx"
+            ],
+            "writes": [
+                "s|idx|public.drive_kept_names_workspace_idx",
+                "n|idx|public.drive_kept_names_workspace_idx",
+                "e|idx|public.drive_kept_names_workspace_idx",
+                "n|rel|public.drive_kept_names_workspace_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_kept_names",
+                "n|sch|public",
+                "n|col|public.drive_kept_names.workspace_id",
+                "n|col|public.drive_kept_names.node_id"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "drive_kept_steps",
+                "drive_kept_steps_parent_idx"
+            ],
+            "writes": [
+                "s|idx|public.drive_kept_steps_parent_idx",
+                "n|idx|public.drive_kept_steps_parent_idx",
+                "e|idx|public.drive_kept_steps_parent_idx",
+                "n|rel|public.drive_kept_steps_parent_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_kept_steps",
+                "n|sch|public",
+                "n|col|public.drive_kept_steps.parent_id",
+                "n|col|public.drive_kept_steps.parent_key_epoch"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "drive_kept_keys"],
+            "writes": [
+                "s|fk|public.drive_kept_keys.drive_kept_keys_node_id_drive_nodes_id_fkey",
+                "n|fk|public.drive_kept_keys.drive_kept_keys_node_id_drive_nodes_id_fkey",
+                "e|fk|public.drive_kept_keys.drive_kept_keys_node_id_drive_nodes_id_fkey",
+                "n|con|public.drive_kept_keys.drive_kept_keys_node_id_drive_nodes_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_kept_keys",
+                "n|sch|public",
+                "n|tbl|public.drive_nodes",
+                "n|sch|public",
+                "n|col|public.drive_kept_keys.node_id",
+                "n|col|public.drive_nodes.id",
+                "e|uniqueness|public.drive_nodes.id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "drive_kept_keys"],
+            "writes": [
+                "s|fk|public.drive_kept_keys.drive_kept_keys_workspace_id_workspaces_id_fkey",
+                "n|fk|public.drive_kept_keys.drive_kept_keys_workspace_id_workspaces_id_fkey",
+                "e|fk|public.drive_kept_keys.drive_kept_keys_workspace_id_workspaces_id_fkey",
+                "n|con|public.drive_kept_keys.drive_kept_keys_workspace_id_workspaces_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_kept_keys",
+                "n|sch|public",
+                "n|tbl|public.workspaces",
+                "n|sch|public",
+                "n|col|public.drive_kept_keys.workspace_id",
+                "n|col|public.workspaces.id",
+                "e|uniqueness|public.workspaces.id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "drive_kept_names"],
+            "writes": [
+                "s|fk|public.drive_kept_names.drive_kept_names_node_id_drive_nodes_id_fkey",
+                "n|fk|public.drive_kept_names.drive_kept_names_node_id_drive_nodes_id_fkey",
+                "e|fk|public.drive_kept_names.drive_kept_names_node_id_drive_nodes_id_fkey",
+                "n|con|public.drive_kept_names.drive_kept_names_node_id_drive_nodes_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_kept_names",
+                "n|sch|public",
+                "n|tbl|public.drive_nodes",
+                "n|sch|public",
+                "n|col|public.drive_kept_names.node_id",
+                "n|col|public.drive_nodes.id",
+                "e|uniqueness|public.drive_nodes.id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "drive_kept_names"],
+            "writes": [
+                "s|fk|public.drive_kept_names.drive_kept_names_workspace_id_workspaces_id_fkey",
+                "n|fk|public.drive_kept_names.drive_kept_names_workspace_id_workspaces_id_fkey",
+                "e|fk|public.drive_kept_names.drive_kept_names_workspace_id_workspaces_id_fkey",
+                "n|con|public.drive_kept_names.drive_kept_names_workspace_id_workspaces_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_kept_names",
+                "n|sch|public",
+                "n|tbl|public.workspaces",
+                "n|sch|public",
+                "n|col|public.drive_kept_names.workspace_id",
+                "n|col|public.workspaces.id",
+                "e|uniqueness|public.workspaces.id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "drive_kept_steps"],
+            "writes": [
+                "s|fk|public.drive_kept_steps.drive_kept_steps_workspace_id_workspaces_id_fkey",
+                "n|fk|public.drive_kept_steps.drive_kept_steps_workspace_id_workspaces_id_fkey",
+                "e|fk|public.drive_kept_steps.drive_kept_steps_workspace_id_workspaces_id_fkey",
+                "n|con|public.drive_kept_steps.drive_kept_steps_workspace_id_workspaces_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_kept_steps",
+                "n|sch|public",
+                "n|tbl|public.workspaces",
+                "n|sch|public",
+                "n|col|public.drive_kept_steps.workspace_id",
+                "n|col|public.workspaces.id",
+                "e|uniqueness|public.workspaces.id"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "drive_kept_keys",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "drive_kept_names",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "drive_kept_steps",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "node_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "replaced_seq",
+                "type": "bigint",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "workspace_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "key_envelope",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "key_epoch",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "parent_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "parent_key_epoch",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "replaced_by",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "by_other",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "repaired",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "node_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "metadata_version",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "workspace_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "key_epoch",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "metadata_envelope",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "metadata_signer",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "metadata_signature",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "metadata_origin_envelope",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "metadata_origin_key_envelope",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "metadata_origin_signer",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "metadata_origin_signature",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "metadata_rekey_signature",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "by_other",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_steps",
+                "name": "workspace_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_steps",
+                "name": "node_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_steps",
+                "name": "key_epoch",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_steps",
+                "name": "key_envelope",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_steps",
+                "name": "parent_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_steps",
+                "name": "parent_key_epoch",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_steps",
+                "name": "previous",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "drive_kept_keys_workspace_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "workspace_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    },
+                    {
+                        "value": "node_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "drive_kept_keys_parent_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "parent_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    },
+                    {
+                        "value": "parent_key_epoch",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "drive_kept_names_workspace_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "workspace_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    },
+                    {
+                        "value": "node_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_steps",
+                "name": "drive_kept_steps_parent_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "parent_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    },
+                    {
+                        "value": "parent_key_epoch",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "drive_kept_keys_node_id_drive_nodes_id_fkey",
+                "nameExplicit": false,
+                "columns": ["node_id"],
+                "schemaTo": "public",
+                "tableTo": "drive_nodes",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "drive_kept_keys_workspace_id_workspaces_id_fkey",
+                "nameExplicit": false,
+                "columns": ["workspace_id"],
+                "schemaTo": "public",
+                "tableTo": "workspaces",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "drive_kept_names_node_id_drive_nodes_id_fkey",
+                "nameExplicit": false,
+                "columns": ["node_id"],
+                "schemaTo": "public",
+                "tableTo": "drive_nodes",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "drive_kept_names_workspace_id_workspaces_id_fkey",
+                "nameExplicit": false,
+                "columns": ["workspace_id"],
+                "schemaTo": "public",
+                "tableTo": "workspaces",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_steps",
+                "name": "drive_kept_steps_workspace_id_workspaces_id_fkey",
+                "nameExplicit": false,
+                "columns": ["workspace_id"],
+                "schemaTo": "public",
+                "tableTo": "workspaces",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "drive_kept_keys_pkey",
+                "columns": ["node_id", "replaced_seq"],
+                "nameExplicit": false,
+                "entityType": "pks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "drive_kept_names_pkey",
+                "columns": ["node_id", "metadata_version"],
+                "nameExplicit": false,
+                "entityType": "pks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_steps",
+                "name": "drive_kept_steps_wrap",
+                "nameExplicit": true,
+                "columns": [
+                    "workspace_id",
+                    "node_id",
+                    "key_epoch",
+                    "key_envelope",
+                    "parent_id",
+                    "parent_key_epoch"
+                ],
+                "nullsNotDistinct": true,
+                "entityType": "uniques"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_keys",
+                "name": "drive_kept_keys_valid",
+                "value": "octet_length(\"key_envelope\") = 72 and \"key_epoch\" >= 1 and \"parent_key_epoch\" >= 1",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_names",
+                "name": "drive_kept_names_valid",
+                "value": "octet_length(\"metadata_envelope\") between 42 and 4136 and \"key_epoch\" >= 1 and \"metadata_version\" >= 1",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_kept_steps",
+                "name": "drive_kept_steps_valid",
+                "value": "octet_length(\"key_envelope\") = 72 and \"key_epoch\" >= 1 and \"parent_key_epoch\" >= 1",
+                "entityType": "checks"
+            }
+        }
+    ]
+}

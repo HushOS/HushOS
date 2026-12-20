@@ -326,6 +326,70 @@ export const changesResponse = t.Object({
     hasMore: t.Boolean(),
     head: t.Integer(),
     droppedThrough: t.Integer(),
+    // True only for who may read GET /drive/workspaces/:id/kept, while it has anything.
+    kept: t.Boolean(),
+});
+
+/*
+ * GET /drive/workspaces/:id/kept: what moves and renames replaced, with the wrapped keys above each
+ * kept key (KeptPage). Its own reply, for the owner or a family's manager: nothing of it is on a node.
+ */
+export const keptResponse = t.Object({
+    items: t.Array(
+        t.Object({
+            node,
+            needsNewKeys: t.Boolean(),
+            keys: t.Array(
+                t.Object({
+                    keyEpoch: t.Integer(),
+                    keyEnvelope: t.String(),
+                    parentId: t.String(),
+                    parentKeyEpoch: t.Integer(),
+                    replacedBy: t.Nullable(signer),
+                }),
+            ),
+            names: t.Array(
+                t.Object({
+                    keyEpoch: t.Integer(),
+                    metadataVersion: t.Integer(),
+                    metadataEnvelope: t.String(),
+                    metadataSigner: t.Nullable(signer),
+                    metadataSignature: t.Nullable(t.String()),
+                    metadataRekey: rekey,
+                }),
+            ),
+        }),
+    ),
+    steps: t.Array(
+        t.Object({
+            nodeId: t.String(),
+            keyEpoch: t.Integer(),
+            keyEnvelope: t.String(),
+            parentId: t.Nullable(t.String()),
+            parentKeyEpoch: t.Integer(),
+            previous: t.Boolean(),
+        }),
+    ),
+    nextCursor: t.Nullable(t.String()),
+});
+
+/* POST /drive/workspaces/:id/kept/confirm: each item's outcome, in order. */
+export const keptConfirmedResponse = t.Object({
+    results: t.Array(
+        t.Union([
+            t.Object({ id: t.String(), status: t.Literal('confirmed') }),
+            t.Object({
+                id: t.String(),
+                status: t.Literal('refused'),
+                reason: t.Union([
+                    t.Literal('not-found'),
+                    t.Literal('stale'),
+                    t.Literal('needs-new-keys'),
+                    t.Literal('rotating'),
+                ]),
+            }),
+        ]),
+    ),
 });
 
 /* GET /drive/shares/:id/changes: as the workspace feed, without the owner's sequence numbers. */

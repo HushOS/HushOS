@@ -26,6 +26,7 @@ import {
     type ShareRecordInput,
 } from './family-shares';
 import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
+import { dropKept, keepKey, keepName } from './kept';
 import { heldObjectCondition } from './reports';
 import { settlingPool, storageFigures, type StorageFigures } from './pool';
 import { openShareCursor, sealShareCursor } from './share-cursor';
@@ -166,7 +167,7 @@ export async function walk(tx: Tx, nodeId: string): Promise<Walk | null> {
  * statement however many there are, where a walk each would cost a round trip
  * each. Every id comes back, null where walk would give null.
  */
-async function walkAll(tx: Tx, nodeIds: string[]): Promise<Map<string, Walk | null>> {
+export async function walkAll(tx: Tx, nodeIds: string[]): Promise<Map<string, Walk | null>> {
     const result = await tx.execute<ChainRow & { origin: string }>(sql`
         with recursive chain as (
             select id as origin, id, parent_id, workspace_id, kind, key_epoch, trashed_at,
@@ -1120,6 +1121,8 @@ export async function renameNode(input: {
     metadataEnvelope: Buffer;
     /* Signed over the version the envelope will have: the one seen, plus one. */
     metadataSignature: Buffer;
+    /* As moveNode's. */
+    changeSeq?: number;
 }) {
     return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.userId);
@@ -1143,6 +1146,12 @@ export async function renameNode(input: {
             ]))
         )
             return { status: 'bad-signature' as const };
+        if (!asSeen(chain, input.changeSeq)) {
+            const [current] = await selectNodes(tx, [input.nodeId]);
+            return { status: 'stale' as const, node: current! };
+        }
+        const { workspaceId, nodeId, userId: writer } = input;
+        await keepName(tx, { workspaceId, nodeId, writer, seen: input.changeSeq !== undefined });
         const [updated] = await tx
             .update(driveNodes)
             .set({
@@ -1191,6 +1200,13 @@ export async function moveNode(input: {
      * up to 1.15.0 send none; required once the released apps all send it.
      */
     keyEpoch?: number;
+    /*
+     * The item's change number as the owner's device saw it: refused as stale once anything else
+     * changed the item. Without it, what the move replaces is kept whoever writes (kept.ts).
+     */
+    changeSeq?: number;
+    /* The key wrapped is the one the item has, not a kept one put back (keepKey). */
+    sameKey?: boolean;
 }) {
     return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
@@ -1198,7 +1214,11 @@ export async function moveNode(input: {
         if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
         if (chain.node.parent_id === null) return { status: 'root' as const };
         if (chain.trashed) return { status: 'trashed' as const };
-        if (input.keyEpoch !== undefined && input.keyEpoch !== chain.node.key_epoch) {
+        // Which is also why a kept key from before a key change is never put back.
+        if (
+            !asSeen(chain, input.changeSeq) ||
+            (input.keyEpoch !== undefined && input.keyEpoch !== chain.node.key_epoch)
+        ) {
             const [current] = await selectNodes(tx, [input.nodeId]);
             return { status: 'stale' as const, node: current! };
         }
@@ -1224,6 +1244,15 @@ export async function moveNode(input: {
             const [current] = await selectNodes(tx, [input.parentId]);
             return { status: 'stale' as const, node: current! };
         }
+        await keepKey(tx, {
+            workspaceId: input.workspaceId,
+            nodeId: input.nodeId,
+            writer: input.writer,
+            above: chain.ancestors.map((ancestor) => ancestor.id),
+            seen: input.changeSeq !== undefined,
+            sameKey: input.sameKey,
+            changeSeq,
+        });
         const [moved] = await tx
             .update(driveNodes)
             .set({
@@ -1295,7 +1324,9 @@ function timedOut(error: unknown) {
  * once the lock is taken and returns the check the batch calls as it goes: past
  * BATCH_HOLD_MS it throws, and the transaction rolls back.
  */
-async function inBatch<T>(work: (tx: Tx, holding: () => () => void) => Promise<T>): Promise<T> {
+export async function inBatch<T>(
+    work: (tx: Tx, holding: () => () => void) => Promise<T>,
+): Promise<T> {
     try {
         return await db.transaction(async (tx) => {
             await tx.execute(sql.raw(`set local lock_timeout = '${BATCH_LOCK_TIMEOUT}'`));
@@ -1536,9 +1567,15 @@ export async function restoreNode(input: {
     /*
      * `keyEpoch` as moveNode's: the node key epoch `keyEnvelope` wraps, refused as stale when the
      * node has another by now. The phone apps up to 1.15.0 send none; required once the released
-     * apps all send it.
+     * apps all send it. `changeSeq` and `sameKey` as moveNode's.
      */
-    toRoot?: { parentKeyEpoch: number; keyEnvelope: Buffer; keyEpoch?: number };
+    toRoot?: {
+        parentKeyEpoch: number;
+        keyEnvelope: Buffer;
+        keyEpoch?: number;
+        changeSeq?: number;
+        sameKey?: boolean;
+    };
 }) {
     return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
@@ -1558,8 +1595,9 @@ export async function restoreNode(input: {
             // Under the workspace's lock, as a rotation's batch takes it: nothing re-keys the node
             // between this and the envelope's write.
             if (
-                input.toRoot.keyEpoch !== undefined &&
-                input.toRoot.keyEpoch !== chain.node.key_epoch
+                !asSeen(chain, input.toRoot.changeSeq) ||
+                (input.toRoot.keyEpoch !== undefined &&
+                    input.toRoot.keyEpoch !== chain.node.key_epoch)
             ) {
                 const [current] = await selectNodes(tx, [input.nodeId]);
                 return { status: 'stale' as const, node: current! };
@@ -1574,6 +1612,15 @@ export async function restoreNode(input: {
                 return { status: 'stale' as const, node: current! };
             }
             if (1 + chain.node.height_bound > MAX_DEPTH) return { status: 'too-deep' as const };
+            await keepKey(tx, {
+                workspaceId: input.workspaceId,
+                nodeId: input.nodeId,
+                writer: input.writer,
+                above: chain.ancestors.map((ancestor) => ancestor.id),
+                seen: input.toRoot.changeSeq !== undefined,
+                sameKey: input.toRoot.sameKey,
+                changeSeq,
+            });
             set.parentId = chain.rootId;
             set.parentKeyEpoch = input.toRoot.parentKeyEpoch;
             set.keyEnvelope = input.toRoot.keyEnvelope;
@@ -3678,6 +3725,7 @@ async function purgeOne(
         .update(driveLinks)
         .set({ revokedAt: now })
         .where(and(eq(driveLinks.nodeId, nodeId), isNull(driveLinks.revokedAt)));
+    await dropKept(tx, workspaceId, [nodeId]);
     return true;
 }
 
