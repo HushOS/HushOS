@@ -1,6 +1,6 @@
 # Key changes still owed, and envelopes worth keeping
 
-Proposed 2026-12-20, revised after review. Nothing is built, and the gaps come from reading the code, not from reproducing them.
+Proposed 2026-12-20, revised after review. Nothing is built, and the gaps come from reading the code.
 
 Two gaps in a personal drive:
 
@@ -9,23 +9,29 @@ Two gaps in a personal drive:
 
 ## 1. Writes that replace an envelope the owner needs
 
-| Write                                   | Who                   | What the owner can recover today                                                              |
-| --------------------------------------- | --------------------- | --------------------------------------------------------------------------------------------- |
-| Move                                    | Editor, family member | **Nothing.** The item's only wrapped key is overwritten. So is the way into everything inside |
-| Rename (name, colour, other attributes) | Editor, family member | Not the name. The contents' keys are safe, but the item reads as broken                       |
-| New version                             | Editor, family member | The version before, for 30 days. A second upload or a discard ends it                         |
-| Restore to the top folder               | Family member         | Nothing, as a move                                                                            |
-| Key-change batch                        | Family member         | Previous envelopes, only until the change finishes                                            |
+| Write                                          | Who                   | What the owner can recover today                                                              |
+| ---------------------------------------------- | --------------------- | --------------------------------------------------------------------------------------------- |
+| Move                                           | Editor, family member | **Nothing.** The item's only wrapped key is overwritten. So is the way into everything inside |
+| Rename (name, colour, other attributes)        | Editor, family member | Not the name. The contents' keys are safe, but the item reads as broken                       |
+| New version                                    | Editor, family member | The version before, for 30 days. A second upload or a discard ends it                         |
+| Restore to the top folder                      | Family member         | Nothing, as a move                                                                            |
+| Key-change batch                               | Family member         | Previous envelopes, only until the change finishes                                            |
+| A folder's shared documents (share list, tags) | Family member         | Nothing. An unreadable share list ends every share at the next key change                     |
 
 The server can't tell a good envelope from garbage. An honest phone up to 1.15.0, which doesn't name the key's epoch, can do the same by wrapping an old key.
 
-New versions and batches stay as they are: an editor may replace a file's contents anyway, and a family member may delete forever.
+PR 1 covers moves, restores and renames. The rest:
+
+- **New versions** stay as they are. An editor may replace a file's contents anyway.
+- **Documents** get a separate, smaller fix: the server keeps the last one a manager's device has opened. In a personal drive only the owner writes them.
+- **Batches:** if a family member sends a garbage key for an item, its previous key still opens it until the change finishes, but nothing can be wrapped under the new one, so an honest device is stuck. If that member finishes the change, the contents are lost. This is so today and PR 1 doesn't fix it; a member can delete forever anyway. In a personal drive only the owner sends batches.
 
 ### The fix
 
 Before a move, restore or rename overwrites, the server keeps what was there in a new table, one row per item, unless the owner is writing and names the key's epoch.
 
-- **A key:** kept with every wrapped key above it, up to the top folder. At each step it takes the envelope the child is wrapped under, or that folder's own kept row. The drive's key alone opens this path, even if the old folder is later re-keyed, moved or deleted forever.
+- **A key:** kept with its epoch and a path of the wrapped keys above it, up to the top folder. Each step is copied at the epoch the child's `parentKeyEpoch` names: the folder's own kept key if it has one at that epoch, else its current envelope, or its previous one during a change. The drive's key alone opens the path, even if the old folder is later re-keyed, moved or deleted forever.
+- **Steps are shared:** one row per folder and epoch, dropped when no kept key needs it. So 50,000 items moved out of one folder add 50,000 small rows and one path, not 50,000 paths.
 - **A name:** kept with its version, signer and signature.
 - **First one wins.** Later writes never replace a kept row, so garbage sent twice can't push out the good one.
 
@@ -39,7 +45,9 @@ In families only a manager's device confirms or repairs, and does so before Repl
 
 - **Kept** until confirmed, repaired or deleted forever, with no time limit.
 - **Served** only to the owner or a family's manager, never through a share or link.
-- **Key changes:** the walk opens a broken item through its kept row and gives it new keys. Nothing new is sealed under the kept key, so a stopped person's key doesn't live on. The row goes once nothing is wrapped under it.
+- **Key changes:** once `rotateNodeIn` re-keys the item (not a re-wrap), its kept name is dropped in that transaction and its kept key can never be put back: **no repair uses a key whose epoch is below the item's.** Otherwise a stopped Carol's key could return after a 1.15.1 device had replaced it.
+    - The kept key itself goes when the change finishes, as previous envelopes do. Dropping it sooner could lose data: if Carol swapped in a different key that opens, an old app re-keys the folder from that one, and only the kept key still opens what is inside.
+    - The item can't be moved again before the finish, so the row never shields garbage.
 - **Released clients** show the item as broken, as today, until one of the owner's newer devices repairs it. Items broken before this ships stay broken.
 - **The server** remembers an item's last place and who changed it until then.
 
@@ -49,7 +57,7 @@ Families have one (`family_rekeys_due`): written as a share or link ends, worked
 
 **Families' clearing rule isn't enough here.** A change with target 51 is running. Carol, in a folder not yet reached, makes a subfolder at epoch 10,000, then is stopped. The walk re-keys her folder but only re-wraps the subfolder, whose epoch is above 51. She keeps a key that opens what is in it. Family folders refuse such a subfolder while a change runs; personal drives don't.
 
-**The rule: a row records the drive's epoch counter at the stop, and only a change whose target is above it clears the row.** A second stop raises the number. Both kinds of folder use it.
+**The rule: a row records the drive's epoch counter at the stop, and only a change whose target is above it clears the row.** The counter is read in the select that locks the workspace (`lockForRevocation`, which reads only `ownerKind` now). A second stop raises the number. Families use the rule too.
 
 - **Joined or resumed changes** drew their target before the stop, so they never clear it.
 - **A folder made before the change began** can't be above its target: making it raised the counter, and the target is drawn above that, under the same lock.
@@ -78,10 +86,10 @@ Deleting forever clears the row. An item in the Trash keeps it, unlisted until r
 
 One broken item keeps its change open and blocks every other change in the drive. An editor can plant one on purpose. On the web, 200 of them also hide everything after them.
 
-The owner's device (in a family, a manager's) may **park** an item only when its envelope fails authentication under a parent key it has proved by opening something else with it. No other error parks: not the network, missing trust or a newer format.
+The owner's device (in a family, a manager's) may **park** an item only when its envelope fails authentication under its parent's key at the item's `parentKeyEpoch`, proved by opening something else with that same key. A resumed walk that tried only the parent's new key would park honest items. No other error parks: not the network, missing trust or a newer format.
 
 - The change closes around it. The previous envelopes above it are saved as a kept path (section 1).
-- **It gets an owed row of its own, marked parked,** since it and what is inside still have their old keys. It is tried again only when it changes, another change covers it, or the person asks.
+- **It gets an owed row of its own, marked parked,** since it and what is inside still have their old keys. It is tried again only when it changes, another change covers it, or someone asks.
 - **If its key opens and only its name or a version fails,** it isn't parked. It and its contents get new keys, and the broken part is carried as it is.
 - Anything inside with a kept row is taken out and repaired first.
 - The owner sees it in its folder and on the Shared page: “Doesn't open. Its keys couldn't be changed.”, with Try again and Delete forever. Shares, links and their feeds never carry the mark.
@@ -99,11 +107,12 @@ The owner's device (in a family, a manager's) may **park** an item only when its
 2. A stop and its row commit together.
 3. Only new keys from a target above the stop's counter, or deletion, clear a row.
 4. An item that wasn't re-keyed keeps a row.
-5. No planted item can hold up another's change.
+5. No item an editor planted can hold up another's change.
+6. A key that a key change replaced is never put back.
 
 ## 7. Pull requests
 
-1. **Keep what a move, restore or rename replaces:** server and all three clients.
+1. **Keep what a move, restore or rename replaces:** server and all three clients. The documents' fix follows on its own.
 2. **The web's walk goes past broken items**, as the phones do.
 3. **The record:** server only.
 4. **Acting on it:** web, iPhone and Android together.
@@ -113,6 +122,9 @@ The owner's device (in a family, a manager's) may **park** an item only when its
 
 - A garbage move, twice, then the old folder deleted forever: the owner opens everything. The same with a different valid key, and a garbage name.
 - A garbage move racing a confirm keeps the row.
+- A valid move, a stop, a re-key by a 1.15.1 client, then a newer device: the old key is never put back, and a later garbage move is still repaired.
+- A swapped key, re-keyed by a 1.15.1 client that then gets stuck: a newer device finishes, and everything inside opens.
+- A walk resumed under a folder already re-keyed parks nothing honest.
 - Carol's subfolder at epoch 10,000, with the change started, joined and resumed: her key opens nothing afterwards.
 - A stop that waited on the lock behind a starting change keeps its row.
 - Client gone, moved out, trashed and restored, answer lost: each ends with new keys.
