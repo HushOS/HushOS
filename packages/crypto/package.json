@@ -18,6 +18,7 @@
         "./identity": "./src/account/identity.ts",
         "./consent-due": "./src/account/consent-due.ts",
         "./drive": "./src/drive/drive.ts",
+        "./made": "./src/drive/made.ts",
         "./padding": "./src/primitives/padding.ts",
         "./contacts": "./src/trust/contacts.ts",
         "./fingerprint": "./src/primitives/fingerprint.ts",
@@ -52,6 +53,7 @@
         "fuzz:diff": "cargo build -q --locked --release --manifest-path ../../crates/hushos-core/fuzz/Cargo.toml --example verdicts && vitest run --config fuzz/vitest.config.ts"
     },
     "dependencies": {
+        "@noble/hashes": "2.4.0",
         "@noble/post-quantum": "0.7.1",
         "@scure/bip39": "2.4.0",
         "@serenity-kit/opaque": "1.1.0",

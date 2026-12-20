@@ -5,7 +5,13 @@ import { S3Client, SQL } from 'bun';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { pdfPages } from '../apps/web/src/lib/pdf-tools/pdf-reader.testkit';
 import expected from './fixtures/pdfs/expected.json';
-import { e2eDatabase, grip, newPersistentContext, registerAccount } from './helpers';
+import {
+    e2eDatabase,
+    grip,
+    holdFirstLanded,
+    newPersistentContext,
+    registerAccount,
+} from './helpers';
 
 /*
  * Edit pages (docs/file-tools-design.md, section 7 (c)), against e2e/fixtures/pdfs: merging gives
@@ -364,6 +370,29 @@ test('a save cancelled while its PDF uploads leaves nothing', async () => {
     await expect(row(page, 'plain.pdf')).toBeVisible({ timeout: 60_000 });
     await expect(row(page, 'Cancelled.pdf')).toHaveCount(0);
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
+});
+
+test('a save, a split and Save as images cancelled once the first file landed leave nothing, not in the Trash either', async () => {
+    const save = await holdFirstLanded(page);
+    await editPages(page, ['rotated.pdf', 'outline-form.pdf']);
+    await dialog(page).getByRole('textbox', { name: 'Name' }).fill('Landed.pdf');
+    await dialog(page).getByRole('button', { name: 'Save', exact: true }).click();
+    await save.cancel('Making Landed.pdf');
+
+    const split = await holdFirstLanded(page);
+    // Two pages since the new version saved above.
+    await editPages(page, ['plain.pdf']);
+    await expect(dialog(page).locator('[data-page]')).toHaveCount(2, { timeout: 30_000 });
+    await dialog(page).getByRole('button', { name: 'Split after page 1' }).click();
+    await dialog(page).getByRole('button', { name: 'Save', exact: true }).click();
+    await split.cancel('Splitting plain.pdf');
+
+    const images = await holdFirstLanded(page);
+    await editPages(page, ['rotated.pdf']);
+    await expect(dialog(page).locator('[data-page]')).toHaveCount(2, { timeout: 30_000 });
+    await dialog(page).getByRole('button', { name: 'Images' }).click();
+    await dialog(page).getByRole('button', { name: 'Save', exact: true }).click();
+    await images.cancel('Saving rotated.pdf as images');
 });
 
 test('no plaintext reaches storage: not the store, IndexedDB, Cache Storage, the private file system or the profile', async () => {

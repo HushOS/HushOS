@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -11,14 +12,22 @@ import {
     streamedFile,
     writeFixture,
 } from './fixtures/archives/make';
-import { e2eDatabase, grip, newPersistentContext, registerAccount } from './helpers';
+import {
+    e2eDatabase,
+    grip,
+    holdFirstLanded,
+    newPersistentContext,
+    openFolder,
+    registerAccount,
+} from './helpers';
 
 /*
  * Extract (docs/file-tools-design.md, section 7 (d)), against e2e/fixtures/archives and their
  * extract.json: the tree recreated byte for byte (read back through a download of the new folder,
  * by SHA-256); paths and links cleaned as section 3 says, and named in the run's summary; a bomb, a
  * declared ratio and a run that doesn't fit refused before anything is made; damage found while
- * inflating, and a cancel half-way, leaving nothing in Drive; the password asked for; a file past
+ * inflating, and a cancel half-way, leaving nothing in Drive, but a folder another tab saved into,
+ * which a cancel leaves in the Trash; the password asked for; a file past
  * what is held whole (300 MiB) streamed into its upload and read back byte for byte. Then the
  * plaintext checks, after a cancelled run too: the fixtures' canary is in no stored object,
  * IndexedDB, Cache Storage, the private file system or the browser's profile on disk.
@@ -390,6 +399,88 @@ test('a cancel half-way leaves no folder', async () => {
     await expect(row(page, 'extract-tree.zip')).toBeVisible({ timeout: 60_000 });
     await expect(row(page, 'extract-tree (2)')).toHaveCount(0);
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
+});
+
+test('a cancel leaves in the Trash, not deleted, a folder in which another tab saved over a file', async () => {
+    const held: Route[] = [];
+    let stored = 0;
+    // Two files land; the store answers the rest only once the run is cancelled.
+    await page.route(
+        (url) => /^https?:\/\/(127\.0\.0\.1|localhost):9000\//.test(url.href),
+        (route) =>
+            route.request().method() === 'PUT' && ++stored > 2
+                ? void held.push(route)
+                : route.continue(),
+    );
+    await openExtract(page, 'extract-tree.zip');
+    const named = dialog(page).getByText(/Into a new folder, “extract-tree/);
+    await expect(named).toBeVisible({ timeout: 30_000 });
+    const folder = /“(.+)”/.exec((await named.textContent())!)![1]!;
+    await dialog(page).getByRole('button', { name: 'Extract', exact: true }).click();
+    await expect.poll(() => held.length, { timeout: 60_000 }).toBeGreaterThan(0);
+
+    const other = await context!.newPage();
+    await other.goto('/app/drive');
+    await openFolder(other, folder);
+    await openFolder(other, 'Photos');
+    await expect(row(other, 'beach.txt')).toBeVisible({ timeout: 60_000 });
+    const file = await row(other, 'beach.txt').getAttribute('data-node-id');
+    await other
+        .locator('input[type=file]')
+        .first()
+        .setInputFiles([
+            { name: 'beach.txt', mimeType: 'text/plain', buffer: Buffer.from('written since\n') },
+        ]);
+    await expect(dialog(other)).toContainText('“beach.txt” is already here');
+    await dialog(other).getByRole('button', { name: 'Continue' }).click();
+    const versions = async () => {
+        const database = new SQL(e2eDatabase().url);
+        try {
+            return (
+                await database`
+                    select v.id = n.current_version_id as current
+                    from drive_nodes n join file_versions v on v.node_id = n.id
+                    where n.id = ${file} and n.purged_at is null and v.status = 'ready'
+                    order by v.created_at`
+            ).map((version: { current: boolean }) => version.current);
+        } finally {
+            await database.close();
+        }
+    };
+    await expect.poll(versions, { timeout: 60_000 }).toEqual([false, true]);
+
+    await transfers(page)
+        .getByRole('button', { name: 'Cancel Extracting extract-tree.zip' })
+        .click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Stop' }).click();
+    await expect(transfers(page)).toContainText(
+        'Cancelled. What was made is in the Trash, not deleted, since it may have changed.',
+        { timeout: 60_000 },
+    );
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    for (const route of held) await route.continue().catch(() => {});
+    expect(await versions()).toEqual([false, true]);
+
+    // Put back, with what was written since in it.
+    await other.goto('/app/trash');
+    await row(other, folder)
+        .getByRole('button', { name: `Restore “${folder}”` })
+        .click();
+    await expect(row(other, folder)).toHaveCount(0, { timeout: 60_000 });
+    await other.goto('/app/drive');
+    await expect(row(other, folder)).toBeVisible({ timeout: 60_000 });
+    const got = await downloaded(other, folder);
+    expect(got.files[`${folder}/Photos/beach.txt`]).toBe(
+        createHash('sha256').update('written since\n').digest('hex'),
+    );
+    await other.close();
+});
+
+test('a cancel once the first file landed leaves nothing, not in the Trash either', async () => {
+    const run = await holdFirstLanded(page);
+    await openExtract(page, 'extract-tree.zip');
+    await dialog(page).getByRole('button', { name: 'Extract', exact: true }).click();
+    await run.cancel('Extracting extract-tree.zip');
 });
 
 test('no plaintext reaches storage: not the store, IndexedDB, Cache Storage, the private file system or the profile', async () => {

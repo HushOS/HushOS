@@ -497,6 +497,7 @@ const purgeRefusal = t.Union([
     t.Literal('root'),
     t.Literal('not-trashed'),
     t.Literal('busy'),
+    t.Literal('changed'),
 ]);
 /* Inside `by`, a folder of the same request that went: it went with it. */
 const covered = t.Object({ id: t.String(), status: t.Literal('covered'), by: t.String() });

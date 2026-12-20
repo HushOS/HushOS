@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { madeWith, nothingMade } from '@hushos/crypto/made';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import {
@@ -657,44 +658,78 @@ describe('rotation', () => {
         },
     );
 
-    test('a key change isn’t someone’s change to a copy: one that wasn’t shared still goes after it', async () => {
-        const project = await folder(rootId, rootEpoch);
-        const copy = await file(project.id, project.keyEpoch);
-        const started = await rotations.startRotation({
-            workspaceId: owner.workspaceId,
-            nodeId: project.id,
-            startedBy: owner.userId,
-        });
-        if (started.status !== 'ok') throw new Error(started.status);
-        const { targetEpoch } = started.rotation;
-        const ws = {
-            workspaceId: owner.workspaceId,
-            rootId: project.id,
-            targetEpoch,
-            userId: owner.userId,
-        };
-        await signed.rotateNodes({ ...ws, nodes: [rotated(await current(project.id), rootEpoch)] });
-        const resealed = await signed.rotateNodes({
-            ...ws,
-            nodes: [
-                rotated(await current(copy.id), targetEpoch, {
-                    versions: [{ id: copy.currentVersionId!, contentKeyEnvelope: env() }],
-                }),
-            ],
-        });
-        expect(resealed).toEqual([{ id: copy.id, status: 'ok' }]);
-        expect(await rotations.finishRotation(ws)).toBe(true);
-        expect(
-            await drive.removeUnsharedCopy({
+    test.each(['a copy that wasn’t shared', 'a folder a save run made'])(
+        'a key change isn’t someone’s change: %s still goes after it',
+        async (what) => {
+            const project = await folder(rootId, rootEpoch);
+            const copy = await file(project.id, project.keyEpoch);
+            const started = await rotations.startRotation({
                 workspaceId: owner.workspaceId,
-                nodeId: copy.id,
-                versionId: copy.currentVersionId!,
-                parentId: project.id,
-                metadataVersion: 1,
-                writer: owner.userId,
-            }),
-        ).toEqual({ status: 'deleted' });
-    });
+                nodeId: project.id,
+                startedBy: owner.userId,
+            });
+            if (started.status !== 'ok') throw new Error(started.status);
+            const { targetEpoch } = started.rotation;
+            const ws = {
+                workspaceId: owner.workspaceId,
+                rootId: project.id,
+                targetEpoch,
+                userId: owner.userId,
+            };
+            await signed.rotateNodes({
+                ...ws,
+                nodes: [rotated(await current(project.id), rootEpoch)],
+            });
+            const resealed = await signed.rotateNodes({
+                ...ws,
+                nodes: [
+                    rotated(await current(copy.id), targetEpoch, {
+                        versions: [{ id: copy.currentVersionId!, contentKeyEnvelope: env() }],
+                    }),
+                ],
+            });
+            expect(resealed).toEqual([{ id: copy.id, status: 'ok' }]);
+            expect(await rotations.finishRotation(ws)).toBe(true);
+            if (what === 'a folder a save run made') {
+                const at = { workspaceId: owner.workspaceId, writer: owner.userId };
+                const trashed = await drive.trashNode({ ...at, nodeId: project.id });
+                if (trashed.status !== 'ok') throw new Error(trashed.status);
+                const trashedAt = trashed.node.trashedAt!;
+                const made = madeWith(
+                    madeWith(nothingMade(), {
+                        id: project.id,
+                        parentId: rootId,
+                        metadataVersion: 1,
+                        versionId: null,
+                    }),
+                    {
+                        id: copy.id,
+                        parentId: project.id,
+                        metadataVersion: 1,
+                        versionId: copy.currentVersionId,
+                    },
+                );
+                expect(
+                    await drive.purgeNodes({
+                        ...at,
+                        nodeIds: [project.id],
+                        made: new Map([[project.id, { ...made, trashedAt }]]),
+                    }),
+                ).toMatchObject([{ status: 'purged' }]);
+                return;
+            }
+            expect(
+                await drive.removeUnsharedCopy({
+                    workspaceId: owner.workspaceId,
+                    nodeId: copy.id,
+                    versionId: copy.currentVersionId!,
+                    parentId: project.id,
+                    metadataVersion: 1,
+                    writer: owner.userId,
+                }),
+            ).toEqual({ status: 'deleted' });
+        },
+    );
 
     /*
      * A rotation finishes once its work is empty, so a writer who kept adding nodes in the subtree

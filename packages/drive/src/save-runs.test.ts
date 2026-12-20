@@ -1,6 +1,7 @@
 import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { madeWith, nothingMade, type MadeItem } from '@hushos/crypto/made';
 import { describe, expect, test } from 'vitest';
 import {
     CHUNK_TAG_BYTES,
@@ -22,6 +23,7 @@ import {
 import { countedPool, wholeGibUp } from '../../db/src/pool-count';
 import { DriveApiError, type NodeView } from './api';
 import type { DriveNode } from './client';
+import { asMade, stillMade, trashClock } from './save-runs.made.harness';
 import { createMemoryRunJournal, type RunRow } from './journal';
 import {
     ALREADY_SAVED,
@@ -463,8 +465,9 @@ function world(
         denied: false,
         /* A family manager paused this person's changes: every write refused `held` (403). */
         held: false,
-        /* What each folder holds, whoever put it there. */
-        inside: new Map<string, string[]>(),
+        /* Every node the server has been given, as it is now (who made it, and what they did to it). */
+        nodes: new Map<string, MadeItem>(),
+        clock: trashClock(),
         /* Items in a folder, for lookFolder. */
         items: new Map<string, number>(),
         /* There, but out of this person's reach (a share that ended): answered not found. */
@@ -520,6 +523,7 @@ function world(
             // Its id heard before the creation is sent, as createFolderPath's onMinted does.
             await minted(made.id);
             madeFolders.push({ parent: parent.id, name, signAs });
+            server.nodes.set(made.id, asMade(made.id, parent.id, null));
             server.live.add(made.id);
             return made;
         },
@@ -531,8 +535,9 @@ function world(
             if (server.finished.has(uploadId)) return 'finished';
             return server.open.delete(uploadId) ? 'aborted' : 'gone';
         },
-        trash: async (_ws, ids) => {
+        trash: async (_ws, ids, onTrashed) => {
             if (server.offline) throw new Error('offline');
+            const told = new Map<string, string>();
             const fates = new Map<string, ItemFate>();
             for (const id of ids) {
                 if (server.held) fates.set(id, 'held');
@@ -541,25 +546,35 @@ function world(
                 else if (server.unreachable.has(id)) fates.set(id, 'gone');
                 else if (server.live.delete(id)) {
                     server.trash.add(id);
+                    server.clock.moved(id, told);
                     fates.set(id, 'done');
                 } else fates.set(id, server.trash.has(id) ? 'done' : 'gone');
             }
+            for (const [id, at] of told) onTrashed(id, at);
             return fates;
         },
-        purge: async (_ws, ids) => {
+        purge: async (_ws, ids, made) => {
             if (server.offline) throw new Error('offline');
             const fates = new Map<string, ItemFate>();
             for (const id of ids) {
                 if (server.busy.has(id)) fates.set(id, 'refused');
+                else if (
+                    server.trash.has(id) &&
+                    !stillMade(
+                        [...server.nodes.values()],
+                        id,
+                        server.clock.at(id),
+                        made && made[id],
+                    )
+                )
+                    fates.set(id, 'changed');
                 else if (server.trash.delete(id)) {
                     server.purged.add(id);
                     fates.set(id, 'done');
-                } else fates.set(id, 'gone');
+                } else fates.set(id, server.live.has(id) ? 'put-back' : 'gone');
             }
             return fates;
         },
-        holdingOnly: async (_ws, ids, ours) =>
-            ids.filter((id) => (server.inside.get(id) ?? []).every((held) => ours.has(held))),
         mayPurge: async () => options.member ?? true,
         findChild: async (_parent, id) => (server.live.has(id) ? folder(id) : null),
         lookFolder: async (_ws, id) => {
@@ -572,6 +587,11 @@ function world(
         account: 'me',
         ...locks,
     };
+    /* A node there now, however it came to be. */
+    function put(id: string, parentId = 'f', versionId: string | null = null) {
+        server.live.add(id);
+        server.nodes.set(id, asMade(id, parentId, versionId));
+    }
     /* The queue began an upload: the server holds it open, and the run's row learns of it. */
     function begin(id: string, uploadId: string, nodeId: string) {
         server.open.add(uploadId);
@@ -580,6 +600,7 @@ function world(
             workspaceId: held.input.parent.workspaceId,
             uploadId,
             nodeId,
+            versionId: `v-${nodeId}`,
         });
     }
     /* Published with the node and version id the queue reports (a lost answer: no node). */
@@ -595,7 +616,10 @@ function world(
             server.open.delete(uploadId);
             server.finished.add(uploadId);
         }
-        if (!held.input.replaces) server.live.add(nodeId);
+        if (!held.input.replaces) {
+            server.live.add(nodeId);
+            server.nodes.set(nodeId, asMade(nodeId, held.input.parent.id, `v-${nodeId}`));
+        }
         held.item.status = 'done';
         held.item.node = { id: nodeId, workspaceId: held.input.parent.workspaceId } as NodeView;
         emit({ type: 'done', item: held.item });
@@ -622,6 +646,7 @@ function world(
         emit,
         cancelled,
         server,
+        put,
         madeFolders,
         begin,
         landAs,
@@ -1122,7 +1147,7 @@ describe('a save run', () => {
         // It lands; the next open's clean-up hears "completed" and removes the file.
         completing.clear();
         w.server.finished.add('up-f');
-        w.server.live.add('node-f');
+        w.put('node-f', 'doc', 'v-node-f');
         w.deps.abortUpload = async () => 'finished';
         const [left] = await interruptedRuns({
             exclusive: freeLock,
@@ -1164,41 +1189,180 @@ describe('a save run', () => {
         expect(resultsWaiting()).toBe(false);
     });
 
-    test('a cancel deletes a folder the run made only while nothing but the run’s own is in it', async () => {
-        for (const [also, purged, cleanup] of [
-            [[], ['made-1', 'node-b'], 'deleted'],
-            // Someone moved their own file in meanwhile: deleting the folder forever would take it.
-            [['theirs'], ['node-b'], 'kept-in-trash'],
-        ] as const) {
+    /* A folder with a file and a folder in it, that one with a file of its own, and a file beside them. */
+    async function tree(w: ReturnType<typeof world>) {
+        const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
+        const top = await run.folder('Extracted', own);
+        const inner = await run.folder('Inner', { into: top, ...own });
+        const save = async (into: DriveNode | undefined, node: string) => {
+            void run.file({ name: node, bytes: bytes(), mime: null, into, ...own }).catch(() => {});
+            await tick();
+            w.begin(w.ids().at(-1)!, `up-${node}`, node);
+            w.land(w.ids().at(-1)!, node, `up-${node}`);
+            await tick();
+        };
+        await save(top, 'node-a');
+        await save(inner, 'node-b');
+        await save(undefined, 'node-c');
+        return run;
+    }
+    type Nodes = Map<string, MadeItem>;
+    const alter = (id: string, change: Partial<MadeItem>) => (nodes: Nodes) =>
+        void nodes.set(id, { ...nodes.get(id)!, ...change });
+    const since: [string, (nodes: Nodes) => void, string[]][] = [
+        ['nothing', () => {}, ['made-1', 'node-c']],
+        // Each is someone's work, which deleting the folder (or the file) forever would take.
+        [
+            'their file moved in two folders down',
+            (nodes) => void nodes.set('theirs', asMade('theirs', 'made-2', 'v-theirs')),
+            ['node-c'],
+        ],
+        [
+            'a newer version of a file inside',
+            alter('node-b', { versionId: 'v-theirs' }),
+            ['node-c'],
+        ],
+        ['a file inside renamed', alter('node-a', { metadataVersion: 2 }), ['node-c']],
+        ['a file inside moved within it', alter('node-a', { parentId: 'made-2' }), ['node-c']],
+        [
+            'a newer version of the file beside it',
+            alter('node-c', { versionId: 'v-theirs' }),
+            ['made-1'],
+        ],
+    ];
+
+    test.each(since)(
+        'a cancel deletes forever only what is still what the run made: %s since',
+        async (_since, change, purged) => {
             const w = world();
-            const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
-            const made = await run.folder('Extracted', { sources: OWN_WRITING });
-            void run
-                .file({ name: 'a', bytes: bytes(), mime: null, into: made, ...own })
-                .catch(() => {});
-            void run.file({ name: 'b', bytes: bytes(), mime: null, ...own }).catch(() => {});
-            await tick();
-            const [a, b] = w.ids();
-            w.begin(a!, 'up-a', 'node-a');
-            w.land(a!, 'node-a', 'up-a');
-            w.begin(b!, 'up-b', 'node-b');
-            w.land(b!, 'node-b', 'up-b');
-            await tick();
-            w.server.inside.set('made-1', ['node-a', ...also]);
+            const run = await tree(w);
+            change(w.server.nodes);
             const stopped = await run.cancel();
             expect([...w.server.purged].sort()).toEqual(purged);
-            expect(w.server.trash.has('made-1')).toBe(cleanup === 'kept-in-trash');
-            expect(stopped.cleanup).toBe(cleanup);
+            const all = purged.length === 2;
+            expect([...w.server.trash]).toHaveLength(all ? 0 : 1);
+            expect(stopped.cleanup).toBe(all ? 'deleted' : 'kept-in-trash');
             expect(stopped.message).toBe(
-                cleanup === 'deleted'
+                all
                     ? RUN_CANCELLED
-                    : 'Cancelled. What was made is in the Trash, not deleted, since something else may be in it.',
+                    : 'Cancelled. What was made is in the Trash, not deleted, since it may have changed.',
             );
             expect(w.runs.rows.size).toBe(0);
-        }
+        },
+    );
+
+    /* Someone takes `id` out of the Trash, and may put it there again. */
+    function putBack(w: ReturnType<typeof world>, id: string, again = false) {
+        w.server.trash.delete(id);
+        if (!again) return void w.server.live.add(id);
+        w.server.trash.add(id);
+        w.server.clock.moved(id, new Map());
+    }
+
+    test.each([
+        ['put back', false, 'put-back'],
+        ['put back and trashed again by them', true, 'kept-in-trash'],
+    ] as const)(
+        'what a clean-up left in the Trash, %s before the next open, is neither trashed nor deleted by it',
+        async (_what, again, cleanup) => {
+            const w = world();
+            const run = await tree(w);
+            // Trashed, and the delete forever never got through: the row is kept for the next open.
+            w.server.busy.add('made-1');
+            const id = run.id;
+            expect((await run.cancel()).cleanup).toBe('left');
+            w.server.busy.clear();
+            putBack(w, 'made-1', again);
+            const asked: string[][] = [];
+            const trash = w.deps.trash;
+            w.deps.trash = async (ws, ids, told) => (asked.push(ids), trash(ws, ids, told));
+            expect(await cleanUpInterrupted(w.deps, w.runs.rows.get(id)!)).toBe(cleanup);
+            expect(asked).toEqual([]);
+            expect(w.server.live.has('made-1')).toBe(!again);
+            expect(w.server.trash.has('made-1')).toBe(again);
+            expect([...w.server.purged]).toEqual(['node-c']);
+            expect(w.runs.rows.size).toBe(0);
+        },
+    );
+
+    test('what one batch of a trash moved is kept though the next got no answer', async () => {
+        const w = world();
+        const run = await tree(w);
+        const trash = w.deps.trash;
+        w.deps.trash = async (ws, ids, told) => {
+            await trash(ws, ids.slice(0, 1), told);
+            throw new TypeError('Failed to fetch');
+        };
+        expect((await run.cancel()).cleanup).toBe('left');
+        w.deps.trash = trash;
+        putBack(w, 'made-1');
+        expect(await cleanUpInterrupted(w.deps, w.runs.rows.get(run.id)!)).toBe('put-back');
+        expect(w.server.live.has('made-1')).toBe(true);
+        expect([...w.server.purged]).toEqual(['node-c']);
     });
 
-    test('what an interrupted run made is left in the Trash when a folder holds what its row never named', async () => {
+    test('a folder put back as its run was cancelled is said to be there, never “Nothing was saved”', async () => {
+        const w = world();
+        const run = await tree(w);
+        const purge = w.deps.purge;
+        w.deps.purge = (ws, ids, made) => {
+            putBack(w, 'made-1');
+            return purge(ws, ids, made);
+        };
+        const stopped = await run.cancel();
+        expect(stopped.cleanup).toBe('put-back');
+        expect(stopped.message).toBe(
+            'Cancelled. Some of what was made was put back from the Trash, so it’s still there.',
+        );
+        expect(w.server.live.has('made-1')).toBe(true);
+        expect(w.server.trash.size).toBe(0);
+        expect(w.runs.rows.size).toBe(0);
+    });
+
+    test('an upload cancelled as the server finished it counts as made: its folder still goes', async () => {
+        const w = world();
+        const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
+        const top = await run.folder('Extracted', own);
+        void run.file({ name: 'a', bytes: bytes(), mime: null, into: top, ...own }).catch(() => {});
+        await tick();
+        w.begin(w.ids()[0]!, 'up-a', 'node-a');
+        // Published, the answer not here yet when the cancel comes: the abort says it finished.
+        w.server.open.delete('up-a');
+        w.server.finished.add('up-a');
+        w.put('node-a', 'made-1', 'v-node-a');
+        expect((await run.cancel()).cleanup).toBe('deleted');
+        expect([...w.server.purged]).toEqual(['made-1']);
+    });
+
+    test.each(since)(
+        'a closed tab’s run is deleted forever from its row alone, only as it made it: %s since',
+        async (_since, change, purged) => {
+            const w = world();
+            const run = await tree(w);
+            const row = structuredClone(w.runs.rows.get(run.id)!);
+            abandonRuns();
+            change(w.server.nodes);
+            await w.runs.put(row);
+            expect(await cleanUpInterrupted(w.deps, row)).toBe(
+                purged.length === 2 ? 'deleted' : 'kept-in-trash',
+            );
+            expect([...w.server.purged].sort()).toEqual(purged);
+        },
+    );
+
+    test('a tab closed just after it made a folder inside its own leaves a row that still deletes both', async () => {
+        const w = world();
+        const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
+        await run.folder('Inner', { into: await run.folder('Extracted', own), ...own });
+        await tick();
+        const row = structuredClone(w.runs.rows.get(run.id)!);
+        abandonRuns();
+        await w.runs.put(row);
+        expect(await cleanUpInterrupted(w.deps, row)).toBe('deleted');
+        expect([...w.server.purged]).toEqual(['made-1']);
+    });
+
+    test('a row that doesn’t say what was made deletes nothing forever, unless the person was told all it holds goes', async () => {
         const w = world();
         const left: RunRow = {
             id: 'r',
@@ -1209,11 +1373,12 @@ describe('a save run', () => {
             at: 1,
         };
         await w.runs.put(left);
-        w.server.live.add('made').add('node-a');
-        w.server.inside.set('made', ['unknown']);
+        w.put('made');
+        w.put('node-a');
+        w.put('unknown', 'made');
         expect(await cleanUpInterrupted(w.deps, left)).toBe('kept-in-trash');
-        expect([...w.server.purged]).toEqual(['node-a']);
-        expect(w.server.trash.has('made')).toBe(true);
+        expect([...w.server.purged]).toEqual([]);
+        expect([...w.server.trash]).toEqual(['made', 'node-a']);
         expect(w.runs.rows.size).toBe(0);
         // Told how many items a folder found later holds, the person deletes them all.
         const told: RunRow = { ...left, nodeIds: ['made'], holds: 1 };
@@ -1308,6 +1473,7 @@ describe('a save run', () => {
             workspaceId: 'ws-own',
             uploadId: 'up-x',
             nodeId: 'n-x',
+            versionId: 'v-n-x',
         });
         await tick();
         expect(w.runs.rows.size).toBe(0);
@@ -1345,7 +1511,7 @@ describe('a save run', () => {
         await produced.onAttach!({ workspaceId: 'ws-own', nodeId: 'node-sibling' });
         expect(w.runs.rows.get(run.id)!.nodeIds).toEqual(['node-begun', 'node-sibling']);
         // The attach landed but its answer was lost: the clean-up still removes the sibling.
-        w.server.live.add('node-sibling');
+        w.put('node-sibling', 'f', 'v-node-begun');
         const stopping = run.cancel();
         await expect(
             produced.onAttach!({ workspaceId: 'ws-own', nodeId: 'node-other' }),
@@ -1723,7 +1889,7 @@ describe('a save run', () => {
         const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
         w.deps.makeFolder = async (parent, _name, _signAs, minted) => {
             await minted('made');
-            w.server.live.add('made');
+            w.put('made');
             return folder('made', parent.workspaceId);
         };
         await run.folder('Out', own);
@@ -1735,7 +1901,7 @@ describe('a save run', () => {
         // What the clean-up asks to remove, batch by batch.
         const asked: string[][] = [];
         const trash = w.deps.trash.bind(w.deps);
-        w.deps.trash = async (ws, ids) => (asked.push(ids), trash(ws, ids));
+        w.deps.trash = async (ws, ids, told) => (asked.push(ids), trash(ws, ids, told));
         await expect(run.folder('Again', own)).rejects.toMatchObject({ reason: 'failed' });
         await run.cancel().catch(() => {});
         // Named beside it, the folder never made would have the gate refuse the whole batch.
@@ -1795,9 +1961,9 @@ describe('a save run', () => {
         };
         const trashed: string[] = [];
         const trash = w.deps.trash;
-        w.deps.trash = async (ws, ids) => {
+        w.deps.trash = async (ws, ids, told) => {
             trashed.push(...ids);
-            return trash(ws, ids);
+            return trash(ws, ids, told);
         };
         const making = run.folder('Archive', own);
         await tick();
@@ -1922,6 +2088,7 @@ describe('a save run', () => {
                 workspaceId: 'ws-elsewhere',
                 uploadId: 'up-x',
                 nodeId: 'node-x',
+                versionId: 'v-x',
             }),
         ).toThrow(DESTINATION_CHANGED);
         await expect(saving).rejects.toMatchObject({ reason: 'failed' });
@@ -2014,7 +2181,7 @@ describe('a save run', () => {
             await new Promise<void>((resolve) => {
                 create = resolve;
             });
-            w.server.live.add('slow');
+            w.put('slow');
             throw new TypeError('Failed to fetch');
         };
         const making = run.folder('Out', own).catch((error: unknown) => error);
@@ -2039,7 +2206,7 @@ describe('a save run', () => {
             // The connection drops while the server is still making it: it commits later.
             void new Promise<void>((resolve) => {
                 create = resolve;
-            }).then(() => w.server.live.add('slow'));
+            }).then(() => w.put('slow'));
             throw new TypeError('Failed to fetch');
         };
         const stopped = (await run
@@ -2092,7 +2259,7 @@ describe('a save run', () => {
             // The first send is still being made; the resend finds its id taken.
             void new Promise<void>((resolve) => {
                 create = resolve;
-            }).then(() => w.server.live.add('twice'));
+            }).then(() => w.put('twice'));
             throw new DriveApiError('An item with this id already exists.', 'conflict', 409);
         };
         const stopped = (await run
@@ -2416,12 +2583,13 @@ describe('a save run', () => {
 
     test('a clean-up that can’t tell yet whether it may delete forever keeps the row after the trash, never retires it', async () => {
         const w = world();
-        w.server.live.add('node-a');
+        w.put('node-a');
         const left: RunRow = {
             id: 'r',
             account: 'me',
             workspaceId: 'ws-own',
             nodeIds: ['node-a'],
+            made: { 'node-a': madeWith(nothingMade(), asMade('node-a', 'f', null)) },
             uploadIds: [],
             at: 1,
         };
@@ -2429,10 +2597,10 @@ describe('a save run', () => {
         w.deps.mayPurge = async () => null;
         expect(await cleanUpInterrupted(w.deps, left)).toBe('left');
         expect(w.server.trash.has('node-a')).toBe(true);
-        expect(w.runs.rows.get('r')).toEqual(left);
+        expect(w.runs.rows.get('r')).toEqual({ ...left, trashed: { 'node-a': 'trash-1' } });
         // Known later: deleted forever, and the row goes.
         w.deps.mayPurge = async () => true;
-        expect(await cleanUpInterrupted(w.deps, left)).toBe('deleted');
+        expect(await cleanUpInterrupted(w.deps, w.runs.rows.get('r')!)).toBe('deleted');
         expect(w.server.purged.has('node-a')).toBe(true);
         expect(w.runs.rows.size).toBe(0);
         expect(abortFateOf(new DriveApiError('Sign in again.', 'forbidden', 401))).toBe('unknown');
@@ -2579,15 +2747,15 @@ describe('a save run', () => {
         const sent: string[] = [];
         const { trash, purge, mayPurge, abortUpload } = w.deps;
         w.deps.abortUpload = (ws, id) => (sent.push('abort'), abortUpload(ws, id));
-        w.deps.trash = async (ws, ids) => {
+        w.deps.trash = async (ws, ids, told) => {
             sent.push('trash');
-            const fates = await trash(ws, ids);
+            const fates = await trash(ws, ids, told);
             // Signed out while the trash was on its way (another account may sign in next).
             session = false;
             return fates;
         };
         w.deps.mayPurge = (ws) => (sent.push('may-purge'), mayPurge(ws));
-        w.deps.purge = (ws, ids) => (sent.push('purge'), purge(ws, ids));
+        w.deps.purge = (ws, ids, made) => (sent.push('purge'), purge(ws, ids, made));
         expect(await cleanUpInterrupted(w.deps, row)).toBe('left');
         expect(sent).toEqual(['abort', 'trash']);
         expect(w.server.purged.size).toBe(0);
@@ -2761,8 +2929,8 @@ describe('a save run', () => {
         w.server.live.add('node-x');
         // The sign-out lands while the clean-up asks the server: the journal goes with the account.
         const trash = w.deps.trash;
-        w.deps.trash = async (ws, ids) => {
-            const fates = await trash(ws, ids);
+        w.deps.trash = async (ws, ids, told) => {
+            const fates = await trash(ws, ids, told);
             session = false;
             w.runs.rows.clear();
             return fates;
@@ -3402,10 +3570,11 @@ describe('a save run', () => {
             account: 'me',
             workspaceId: 'ws-own',
             nodeIds: ['node-a'],
+            made: { 'node-a': madeWith(nothingMade(), asMade('node-a', 'f', null)) },
             uploadIds: ['up-b'],
             at: 1,
         };
-        w.server.live.add('node-a');
+        w.put('node-a');
         w.server.open.add('up-b');
         await w.runs.put(left);
         const live = await startRun(w.deps, { targets: [folder('f')], results: [] });

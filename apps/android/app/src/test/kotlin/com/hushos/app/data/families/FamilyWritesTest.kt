@@ -104,22 +104,9 @@ class FamilyWritesTest {
                     val ids = body.getJSONArray("nodeIds")
                     200 to org.json.JSONObject().put("results", org.json.JSONArray((0 until ids.length()).map { i ->
                         val id = ids.getString(i)
-                        if (runCatching { server.node(id) }.isSuccess) { server.trash(id); org.json.JSONObject().put("id", id).put("status", "trashed") }
+                        if (runCatching { server.node(id) }.isSuccess) { server.trash(id); org.json.JSONObject().put("id", id).put("status", "trashed").put("trashedAt", server.node(id).trashedAt) }
                         else org.json.JSONObject().put("id", id).put("status", "refused").put("reason", "not-found")
                     }))
-                }
-                method == "DELETE" && segments.size == 3 && segments[1] == "nodes" -> {
-                    val held = runCatching { server.node(segments[2]) }.getOrNull()
-                    when {
-                        held == null -> 404 to org.json.JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
-                        held.trashedAt == null -> 409 to org.json.JSONObject().put("code", "conflict").put("message", "This item isn't in the Trash.")
-                        // A folder goes with everything inside it.
-                        else -> {
-                            fun purge(id: String) { server.children(id).forEach { purge(it.id) }; server.purgeAs(id) }
-                            purge(segments[2])
-                            200 to org.json.JSONObject()
-                        }
-                    }
                 }
                 else -> previous?.invoke(method, segments, query, body)
             }

@@ -204,9 +204,6 @@ function deps(queryClient: QueryClient): SaveRunDeps {
             refuseChangeNow,
             { refuseNow: (workspaceId) => refuseChange(workspaceId) ?? null },
         ),
-        // Looked into through the workspace's own client, whose catalogue holds the whole tree.
-        holdingOnly: (workspaceId, ids, ours) =>
-            clientFor(workspaceId).holdingOnly(workspaceId, ids, ours),
         // The server deletes forever only for a member: the person's own Drive, a family's folder.
         // A family member's workspace not registered yet (its family's pages not loaded, at open)
         // may be a family folder: not known, so the row stays (asked again later), never retired

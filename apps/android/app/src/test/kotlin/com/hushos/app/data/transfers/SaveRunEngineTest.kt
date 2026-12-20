@@ -29,7 +29,7 @@ import java.util.concurrent.Executors
  * (VaultSaveWriter: its uploads from memory, folder creations, listings, aborts, trash and purge) against FakeDrive, the
  * fake server every vault test uses, which answers as packages/db does where it matters here: a begin at a key epoch the
  * file no longer has is `stale`, a completion that finds the file moved is `conflicted` naming the version current now, an
- * abort of a finished upload says so in `data.upload`. Trash and purge are served here per item (trash-batch, delete).
+ * abort of a finished upload says so in `data.upload`. Trash and purge are served per item (trash-batch here, purge-batch by FakeDrive).
  *
  * Each wait (the room check, a listing, the epoch allocation, a folder's creation, a begin, a part, a completion, an abort,
  * a trash, a purge, a journal write) is failed in turn at its first reach and at one more drawn with a fixed seed, with
@@ -41,7 +41,7 @@ import java.util.concurrent.Executors
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class SaveRunEngineTest {
-    enum class Point { ROOM, LISTING, ALLOCATE, FOLDER, BEGIN, PART, COMPLETE, ABORT, TRASH, LOOK, PURGE, JOURNAL }
+    enum class Point { ROOM, LISTING, ALLOCATE, FOLDER, BEGIN, PART, COMPLETE, ABORT, TRASH, PURGE, JOURNAL }
     /*
      * REVOKED: from that wait on, the share has ended and the server answers 404 for it. SIGNOUT: the person signs out (runs
      * abandoned, the journal gone). SLOW: a journal write takes its time and the process dies before it lands. LATE: a folder's
@@ -54,7 +54,7 @@ class SaveRunEngineTest {
     private val asking = listOf(Fault.NETWORK, Fault.REFUSED, Fault.OUTAGE, Fault.CANCEL, Fault.DEATH, Fault.SIGNOUT)
     private val all = listOf(Fault.NETWORK, Fault.LOST, Fault.REFUSED, Fault.OUTAGE, Fault.CANCEL, Fault.CRASH, Fault.DEATH, Fault.REVOKED, Fault.SIGNOUT)
     private fun faultsOf(point: Point) = when (point) {
-        Point.ROOM, Point.LISTING, Point.ALLOCATE, Point.LOOK -> asking
+        Point.ROOM, Point.LISTING, Point.ALLOCATE -> asking
         Point.PART -> listOf(Fault.NETWORK, Fault.REFUSED, Fault.OUTAGE, Fault.CANCEL, Fault.DEATH, Fault.SIGNOUT)
         Point.JOURNAL -> listOf(Fault.REFUSED, Fault.CRASH, Fault.CANCEL, Fault.DEATH, Fault.SLOW, Fault.SIGNOUT)
         Point.FOLDER -> all + Fault.LATE
@@ -73,14 +73,13 @@ class SaveRunEngineTest {
             method == "POST" && p.matches(Regex("drive/uploads/[^/]+/complete")) -> Point.COMPLETE
             method == "POST" && p.matches(Regex("drive/uploads/[^/]+/abort")) -> Point.ABORT
             method == "POST" && p.matches(Regex("drive/workspaces/[^/]+/trash-batch")) -> Point.TRASH
-            method == "GET" && p.matches(Regex("drive/workspaces/[^/]+/changes")) -> Point.LOOK
-            method == "DELETE" && p.matches(Regex("drive/nodes/[^/]+")) -> Point.PURGE
+            method == "POST" && p.matches(Regex("drive/workspaces/[^/]+/purge-batch")) -> Point.PURGE
             else -> null
         }
     }
 
     /* The faults as the process meets them; `live` false for the next launch (a working network). */
-    class World(private val plan: Plan?) {
+    class World(val plan: Plan?) {
         private val counts = HashMap<Point, Int>()
         @Volatile var dead = false
         @Volatile var outage = false
@@ -186,18 +185,9 @@ class SaveRunEngineTest {
                     val ids = body.getJSONArray("nodeIds")
                     200 to JSONObject().put("results", JSONArray((0 until ids.length()).map { i ->
                         val id = ids.getString(i)
-                        if (runCatching { server.node(id) }.isSuccess) { server.trash(id); JSONObject().put("id", id).put("status", "trashed") }
+                        if (runCatching { server.node(id) }.isSuccess) { server.trash(id); JSONObject().put("id", id).put("status", "trashed").put("trashedAt", server.node(id).trashedAt) }
                         else JSONObject().put("id", id).put("status", "refused").put("reason", "not-found")
                     }))
-                }
-                method == "DELETE" && segments.size == 3 && segments[1] == "nodes" -> {
-                    val held = runCatching { server.node(segments[2]) }.getOrNull()
-                    when {
-                        held == null -> 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
-                        // Only what is in the Trash is deleted forever: anything else is refused.
-                        held.trashedAt == null -> 409 to JSONObject().put("code", "conflict").put("message", "This item isn't in the Trash.")
-                        else -> { server.purgeAs(segments[2]); 200 to JSONObject() }
-                    }
                 }
                 else -> null
             }
@@ -340,7 +330,9 @@ class SaveRunEngineTest {
             if (versions(s) > stopped.keptVersions + stopped.uncertainVersions) found += "${versions(s)} versions published, ${stopped.keptVersions + stopped.uncertainVersions} said"
         }
         // What a stop left in the Trash, and said so, has no row: the person puts it back or empties the Trash.
-        val inTrashSaid = message != null && "is in the Trash" in message
+        // Only where an answer or a row's write was lost, which can leave what the run knows it made short of what is there.
+        val forgets = s.world.plan?.fault in listOf(Fault.LOST, Fault.CRASH, Fault.DEATH, Fault.OUTAGE, Fault.SLOW, Fault.LATE)
+        val inTrashSaid = forgets && message != null && "is in the Trash" in message
         fun inTrash(id: String) = lineage(s, id).any { above -> runCatching { s.server.node(above) }.getOrNull()?.trashedAt != null }
         fun said(id: String) = excused || (inTrashSaid && inTrash(id))
         val offered = rows.filter { !it.done }
@@ -363,7 +355,7 @@ class SaveRunEngineTest {
             // The next launch, from the journal alone, on a working network.
             val healthy = VaultSaveWriter(s.vault) { StorageAllowance(1L shl 40, 0L, 1L shl 40) }
             val cleaned = offered.map { SaveRuns.cleanUp(it, healthy, disk) }
-            for (id in published(s)) if (!said(id) && !(SaveCleanup.KEPT_IN_TRASH in cleaned && inTrash(id)))
+            for (id in published(s)) if (!said(id) && !(forgets && SaveCleanup.KEPT_IN_TRASH in cleaned && inTrash(id)))
                 found += "$id is still there after the next launch's clean-up"
             // Only a folder whose creation may still land keeps its row past that launch; once the creation window has
             // passed, the launch after settles it.
@@ -393,7 +385,7 @@ class SaveRunEngineTest {
             assertEquals("$name: a clean run", emptyList<String>(), cleanFound)
             val counts = clean.world.reached
             for (point in Point.values()) {
-                val reached = maxOf(1, counts[point] ?: 0, if (point in listOf(Point.ABORT, Point.TRASH, Point.LOOK, Point.PURGE)) 3 else 0)
+                val reached = maxOf(1, counts[point] ?: 0, if (point in listOf(Point.ABORT, Point.TRASH, Point.PURGE)) 3 else 0)
                 val ks = (listOf(1) + if (reached > 1) listOf(2 + random.nextInt(reached - 1)) else emptyList()).distinct()
                 for (k in ks) for (fault in faultsOf(point)) {
                     tried++

@@ -19,6 +19,7 @@ sealed interface BatchAnswer { val id: String }
 data class Trashed(override val id: String, val trashedAt: String, val changeSeq: Int) : BatchAnswer
 data class Covered(override val id: String, val by: String) : BatchAnswer
 data class Restored(override val id: String, val changeSeq: Int) : BatchAnswer
+data class Purged(override val id: String) : BatchAnswer
 data class BatchRefusal(override val id: String, val reason: String, val message: String) : BatchAnswer
 
 /*
@@ -247,6 +248,7 @@ fun batchAnswers(status: Int, text: String): List<BatchAnswer> {
         when (item.optString("status")) {
             "trashed" -> Trashed(id, item.optString("trashedAt"), item.optInt("changeSeq"))
             "covered" -> Covered(id, item.optString("by"))
+            "purged" -> Purged(id)
             "restored" -> Restored(id, item.optInt("changeSeq"))
             else -> BatchRefusal(id, item.optString("reason"), item.optString("message").ifEmpty { "That didn’t move." })
         }

@@ -16,7 +16,7 @@ import Testing
  * there and none of it is offered for deletion, and `stale` means a real race. (The room check reads the account's
  * storage outside FakeDrive, so it is not one of these waits here; the web's harness fails it.)
  */
-enum EnginePoint: String, CaseIterable, Sendable { case listing, allocate, folder, begin, part, complete, abort, trash, look, purge, journal }
+enum EnginePoint: String, CaseIterable, Sendable { case listing, allocate, folder, begin, part, complete, abort, trash, purge, journal }
 /*
  * `revoked`: from that wait on, the share has ended and the server answers 404 for it. `signout`: the person signs out
  * (runs abandoned, the journal gone). `slow`: a journal write takes its time and the process dies before it lands.
@@ -47,8 +47,7 @@ extension EnginePoint {
         case ("POST", 3, "uploads", "complete"): return .complete
         case ("POST", 3, "uploads", "abort"): return .abort
         case ("POST", 3, "workspaces", "trash-batch"): return .trash
-        case ("GET", 3, "workspaces", "changes"): return .look
-        case ("DELETE", 2, "nodes", _): return .purge
+        case ("POST", 3, "workspaces", "purge-batch"): return .purge
         default: return nil
         }
     }
@@ -69,7 +68,7 @@ final class EngineWorld: @unchecked Sendable {
     var live = true
     var cancel: (@Sendable () -> Void)?
     var signOut: (@Sendable () -> Void)?
-    var trashed = Set<String>()
+    var trashed: [String: String] = [:]
     /* Creations the server takes up late: judged only once they are in. */
     private var lateHere: [Task<Void, Never>] = []
     func later(_ work: Task<Void, Never>) { lock.withLock { lateHere.append(work) } }
@@ -152,33 +151,13 @@ extension OnFakeDrive {
                     return (200, ["results": server.locked {
                         ids.map { id -> [String: Any] in
                             guard server.nodes[id] != nil else { return ["id": id, "status": "refused", "reason": "not-found"] }
-                            world.trashed.insert(id)
-                            return ["id": id, "status": "trashed"]
+                            if world.trashed[id] == nil { world.trashed[id] = "trash-\(world.trashed.count)" }
+                            return ["id": id, "status": "trashed", "trashedAt": world.trashed[id]!]
                         }
                     }])
                 }
-                // The feed, whole: every node as the server has it now.
-                if point == .look {
-                    return (200, ["changes": try server.locked { server.nodes.values.map { $0 } }.map { node in
-                        ["kind": "node", "changeSeq": 1, "node": try JSONSerialization.jsonObject(with: JSONEncoder().encode(node))]
-                    }, "nextCursor": 1, "hasMore": false, "resync": false])
-                }
                 if point == .purge {
-                    let id = parts.last ?? ""
-                    return server.locked {
-                        guard server.nodes[id] != nil else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
-                        // Only what is in the Trash is deleted forever: anything else is refused.
-                        guard world.trashed.contains(id) else { return (409, ["code": "conflict", "message": "This item isn't in the Trash."]) }
-                        // A folder goes with everything inside it.
-                        var gone: [String] = []
-                        var queue = [id]
-                        while let next = queue.popLast() {
-                            gone.append(next)
-                            queue += server.nodes.values.filter { $0.parentId == next }.map(\.id)
-                        }
-                        for each in gone { server.nodes[each] = nil }
-                        return (200, ["purged": true])
-                    }
+                    return server.locked { purgeMadeAnswer(body, nodes: &server.nodes, trashed: { world.trashed[$0.id] }) }
                 }
                 return nil
             }
@@ -193,13 +172,13 @@ extension OnFakeDrive {
             s.server.intercept = { method, parts, _ in
                 let held: (Int, Any) = (403, ["code": "held", "message": "A group manager has paused changes to this folder."])
                 if method == "POST", parts.last == "trash-batch" { return held }
-                if method == "DELETE", parts.count == 4, parts[2] == "nodes" { return held }
+                if method == "POST", parts.last == "purge-batch" { return held }
                 if method == "POST", parts.last == "abort" { return held }
                 return nil
             }
             let workspace = s.into.node.workspaceId
             #expect(try await s.vault.trash(["node-x"], in: workspace, while: { true }) == ["node-x": .held])
-            #expect(try await s.vault.purge(["node-x"], in: workspace, while: { true }) == ["node-x": .held])
+            #expect(try await s.vault.purge(["node-x"], as: ["node-x": MadeAndTrashed(made: try nothingMade(), trashedAt: "then")], in: workspace, while: { true }) == ["node-x": .held])
             #expect(await s.vault.abortUpload("up-x", in: workspace, pause: .zero, while: { true }) == .held)
         }
 
@@ -341,12 +320,14 @@ extension OnFakeDrive {
             let out = published(s)
             var excused = false
             // What a stop left in the Trash, and said so, has no row: the person puts it back or empties the Trash.
+            // Only where an answer or a row's write was lost, which can leave what the run knows it made short of what is there.
+            let forgets = s.world.plan.map { [.lost, .crash, .death, .outage, .slow, .late].contains($0.fault) } ?? false
             var inTrashSaid = false
-            func inTrash(_ id: String) -> Bool { lineage(s, id).contains { s.world.trashed.contains($0) } }
+            func inTrash(_ id: String) -> Bool { lineage(s, id).contains { s.world.trashed[$0] != nil } }
             func said(_ id: String) -> Bool { excused || (inTrashSaid && inTrash(id)) }
             if case .stopped(let stopped) = outcome, !dead {
                 excused = stopped.message.contains("can no longer remove it") || (signedOut && stopped.message.contains("may still be there"))
-                inTrashSaid = stopped.message.contains("is in the Trash")
+                inTrashSaid = forgets && stopped.message.contains("is in the Trash")
                 if stopped.message.contains("Nothing was saved"), !out.isEmpty || versions(s) > 0 {
                     found.append("says nothing was saved: \(out.count) there, \(versions(s)) versions")
                 }
@@ -367,7 +348,7 @@ extension OnFakeDrive {
                 for id in out where !lineage(s, id).contains(where: named.contains) && !said(id) { found.append("\(id) is published, named by no row") }
                 // The next launch, from the journal alone, on a working network.
                 var keptInTrash = false
-                for row in offered where await SaveRuns.cleanUp(row, writer: s.vault, journal: disk) == .keptInTrash { keptInTrash = true }
+                for row in offered where await SaveRuns.cleanUp(row, writer: s.vault, journal: disk) == .keptInTrash { keptInTrash = forgets }
                 for id in published(s) where !said(id) && !(keptInTrash && inTrash(id)) {
                     found.append("\(id) is still there after the next launch's clean-up")
                 }
@@ -399,7 +380,7 @@ extension OnFakeDrive {
                 // sets up a whole FakeDrive and vault, so the full product would take many minutes.
                 var plans: [EnginePlan] = []
                 for point in EnginePoint.allCases {
-                    let reached = max(1, counts[point] ?? 0, [.abort, .trash, .look, .purge].contains(point) ? 3 : 0)
+                    let reached = max(1, counts[point] ?? 0, [.abort, .trash, .purge].contains(point) ? 3 : 0)
                     let ks = Array(Set([1] + (reached > 1 ? [2 + Int(random.next() % UInt64(reached - 1))] : []))).sorted()
                     for k in ks { for fault in point.faults { plans.append(EnginePlan(point: point, k: k, fault: fault)) } }
                 }

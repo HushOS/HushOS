@@ -19,7 +19,7 @@ import {
     partLength,
     validObjectSize,
 } from '@hushos/crypto/drive';
-import type { MoveOf, ShareRecordView } from './api';
+import type { MadeNode, MoveOf, ShareRecordView } from './api';
 import { objectKey, primaryStore } from './storage';
 import { groupsEnv } from '@hushos/env/groups';
 import { storageEnv } from '@hushos/env/storage';
@@ -843,6 +843,8 @@ const purgeRefusals = {
     // Not reached in this request's share of the lock: the client sends it again.
     busy: () =>
         new DriveError('conflict', 'There wasn’t time to delete this one yet. Try again.', 409),
+    changed: () =>
+        new DriveError('conflict', 'This has changed since, so it stays in the Trash.', 409),
 } satisfies Record<driveRepository.PurgeRefusal, () => DriveError>;
 
 /*
@@ -940,13 +942,31 @@ export async function restoreNodes(userId: string, workspaceId: string, nodeIds:
 
 /*
  * Delete forever for a selection: each item as purgeNode would have it,
- * refused one by one (driveRepository.purgeNodes). A member's, as for one.
+ * refused one by one (driveRepository.purgeNodes). A member's, as for one. With `made`, a
+ * clean-up's: each only while it is still what the caller made (api.ts).
  */
-export async function purgeNodes(userId: string, workspaceId: string, nodeIds: string[]) {
+export async function purgeNodes(
+    userId: string,
+    workspaceId: string,
+    nodeIds: string[],
+    made?: MadeNode[],
+) {
     await requireBatch(userId, nodeIds);
     await requireMember(userId, workspaceId);
     const outcomes = await busyAsConflict(
-        driveRepository.purgeNodes({ workspaceId, nodeIds, writer: userId }),
+        driveRepository.purgeNodes({
+            workspaceId,
+            nodeIds,
+            made:
+                made &&
+                new Map(
+                    made.map(({ id, trashedAt, ...what }) => [
+                        id,
+                        { ...what, trashedAt: new Date(trashedAt) },
+                    ]),
+                ),
+            writer: userId,
+        }),
     );
     return {
         results: outcomes.map((outcome) => {

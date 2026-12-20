@@ -1,4 +1,4 @@
-import type { PurgeBatchItem, TrashBatchItem } from '@hushos/drive/api';
+import type { MadeNode, PurgeBatchItem, TrashBatchItem } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { MAX_TRASH_BATCH } from '@hushos/drive/protocol';
 import {
@@ -19,7 +19,7 @@ import {
     type TrashParts,
 } from '@/lib/drive/trash-batch';
 
-/* The two batch routes a clean-up sends, from the workspace's own client (lib/drive/drive.ts clientFor). */
+/* The batch routes a clean-up sends, from the workspace's own client (lib/drive/drive.ts clientFor). */
 export type CleanUpClient = {
     /* `check`: asked again right where the request leaves, synchronously; it throws to send nothing. */
     trashMany: (
@@ -30,6 +30,11 @@ export type CleanUpClient = {
     purgeMany: (
         workspaceId: string,
         nodeIds: string[],
+        check?: () => void,
+    ) => Promise<{ results: PurgeBatchItem[] }>;
+    purgeMade: (
+        workspaceId: string,
+        made: MadeNode[],
         check?: () => void,
     ) => Promise<{ results: PurgeBatchItem[] }>;
 };
@@ -63,7 +68,7 @@ export function cleanUpSends(
         // An upload still finishing is asked about again for about ten seconds (askAbort).
         abortUpload: (workspaceId, uploadId) =>
             askAbort(() => abort(workspaceId, uploadId), { stillOn, pause: options.pause }),
-        trash: (workspaceId, ids) =>
+        trash: (workspaceId, ids, onTrashed) =>
             trashInBatches(ids, MAX_TRASH_BATCH, stillOn, async (batch) => {
                 const fates = new Map<string, ItemFate>();
                 if (await refuseChange(workspaceId)) {
@@ -77,6 +82,8 @@ export function cleanUpSends(
                         check(workspaceId),
                     );
                     for (const [id, fate] of trashFatesOf(answer.results)) fates.set(id, fate);
+                    for (const item of answer.results)
+                        if (item.status === 'trashed') onTrashed(item.id, item.trashedAt);
                 } catch (error) {
                     if (error instanceof RefusedAtSend)
                         for (const id of batch) fates.set(id, 'refused');
@@ -89,11 +96,20 @@ export function cleanUpSends(
             }),
         // Delete forever as the Trash page does it (lib/drive/trash-batch.ts purgeBatch): a request the
         // workspace was too busy for is sent again, and items left `busy` too, while that helps.
-        purge: async (workspaceId, ids) => {
+        // One no longer what the run made is `changed`, and stays in the Trash; one no longer in it is
+        // `put-back`, and stays where it is.
+        purge: async (workspaceId, ids, made) => {
+            const told = new Map<string, ItemFate>();
             const refusedWhole = new Set<string>();
             const heldWhole = new Set<string>();
             const send = whileSignedIn(stillOn, (w: string, n: string[]) =>
-                clientFor(w).purgeMany(w, n, check(w)),
+                made
+                    ? clientFor(w).purgeMade(
+                          w,
+                          n.map((id) => ({ id, ...made[id]! })),
+                          check(w),
+                      )
+                    : clientFor(w).purgeMany(w, n, check(w)),
             );
             const parts: TrashParts = {
                 trash: () => Promise.reject(new Error('not used')),
@@ -103,7 +119,13 @@ export function cleanUpSends(
                     const refused = await refuseChange(ws);
                     if (refused) throw new Error(refused);
                     try {
-                        return await send(ws, nodeIds);
+                        const answer = await send(ws, nodeIds);
+                        for (const item of answer.results)
+                            if (item.status === 'refused' && item.reason === 'changed')
+                                told.set(item.id, 'changed');
+                            else if (item.status === 'refused' && item.reason === 'not-trashed')
+                                told.set(item.id, 'put-back');
+                        return answer;
                     } catch (error) {
                         if (heldNow(error)) for (const id of nodeIds) heldWhole.add(id);
                         else if (deniedWhole(error)) for (const id of nodeIds) refusedWhole.add(id);
@@ -123,11 +145,12 @@ export function cleanUpSends(
                     id,
                     out.has(id)
                         ? 'done'
-                        : heldWhole.has(id)
-                          ? 'held'
-                          : refusedWhole.has(id)
-                            ? 'denied'
-                            : 'refused',
+                        : (told.get(id) ??
+                          (heldWhole.has(id)
+                              ? 'held'
+                              : refusedWhole.has(id)
+                                ? 'denied'
+                                : 'refused')),
                 ]),
             );
         },

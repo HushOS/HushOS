@@ -472,18 +472,17 @@ class ImageEditingTest {
         override fun refreshFolder(folder: Opened): Opened = folder
         override fun abortUpload(uploadId: String, workspaceId: String) = SaveAbortFate.ABORTED
         /* A clean-up removes what a stopped run made. */
-        override fun trash(ids: List<String>, workspaceId: String) = ids.associateWith { id ->
+        override fun trash(ids: List<String>, workspaceId: String, told: (String, String) -> Unit) = ids.associateWith { id ->
             versions.remove(id)
             names.remove(id)
             SaveItemFate.DONE
         }
-        override fun purge(ids: List<String>, workspaceId: String) = ids.associateWith { id ->
+        override fun purge(ids: List<String>, made: Map<String, com.hushos.app.data.transfers.MadeAndTrashed>?, workspaceId: String) = ids.associateWith { id ->
             versions.remove(id)
             names.remove(id)
             SaveItemFate.DONE
         }
         override fun mayPurge(workspaceId: String): Boolean? = true
-        override fun changedSince(workspaceId: String, since: Int) = error("a run that makes no folder looks into none")
     }
 
     private val folder = Opened(NodeView("f", "ws", "root", "folder", 1uL, 1uL, "", 1uL, "", null, null, null, null), NodeMetadata("f", null, null, null, emptyMap()))

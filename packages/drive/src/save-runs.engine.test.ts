@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { UploadPartResult } from '@hushos/crypto';
+import type { Made } from '@hushos/crypto/made';
 import { DriveApiError, type DriveApi, type NodeView } from './api';
 import type { DriveNode } from './client';
 import { createMemoryRunJournal, type RunJournal } from './journal';
@@ -21,6 +22,7 @@ import {
     type VersionSaved,
 } from './save-runs';
 import { freeLock } from './save-runs.locks.harness';
+import { asMade, stillMade, trashClock } from './save-runs.made.harness';
 import type { TransferManagerOptions } from './transfers';
 import { harness, node } from './transfers.harness';
 
@@ -122,6 +124,9 @@ const FAULTS: Record<Point, Fault[]> = {
     'journal-remove': ['refused', 'crash', 'death', ...PEOPLE],
 };
 
+/* As in save-runs.faults.test.ts: only these may leave what was made in the Trash, not deleted. */
+const FORGETS: Fault[] = ['lost', 'crash', 'death', 'slow', 'late', 'outage'];
+
 type Plan = { point: Point; k: number; fault: Fault } | null;
 type TransferEvent = Parameters<NonNullable<TransferManagerOptions['onEvent']>>[0];
 
@@ -180,6 +185,7 @@ function serverOf(options: { storeMs?: number; editor?: boolean; busy?: number; 
         ],
     ]);
     const original = new Set(nodes.keys());
+    const clock = trashClock();
     const uploads = new Map<string, Upload>();
     let next = 0;
     let busy = options.busy ?? 0;
@@ -411,12 +417,13 @@ function serverOf(options: { storeMs?: number; editor?: boolean; busy?: number; 
                 .filter((n) => n.parent === parent && n.state === 'live')
                 .map((n) => n.name);
         },
-        trash(ids: string[]) {
+        trash(ids: string[], told: Map<string, string>) {
             const fates = new Map<string, ItemFate>();
             for (const id of ids) {
                 const held = nodes.get(id);
                 if (!held || held.state === 'purged') fates.set(id, 'gone');
                 else {
+                    if (held.state === 'live') clock.moved(id, told);
                     held.state = 'trash';
                     fates.set(id, 'done');
                 }
@@ -428,19 +435,28 @@ function serverOf(options: { storeMs?: number; editor?: boolean; busy?: number; 
          * member deletes forever (an editor's whole request is 404), and only what is in the
          * Trash (anything else is refused, 409).
          */
-        purge(ids: string[]) {
+        purge(ids: string[], made: Record<string, Made & { trashedAt: string }> | null) {
             if (options.editor)
                 throw new DriveApiError('This item no longer exists.', 'not-found', 404);
             const fates = new Map<string, ItemFate>();
+            const now = [...nodes]
+                .filter(([id]) => !gone(id))
+                .map(([id, held]) => asMade(id, held.parent, held.version));
             for (const id of ids) {
                 const held = nodes.get(id);
                 if (busy > 0) {
                     busy -= 1;
                     fates.set(id, 'refused');
-                } else if (held?.state === 'trash') {
+                } else if (
+                    held?.state === 'trash' &&
+                    !stillMade(now, id, clock.at(id), made && made[id])
+                )
+                    // Only while it is exactly what was made, as packages/db's purgeNodes.
+                    fates.set(id, 'changed');
+                else if (held?.state === 'trash') {
                     held.state = 'purged';
                     fates.set(id, 'done');
-                } else if (held && held.state === 'live') fates.set(id, 'refused');
+                } else if (held && held.state === 'live') fates.set(id, 'put-back');
                 else fates.set(id, 'gone');
             }
             return fates;
@@ -678,13 +694,16 @@ function processOf(srv: Server, disk: ReturnType<typeof createMemoryRunJournal>,
         // As the web does: a finishing upload asked about again, about ten seconds.
         abortUpload: (_ws, id) =>
             askAbort(() => api.abortUpload('ws', id), { stillOn: () => true }),
-        trash: async (_ws, ids) => {
+        trash: async (_ws, ids, onTrashed) => {
             try {
-                return await call(
+                const told = new Map<string, string>();
+                const fates = await call(
                     'trash',
-                    () => srv.trash(ids),
+                    () => srv.trash(ids, told),
                     () => new Map(ids.map((id) => [id, 'refused' as const])),
                 );
+                for (const [id, at] of told) onTrashed(id, at);
+                return fates;
             } catch (error) {
                 // As the web's trash does (deniedWhole): a 403 or 404 for the whole request.
                 if (
@@ -696,14 +715,14 @@ function processOf(srv: Server, disk: ReturnType<typeof createMemoryRunJournal>,
             }
         },
         // As the Trash page's purgeBatch does: items left busy asked again while that helps.
-        purge: async (_ws, ids) => {
+        purge: async (_ws, ids, made) => {
             const fates = new Map<string, ItemFate>();
             let left = ids;
             try {
                 for (let tries = 0; tries < 3 && left.length; tries++) {
                     const answer = await call(
                         'purge',
-                        () => srv.purge(left),
+                        () => srv.purge(left, made),
                         () => new Map(left.map((id) => [id, 'refused' as const])),
                     );
                     for (const [id, fate] of answer) fates.set(id, fate);
@@ -731,7 +750,6 @@ function processOf(srv: Server, disk: ReturnType<typeof createMemoryRunJournal>,
                           ).length,
                 forbidden,
             ),
-        holdingOnly: async (_ws, ids) => ids,
         mayPurge: () =>
             call(
                 'may-purge',
@@ -1048,8 +1066,13 @@ async function violations(name: string, plan: Plan) {
     } else {
         if (name.startsWith('a race') && outcome.kind === 'stopped' && !dead && plan === null)
             found.push(`a real race ended as a failure: ${outcome.stopped.message}`);
+        const forgets = plan !== null && FORGETS.includes(plan.fault);
+        let inTrash = forgets && (message?.includes('is in the Trash, not deleted') ?? false);
+        const left = (id: string) =>
+            !excused &&
+            !(inTrash && srv.lineage(id).some((at) => srv.nodes.get(at)?.state === 'trash'));
         for (const id of published)
-            if (!srv.lineage(id).some((at) => named.has(at)) && !excused)
+            if (!srv.lineage(id).some((at) => named.has(at)) && left(id))
                 found.push(
                     `${id} is published, named by no row${message ? ` (said: ${message})` : ''}`,
                 );
@@ -1065,12 +1088,12 @@ async function violations(name: string, plan: Plan) {
             for (const row of await listing) {
                 const cleaning = cleanUpInterrupted(reopened.deps, row);
                 await vi.advanceTimersByTimeAsync(SETTLE_MS);
-                await cleaning;
+                if ((await cleaning) === 'kept-in-trash') inTrash = forgets;
             }
         };
         await reopen();
         for (const id of srv.published(!srv.editor && !onlyTrashed))
-            if (!excused) found.push(`${id} is still there after the next open's clean-up`);
+            if (left(id)) found.push(`${id} is still there after the next open's clean-up`);
         // Only a folder whose creation may still land keeps its row past that open; once the
         // creation window has passed, the open after settles it.
         for (const row of await disk.list())

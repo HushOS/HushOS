@@ -21,7 +21,7 @@ import Testing
  */
 
 enum Point: String, CaseIterable, Sendable {
-    case listing, folder, begin, part, read, complete, journal, abort, trash, look, purge
+    case listing, folder, begin, part, read, complete, journal, abort, trash, purge
 }
 
 /*
@@ -38,7 +38,6 @@ extension Point {
         let people: [Fault] = [.cancel, .signout, .lock]
         switch self {
         case .listing: return [.network, .refused, .death, .outage] + people
-        case .look: return [.network, .refused, .death, .outage] + people
         case .part: return [.network, .death, .outage] + people
         // A streamed file's read, after its reservation is recorded: the entry found damaged (refused), the process
         // dying or the network going while it is read, or the person cancelling, signing out or locking then.
@@ -72,7 +71,7 @@ final class FaultWorld: @unchecked Sendable {
     func onInterrupt(_ hook: @escaping @Sendable (Fault) -> Void) { lock.withLock { interrupt = hook } }
     func signOut() { lock.withLock { signedOut = true } }
 
-    struct Node { var state: String; let parent: String; let name: String }
+    struct Node { var state: String; let parent: String; let name: String; var version: String?; var at: String? }
     struct Upload { var status: String; let nodeId: String; let version: Bool; let parent: String }
     private var nodes: [String: Node] = [:]
     private var uploads: [String: Upload] = [:]
@@ -130,7 +129,7 @@ final class FaultWorld: @unchecked Sendable {
             guard var upload = uploads[uploadId], upload.status == "open" else { throw DriveAPIError.notFound("gone") }
             upload.status = "completed"
             uploads[uploadId] = upload
-            if !upload.version { nodes[upload.nodeId] = Node(state: "live", parent: upload.parent, name: upload.nodeId) }
+            if !upload.version { nodes[upload.nodeId] = Node(state: "live", parent: upload.parent, name: upload.nodeId, version: uploadId) }
             return upload.nodeId
         }
     }
@@ -147,35 +146,41 @@ final class FaultWorld: @unchecked Sendable {
     func names(in parent: String) -> [String] {
         lock.withLock { nodes.values.filter { $0.parent == parent && $0.state == "live" }.map(\.name) }
     }
-    func trash(_ ids: [String]) -> [String: SaveItemFate] {
+    /* `told`: what this very request moved, and when. */
+    func trash(_ ids: [String]) -> (fates: [String: SaveItemFate], told: [String: String]) {
         lock.withLock {
             var fates: [String: SaveItemFate] = [:]
+            var told: [String: String] = [:]
             for id in ids {
                 if var node = nodes[id], node.state != "purged" {
+                    if node.state == "live" {
+                        next += 1
+                        node.at = "trash-\(next)"
+                        told[id] = node.at
+                    }
                     node.state = "trash"
                     nodes[id] = node
                     fates[id] = .done
                 } else { fates[id] = .gone }
             }
-            return fates
+            return (fates, told)
         }
     }
-    func purge(_ ids: [String]) -> [String: SaveItemFate] {
+    /* As the server does: each only while it is exactly what `made` says (nil: whatever it holds). */
+    func purge(_ ids: [String], as made: [String: MadeAndTrashed]?) -> [String: SaveItemFate] {
         lock.withLock {
+            let now = nodes.filter { !gone($0.key) }.map { MadeItem(id: $0.key, parentId: $0.value.parent, metadataVersion: 1, versionId: $0.value.version) }
             var fates: [String: SaveItemFate] = [:]
             for id in ids {
-                if var node = nodes[id], node.state == "trash" {
+                if let made, nodes[id]?.state == "trash", !stillMade(id, made[id], nodes[id]?.at, among: now) {
+                    fates[id] = .changed
+                } else if var node = nodes[id], node.state == "trash" {
                     node.state = "purged"
                     nodes[id] = node
                     fates[id] = .done
                 } else { fates[id] = .gone }
             }
             return fates
-        }
-    }
-    var changed: ChangedItems {
-        lock.withLock {
-            ChangedItems(parents: nodes.filter { $0.value.state != "purged" }.mapValues(\.parent), gone: Set(nodes.filter { $0.value.state == "purged" }.keys))
         }
     }
     /* In the Trash, itself or with a folder above it. */
@@ -243,7 +248,7 @@ struct FaultyDrive: SaveRunWriter {
         let uploadId = try await call(.begin, { world.begin(nodeId, version: version, parent: folder.id) }, refused: refuse)
         // As the vault does: a begin its run can't record, a part that fails, a completion its run refuses, abort.
         do {
-            try onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: uploadId, nodeId: nodeId))
+            try onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: uploadId, nodeId: nodeId, versionId: uploadId))
             for _ in 1 ... 2 { try await call(.part, {}, refused: refuse) }
             try onCompleting(uploadId)
         } catch {
@@ -261,7 +266,7 @@ struct FaultyDrive: SaveRunWriter {
         let nodeId = "node-\(UUID().uuidString.prefix(8))"
         let uploadId = try await call(.begin, { world.begin(nodeId, version: false, parent: folder.id) }, refused: refuse)
         do {
-            try onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: uploadId, nodeId: nodeId))
+            try onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: uploadId, nodeId: nodeId, versionId: uploadId))
             var at: UInt64 = 0
             while at < stream.size {
                 // Refused: the entry turned out damaged as it was read.
@@ -289,20 +294,19 @@ struct FaultyDrive: SaveRunWriter {
         guard stillOn() else { return .unknown }
         return (try? await call(.abort, { world.abort(uploadId) }, refused: { .denied })) ?? .unknown
     }
-    func trash(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] {
+    func trash(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool,
+               told: @escaping @Sendable (String, String) -> Void) async throws -> [String: SaveItemFate] {
         guard stillOn() else { return Dictionary(uniqueKeysWithValues: ids.map { ($0, .refused) }) }
-        return try await call(.trash, { world.trash(ids) }, refused: { Dictionary(uniqueKeysWithValues: ids.map { ($0, .refused) }) })
+        let answer = try await call(.trash, { world.trash(ids) }, refused: { (fates: Dictionary(uniqueKeysWithValues: ids.map { ($0, .refused) }), told: [:]) })
+        for (id, at) in answer.told { told(id, at) }
+        return answer.fates
     }
-    func purge(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] {
+    func purge(_ ids: [String], as made: [String: MadeAndTrashed]?, in workspaceId: String,
+               while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] {
         guard stillOn() else { return Dictionary(uniqueKeysWithValues: ids.map { ($0, .refused) }) }
-        return try await call(.purge, { world.purge(ids) }, refused: { Dictionary(uniqueKeysWithValues: ids.map { ($0, .refused) }) })
+        return try await call(.purge, { world.purge(ids, as: made) }, refused: { Dictionary(uniqueKeysWithValues: ids.map { ($0, .refused) }) })
     }
     func mayPurge(_ workspaceId: String) async -> Bool? { true }
-    func feedReached(_ workspaceId: String) async -> Int { 0 }
-    func changedSince(_ since: Int, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> ChangedItems {
-        guard stillOn() else { throw CancellationError() }
-        return try await call(.look, { world.changed }, refused: refuse)
-    }
 }
 
 /* The run a fault's act reaches (a cancel), set once it starts. */
@@ -321,14 +325,14 @@ final class RunBox: @unchecked Sendable {
 
     /* Representative runs: several new files, a folder tree, a new version, a streamed file, and a mix. */
     /* What a run was given: its new files and folders, and how many new versions were saved. */
-    struct Made: Sendable { var nodes: [String] = []; var versions = 0 }
+    struct Outputs: Sendable { var nodes: [String] = []; var versions = 0 }
 
     /* Representative runs. Results go up together (a task group): the race found in round 5 came from that. */
-    static let scenarios: [(String, @Sendable (SaveRun) async throws -> Made)] = [
+    static let scenarios: [(String, @Sendable (SaveRun) async throws -> Outputs)] = [
         ("several new files", { run in
             try await withThrowingTaskGroup(of: String.self) { group in
                 for name in ["a", "b", "c"] { group.addTask { try await run.file(Data([1]), name: name, mime: nil, sources: own).id } }
-                var made = Made()
+                var made = Outputs()
                 for try await id in group { made.nodes.append(id) }
                 return made
             }
@@ -338,12 +342,12 @@ final class RunBox: @unchecked Sendable {
             let inner = try await run.folder("Inner", in: out, sources: own)
             let a = try await run.file(Data([1]), name: "a", mime: nil, sources: own, in: inner)
             let b = try await run.file(Data([1]), name: "b", mime: nil, sources: own, in: out)
-            return Made(nodes: [out.id, inner.id, a.id, b.id])
+            return Outputs(nodes: [out.id, inner.id, a.id, b.id])
         }),
         ("a new version", { run in
             let saved = try await run.version(Data([1]), of: doc, in: f, startedFrom: "v1", sources: own)
-            if case .saved = saved { return Made(versions: 1) }
-            return Made()
+            if case .saved = saved { return Outputs(versions: 1) }
+            return Outputs()
         }),
         ("a streamed file", { run in
             let out = try await run.folder("Out", sources: own)
@@ -355,25 +359,25 @@ final class RunBox: @unchecked Sendable {
             }.start()
             let big = try await run.file(streaming: stream, name: "big", mime: nil, sources: own, in: out)
             let small = try await run.file(Data([1]), name: "small", mime: nil, sources: own, in: out)
-            return Made(nodes: [out.id, big.id, small.id])
+            return Outputs(nodes: [out.id, big.id, small.id])
         }),
         ("a mix", { run in
             let out = try await run.folder("Out", sources: own)
-            return try await withThrowingTaskGroup(of: Made.self) { group in
+            return try await withThrowingTaskGroup(of: Outputs.self) { group in
                 group.addTask {
-                    if case .saved = try await run.version(Data([1]), of: doc, in: f, startedFrom: "v1", sources: own) { return Made(versions: 1) }
-                    return Made()
+                    if case .saved = try await run.version(Data([1]), of: doc, in: f, startedFrom: "v1", sources: own) { return Outputs(versions: 1) }
+                    return Outputs()
                 }
-                group.addTask { Made(nodes: [try await run.file(Data([1]), name: "a", mime: nil, sources: own).id]) }
-                group.addTask { Made(nodes: [try await run.file(Data([1]), name: "b", mime: nil, sources: own, in: out).id]) }
-                var made = Made(nodes: [out.id])
+                group.addTask { Outputs(nodes: [try await run.file(Data([1]), name: "a", mime: nil, sources: own).id]) }
+                group.addTask { Outputs(nodes: [try await run.file(Data([1]), name: "b", mime: nil, sources: own, in: out).id]) }
+                var made = Outputs(nodes: [out.id])
                 for try await part in group { made.nodes += part.nodes; made.versions += part.versions }
                 return made
             }
         }),
     ]
 
-    enum Outcome { case finished(Made), notStarted, stopped(SaveRunStopped), unrecorded }
+    enum Outcome { case finished(Outputs), notStarted, stopped(SaveRunStopped), unrecorded }
 
     struct Played {
         let world: FaultWorld
@@ -383,7 +387,7 @@ final class RunBox: @unchecked Sendable {
         let escaped: [String]
     }
 
-    static func play(_ scenario: @Sendable (SaveRun) async throws -> Made, plan: Plan?) async -> Played {
+    static func play(_ scenario: @Sendable (SaveRun) async throws -> Outputs, plan: Plan?) async -> Played {
         let world = FaultWorld(plan: plan)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("save-faults-\(UUID().uuidString).json")
         let session = SaveRunJournal.Epoch()
@@ -430,7 +434,7 @@ final class RunBox: @unchecked Sendable {
     }
 
     /* The invariant, as violations (empty when it holds). */
-    static func violations(_ scenario: @escaping @Sendable (SaveRun) async throws -> Made, plan: Plan?) async -> [String] {
+    static func violations(_ scenario: @escaping @Sendable (SaveRun) async throws -> Outputs, plan: Plan?) async -> [String] {
         let played = await play(scenario, plan: plan)
         let world = played.world
         var found = played.escaped.map { "a failure escaped the run's stop: \($0)" }
@@ -444,6 +448,8 @@ final class RunBox: @unchecked Sendable {
         let signedOut = world.signedOut
         var excused = false
         // What a stop left in the Trash, and said so, has no row: the person puts it back or empties the Trash.
+        // Only where an answer or a row's write was lost, which can leave what the run knows it made short of what is there.
+        let forgets = plan.map { [.lost, .crash, .death, .full, .outage].contains($0.fault) } ?? false
         var inTrashSaid = false
         func said(_ id: String) -> Bool { excused || (inTrashSaid && world.inTrash(id)) }
         if case .stopped(let stopped) = played.outcome, !dead {
@@ -451,7 +457,7 @@ final class RunBox: @unchecked Sendable {
             // What a stop left has a row; only "can no longer remove it", and a sign-out's
             // "may still be there", excuse an unnamed node.
             excused = message.contains("can no longer remove it") || (signedOut && message.contains("may still be there"))
-            inTrashSaid = message.contains("is in the Trash")
+            inTrashSaid = forgets && message.contains("is in the Trash")
             let counted = stopped.keptVersions + stopped.uncertainVersions
             if world.versions > counted { found.append("\(world.versions) versions published, \(counted) said") }
             // Never claiming more than is so.
@@ -474,7 +480,7 @@ final class RunBox: @unchecked Sendable {
             }
             let healthy = FaultyDrive(world: world, healthy: true)
             var keptInTrash = false
-            for row in offered where await SaveRuns.cleanUp(row, writer: healthy, journal: disk) == .keptInTrash { keptInTrash = true }
+            for row in offered where await SaveRuns.cleanUp(row, writer: healthy, journal: disk) == .keptInTrash { keptInTrash = forgets }
             for id in world.published where !said(id) && !(keptInTrash && world.inTrash(id)) {
                 found.append("\(id) is still there after the next launch's clean-up")
             }
@@ -502,7 +508,7 @@ final class RunBox: @unchecked Sendable {
         guard case .finished = clean.outcome else { Issue.record("\(name): a clean run didn't finish"); return }
         var counts = clean.world.reached
         // The clean-up's waits are only reached once something fails: tried a few times each.
-        for point in [Point.abort, .trash, .look, .purge] { counts[point] = max(counts[point] ?? 0, 3) }
+        for point in [Point.abort, .trash, .purge] { counts[point] = max(counts[point] ?? 0, 3) }
         counts[.journal] = (counts[.journal] ?? 0) + 2
         var failures: [String] = []
         var tried = 0

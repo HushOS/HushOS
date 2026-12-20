@@ -243,14 +243,16 @@ public enum TrashBatch {
 
     /* One item's answer in a batch request. */
     public enum Answer: Sendable, Equatable {
-        case trashed(id: String, changeSeq: Int)
+        /* `at`: when, as the server has it (its own stamp, compared whole and never read). */
+        case trashed(id: String, changeSeq: Int, at: String = "")
         case covered(id: String, by: String)
         case restored(id: String, changeSeq: Int)
+        case purged(id: String)
         case refused(id: String, reason: String, message: String)
 
         public var id: String {
             switch self {
-            case .trashed(let id, _), .covered(let id, _), .restored(let id, _), .refused(let id, _, _): return id
+            case .trashed(let id, _, _), .covered(let id, _), .restored(let id, _), .purged(let id), .refused(let id, _, _): return id
             }
         }
     }
@@ -322,8 +324,9 @@ public enum TrashBatch {
         return results.compactMap { item in
             guard let id = item["id"] as? String else { return nil }
             switch item["status"] as? String {
-            case "trashed": return .trashed(id: id, changeSeq: item["changeSeq"] as? Int ?? 0)
+            case "trashed": return .trashed(id: id, changeSeq: item["changeSeq"] as? Int ?? 0, at: item["trashedAt"] as? String ?? "")
             case "covered": return .covered(id: id, by: item["by"] as? String ?? "")
+            case "purged": return .purged(id: id)
             case "restored": return .restored(id: id, changeSeq: item["changeSeq"] as? Int ?? 0)
             default: return .refused(id: id, reason: item["reason"] as? String ?? "", message: item["message"] as? String ?? "That didn’t move.")
             }
@@ -409,7 +412,7 @@ public enum TrashBatch {
                         case .trashed?: outcome = .success(.trashed)
                         case .covered?: outcome = .success(.withFolder)
                         case .refused(_, let reason, let message)?: outcome = .failure(refused(reason, message))
-                        case .restored?, nil: outcome = .failure(unanswered)
+                        case .restored?, .purged?, nil: outcome = .failure(unanswered)
                         }
                         settle(index, outcome)
                         if case .success(let how) = outcome { landed.append((id, how)) }

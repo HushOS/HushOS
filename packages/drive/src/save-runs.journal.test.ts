@@ -1,3 +1,4 @@
+import { madeWith, nothingMade } from '@hushos/crypto/made';
 import {
     IDBCursor,
     IDBCursorWithValue,
@@ -13,6 +14,7 @@ import {
 } from 'fake-indexeddb';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { createIndexedDbRunJournal, type RunJournal, type RunRow } from './journal';
+import { asMade } from './save-runs.made.harness';
 import { freeLock, runLocks } from './save-runs.locks.harness';
 import {
     cleanUpInterrupted,
@@ -157,16 +159,16 @@ function recoveryTab(runs: RunJournal, exclusive: SaveRunDeps['exclusive'], sent
         current: () => true,
         account: 'me',
         exclusive,
-        trash: async (_ws: string, ids: string[]) => {
+        trash: async (_ws: string, ids: string[], onTrashed: (id: string, at: string) => void) => {
             sent.push(`trash ${ids.join(',')}`);
             await gate;
+            for (const id of ids) onTrashed(id, 'now');
             return new Map(ids.map((id) => [id, 'done' as const]));
         },
         purge: async (_ws: string, ids: string[]) => {
             sent.push(`purge ${ids.join(',')}`);
             return new Map(ids.map((id) => [id, 'done' as const]));
         },
-        holdingOnly: async (_ws: string, ids: string[]) => ids,
         mayPurge: async () => true,
         abortUpload: async (_ws: string, id: string) => {
             sent.push(`abort ${id}`);
@@ -181,6 +183,7 @@ const offered: RunRow = {
     account: 'me',
     workspaceId: 'ws',
     nodeIds: ['made'],
+    made: { made: madeWith(nothingMade(), asMade('made', 'f', null)) },
     uploadIds: ['up'],
     at: 1,
 };

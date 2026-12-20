@@ -454,6 +454,20 @@ public final class DriveAPI: Sendable {
         _ = try await perform(try mutation("/nodes/\(nodeId)", method: "DELETE", body: ["workspaceId": workspaceId]), as: Purged.self)
     }
 
+    /*
+     * Deletes forever what a clean-up made, each item only while it is still that (packages/drive/src/api.ts, purge-batch).
+     * Sent without `nodeIds`, so a server from before it refuses the body (422; 413 where it is past that server's smaller
+     * cap) and deletes nothing: Unsupported.
+     */
+    public func purgeMade(workspaceId: String, made: [(id: String, as: MadeAndTrashed)]) async throws -> [TrashBatch.Answer] {
+        let items = made.map { id, what in
+            ["id": id, "trashedAt": what.trashedAt, "key": what.made.key, "count": what.made.count, "digest": what.made.digest] as [String: Any]
+        }
+        let (status, data) = try await send(try mutation("/workspaces/\(workspaceId)/purge-batch", body: ["made": items]))
+        if status == 413 || status == 422 { throw TrashBatch.Unsupported() }
+        return try TrashBatch.answers(status: status, data: data, session: session.tag)
+    }
+
     /* Removes every file's earlier version now, a batch at a time; the same shape as emptying the trash. */
     public func discardSuperseded(workspaceId: String) async throws -> EmptyTrashResult {
         try await perform(try mutation("/workspaces/\(workspaceId)/versions/discard-superseded", body: [:]), as: EmptyTrashResult.self)

@@ -37,6 +37,7 @@ import {
     recentWanted,
     type NodeKind,
 } from './catalogue';
+import { CREATED_METADATA_VERSION } from '@hushos/crypto/made';
 import { COLOUR_ATTRIBUTE, toColour } from './colour';
 import type { TreeMirror } from './mirror';
 import {
@@ -63,6 +64,7 @@ import {
     type SharedWithMeView,
     type ShareRecordView,
     type ShareRole,
+    type MadeNode,
     type VersionListView,
     type VersionView,
     type WorkspaceView,
@@ -656,8 +658,6 @@ export class GrantUnrecordedError<T = unknown> extends Error {
         this.name = 'GrantUnrecordedError';
     }
 }
-/* What a new node's metadata is signed as: each rename or tag after it is one more. */
-const CREATED_METADATA_VERSION = 1;
 /* How long a wait to write lasts before it is said (`aloud`): less is nothing to say. */
 const WAIT_SAID_MS = 2_000;
 /*
@@ -2809,20 +2809,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return catalogueWorkspace
             ? ingest(catalogueWorkspace).then(() => undefined)
             : Promise.resolve();
-    }
-
-    /*
-     * Of `ids`, items in the Trash now, those that are files or hold nothing below them but `ours`:
-     * what a save run's clean-up may delete forever, since that takes everything inside. Asked of the
-     * feed as it stands now, pulled for this. Nothing is put into a folder in the Trash, so what isn't
-     * there now never will be. None when this device can't answer (no catalogue, no connection).
-     */
-    async function holdingOnly(workspaceId: string, ids: string[], ours: ReadonlySet<string>) {
-        if (workspaceId !== catalogueWorkspace || (await ingest(workspaceId)) !== 'filed')
-            return [];
-        return ids.filter(
-            (id) => catalogue.has(id) && catalogue.below(id).every((held) => ours.has(held)),
-        );
     }
 
     /*
@@ -5358,6 +5344,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         });
     }
 
+    /* A clean-up's: each item only while it is still what was made (api.ts purgeMade). */
+    function purgeMade(workspaceId: string, made: MadeNode[], beforeSend?: () => void) {
+        return sendAdmitted(workspaceId, undefined, () => server.purgeMade(workspaceId, made), {
+            check: beforeSend,
+            waits: true,
+        });
+    }
+
     /* Delete forever. The server refuses anything not itself in the trash. */
     async function purge(node: DriveNode) {
         await sendAdmitted(
@@ -5594,7 +5588,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         admitWrite,
         admitQueued,
         keysSettled,
-        holdingOnly,
         recentNodes,
         parentOf,
         recheckIntegrity,
@@ -5622,6 +5615,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         trashMany,
         restoreMany,
         purgeMany,
+        purgeMade,
         purge,
         emptyTrash,
         storageBreakdown,

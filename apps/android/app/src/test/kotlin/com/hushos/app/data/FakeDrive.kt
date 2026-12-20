@@ -171,6 +171,28 @@ class FakeDrive : AutoCloseable {
     fun trash(id: String) = synchronized(lock) { node(id).trashedAt = "2026-10-30T00:00:00Z"; bump(node(id)) }
     /* `id` purged by another device: gone from the server, its feed included. */
     fun purgeAs(id: String) = synchronized(lock) { nodes.remove(id); Unit }
+    /*
+     * A purge-batch saying what was made of each item, as packages/db answers it: one in the Trash and still as made goes,
+     * with everything inside it; one that isn't is `changed` and stays. Plain ids from a clean-up would be a delete
+     * without looking: never what one sends.
+     */
+    fun purgeMade(body: JSONObject): Pair<Int, JSONObject> = synchronized(lock) {
+        val made = body.optJSONArray("made") ?: return 422 to JSONObject().put("message", "Expected what was made.")
+        val items = nodes.values.map { com.hushos.core.MadeItem(it.id, it.parentId.orEmpty(), it.metadataVersion.toUInt(), it.version?.id) }
+        val results = (0 until made.length()).map { made.getJSONObject(it) }.map { said ->
+            val id = said.getString("id")
+            val node = nodes[id]
+            val what = com.hushos.app.data.transfers.MadeAndTrashed(com.hushos.core.Made(said.getString("key"), said.getInt("count").toUInt(), said.getString("digest")), said.getString("trashedAt"))
+            val refusal = if (node == null) "not-found" else if (node.trashedAt == null) "not-trashed"
+                else if (!com.hushos.app.data.transfers.stillMade(id, what, node.trashedAt, items)) "changed" else null
+            val answer = JSONObject().put("id", id)
+            if (refusal != null) return@map answer.put("status", "refused").put("reason", refusal).put("message", "It stays.")
+            fun purge(at: String) { children(at).forEach { purge(it.id) }; nodes.remove(at) }
+            purge(id)
+            answer.put("status", "purged").put("changeSeq", 1)
+        }
+        200 to JSONObject().put("results", JSONArray(results))
+    }
     /* Deleted for good, by node: where its tombstone stands in the feed, and the workspace it was in. */
     private val tombstones = LinkedHashMap<String, Pair<Int, String>>()
     /* `id` deleted for good, its tombstone in the feed; what was inside is still served, as until the server's purge reaches it. */
@@ -879,6 +901,7 @@ class FakeDrive : AutoCloseable {
                 bury(segments[2])
                 ok(JSONObject().put("purged", true))
             }
+            post && at("drive", "workspaces", "*", "purge-batch") -> purgeMade(body)
             // The batch Undo: each id back where it was.
             post && at("drive", "workspaces", "*", "restore-batch") -> {
                 val ids = body.getJSONArray("nodeIds")

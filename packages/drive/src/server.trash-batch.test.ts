@@ -1,3 +1,4 @@
+import { madeWith, nothingMade } from '@hushos/crypto/made';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { db } from '../../db/src/client';
@@ -202,6 +203,43 @@ describe('delete forever for a selection', () => {
                 status: 'refused',
                 reason: 'root',
                 message: 'The top folder cannot be deleted.',
+            },
+        ]);
+    });
+
+    test('a clean-up’s goes only while it is what was made, and says in words why one stayed', async () => {
+        const [same, renamed] = [await folder(owner, top), await folder(owner, top)];
+        const trashed = await server.trashNodes(owner.userId, owner.workspaceId, [
+            same.id,
+            renamed.id,
+        ]);
+        const made = trashed.results.map((item, at) => {
+            if (item.status !== 'trashed') throw new Error(item.status);
+            const { id, trashedAt } = item;
+            return {
+                id,
+                trashedAt,
+                ...madeWith(nothingMade(), {
+                    id,
+                    parentId: top.id,
+                    metadataVersion: 1 + at,
+                    versionId: null,
+                }),
+            };
+        });
+        const { results } = await server.purgeNodes(
+            owner.userId,
+            owner.workspaceId,
+            made.map(({ id }) => id),
+            made,
+        );
+        expect(results).toEqual([
+            { id: same.id, status: 'purged', changeSeq: expect.any(Number) },
+            {
+                id: renamed.id,
+                status: 'refused',
+                reason: 'changed',
+                message: 'This has changed since, so it stays in the Trash.',
             },
         ]);
     });

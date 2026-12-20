@@ -1,4 +1,5 @@
 import type { WorkspaceKeyEnvelope } from '@hushos/crypto';
+import type { Made } from '@hushos/crypto/made';
 import type { Capabilities, DriveErrorCode } from './protocol';
 
 /*
@@ -346,8 +347,16 @@ export type RestoreBatchItem =
  * `root`, `not-trashed`, and `busy`: the request ran out of its share of the
  * workspace's lock before it reached this one (or the folder covering it),
  * so send it again. Whole-request failures as for trash-batch.
+ *
+ * Or, instead of `nodeIds`, `{ made: [{ id, trashedAt, key, count, digest }] }`: a delete nobody asked
+ * for (a save run's clean-up), each item only while it and everything below it are still what the
+ * caller made (@hushos/crypto/made), in the Trash since the caller's own trash answered `trashedAt`,
+ * decided in the purge's own transaction. One that isn't is refused `changed` and stays in the Trash
+ * whole; `not-trashed` is one someone put back. `nodeIds` is left out so that a server from before
+ * this refuses the request (422) rather than delete without looking.
  */
-export type PurgeRefusal = 'not-found' | 'root' | 'not-trashed' | 'busy';
+export type MadeNode = { id: string; trashedAt: string } & Made;
+export type PurgeRefusal = 'not-found' | 'root' | 'not-trashed' | 'busy' | 'changed';
 export type PurgeBatchItem =
     | { id: string; status: 'purged'; changeSeq: number }
     | { id: string; status: 'covered'; by: string }
@@ -695,6 +704,7 @@ export interface DriveApi {
     trashBatch(workspaceId: string, nodeIds: string[]): Promise<{ results: TrashBatchItem[] }>;
     restoreBatch(workspaceId: string, nodeIds: string[]): Promise<{ results: RestoreBatchItem[] }>;
     purgeBatch(workspaceId: string, nodeIds: string[]): Promise<{ results: PurgeBatchItem[] }>;
+    purgeMade(workspaceId: string, made: MadeNode[]): Promise<{ results: PurgeBatchItem[] }>;
     trashListing(workspaceId: string, after?: string): Promise<TrashListing>;
     purge(workspaceId: string, nodeId: string): Promise<{ purged: boolean }>;
     emptyTrash(workspaceId: string): Promise<{ purged: number; remaining: number }>;
