@@ -211,8 +211,9 @@ export async function moveWithNoise(page: Page, name: string, into: string) {
     let listing: Listing | undefined;
     const listed = page.waitForResponse(async (response) => {
         if (!response.ok() || !response.url().includes('/children')) return false;
-        const body = (await response.json()) as Listing;
-        if (!body.children.some((child) => child.id === item)) return false;
+        // One the page asked for before the reload goes with it, and has no body any more.
+        const body = (await response.json().catch(() => null)) as Listing | null;
+        if (!body?.children.some((child) => child.id === item)) return false;
         listing = body;
         return true;
     });
