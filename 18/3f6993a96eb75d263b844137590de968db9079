@@ -1,0 +1,33 @@
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_8d6c3dbc92644f 57-70
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_4ccdfa4cb115bf 49
+crates/hushos-core/fixtures/kept-cases.md
+  s_4677cab5ae2f49::t_1f1873e69918d5 1-61
+packages/crypto/scripts/kept-cases.ts
+  s_4677cab5ae2f49::t_e0b1596593f803 1-454
+packages/crypto/src/drive/kept-testkit.ts
+  s_4677cab5ae2f49::t_6f3a4b31a6f2f0 1-362
+packages/crypto/src/drive/kept.test.ts
+  s_4677cab5ae2f49::t_f2138e0301095f 1-140
+crates/hushos-core/fixtures/kept-cases.json
+  s_4677cab5ae2f49::t_933ee9d6f016e2 1-9627
+packages/crypto/src/drive/kept.ts
+  s_4677cab5ae2f49::t_9d29fe4dea16ce 1-481
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "183f6993a96eb75d263b844137590de968db9079",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
