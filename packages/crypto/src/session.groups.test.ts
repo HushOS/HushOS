@@ -2363,6 +2363,114 @@ describe('the write version (F9)', () => {
         expect(nodes[0]!.error).toBeUndefined();
     });
 
+    test('a folder’s kept key opens what is in it, and carries none of it into the new tree', async () => {
+        const f = await family();
+        const { alice, groupId, ws, area } = f;
+        const export_ = (nodeId: string) =>
+            alice.call('driveExportKeys', { workspaceId: ws, nodeId, version: null });
+        const rootBefore = decode((await export_(area.root.id)).nodeKey);
+        const r = await rotated(f);
+        await alice.call('groupOpenArea', {
+            groupId,
+            workspaceId: ws,
+            idSeed: area.idSeed,
+            servedVersion: 2,
+            grant: null,
+            selfGrant: r.rotation.selfGrant,
+        });
+        await alice.call('driveOpenNodes', { workspaceId: ws, nodes: [r.rotatedRoot()] });
+        type Walked = CryptoRequests['driveRotateNodes']['nodes'][number];
+        const walk = async (
+            node: Pick<Walked, 'id' | 'parentId' | 'keyEpoch' | 'keyEnvelope'>,
+            more = {},
+        ) =>
+            (
+                await alice.call('driveRotateNodes', {
+                    workspaceId: ws,
+                    targetEpoch: 5,
+                    granterUserId: ALICE,
+                    signers: {},
+                    group: { groupId, staged: null, writers: [] },
+                    nodes: [
+                        {
+                            kind: 'folder',
+                            metadataVersion: 1,
+                            metadataEnvelope: r.childListing.metadataEnvelope,
+                            metadataSigner: ALICE,
+                            metadataSignature: r.child.nodes[0]!.metadataSignature,
+                            versions: [],
+                            shares: [],
+                            links: [],
+                            ...node,
+                            parentKeyEpoch: 5,
+                            wrappedParentKeyEpoch: 5,
+                            ...more,
+                        },
+                    ],
+                })
+            ).nodes[0]!;
+        const child = await walk(r.childListing, { wrappedParentKeyEpoch: 1 });
+        if (child.error !== undefined) throw new Error(child.error);
+        await alice.call('driveRotateCommit', { workspaceId: ws, nodeIds: [CHILD] });
+
+        // Someone removed has the top folder's old key. With the server's help they say the child once
+        // had a key of theirs, and leave an item under it, already past the change's target.
+        const theirs = crypto.getRandomValues(new Uint8Array(32));
+        const context = { workspaceId: ws, nodeId: CHILD, parentId: area.root.id };
+        const madeUp = encode(
+            await wrapNodeKey(theirs, rootBefore, { ...context, parentKeyEpoch: 1, keyEpoch: 5 }),
+        );
+        const planted = async (keyEpoch: number) => ({
+            id: LATER,
+            parentId: CHILD,
+            keyEpoch,
+            keyEnvelope: encode(
+                await wrapNodeKey(crypto.getRandomValues(new Uint8Array(32)), theirs, {
+                    workspaceId: ws,
+                    nodeId: LATER,
+                    parentId: CHILD,
+                    parentKeyEpoch: 5,
+                    keyEpoch,
+                }),
+            ),
+        });
+        const none = { prevKeyEnvelope: null, prevKeyEpoch: null, prevParentKeyEpoch: null };
+        const served = { trashedAt: null, changeSeq: 7, envelopeSuite: 1 };
+        const row = { needsNewKeys: false, keys: [], names: [] };
+        const now = { ...r.childListing, keyEpoch: 5, parentKeyEpoch: 5 };
+        const { keyEnvelope, metadataEnvelope } = child;
+        await alice.call('driveJudgeKept', {
+            workspaceId: ws,
+            page: {
+                items: [
+                    {
+                        ...row,
+                        node: { ...none, ...now, ...served, keyEnvelope, metadataEnvelope },
+                        keys: [
+                            {
+                                keyEpoch: 5,
+                                keyEnvelope: madeUp,
+                                parentId: area.root.id,
+                                parentKeyEpoch: 1,
+                                replacedBy: { id: BOB },
+                            },
+                        ],
+                    },
+                ],
+                above: [
+                    { ...row, node: { ...none, ...r.rotatedRoot(), ...served, parentId: null } },
+                ],
+                steps: [],
+                cut: false,
+            },
+        });
+        // It opens: what a device that once had such a key sealed gets a key of its own.
+        const opened = await walk(await planted(3));
+        expect(opened.error).not.toBe(NOT_CARRIED);
+        // At the target only its wrap would change, and their key would go into the new tree.
+        expect((await walk(await planted(9))).error).toBe(NOT_CARRIED);
+    });
+
     test('design 2.10 (F14): a folder reached only through a previous key takes no write until the walk re-keys it', async () => {
         const f = await family();
         const r = await rotated(f);
