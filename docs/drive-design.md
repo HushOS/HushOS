@@ -1544,7 +1544,7 @@ The owner (a manager, in a family) is told what to do, once for each set of item
 
 ### Items that don't open in a key change
 
-Draft, 2026-12-20, revised after review. Nothing here is built; "What doesn't open" above is what runs today. It replaces section 4 of [owed-key-changes-design.md](owed-key-changes-design.md).
+Draft, 2026-12-20, revised after two reviews. Nothing here is built; "What doesn't open" above is what runs today. It replaces section 4 of [owed-key-changes-design.md](owed-key-changes-design.md).
 
 One item that doesn't open keeps its key change open for good: the next change in the drive is refused, and so are moves out of the folder. An editor can plant one on purpose. One rule ends that.
 
@@ -1554,6 +1554,9 @@ One item that doesn't open keeps its key change open for good: the next change i
     1. sealed again from the first of its keys that opens it;
     2. else replaced by the newest kept one that opens;
     3. else carried as it stands, and marked.
+
+    A name opens only as rule 9 in `kept-cases.md` has it: it is a valid name, or one refused for nothing but a later app's attributes. A version opens when it decrypts.
+
 - **Nothing opens its key:** it is frozen, by one marked kept row. Only new keys or deletion end that.
 
 #### The look
@@ -1567,7 +1570,7 @@ One item that doesn't open keeps its key change open for good: the next change i
 
 #### Its key opens
 
-- **Sealed again** raw, never parsed, so a later app's fields and bytes that are no name at all go along. A name from before names were padded gets its padding. In a family folder this is what every record gets already, with its origin.
+- **Sealed again** raw, so a later app's fields go along. Bytes that decrypt and are no name don't count as opening: Carol has the key while she may edit, and junk sealed under it would otherwise end the search before the good kept name. A name from before names were padded gets its padding. In a family folder this is what every record gets already, with its origin.
     - In a personal drive it is signed in the form its check gives (`resealForm`) only when the raw bytes are what this app parsed and would write itself. Otherwise ordinary only where the owner's own signature on it verified, else re-sealed.
 - **A kept name in its place:** the newest at the item's epoch that opens. Sent in the same batch, sealed at the next metadata version and signed as a put-back rename is. The server checks under its lock that the kept row is there. Without this, Carol renames everything to garbage before she is stopped, and the change drops the good names (`dropKeptNames`) as it re-keys.
 - **A version has no kept one.** Only a key change ever replaces the record of a published version. The version before the broken one is a part of its own: sealed again, and there to restore for its 30 days, as today.
@@ -1575,7 +1578,10 @@ One item that doesn't open keeps its key change open for good: the next change i
 - **The mark is for every reader,** grantees and link visitors too: the part doesn't open, and no key is tried. Else a name Carol sealed under a key only she has would open once someone swapped that key in, and, as the oldest name at its epoch, say that hers is the right one. `judgeKept` never asks a marked name. A new name or version clears the mark.
     - Run against `judgeKept` without the mark: after one swap her key counts as the right one, with nothing put back yet (`repair`, `key` null, `newKeys`). After a second swap the owner's device puts her key back.
 - **When the look was cut** (one path with over 20,000 rows), the part may open with a key out of reach. The item is re-keyed and the part carried all the same, but the finish and a confirm leave the item's kept rows while that part is marked, for an app that can read further.
-- **A folder already at the target** whose envelope opens for nobody, but whose previous one does, gets a new key again from that, at the same epoch, with its records from what still opens. A holder only, and only while this change runs and the previous envelope is held. Otherwise one garbage batch by a member about to leave a family holds the change: the folder is no work any more, and its children can't be wrapped.
+- **A folder already at the target** whose envelope opens for nobody, but whose previous one does, gets a new key again from that, at a fresh epoch above the target, with its records from what still opens, their origins included. A holder only, and only while this change runs and the previous envelope is held. Families only: in a personal drive nobody but the owner sends batches. Otherwise one garbage batch by a member about to leave a family holds the change: the folder is no work any more, and its children can't be wrapped.
+    - **Why a fresh epoch:** shares that batch sealed stand at the target with the dead key, and the ones not sealed again have to fall behind and end.
+    - **The change still ends:** its work is what is below the target, by its own epoch or its folder's. The folder is above it, and its children are wrapped at its real epoch, above it too. The finish clears the previous envelopes as ever.
+    - **Released apps** read the folder by the epoch its row names. They can't wrap its children, as they couldn't before, and go past them until a newer app has finished.
 
 `judgeKept` changes with this (rule 9 in `kept-cases.md`): where no name opens, the item gets new keys and the name is carried, instead of `newKeys` false or `stuck`, `name`. Where the present name is marked, every key is the same and no kept name opens, it is confirmed.
 
@@ -1594,7 +1600,7 @@ The device sends the item and its change number (`nodes/:id/rotation/freeze`, up
 - **Sealed documents** aren't in it: tags and a family's share list are one row each per drive, under the drive's key, and the top folder can't be frozen. So a tag can still be put on something in a frozen folder: no key of the folder's seals it.
 - **Shares and links it has** stay as they are. A share that ends on something in it is still recorded as due in a family, but not listed, or older apps would start a change at every check.
 
-**It gets new keys** once its key opens: after a move, or with an app that can read further. It isn't served by a change that covers it. The owner's kept pass finds it as it finds anything kept, and Try again asks at once. Either is a look first. Then a holder starts a change on the item itself, saying that it is frozen, which alone makes it work. Started any other way on it or in it, by an older app say, a change has nothing to do and finishes at once. The new key's epoch ends the freeze; the finish drops the row.
+**It gets new keys** once its key opens: after a move, or with an app that can read further. However it came to open, it can't be confirmed first (`needs-new-keys`): else someone who holds a key planted in it moves it with a wrap that opens, the owner's device finds nothing wrong, and the freeze is gone with her key in place. It isn't served by a change that covers it. The owner's kept pass finds it as it finds anything kept, and Try again asks at once. Either is a look first. Then a holder starts a change on the item itself, saying that it is frozen, which alone makes it work. Started any other way on it or in it, by an older app say, a change has nothing to do and finishes at once. The new key's epoch ends the freeze; the finish drops the row.
 
 #### What people see
 
@@ -1614,7 +1620,7 @@ Run on today's code, in a personal drive, with a folder made at epoch 50 during 
 
 In a family the second takes no malice, by the same code: make a folder during a change, then move an older file into it.
 
-- **A personal drive draws targets above 10,000,** the highest epoch a client may name. No folder made during a change is above it, so each gets a new key. This cures released apps too.
+- **A personal drive draws targets above 10,000,** the highest epoch a client may name. No folder made during a change is above it, so each gets a new key. This cures released apps too. No app has a ceiling for an epoch: the server's column and its requests end at 2,147,483,646, the core counts to 2^53, the phones in 64 bits.
 - **A walk wraps a child at its folder's real epoch.**
 
 #### Other ways to hold a change open
@@ -1631,6 +1637,7 @@ In a family the second takes no malice, by the same code: make a folder during a
 | Carol, about to be stopped, puts garbage over a key or a name she knows, to keep it out of the change         | What it replaced is kept. The look opens it                                                               |
 | She buries a path under 20,000 rows                                                                           | Items that open are re-keyed; the rest are frozen. Nothing kept is dropped                                |
 | She drags a file out of a frozen folder, or renames one in it, with a key she has                             | 409. What the owner repairs out of it ends with new keys                                                  |
+| She fills names with junk sealed under the item's own key, before she is stopped                              | No name, so the kept one goes back                                                                        |
 | She moves the frozen item itself under a key of hers                                                          | Still frozen. It opens, so the owner's device gives it new keys                                           |
 | She plants a name under her own key, has it carried, then swaps the key in                                    | The mark: it is no witness                                                                                |
 | She plants a garbage folder with more in it, or 5,000 garbage items in a good one                             | The folder is frozen, alone; the 5,000 are, each, after one path was looked at                            |
