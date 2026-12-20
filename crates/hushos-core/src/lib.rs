@@ -34,6 +34,7 @@ pub use drive::batch::*;
 pub use drive::colour::*;
 pub use drive::drive::*;
 pub use drive::links::*;
+pub use drive::made::*;
 pub use drive::reports::*;
 pub use drive::shares::*;
 pub use groups::area_ledger::*;

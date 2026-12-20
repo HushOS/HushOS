@@ -1,5 +1,6 @@
 import type { DBSchema } from 'idb';
 import type { NodeAttributes } from '@hushos/crypto';
+import type { Made } from '@hushos/crypto/made';
 import type { MoveOf } from './api';
 import { cachedConnection } from './connection';
 
@@ -161,6 +162,12 @@ export type RunRow = {
     nodeIds: string[];
     uploadIds: string[];
     at: number;
+    /*
+     * What each of its nodes is, by id: itself and all the run put below it, as made
+     * (@hushos/crypto/made), for a clean-up to delete forever that and nothing more. One with none
+     * (a row from before this) is only ever put in the Trash.
+     */
+    made?: Record<string, Made>;
     /*
      * What made it, when the next open words its question by it: `extract`, a new folder and its
      * tree ("Extracting into a folder was interrupted"). A word, never a name.

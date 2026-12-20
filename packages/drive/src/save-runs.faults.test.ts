@@ -1,3 +1,4 @@
+import type { Made } from '@hushos/crypto/made';
 import { describe, expect, test } from 'vitest';
 import { DriveApiError, type NodeView } from './api';
 import type { DriveNode } from './client';
@@ -17,6 +18,7 @@ import {
     type SaveRunDeps,
 } from './save-runs';
 import { freeLock } from './save-runs.locks.harness';
+import { asMade, stillMade } from './save-runs.made.harness';
 import type { EnqueueInput, TransferManagerOptions, UploadItem } from './transfers';
 
 /*
@@ -83,6 +85,12 @@ const FAULTS: Record<Point, Fault[]> = {
     purge: ['network', 'lost', 'refused', 'death', 'crash', 'outage', ...PEOPLE],
 };
 
+/*
+ * Faults that can leave what the run knows it made short of what the server has (an answer or a
+ * row's write lost): then what it made may stay in the Trash, not deleted, and only then.
+ */
+const FORGETS: Fault[] = ['lost', 'crash', 'death', 'full', 'outage'];
+
 type Plan = { point: Point; k: number; fault: Fault } | null;
 type TransferEvent = Parameters<NonNullable<TransferManagerOptions['onEvent']>>[0];
 
@@ -112,7 +120,12 @@ const DOC = { ...folderNode('doc', 'f'), kind: 'file', currentVersion: { id: 'v1
 function server() {
     const nodes = new Map<
         string,
-        { state: 'live' | 'trash' | 'purged'; parent: string; name: string }
+        {
+            state: 'live' | 'trash' | 'purged';
+            parent: string;
+            name: string;
+            version: string | null;
+        }
     >();
     const uploads = new Map<
         string,
@@ -128,6 +141,18 @@ function server() {
     /* Reservations some row on disk named at some point: the journal knew of them. */
     const recorded = new Set<string>();
     let next = 0;
+    const gone = (id: string): boolean => {
+        const node = nodes.get(id);
+        if (!node) return true;
+        if (node.state === 'purged') return true;
+        return nodes.has(node.parent) ? gone(node.parent) : false;
+    };
+    const published = () => [...nodes.keys()].filter((id) => !gone(id));
+    const lineage = (id: string) => {
+        const out: string[] = [];
+        for (let at: string | undefined = id; at; at = nodes.get(at)?.parent) out.push(at);
+        return out;
+    };
     return {
         nodes,
         uploads,
@@ -148,6 +173,7 @@ function server() {
                     state: 'live',
                     parent: upload.parent,
                     name: upload.nodeId,
+                    version: uploadId,
                 });
             return upload.nodeId;
         },
@@ -159,7 +185,7 @@ function server() {
             return 'aborted' as const;
         },
         create(id: string, parent: string, name: string) {
-            nodes.set(id, { state: 'live', parent, name });
+            nodes.set(id, { state: 'live', parent, name, version: null });
         },
         names(parent: string) {
             return [...nodes.values()]
@@ -178,11 +204,17 @@ function server() {
             }
             return fates;
         },
-        purge(ids: string[]) {
+        /* As packages/db's purgeNodes: only while it is exactly what `made` says (stillAsMade). */
+        purge(ids: string[], made: Record<string, Made> | null) {
             const fates = new Map<string, ItemFate>();
+            const now = published().map((id) =>
+                asMade(id, nodes.get(id)!.parent, nodes.get(id)!.version),
+            );
             for (const id of ids) {
                 const node = nodes.get(id);
-                if (node?.state === 'trash') {
+                if (node?.state === 'trash' && !stillMade(now, id, made && made[id]))
+                    fates.set(id, 'changed');
+                else if (node?.state === 'trash') {
                     node.state = 'purged';
                     fates.set(id, 'done');
                 } else fates.set(id, 'gone');
@@ -190,22 +222,12 @@ function server() {
             return fates;
         },
         /* Deleted forever with a folder above it: a folder goes with everything inside. */
-        gone(id: string): boolean {
-            const node = nodes.get(id);
-            if (!node) return true;
-            if (node.state === 'purged') return true;
-            return nodes.has(node.parent) ? this.gone(node.parent) : false;
-        },
+        gone,
         /* New files and folders still there (live, or in the Trash and not deleted forever). */
-        published() {
-            return [...nodes.keys()].filter((id) => !this.gone(id));
-        },
+        published,
         /* `id` or a folder above it. */
-        lineage(id: string) {
-            const out: string[] = [];
-            for (let at: string | undefined = id; at; at = nodes.get(at)?.parent) out.push(at);
-            return out;
-        },
+        lineage,
+        trashed: (id: string) => nodes.get(id)?.state === 'trash',
         versions() {
             return [...uploads.values()].filter((u) => u.version && u.status === 'completed')
                 .length;
@@ -314,7 +336,7 @@ function processOf(
                 return;
             }
             h.uploadId = uploadId;
-            produced.onBegun?.({ workspaceId: 'ws', uploadId, nodeId });
+            produced.onBegun?.({ workspaceId: 'ws', uploadId, nodeId, versionId: uploadId });
             for (let part = 1; part <= 2; part++) {
                 await call('part', () => undefined, refuse);
                 if (h.over) return;
@@ -420,13 +442,12 @@ function processOf(
                 () => srv.trash(ids),
                 () => new Map(ids.map((id) => [id, 'refused' as const])),
             ),
-        purge: (_ws, ids) =>
+        purge: (_ws, ids, made) =>
             call(
                 'purge',
-                () => srv.purge(ids),
+                () => srv.purge(ids, made),
                 () => new Map(ids.map((id) => [id, 'refused' as const])),
             ),
-        holdingOnly: async (_ws, ids) => ids,
         mayPurge: async () => true,
         // One process at a time here: a recovery's lock is free, and no run of a dead one is live.
         hold: () => () => {},
@@ -462,9 +483,9 @@ function processOf(
 
 /* Representative runs: several new files, a folder tree, a new version, and a mix (an attach among them). */
 /* Each returns the new files and folders it was given, and how many new versions were saved. */
-type Made = { nodes: string[]; versions: number };
+type Outputs = { nodes: string[]; versions: number };
 const ids = (made: (NodeView | DriveNode | null)[]) => made.map((n) => n!.id);
-const SCENARIOS: Record<string, (run: SaveRun) => Promise<Made>> = {
+const SCENARIOS: Record<string, (run: SaveRun) => Promise<Outputs>> = {
     'several new files': async (run) => ({
         nodes: ids(
             await Promise.all(
@@ -504,7 +525,7 @@ const SCENARIOS: Record<string, (run: SaveRun) => Promise<Made>> = {
 };
 
 type Outcome =
-    | { kind: 'finished'; made: Made }
+    | { kind: 'finished'; made: Outputs }
     | { kind: 'not-started' }
     | { kind: 'stopped'; stopped: RunStopped }
     | { kind: 'unrecorded' };
@@ -600,8 +621,12 @@ async function violations(scenario: string, plan: Plan) {
             if (!excused && !dead) found.push(`${id} is there after a sign-out that didn't say so`);
     } else {
         // Named by a row itself, or inside a folder a row names (it goes with that folder).
+        const forgets = plan !== null && FORGETS.includes(plan.fault);
+        let inTrash = forgets && (message?.includes('is in the Trash, not deleted') ?? false);
+        const left = (id: string) =>
+            !excused && !(inTrash && srv.lineage(id).some((at) => srv.trashed(at)));
         for (const id of published)
-            if (!srv.lineage(id).some((at) => named.has(at)) && !excused)
+            if (!srv.lineage(id).some((at) => named.has(at)) && left(id))
                 found.push(
                     `${id} is published, named by no row${message ? ` (said: ${message})` : ''}`,
                 );
@@ -612,12 +637,14 @@ async function violations(scenario: string, plan: Plan) {
             reopened.deps.now = () => clock;
             const offered = await interruptedRuns({ ...reopened.deps, isLive: async () => false });
             await quietlySettled();
-            for (const row of offered) await cleanUpInterrupted(reopened.deps, row);
+            for (const row of offered)
+                if ((await cleanUpInterrupted(reopened.deps, row)) === 'kept-in-trash')
+                    inTrash = forgets;
             await settle();
         };
         await reopen();
         for (const id of srv.published())
-            if (!excused) found.push(`${id} is still there after the next open's clean-up`);
+            if (left(id)) found.push(`${id} is still there after the next open's clean-up`);
         // Only a folder whose creation may still land keeps its row past that open; once the
         // creation window has passed, the open after settles it.
         for (const row of await disk.list())

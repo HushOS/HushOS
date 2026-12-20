@@ -25,6 +25,7 @@ import {
     topFolders,
     type ShareRecordInput,
 } from './family-shares';
+import { madeWith, type Made } from '@hushos/crypto/made';
 import { heldObjectCondition } from './reports';
 import { settlingPool, storageFigures, type StorageFigures } from './pool';
 import { openShareCursor, sealShareCursor } from './share-cursor';
@@ -3709,7 +3710,86 @@ function purgeRefusal(chain: Walk | null, workspaceId: string) {
     return null;
 }
 
-export type PurgeRefusal = 'not-found' | 'root' | 'not-trashed' | 'busy';
+/*
+ * Which of the nodes `made` names are, with everything below them, still exactly what their maker
+ * made (@hushos/crypto/made): each thing where it was made, under the metadata it was made with (a
+ * rename or a tag raises its version, a key change's re-seal doesn't), each file with the one version
+ * it was made with and none being uploaded onto it, nothing added or gone, nothing inside put in the
+ * Trash on its own, and no live share or link on any of it. Asked under the workspace's lock, which
+ * every write that could change the answer takes.
+ *
+ * The same two statements however many nodes there are, reading no more below any of them than one thing past
+ * the most any maker says there is. The index on a node's parent leaves out what is in the Trash on
+ * its own, so that is looked for once, in the workspace's Trash. `offset 0`, with table scans off,
+ * holds each node's children and versions to a look-up in their index: left to the planner, whose
+ * counts are from before the files were made, ten thousand of them read every node there is once each.
+ */
+async function stillAsMade(tx: Tx, workspaceId: string, made: ReadonlyMap<string, Made>) {
+    if (!made.size) return new Set<string>();
+    const most = Math.max(...[...made.values()].map(({ count }) => count));
+    await tx.execute(sql`set local enable_seqscan = off`);
+    const { rows } = await tx.execute<{
+        root: string;
+        id: string;
+        parent_id: string;
+        metadata_version: number;
+        version_id: string | null;
+        touched: boolean;
+    }>(sql`
+        select r.root, m.*
+        from unnest(string_to_array(${[...made.keys()].join(',')}, ',')::uuid[]) as r(root)
+        cross join lateral (
+            with recursive below as (
+                select id, parent_id, metadata_version from drive_nodes where id = r.root
+                union all
+                select n.id, n.parent_id, n.metadata_version
+                from below b cross join lateral (
+                    select id, parent_id, metadata_version from drive_nodes
+                    where parent_id = b.id and trashed_at is null and purged_at is null
+                    offset 0
+                ) n
+            )
+            select b.id, b.parent_id, b.metadata_version, v.id as version_id,
+                   b.id in (select t.parent_id from drive_nodes t
+                            where t.workspace_id = ${workspaceId} and t.trashed_at is not null
+                              and t.purged_at is null)
+                   or b.id in (select s.node_id from drive_shares s
+                               where s.workspace_id = ${workspaceId} and s.revoked_at is null)
+                   or b.id in (select l.node_id from drive_links l
+                               where l.workspace_id = ${workspaceId} and l.revoked_at is null)
+                       as touched
+            from below b
+            left join lateral (
+                select id from file_versions
+                where node_id = b.id and status <> 'purged'
+                offset 0
+            ) v on true
+            limit ${most + 1}
+        ) m
+    `);
+    const found = new Map<string, Made>();
+    const touched = new Set<string>();
+    for (const row of rows) {
+        if (row.touched) touched.add(row.root);
+        const item = {
+            id: row.id,
+            parentId: row.parent_id,
+            metadataVersion: row.metadata_version,
+            versionId: row.version_id,
+        };
+        found.set(row.root, madeWith(found.get(row.root), item));
+    }
+    return new Set(
+        [...made].flatMap(([id, said]) => {
+            const is = found.get(id);
+            const same = is?.count === said.count && is.digest === said.digest;
+            return same && !touched.has(id) ? [id] : [];
+        }),
+    );
+}
+
+/* `changed`: not what the request said was made there (`made`), so nothing of it went. */
+export type PurgeRefusal = 'not-found' | 'root' | 'not-trashed' | 'busy' | 'changed';
 export type PurgeOutcome =
     | { id: string; status: 'purged'; changeSeq: number }
     /* Inside `by`, a folder of the same request that was purged: the fan-out takes it with it. */
@@ -3737,15 +3817,21 @@ export type PurgeOutcome =
  * (PURGE_BUDGET_MS), keeps what it purged, and answers the rest `busy`, with
  * whatever is covered by them, for the client to send again. BATCH_HOLD_MS
  * still ends anything that runs past it, rolling it all back.
+ *
+ * With `made`, a clean-up's delete that nobody asked for: each node goes only while it and all it
+ * holds are still what the caller made (stillAsMade), checked under the same lock it is purged under.
+ * One that isn't, or that `made` doesn't speak of, is refused `changed`, and whatever else of the
+ * request is inside it with it: it stays in the Trash whole.
  */
 export async function purgeNodes(input: {
     workspaceId: string;
     nodeIds: string[];
     writer: string;
+    made?: ReadonlyMap<string, Made>;
     /* How long it may keep purging once it holds the lock; tests set it low. */
     budgetMs?: number;
 }) {
-    const { workspaceId, nodeIds, writer, budgetMs = PURGE_BUDGET_MS } = input;
+    const { workspaceId, nodeIds, writer, made, budgetMs = PURGE_BUDGET_MS } = input;
     if (nodeIds.length < 1 || nodeIds.length > MAX_NODE_BATCH)
         throw new RangeError(`Delete between 1 and ${MAX_NODE_BATCH} items at a time.`);
     if (new Set(nodeIds).size !== nodeIds.length) throw new RangeError('An item is named twice.');
@@ -3760,9 +3846,30 @@ export async function purgeNodes(input: {
         inTime();
         const checked = nodeIds.map((id) => {
             const chain = walks.get(id)!;
-            return { id, chain, refusal: purgeRefusal(chain, workspaceId) };
+            return { id, chain, refusal: purgeRefusal(chain, workspaceId) as PurgeRefusal | null };
         });
         const passed = new Set(checked.filter((entry) => !entry.refusal).map((entry) => entry.id));
+        if (made) {
+            const asMade = await stillAsMade(
+                tx,
+                workspaceId,
+                new Map([...made].filter(([id]) => passed.has(id))),
+            );
+            inTime();
+            // One inside another of them was put in the Trash on its own, so the other is kept
+            // back, and it with it. One only in the Trash through a folder was moved there since.
+            for (const entry of checked)
+                if (entry.refusal === 'not-trashed' && entry.chain!.trashed)
+                    entry.refusal = 'changed';
+                else if (
+                    !entry.refusal &&
+                    (!asMade.has(entry.id) ||
+                        entry.chain!.ancestors.some((ancestor) => passed.has(ancestor.id)))
+                )
+                    entry.refusal = 'changed';
+            // So none of what is left is inside another.
+            passed.clear();
+        }
         const outcomes = new Map<string, PurgeOutcome>();
         const going: string[] = [];
         for (const { id, chain, refusal } of checked) {
@@ -3830,34 +3937,13 @@ export async function removeUnsharedCopy(input: {
         if (!atLeast(access.role, 'editor')) return { status: 'forbidden' as const };
         if (chain.node.parent_id === null || chain.node.kind !== 'file')
             return { status: 'changed' as const };
-        const [node] = await tx
-            .select({
-                currentVersionId: driveNodes.currentVersionId,
-                parentId: driveNodes.parentId,
-                metadataVersion: driveNodes.metadataVersion,
-            })
-            .from(driveNodes)
-            .where(eq(driveNodes.id, input.nodeId))
-            .for('update');
-        const moved =
-            node?.parentId !== input.parentId || node.metadataVersion !== input.metadataVersion;
-        const others = await tx.$count(
-            fileVersions,
-            and(
-                eq(fileVersions.nodeId, input.nodeId),
-                ne(fileVersions.id, input.versionId),
-                ne(fileVersions.status, 'purged'),
-            ),
-        );
-        const shares = await tx.$count(
-            driveShares,
-            and(eq(driveShares.nodeId, input.nodeId), isNull(driveShares.revokedAt)),
-        );
-        const links = await tx.$count(
-            driveLinks,
-            and(eq(driveLinks.nodeId, input.nodeId), isNull(driveLinks.revokedAt)),
-        );
-        if (moved || node.currentVersionId !== input.versionId || others || shares || links)
+        const made = madeWith(undefined, {
+            id: input.nodeId,
+            parentId: input.parentId,
+            metadataVersion: input.metadataVersion,
+            versionId: input.versionId,
+        });
+        if (!(await stillAsMade(tx, input.workspaceId, new Map([[input.nodeId, made]]))).size)
             return { status: 'changed' as const };
         if (access.role === 'owner') {
             const changeSeq = await nextChangeSeq(tx, input.workspaceId);

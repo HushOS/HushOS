@@ -44,7 +44,7 @@ export function InterruptedRuns() {
             else if (outcome === 'kept-in-trash')
                 toast.add({
                     type: 'success',
-                    title: 'What was made is in the Trash, not deleted, since something else may be in it.',
+                    title: 'What was made is in the Trash, not deleted, since it may have changed.',
                 });
             else if (outcome === 'left' || outcome === 'busy' || outcome === 'not-recorded')
                 toast.add({

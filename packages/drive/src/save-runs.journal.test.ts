@@ -1,3 +1,4 @@
+import { madeWith } from '@hushos/crypto/made';
 import {
     IDBCursor,
     IDBCursorWithValue,
@@ -13,6 +14,7 @@ import {
 } from 'fake-indexeddb';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { createIndexedDbRunJournal, type RunJournal, type RunRow } from './journal';
+import { asMade } from './save-runs.made.harness';
 import { freeLock, runLocks } from './save-runs.locks.harness';
 import {
     cleanUpInterrupted,
@@ -166,7 +168,6 @@ function recoveryTab(runs: RunJournal, exclusive: SaveRunDeps['exclusive'], sent
             sent.push(`purge ${ids.join(',')}`);
             return new Map(ids.map((id) => [id, 'done' as const]));
         },
-        holdingOnly: async (_ws: string, ids: string[]) => ids,
         mayPurge: async () => true,
         abortUpload: async (_ws: string, id: string) => {
             sent.push(`abort ${id}`);
@@ -181,6 +182,7 @@ const offered: RunRow = {
     account: 'me',
     workspaceId: 'ws',
     nodeIds: ['made'],
+    made: { made: madeWith(undefined, asMade('made', 'f', null)) },
     uploadIds: ['up'],
     at: 1,
 };

@@ -32,7 +32,7 @@ async function refused(answer: Request | Response, status: number) {
 
 describe('a batch trash, restore or purge body', () => {
     test('past its cap is a 413', async () => {
-        const huge = JSON.stringify({ nodeIds: Array.from({ length: 400 }, (_, n) => id(n)) });
+        const huge = JSON.stringify({ nodeIds: Array.from({ length: 900 }, (_, n) => id(n)) });
         expect(huge.length).toBeGreaterThan(TRASH_BATCH_BODY_BYTES);
         expect(huge.length).toBeLessThan(DEFAULT_BODY_BYTES);
         for (const route of ['trash-batch', 'restore-batch', 'purge-batch']) {
@@ -55,6 +55,19 @@ describe('a batch trash, restore or purge body', () => {
         );
         expect(answer).toBeInstanceOf(Request);
         expect(await (answer as Request).text()).toBe(body);
+        // A clean-up's purge, saying what it made of each.
+        const made = JSON.stringify({
+            made: Array.from({ length: MAX_TRASH_BATCH }, (_, n) => ({
+                id: id(n),
+                count: 1_000_000,
+                digest: 'f'.repeat(64),
+            })),
+        });
+        const purge = await boundBody(
+            send('POST', `/api/drive/workspaces/${ID}/purge-batch`, made),
+            signedIn,
+        );
+        expect(purge).toBeInstanceOf(Request);
     });
 });
 

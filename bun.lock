@@ -196,6 +196,7 @@
       "name": "@hushos/crypto",
       "version": "0.0.0",
       "dependencies": {
+        "@noble/hashes": "2.4.0",
         "@noble/post-quantum": "0.7.1",
         "@scure/bip39": "2.4.0",
         "@serenity-kit/opaque": "1.1.0",

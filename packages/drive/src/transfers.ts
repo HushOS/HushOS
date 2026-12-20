@@ -210,7 +210,12 @@ export type Produced = {
      * The server's ids once begin lands, before any byte is sent: the run's journal row keeps
      * them, so a closed tab's next open can abort the upload and delete a node it published.
      */
-    onBegun?: (ids: { workspaceId: string; uploadId: string; nodeId: string }) => void;
+    onBegun?: (ids: {
+        workspaceId: string;
+        uploadId: string;
+        nodeId: string;
+        versionId: string;
+    }) => void;
     /*
      * A new file a key change moved under is attached as a node of its own: its id, before the
      * attach is sent, so a lost answer or a closed tab still leaves the run's row naming the node
@@ -1973,7 +1978,12 @@ export function createTransferManager(options: TransferManagerOptions) {
         }
         keyChangeOver(u);
         u.uploadId = begun.upload.id;
-        u.produced?.onBegun?.({ workspaceId, uploadId: begun.upload.id, nodeId: u.nodeId });
+        u.produced?.onBegun?.({
+            workspaceId,
+            uploadId: begun.upload.id,
+            nodeId: u.nodeId,
+            versionId: u.versionId,
+        });
         rememberUrls(u, begun.parts, begun.urlExpiresAt);
         u.entry = {
             id: u.item.id,

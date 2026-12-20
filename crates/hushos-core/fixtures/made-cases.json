@@ -1,0 +1,293 @@
+{
+    "about": "What a save run's clean-up says it made (packages/crypto/src/drive/made.ts madeWith, crates/hushos-core/src/drive/made.rs made_with), which the server compares before it deletes it forever: each case's items, added one at a time, give `made`. The digests were computed with Python's hashlib from the rule in made.ts, by neither twin.",
+    "cases": [
+        {
+            "name": "one file",
+            "items": [
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000003",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000a3"
+                }
+            ],
+            "made": {
+                "count": 1,
+                "digest": "0024168f54f5b86a801408e20fa139d9b916c0e1c5d3725945b844900ffa61f9"
+            }
+        },
+        {
+            "name": "one folder, with no version",
+            "items": [
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "parentId": "0a1b2c3d-0000-4000-8000-0000000000f0",
+                    "metadataVersion": 1,
+                    "versionId": null
+                }
+            ],
+            "made": {
+                "count": 1,
+                "digest": "57df5d42f3814193914ea8051bf7abd444569bb1524de313a8908f8f4d34dcc0"
+            }
+        },
+        {
+            "name": "a tree",
+            "items": [
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "parentId": "0a1b2c3d-0000-4000-8000-0000000000f0",
+                    "metadataVersion": 1,
+                    "versionId": null
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000002",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": null
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000003",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000a3"
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000004",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000002",
+                    "metadataVersion": 1,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000a4"
+                }
+            ],
+            "made": {
+                "count": 4,
+                "digest": "ef991b999e7760948cda738a91685a7074b45795218d24f2bc83ce5861299f25"
+            }
+        },
+        {
+            "name": "the same tree in another order",
+            "items": [
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000004",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000002",
+                    "metadataVersion": 1,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000a4"
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000003",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000a3"
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "parentId": "0a1b2c3d-0000-4000-8000-0000000000f0",
+                    "metadataVersion": 1,
+                    "versionId": null
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000002",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": null
+                }
+            ],
+            "made": {
+                "count": 4,
+                "digest": "ef991b999e7760948cda738a91685a7074b45795218d24f2bc83ce5861299f25"
+            }
+        },
+        {
+            "name": "ids in capitals are the same ids",
+            "items": [
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "parentId": "0a1b2c3d-0000-4000-8000-0000000000f0",
+                    "metadataVersion": 1,
+                    "versionId": null
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000002",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": null
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000003",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000a3"
+                },
+                {
+                    "id": "0A1B2C3D-0000-4000-8000-000000000004",
+                    "parentId": "0A1B2C3D-0000-4000-8000-000000000002",
+                    "metadataVersion": 1,
+                    "versionId": "0A1B2C3D-0000-4000-8000-0000000000A4"
+                }
+            ],
+            "made": {
+                "count": 4,
+                "digest": "ef991b999e7760948cda738a91685a7074b45795218d24f2bc83ce5861299f25"
+            }
+        },
+        {
+            "name": "a renamed file is another tree",
+            "items": [
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "parentId": "0a1b2c3d-0000-4000-8000-0000000000f0",
+                    "metadataVersion": 1,
+                    "versionId": null
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000002",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": null
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000003",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000a3"
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000004",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000002",
+                    "metadataVersion": 2,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000a4"
+                }
+            ],
+            "made": {
+                "count": 4,
+                "digest": "ea46266f3be44266a7f414914dac14962ba536ffa3c771c71365645bcaba19f7"
+            }
+        },
+        {
+            "name": "a newer version is another tree",
+            "items": [
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "parentId": "0a1b2c3d-0000-4000-8000-0000000000f0",
+                    "metadataVersion": 1,
+                    "versionId": null
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000002",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": null
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000003",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000a3"
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000004",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000002",
+                    "metadataVersion": 1,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000b4"
+                }
+            ],
+            "made": {
+                "count": 4,
+                "digest": "3d85cbc54e8a0c7d939f293040eb54e81e6ff2cd80c07af86cadd3091b5dcd19"
+            }
+        },
+        {
+            "name": "a file moved within it is another tree",
+            "items": [
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "parentId": "0a1b2c3d-0000-4000-8000-0000000000f0",
+                    "metadataVersion": 1,
+                    "versionId": null
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000002",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": null
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000003",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000a3"
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000004",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000a4"
+                }
+            ],
+            "made": {
+                "count": 4,
+                "digest": "762d9b6a712c34ce2e7b2d959cb50d00466c9d452734cb0bff97e917b478108a"
+            }
+        },
+        {
+            "name": "two files with their versions swapped are another tree",
+            "items": [
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "parentId": "0a1b2c3d-0000-4000-8000-0000000000f0",
+                    "metadataVersion": 1,
+                    "versionId": null
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000002",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": null
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000003",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000a4"
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000004",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000002",
+                    "metadataVersion": 1,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000a3"
+                }
+            ],
+            "made": {
+                "count": 4,
+                "digest": "8fcdc1987a74bb0a7607e2811e0db012b21011c95b92e4f1ad4703a696389f6c"
+            }
+        },
+        {
+            "name": "an item named twice is taken out, and counted twice",
+            "items": [
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "parentId": "0a1b2c3d-0000-4000-8000-0000000000f0",
+                    "metadataVersion": 1,
+                    "versionId": null
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000003",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000a3"
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000003",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000a3"
+                }
+            ],
+            "made": {
+                "count": 3,
+                "digest": "57df5d42f3814193914ea8051bf7abd444569bb1524de313a8908f8f4d34dcc0"
+            }
+        }
+    ]
+}

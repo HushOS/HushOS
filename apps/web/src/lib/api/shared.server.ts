@@ -327,6 +327,15 @@ export const nodeBatchSchema = t.Array(uuidSchema, {
     maxItems: MAX_TRASH_BATCH,
     uniqueItems: true,
 });
+/* A clean-up's items, each with what it made (@hushos/crypto/made). */
+export const madeBatchSchema = t.Array(
+    t.Object({
+        id: uuidSchema,
+        count: t.Integer({ minimum: 1, maximum: 1_000_000 }),
+        digest: t.String({ pattern: '^[0-9a-f]{64}$' }),
+    }),
+    { minItems: 1, maxItems: MAX_TRASH_BATCH },
+);
 /*
  * The seed a client-made id was derived from. Optional and loose here on
  * purpose: the domain derives the id again and answers a missing, malformed

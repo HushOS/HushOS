@@ -7,6 +7,7 @@ import com.hushos.app.data.trust.ServedIdentity
 import com.hushos.app.data.vault.RotationWork
 import com.hushos.app.data.vault.RotationWorkNode
 import com.hushos.core.ByteRange
+import com.hushos.core.Made
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -706,10 +707,26 @@ class DriveApi(val session: Shared.Session) : RootApi {
         againOnce { before(); batch(workspaceId, "/workspaces/$workspaceId/trash-batch", ids) }
     fun restoreBatch(workspaceId: String, ids: List<String>): List<BatchAnswer> = batch(workspaceId, "/workspaces/$workspaceId/restore-batch", ids)
 
-    private fun batch(workspaceId: String, path: String, ids: List<String>): List<BatchAnswer> {
+    /*
+     * Deletes forever what a clean-up made, each item only while it is still that (packages/drive/src/api.ts, purge-batch).
+     * Sent without `nodeIds`, so a server from before it refuses the body (400 or 422) and deletes nothing: BatchUnsupported.
+     */
+    fun purgeMade(workspaceId: String, made: Map<String, Made>, before: () -> Unit = {}): List<BatchAnswer> {
+        val items = made.map { (id, what) -> JSONObject().put("id", id).put("count", what.count.toInt()).put("digest", what.digest) }
+        return try {
+            againOnce { before(); batch(workspaceId, "/workspaces/$workspaceId/purge-batch", JSONObject().put("made", org.json.JSONArray(items))) }
+        } catch (error: ApiError) {
+            throw if (error.status == 400 || error.status == 422) BatchUnsupported() else error
+        }
+    }
+
+    private fun batch(workspaceId: String, path: String, ids: List<String>): List<BatchAnswer> =
+        batch(workspaceId, path, JSONObject().put("nodeIds", org.json.JSONArray(ids)))
+
+    private fun batch(workspaceId: String, path: String, sent: JSONObject): List<BatchAnswer> {
         beforeWrite(workspaceId)
         val connection = open(path, "POST")
-        val body = JSONObject().put("nodeIds", org.json.JSONArray(ids)).toString().toByteArray()
+        val body = sent.toString().toByteArray()
         sentOnce(connection, body.size)
         try { connection.outputStream.use { it.write(body) } } catch (error: java.io.IOException) { throw Unreachable() }
         val status: Int

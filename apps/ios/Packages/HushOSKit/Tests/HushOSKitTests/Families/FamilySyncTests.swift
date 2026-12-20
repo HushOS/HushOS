@@ -1779,6 +1779,8 @@ final class FamilyServer: @unchecked Sendable {
                 }
                 return (200, ["results": results])
             }
+        case ("POST", let rest) where rest.count == 3 && rest[0] == "workspaces" && rest[2] == "purge-batch":
+            return lock.withLock { purgeMadeAnswer(sent, nodes: &tree, trashed: { $0.trashedAt != nil }) }
         case ("DELETE", let rest) where rest.count == 2 && rest[0] == "nodes":
             // Delete forever: only what is in the Trash, a folder with everything inside it.
             return lock.withLock {

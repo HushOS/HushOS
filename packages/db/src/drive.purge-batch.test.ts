@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { CREATED_METADATA_VERSION, madeWith, type Made } from '@hushos/crypto/made';
 import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
@@ -81,23 +82,40 @@ async function folders(parent: Folder, count: number, where: Where = owner): Pro
     }
     return made.map((folder) => ({ id: folder.id, keyEpoch: folder.envelopes.keyEpoch }));
 }
-/* A published file of one 1 MiB chunk under `parent`: its node id, object and stored size. */
-async function file(parent: Folder, where: Where = owner) {
+/*
+ * A published file of one 1 MiB chunk under `parent`: its node id, version, object and stored size.
+ * `onto`: a new version of that file instead; `open`: begun and not finished.
+ */
+async function file(
+    parent: Folder,
+    where: Where = owner,
+    {
+        onto,
+        open,
+    }: { onto?: { id: string; keyEpoch: number; versionId: string }; open?: true } = {},
+) {
     const ciphertext = MiB + 16n;
     const objectId = randomUUID();
     const begun = await signed.beginUpload({
         ...where,
-        node: {
-            existing: false,
-            id: randomUUID(),
-            parentId: parent.id,
-            envelopes: {
-                keyEpoch: (await drive.allocateKeyEpochs(where.workspaceId, 1))!.from,
-                parentKeyEpoch: parent.keyEpoch,
-                keyEnvelope: randomBytes(72),
-                metadataEnvelope: randomBytes(100),
-            },
-        },
+        node: onto
+            ? {
+                  existing: true,
+                  id: onto.id,
+                  keyEpoch: onto.keyEpoch,
+                  expectedVersionId: onto.versionId,
+              }
+            : {
+                  existing: false,
+                  id: randomUUID(),
+                  parentId: parent.id,
+                  envelopes: {
+                      keyEpoch: (await drive.allocateKeyEpochs(where.workspaceId, 1))!.from,
+                      parentKeyEpoch: parent.keyEpoch,
+                      keyEnvelope: randomBytes(72),
+                      metadataEnvelope: randomBytes(100),
+                  },
+              },
         version: { id: randomUUID(), contentKeyEnvelope: randomBytes(72) },
         object: {
             id: objectId,
@@ -112,10 +130,17 @@ async function file(parent: Folder, where: Where = owner) {
         expiresAt: new Date(Date.now() + 3600_000),
     });
     if (begun.status !== 'ok') throw new Error(begun.status);
+    if (open) return null as never;
     await drive.startCompleting(where.workspaceId, begun.uploadId);
     const done = await drive.finishCompleting(where.workspaceId, begun.uploadId, ciphertext);
     if (done.status !== 'published') throw new Error(done.status);
-    return { id: done.node.id, keyEpoch: done.node.keyEpoch, objectId, ciphertext };
+    return {
+        id: done.node.id,
+        keyEpoch: done.node.keyEpoch,
+        versionId: done.node.currentVersionId!,
+        objectId,
+        ciphertext,
+    };
 }
 const trashOne = (nodeId: string, where: Where = owner) =>
     drive.trashNode({ workspaceId: where.workspaceId, nodeId, writer: where.userId });
@@ -408,30 +433,48 @@ describe('deleting a selection forever', () => {
         for (const ms of took) expect(ms).toBeLessThan(drive.BATCH_HOLD_MS);
     }, 120_000);
 
-    test('on a slow database the walks cost one statement, not one a node, so a request still purges more than the first', async () => {
-        const made = await folders(root, 60);
-        const ids = made.map((node) => node.id);
-        await drive.trashNodes({
-            workspaceId: owner.workspaceId,
-            nodeIds: ids,
-            writer: owner.userId,
-        });
-        // 10 ms a statement: a walk a node alone would spend 600 ms, past this budget.
-        const slow = await slowDatabase(10, () =>
-            drive.purgeNodes({
+    test.each([
+        ['the walks cost', false],
+        ['asking what was made costs', true],
+    ])(
+        'on a slow database %s one statement, not one a node, so a request still purges more than the first',
+        async (_what, asked) => {
+            const ids = (await folders(root, 60)).map((node) => node.id);
+            const made = new Map(
+                ids.map((id) => [
+                    id,
+                    madeWith(undefined, {
+                        id,
+                        parentId: root.id,
+                        metadataVersion: 1,
+                        versionId: null,
+                    }),
+                ]),
+            );
+            await drive.trashNodes({
                 workspaceId: owner.workspaceId,
                 nodeIds: ids,
                 writer: owner.userId,
-                budgetMs: 500,
-            }),
-        );
-        // The database really was slow: every statement it sent waited its 10 ms.
-        expect(slow.delayed).toBeGreaterThan(0);
-        expect(slow.took).toBeGreaterThanOrEqual(slow.delayed * 10 - 5);
-        const purged = slow.value.filter((outcome) => outcome.status === 'purged').length;
-        expect(purged).toBeGreaterThan(1);
-        expect(await purgedCount()).toBe(purged);
-    }, 30_000);
+            });
+            // 10 ms a statement: a walk a node alone would spend 600 ms, past this budget.
+            const slow = await slowDatabase(10, () =>
+                drive.purgeNodes({
+                    workspaceId: owner.workspaceId,
+                    nodeIds: ids,
+                    writer: owner.userId,
+                    budgetMs: 500,
+                    ...(asked ? { made } : {}),
+                }),
+            );
+            // The database really was slow: every statement it sent waited its 10 ms.
+            expect(slow.delayed).toBeGreaterThan(0);
+            expect(slow.took).toBeGreaterThanOrEqual(slow.delayed * 10 - 5);
+            const purged = slow.value.filter((outcome) => outcome.status === 'purged').length;
+            expect(purged).toBeGreaterThan(1);
+            expect(await purgedCount()).toBe(purged);
+        },
+        30_000,
+    );
 
     test('out of time, it keeps what it purged and answers the rest busy, with what they cover', async () => {
         const [first, second] = await folders(root, 2);
@@ -463,6 +506,253 @@ describe('deleting a selection forever', () => {
             [loose.id]: 'purged',
         });
     });
+});
+
+/*
+ * A clean-up's delete, which nobody asked for: each item only while it and everything below it are
+ * what the caller made (`made`). Whatever anyone did since is theirs, and would go for good.
+ */
+describe('deleting what was made, and nothing else', () => {
+    type Item = { id: string; parentId: string; versionId?: string };
+    const madeOf = (...items: Item[]) =>
+        items.reduce<Made | undefined>(
+            (made, { versionId = null, ...item }) =>
+                madeWith(made, { ...item, versionId, metadataVersion: CREATED_METADATA_VERSION }),
+            undefined,
+        )!;
+    const purgeMade = (made: Record<string, Made>, nodeIds = Object.keys(made)) =>
+        drive.purgeNodes({
+            workspaceId: owner.workspaceId,
+            nodeIds,
+            writer: owner.userId,
+            made: new Map(Object.entries(made)),
+        });
+    /* A folder holding a file and a folder with a file of its own, as a run makes them. */
+    async function extracted() {
+        const [top] = await folders(root, 1);
+        const [inner] = await folders(top!, 1);
+        const near = await file(top!);
+        const deep = await file(inner!);
+        const made = madeOf(
+            { id: deep.id, parentId: inner!.id, versionId: deep.versionId },
+            { id: top!.id, parentId: root.id },
+            { id: near.id, parentId: top!.id, versionId: near.versionId },
+            { id: inner!.id, parentId: top!.id },
+        );
+        return { top: top!, inner: inner!, near, deep, made };
+    }
+    const at = (nodeId: string) => ({ workspaceId: owner.workspaceId, nodeId });
+    const move = (node: Folder, to: Folder) =>
+        drive.moveNode({
+            ...at(node.id),
+            parentId: to.id,
+            parentKeyEpoch: to.keyEpoch,
+            keyEnvelope: randomBytes(72),
+        });
+    const rename = (node: Folder) =>
+        signed.renameNode({
+            ...at(node.id),
+            userId: owner.userId,
+            keyEpoch: node.keyEpoch,
+            metadataVersion: 1,
+            metadataEnvelope: randomBytes(100),
+        });
+    const share = async (node: Folder) => {
+        const guest = await createTestAccount();
+        await createTestIdentity(guest.userId);
+        return drive.createShare({
+            ...at(node.id),
+            granterUserId: owner.userId,
+            granteeUserId: guest.userId,
+            role: 'viewer',
+            keyEpoch: node.keyEpoch,
+            shareEnvelope: randomBytes(4565),
+        });
+    };
+    const link = (node: Folder) =>
+        drive.createLink({
+            ...at(node.id),
+            id: randomUUID(),
+            granterUserId: owner.userId,
+            tokenHash: randomBytes(32),
+            keyEpoch: node.keyEpoch,
+            linkEnvelope: randomBytes(72),
+            linkSalt: randomBytes(16),
+            secretEnvelope: randomBytes(104),
+            hasPassword: false,
+            expiresAt: null,
+        });
+
+    test('a folder still as it was made goes, and all it holds after it, put back and trashed again meanwhile', async () => {
+        const { top, near, deep, made } = await extracted();
+        await trashEach([top.id]);
+        expect((await drive.restoreNode({ ...at(top.id), writer: owner.userId })).status).toBe(
+            'ok',
+        );
+        await trashEach([top.id]);
+        expect(summary(await purgeMade({ [top.id]: made }))).toEqual({ [top.id]: 'purged' });
+        while (await drive.purgeDescendants());
+        expect(await inOutbox([near.objectId, deep.objectId])).toEqual(
+            new Set([near.objectId, deep.objectId]),
+        );
+    });
+
+    type Tree = Awaited<ReturnType<typeof extracted>>;
+    const ok = async (result: Promise<{ status: string }>) =>
+        expect(['ok', 'published', 'created']).toContain((await result).status);
+    test.each<[string, (tree: Tree) => Promise<unknown>]>([
+        ['a newer version of a file', ({ inner, deep }) => file(inner, owner, { onto: deep })],
+        [
+            'a newer version, the first one current again',
+            async ({ inner, deep }) => {
+                await file(inner, owner, { onto: deep });
+                await ok(drive.restoreVersion(owner.workspaceId, deep.versionId));
+            },
+        ],
+        [
+            'an upload begun onto a file',
+            ({ inner, deep }) => file(inner, owner, { onto: deep, open: true }),
+        ],
+        ['an upload begun into it', ({ inner }) => file(inner, owner, { open: true })],
+        ['a file renamed', ({ deep }) => ok(rename(deep))],
+        ['the folder itself renamed', ({ top }) => ok(rename(top))],
+        [
+            'a file moved in, two folders down',
+            async ({ inner }) => ok(move(await file(root), inner)),
+        ],
+        [
+            'a file moved in, then put in the Trash there',
+            async ({ inner }) => {
+                const theirs = await file(root);
+                await ok(move(theirs, inner));
+                await trashEach([theirs.id]);
+            },
+        ],
+        ['a file moved within it', ({ near, inner }) => ok(move(near, inner))],
+        ['a file moved out of it', ({ near }) => ok(move(near, root))],
+        ['a share on a file', ({ deep }) => ok(share(deep))],
+        ['a link to a folder inside', ({ inner }) => ok(link(inner))],
+        [
+            'one file swapped for another',
+            async ({ near, inner }) => {
+                await ok(move(near, root));
+                await file(inner);
+            },
+        ],
+    ])('%s since: nothing of it goes, and all of it can be put back', async (_what, change) => {
+        const tree = await extracted();
+        await change(tree);
+        await trashEach([tree.top.id]);
+        const seq = await workspaceSeq();
+        expect(summary(await purgeMade({ [tree.top.id]: tree.made }))).toEqual({
+            [tree.top.id]: 'refused changed',
+        });
+        expect(await workspaceSeq()).toBe(seq);
+        expect(await purgedCount()).toBe(0);
+        expect((await drive.restoreNode({ ...at(tree.top.id), writer: owner.userId })).status).toBe(
+            'ok',
+        );
+    });
+
+    test('put back, added to and trashed again between the look and the delete: it stays', async () => {
+        const { top, made } = await extracted();
+        await trashEach([top.id]);
+        await drive.restoreNode({ ...at(top.id), writer: owner.userId });
+        await ok(move(await file(root), top));
+        await trashEach([top.id]);
+        expect(summary(await purgeMade({ [top.id]: made }))).toEqual({
+            [top.id]: 'refused changed',
+        });
+    });
+
+    test('one changed keeps back what else of the request is in it, and nothing beside it; one not spoken of stays', async () => {
+        const { top, inner, deep, near, made } = await extracted();
+        const beside = await file(root);
+        const unsaid = await file(root);
+        const said = (node: typeof near, parent: Folder) =>
+            madeOf({ id: node.id, parentId: parent.id, versionId: node.versionId });
+        await file(top, owner, { onto: near });
+        await trashEach([deep.id, top.id, beside.id, unsaid.id]);
+        const all = {
+            [deep.id]: said(deep, inner),
+            [top.id]: made,
+            [beside.id]: said(beside, root),
+        };
+        expect(summary(await purgeMade(all, [...Object.keys(all), unsaid.id]))).toEqual({
+            [deep.id]: 'refused changed',
+            [top.id]: 'refused changed',
+            [beside.id]: 'purged',
+            [unsaid.id]: 'refused changed',
+        });
+    });
+
+    test('one moved into a folder that went to the Trash is that folder’s now: changed, not refused for later', async () => {
+        const { top, made } = await extracted();
+        const beside = await file(root);
+        const said = madeOf({ id: beside.id, parentId: root.id, versionId: beside.versionId });
+        await ok(move(beside, top));
+        await trashEach([top.id]);
+        expect(summary(await purgeMade({ [top.id]: made, [beside.id]: said }))).toEqual({
+            [top.id]: 'refused changed',
+            [beside.id]: 'refused changed',
+        });
+    });
+
+    test('the refusals every delete has come first, and a stranger hears only not found', async () => {
+        const { top, made } = await extracted();
+        expect(summary(await purgeMade({ [top.id]: made }))).toEqual({
+            [top.id]: 'refused not-trashed',
+        });
+        await trashEach([top.id]);
+        const stranger = await createTestAccount();
+        const asked = (said: Made) =>
+            drive.purgeNodes({
+                workspaceId: owner.workspaceId,
+                nodeIds: [top.id],
+                writer: stranger.userId,
+                made: new Map([[top.id, said]]),
+            });
+        for (const said of [made, { ...made, count: made.count + 1 }])
+            expect(summary(await asked(said))).toEqual({ [top.id]: 'refused not-found' });
+    });
+
+    test('a folder of ten thousand goes within the lock’s budget, and one more thing in it keeps it', async () => {
+        const [top] = await folders(root, 1);
+        const [one] = await folders(top!, 1);
+        await db.transaction(async (tx) => {
+            await tx.execute(sql`select set_config('hushos.numbers_by_hand', 'on', true)`);
+            await tx.execute(sql`
+                insert into drive_nodes
+                select (jsonb_populate_record(n, jsonb_build_object(
+                    'id', gen_random_uuid(), 'change_seq', 1000 + i))).*
+                from drive_nodes n, generate_series(1, 9999) i where n.id = ${one!.id}`);
+            await tx.execute(
+                sql`update workspaces set change_seq = 20000 where id = ${owner.workspaceId}`,
+            );
+        });
+        const inside = await db
+            .select({ id: driveNodes.id })
+            .from(driveNodes)
+            .where(eq(driveNodes.parentId, top!.id));
+        expect(inside).toHaveLength(10_000);
+        const made = madeOf(
+            { id: top!.id, parentId: root.id },
+            ...inside.map(({ id }) => ({ id, parentId: top!.id })),
+        );
+        await folders(one!, 1);
+        await trashEach([top!.id]);
+        expect(summary(await purgeMade({ [top!.id]: made }))).toEqual({
+            [top!.id]: 'refused changed',
+        });
+        const [added] = await db.select().from(driveNodes).where(eq(driveNodes.parentId, one!.id));
+        const all = madeWith(made, {
+            id: added!.id,
+            parentId: one!.id,
+            metadataVersion: 1,
+            versionId: null,
+        });
+        expect(summary(await purgeMade({ [top!.id]: all }))).toEqual({ [top!.id]: 'purged' });
+    }, 30_000);
 });
 
 describe('the workspace’s lock', () => {

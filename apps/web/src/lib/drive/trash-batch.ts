@@ -99,6 +99,7 @@ const REFUSAL_CODES: Record<TrashRefusal | RestoreRefusal | PurgeRefusal, DriveA
     removed: 'forbidden',
     'parent-trashed': 'parent-trashed',
     busy: 'conflict',
+    changed: 'conflict',
 };
 
 /*

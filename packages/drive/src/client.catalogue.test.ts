@@ -2474,27 +2474,15 @@ describe('the write gate', () => {
         }
     });
 
-    test('a folder this session made may go to the Trash while behind, but is deleted forever only with nothing of others in it', async () => {
+    test('a folder this session made may go to the Trash, and be deleted as it made it, while behind', async () => {
         const s = shelves();
-        const { client, api, base } = await builtTab(s);
+        const { client, api } = await builtTab(s);
         s.folder('made', 'root');
         await api.createFolders(WS, [{ id: 'made', parentId: 'root' }] as never);
-        s.file('ours', 'made');
-        const ours = new Set(['made', 'ours']);
-        // Someone moves their file in; nothing this device heard names it, nor the folder.
         s.move('notes.md', 'made');
         await expect(client.changesSince(WS, await head(s))).resolves.toBeDefined();
         expect(client.writeRefusal(WS, { items: ['made'] })).toBeNull();
         await api.trash(WS, 'made');
-        expect(await client.holdingOnly(WS, ['made', 'a.md'], ours)).toEqual(['a.md']);
-        // Taken out again by them: then it may go.
-        s.move('notes.md', 'root');
-        expect(await client.holdingOnly(WS, ['made'], ours)).toEqual(['made']);
-        // Not known, so not deleted.
-        base.changes = async () => {
-            throw new Error('Failed to fetch');
-        };
-        await expect(client.holdingOnly(WS, ['made'], ours)).rejects.toThrow('Failed to fetch');
     });
 
     test('queued work in a new session asks for the feed at once, though the last one’s wait is still between two tries', async () => {

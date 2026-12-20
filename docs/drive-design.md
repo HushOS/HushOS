@@ -821,7 +821,7 @@ Restoring to the root stays a single request, since it re-wraps each key.
 
 Limits and the web client:
 
-- Both routes cap the body at 12 KiB and allow 60 requests a minute per account.
+- Both routes cap the body at 32 KiB and allow 60 requests a minute per account.
 - The web sends a larger selection in several requests of 200.
 - On Undo it puts folders back before what is in them.
 - It tries a `parent-trashed` item again once the other requests have landed.
@@ -853,7 +853,7 @@ A person does not have to wait.
 It has the same limits and the same lock rules as `trash-batch`:
 
 - up to 200 ids;
-- a 12 KiB body;
+- a 32 KiB body;
 - 60 batch requests a minute;
 - 2 s lock and statement timeouts.
 
@@ -861,6 +861,14 @@ Each node in the batch:
 
 - goes through the same purge as one (versions, storage, the outbox, shares and links, the tombstone and its own `change_seq`), or is refused on its own (`not-found`, `root`, `not-trashed`);
 - a node inside a folder of the same request that is purged is `covered` and goes with it by the fan-out.
+
+**A clean-up's delete** (a save run cancelled or failed), which nobody asked for, sends `{ made: [{ id, count, digest }] }` in place of `nodeIds`.
+
+- `made` says what the caller made of each node: itself and everything below it (`packages/crypto/src/drive/made.ts`; the core's `made_with` for the phones). It is a precondition, not a proof.
+- Under the purge's own lock the server looks at what is there now, in one query however many nodes. Each item must be where it was made, at the metadata version it was made with, with its one version, no upload begun onto it, no live share or link, and not in the Trash on its own. A key change is nobody's change.
+- A node that isn't exactly that is refused `changed`, with whatever of the request is inside it, and stays in the Trash whole. `busy` ones are sent again with the same `made`.
+- Emptying the Trash, deleting from the Trash page and the 30-day sweep don't ask this: a person, or the time they were told of, decided those.
+- A server from before refuses the body, so nothing is deleted without looking. That is why it isn't a field beside `nodeIds`, which such a server would drop, and why the single `DELETE /nodes/:id` has none.
 
 A purge costs a dozen statements a node.
 

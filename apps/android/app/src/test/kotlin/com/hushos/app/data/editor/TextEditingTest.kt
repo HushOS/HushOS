@@ -293,9 +293,8 @@ class TextEditingTest {
         override fun refreshFolder(folder: Opened): Opened = folder
         override fun abortUpload(uploadId: String, workspaceId: String) = SaveAbortFate.ABORTED
         override fun trash(ids: List<String>, workspaceId: String) = emptyMap<String, SaveItemFate>()
-        override fun purge(ids: List<String>, workspaceId: String) = emptyMap<String, SaveItemFate>()
+        override fun purge(ids: List<String>, made: Map<String, com.hushos.core.Made>?, workspaceId: String) = emptyMap<String, SaveItemFate>()
         override fun mayPurge(workspaceId: String): Boolean? = true
-        override fun changedSince(workspaceId: String, since: Int) = error("a run that makes no folder looks into none")
     }
 
     private val folder = Opened(NodeView("f", "ws", "root", "folder", 1uL, 1uL, "", 1uL, "", null, null, null, null), NodeMetadata("f", null, null, null, emptyMap()))

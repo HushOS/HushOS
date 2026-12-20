@@ -45,7 +45,6 @@ class SaveRunFaultTest {
         JOURNAL(listOf(Fault.REFUSED, Fault.FULL, Fault.DEATH, Fault.CRASH) + PEOPLE),
         ABORT(SERVER),
         TRASH(SERVER),
-        LOOK(listOf(Fault.NETWORK, Fault.REFUSED, Fault.DEATH, Fault.OUTAGE) + PEOPLE),
         PURGE(SERVER),
     }
 
@@ -83,7 +82,7 @@ class SaveRunFaultTest {
         /* After a fault is counted, outside the lock: the person's own act. */
         fun act(fault: Fault?) { if (fault in PEOPLE) interrupt?.invoke(fault!!) }
 
-        data class Node(var state: String, val parent: String)
+        data class Node(var state: String, val parent: String, val version: String? = null)
         data class Upload(var status: String, val nodeId: String, val version: Boolean, val parent: String)
         private val nodes = HashMap<String, Node>()
         private val uploads = HashMap<String, Upload>()
@@ -125,7 +124,7 @@ class SaveRunFaultTest {
             val upload = uploads[uploadId]
             if (upload == null || upload.status != "open") throw ApiError(404, "gone")
             upload.status = "completed"
-            if (!upload.version) nodes[upload.nodeId] = Node("live", upload.parent)
+            if (!upload.version) nodes[upload.nodeId] = Node("live", upload.parent, uploadId)
             upload.nodeId
         }
         fun abort(uploadId: String): SaveAbortFate = synchronized(lock) {
@@ -142,14 +141,14 @@ class SaveRunFaultTest {
                 if (node != null && node.state != "purged") { node.state = "trash"; SaveItemFate.DONE } else SaveItemFate.GONE
             }
         }
-        fun purge(ids: List<String>) = synchronized(lock) {
+        /* As the server does: each only while it is exactly what `made` says (null: whatever it holds). */
+        fun purge(ids: List<String>, made: Map<String, com.hushos.core.Made>?) = synchronized(lock) {
+            val now = nodes.filterKeys { !gone(it) }.map { (id, node) -> com.hushos.core.MadeItem(id, node.parent, 1u, node.version) }
             ids.associateWith { id ->
                 val node = nodes[id]
-                if (node?.state == "trash") { node.state = "purged"; SaveItemFate.DONE } else SaveItemFate.GONE
+                if (made != null && node?.state == "trash" && !stillMade(id, made[id], now)) SaveItemFate.CHANGED
+                else if (node?.state == "trash") { node.state = "purged"; SaveItemFate.DONE } else SaveItemFate.GONE
             }
-        }
-        fun changed() = synchronized(lock) {
-            ChangedItems(nodes.filterValues { it.state != "purged" }.mapValues { it.value.parent }, nodes.filterValues { it.state == "purged" }.keys.toSet())
         }
         /* In the Trash, itself or with a folder above it. */
         fun inTrash(id: String): Boolean = lineage(id).any { above -> synchronized(lock) { nodes[above]?.state } == "trash" }
@@ -204,7 +203,7 @@ class SaveRunFaultTest {
             val uploadId = call(Point.BEGIN, { world.begin(nodeId, replacing != null, folder.id) }, ::refuse)
             // As the vault does: a begin its run can't record, a part that fails, a completion its run refuses, abort.
             try {
-                onBegun(Vault.BegunIds("ws", uploadId, nodeId))
+                onBegun(Vault.BegunIds("ws", uploadId, nodeId, uploadId))
                 repeat(2) { call(Point.PART, {}, ::refuse) }
                 onCompleting(uploadId)
             } catch (error: Exception) {
@@ -219,7 +218,7 @@ class SaveRunFaultTest {
             val nodeId = "node-${UUID.randomUUID().toString().take(8)}"
             val uploadId = call(Point.BEGIN, { world.begin(nodeId, false, folder.id) }, ::refuse)
             try {
-                onBegun(Vault.BegunIds("ws", uploadId, nodeId))
+                onBegun(Vault.BegunIds("ws", uploadId, nodeId, uploadId))
                 var at = 0L
                 while (at < stream.size) {
                     // Refused: the entry turned out damaged as it was read.
@@ -244,9 +243,8 @@ class SaveRunFaultTest {
         override fun abortUpload(uploadId: String, workspaceId: String): SaveAbortFate =
             runCatching { call(Point.ABORT, { world.abort(uploadId) }, { SaveAbortFate.DENIED }) }.getOrDefault(SaveAbortFate.UNKNOWN)
         override fun trash(ids: List<String>, workspaceId: String) = call(Point.TRASH, { world.trash(ids) }, { ids.associateWith { SaveItemFate.REFUSED } })
-        override fun purge(ids: List<String>, workspaceId: String) = call(Point.PURGE, { world.purge(ids) }, { ids.associateWith { SaveItemFate.REFUSED } })
+        override fun purge(ids: List<String>, made: Map<String, com.hushos.core.Made>?, workspaceId: String) = call(Point.PURGE, { world.purge(ids, made) }, { ids.associateWith { SaveItemFate.REFUSED } })
         override fun mayPurge(workspaceId: String): Boolean? = true
-        override fun changedSince(workspaceId: String, since: Int) = call(Point.LOOK, { world.changed() }, ::refuse)
     }
 
     private val own = SaveSources.OwnWriting
@@ -266,22 +264,22 @@ class SaveRunFaultTest {
     private fun <T> together(vararg work: () -> T): List<T> = work.map { it() }
 
     /* What a run was given: its new files and folders, and how many new versions were saved. */
-    data class Made(val nodes: List<String> = emptyList(), val versions: Int = 0)
+    data class Outputs(val nodes: List<String> = emptyList(), val versions: Int = 0)
     private fun saved(result: VersionSaved) = if (result is VersionSaved.Saved) 1 else 0
 
     /* Representative runs: several new files, a folder tree, a new version, a streamed file, and a mix. */
-    private val scenarios: List<Pair<String, (SaveRun) -> Made>> = listOf(
+    private val scenarios: List<Pair<String, (SaveRun) -> Outputs>> = listOf(
         "several new files" to { run ->
-            Made(together({ run.file(byteArrayOf(1), "a", null, own) }, { run.file(byteArrayOf(1), "b", null, own) }, { run.file(byteArrayOf(1), "c", null, own) }).map { it.id })
+            Outputs(together({ run.file(byteArrayOf(1), "a", null, own) }, { run.file(byteArrayOf(1), "b", null, own) }, { run.file(byteArrayOf(1), "c", null, own) }).map { it.id })
         },
         "a folder tree" to { run ->
             val out = run.folder("Out", own)
             val inner = run.folder("Inner", own, out)
             val a = run.file(byteArrayOf(1), "a", null, own, folder = inner)
             val b = run.file(byteArrayOf(1), "b", null, own, folder = out)
-            Made(listOf(out.id, inner.id, a.id, b.id))
+            Outputs(listOf(out.id, inner.id, a.id, b.id))
         },
-        "a new version" to { run -> Made(versions = saved(run.version(byteArrayOf(1), doc, f, "v1", own))) },
+        "a new version" to { run -> Outputs(versions = saved(run.version(byteArrayOf(1), doc, f, "v1", own))) },
         "a streamed file" to { run ->
             val out = run.folder("Out", own)
             // Ten bytes in two pieces, written as the core would on a thread of its own; the stream holds both.
@@ -292,18 +290,18 @@ class SaveRunFaultTest {
             }.start()
             val big = run.file(stream, "big", null, own, folder = out)
             val small = run.file(byteArrayOf(1), "small", null, own, folder = out)
-            Made(listOf(out.id, big.id, small.id))
+            Outputs(listOf(out.id, big.id, small.id))
         },
         "a mix" to { run ->
             val out = run.folder("Out", own)
             val version = together({ saved(run.version(byteArrayOf(1), doc, f, "v1", own)) }).single()
             val files = together({ run.file(byteArrayOf(1), "a", null, own) }, { run.file(byteArrayOf(1), "b", null, own, folder = out) })
-            Made(listOf(out.id) + files.map { it.id }, version)
+            Outputs(listOf(out.id) + files.map { it.id }, version)
         },
     )
 
     sealed class Outcome {
-        class Finished(val made: Made) : Outcome()
+        class Finished(val made: Outputs) : Outcome()
         object NotStarted : Outcome()
         object Unrecorded : Outcome()
         class Stopped(val stopped: SaveRunStopped) : Outcome()
@@ -311,7 +309,7 @@ class SaveRunFaultTest {
 
     class Played(val world: World, val file: java.io.File, val session: SaveRunJournal.Epoch, val outcome: Outcome, val escaped: List<String>)
 
-    private fun play(scenario: (SaveRun) -> Made, plan: Plan?): Played {
+    private fun play(scenario: (SaveRun) -> Outputs, plan: Plan?): Played {
         val world = World(plan)
         val file = Files.createTempDirectory("save-faults").resolve(SaveRunJournal.FILE).toFile()
         val session = SaveRunJournal.Epoch()
@@ -352,7 +350,7 @@ class SaveRunFaultTest {
     }
 
     /* The invariant, as violations (empty when it holds). */
-    private fun violations(scenario: (SaveRun) -> Made, plan: Plan?): List<String> {
+    private fun violations(scenario: (SaveRun) -> Outputs, plan: Plan?): List<String> {
         val played = play(scenario, plan)
         val world = played.world
         val found = played.escaped.map { "a failure escaped the run's stop: $it" }.toMutableList()
@@ -378,7 +376,9 @@ class SaveRunFaultTest {
             if (stopped.keptVersions > world.versions) found += "says ${stopped.keptVersions} versions kept, ${world.versions} exist"
         }
         // What a stop left in the Trash, and said so, has no row: the person puts it back or empties the Trash.
-        val inTrashSaid = message != null && "is in the Trash" in message
+        // Only where an answer or a row's write was lost, which can leave what the run knows it made short of what is there.
+        val forgets = plan?.fault in listOf(Fault.LOST, Fault.CRASH, Fault.DEATH, Fault.FULL, Fault.OUTAGE)
+        val inTrashSaid = forgets && message != null && "is in the Trash" in message
         fun said(id: String) = excused || (inTrashSaid && world.inTrash(id))
         val offered = rows.filter { !it.done }
         if (outcome is Outcome.Finished && offered.isEmpty()) {
@@ -391,7 +391,7 @@ class SaveRunFaultTest {
             for (id in world.published) if (world.lineage(id).none { it in named } && !said(id)) found += "$id is published, named by no row"
             val healthy = FaultyDrive(world, healthy = true)
             val cleaned = offered.map { SaveRuns.cleanUp(it, healthy, disk) }
-            for (id in world.published) if (!said(id) && !(SaveCleanup.KEPT_IN_TRASH in cleaned && world.inTrash(id)))
+            for (id in world.published) if (!said(id) && !(forgets && SaveCleanup.KEPT_IN_TRASH in cleaned && world.inTrash(id)))
                 found += "$id is still there after the next launch's clean-up"
             // Only a folder whose creation may still land keeps its row past that launch; once the creation window has
             // passed, the launch after settles it.
@@ -417,7 +417,7 @@ class SaveRunFaultTest {
             assertTrue("$name: a clean run didn't finish", clean.outcome is Outcome.Finished)
             val counts = HashMap(clean.world.reached)
             // The clean-up's waits are only reached once something fails: tried a few times each.
-            for (point in listOf(Point.ABORT, Point.TRASH, Point.LOOK, Point.PURGE)) counts[point] = maxOf(counts[point] ?: 0, 3)
+            for (point in listOf(Point.ABORT, Point.TRASH, Point.PURGE)) counts[point] = maxOf(counts[point] ?: 0, 3)
             counts[Point.JOURNAL] = (counts[Point.JOURNAL] ?: 0) + 2
             for (point in Point.values()) for (k in 1..maxOf(1, counts[point] ?: 0)) for (fault in point.faults) {
                 tried++

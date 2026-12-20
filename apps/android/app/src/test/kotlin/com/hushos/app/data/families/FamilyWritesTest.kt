@@ -108,19 +108,6 @@ class FamilyWritesTest {
                         else org.json.JSONObject().put("id", id).put("status", "refused").put("reason", "not-found")
                     }))
                 }
-                method == "DELETE" && segments.size == 3 && segments[1] == "nodes" -> {
-                    val held = runCatching { server.node(segments[2]) }.getOrNull()
-                    when {
-                        held == null -> 404 to org.json.JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
-                        held.trashedAt == null -> 409 to org.json.JSONObject().put("code", "conflict").put("message", "This item isn't in the Trash.")
-                        // A folder goes with everything inside it.
-                        else -> {
-                            fun purge(id: String) { server.children(id).forEach { purge(it.id) }; server.purgeAs(id) }
-                            purge(segments[2])
-                            200 to org.json.JSONObject()
-                        }
-                    }
-                }
                 else -> previous?.invoke(method, segments, query, body)
             }
         }

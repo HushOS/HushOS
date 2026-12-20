@@ -120,6 +120,8 @@ const serverApi: DriveApi = {
         unwrapDrive(api().workspaces({ id: workspaceId })['restore-batch'].post({ nodeIds })),
     purgeBatch: (workspaceId, nodeIds) =>
         unwrapDrive(api().workspaces({ id: workspaceId })['purge-batch'].post({ nodeIds })),
+    purgeMade: (workspaceId, made) =>
+        unwrapDrive(api().workspaces({ id: workspaceId })['purge-batch'].post({ made })),
     beginUpload: (workspaceId, input) => unwrapDrive(api().uploads.post({ workspaceId, ...input })),
     uploadState: (workspaceId, uploadId) =>
         unwrapDrive(api().uploads({ id: uploadId }).get({ query: { workspaceId } })),

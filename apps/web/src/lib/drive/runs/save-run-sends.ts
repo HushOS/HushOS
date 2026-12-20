@@ -1,4 +1,4 @@
-import type { PurgeBatchItem, TrashBatchItem } from '@hushos/drive/api';
+import type { MadeNode, PurgeBatchItem, TrashBatchItem } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { MAX_TRASH_BATCH } from '@hushos/drive/protocol';
 import {
@@ -19,7 +19,7 @@ import {
     type TrashParts,
 } from '@/lib/drive/trash-batch';
 
-/* The two batch routes a clean-up sends, from the workspace's own client (lib/drive/drive.ts clientFor). */
+/* The batch routes a clean-up sends, from the workspace's own client (lib/drive/drive.ts clientFor). */
 export type CleanUpClient = {
     /* `check`: asked again right where the request leaves, synchronously; it throws to send nothing. */
     trashMany: (
@@ -30,6 +30,11 @@ export type CleanUpClient = {
     purgeMany: (
         workspaceId: string,
         nodeIds: string[],
+        check?: () => void,
+    ) => Promise<{ results: PurgeBatchItem[] }>;
+    purgeMade: (
+        workspaceId: string,
+        made: MadeNode[],
         check?: () => void,
     ) => Promise<{ results: PurgeBatchItem[] }>;
 };
@@ -89,11 +94,19 @@ export function cleanUpSends(
             }),
         // Delete forever as the Trash page does it (lib/drive/trash-batch.ts purgeBatch): a request the
         // workspace was too busy for is sent again, and items left `busy` too, while that helps.
-        purge: async (workspaceId, ids) => {
+        // One no longer what the run made is `changed`, and stays in the Trash.
+        purge: async (workspaceId, ids, made) => {
+            const changed = new Set<string>();
             const refusedWhole = new Set<string>();
             const heldWhole = new Set<string>();
             const send = whileSignedIn(stillOn, (w: string, n: string[]) =>
-                clientFor(w).purgeMany(w, n, check(w)),
+                made
+                    ? clientFor(w).purgeMade(
+                          w,
+                          n.map((id) => ({ id, ...made[id]! })),
+                          check(w),
+                      )
+                    : clientFor(w).purgeMany(w, n, check(w)),
             );
             const parts: TrashParts = {
                 trash: () => Promise.reject(new Error('not used')),
@@ -103,7 +116,11 @@ export function cleanUpSends(
                     const refused = await refuseChange(ws);
                     if (refused) throw new Error(refused);
                     try {
-                        return await send(ws, nodeIds);
+                        const answer = await send(ws, nodeIds);
+                        for (const item of answer.results)
+                            if (item.status === 'refused' && item.reason === 'changed')
+                                changed.add(item.id);
+                        return answer;
                     } catch (error) {
                         if (heldNow(error)) for (const id of nodeIds) heldWhole.add(id);
                         else if (deniedWhole(error)) for (const id of nodeIds) refusedWhole.add(id);
@@ -123,11 +140,13 @@ export function cleanUpSends(
                     id,
                     out.has(id)
                         ? 'done'
-                        : heldWhole.has(id)
-                          ? 'held'
-                          : refusedWhole.has(id)
-                            ? 'denied'
-                            : 'refused',
+                        : changed.has(id)
+                          ? 'changed'
+                          : heldWhole.has(id)
+                            ? 'held'
+                            : refusedWhole.has(id)
+                              ? 'denied'
+                              : 'refused',
                 ]),
             );
         },

@@ -191,7 +191,7 @@ import Testing
         let reason = ImagesPdfRefused("Page 2 is too large.")
         let left = SaveRunStopped(reason: .failed, message: "Some of what was made may still be there.", cleanup: .left)
         #expect((PdfPages.stopped(reason, left) as? ImagesPdfRefused)?.message == "Page 2 is too large. Some of what was made may still be there.")
-        // Left in the Trash, since something else may be in it: said, or the person takes it for gone.
+        // Left in the Trash, since it may have changed: said, or the person takes it for gone.
         let kept = SaveRunStopped(reason: .failed, message: "What was made is in the Trash.", cleanup: .keptInTrash)
         #expect((PdfPages.stopped(reason, kept) as? ImagesPdfRefused)?.message == "Page 2 is too large. What was made is in the Trash.")
         // Cleaned up: the reason alone.

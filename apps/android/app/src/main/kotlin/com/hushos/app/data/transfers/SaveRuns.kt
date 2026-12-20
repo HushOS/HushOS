@@ -8,6 +8,7 @@ import com.hushos.app.data.drive.Covered
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
+import com.hushos.app.data.drive.Purged
 import com.hushos.app.data.drive.Trashed
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.editor.TextEditing
@@ -30,7 +31,10 @@ import com.hushos.app.data.vault.isFamilyWorkspace
 import com.hushos.app.data.vault.openListed
 import com.hushos.app.data.vault.writing
 import com.hushos.core.Integrity
+import com.hushos.core.Made
+import com.hushos.core.MadeItem
 import com.hushos.core.PlannedResult
+import com.hushos.core.madeWith
 import com.hushos.core.runEstimate
 import com.hushos.core.weakestCopyPrior
 import org.json.JSONArray
@@ -50,8 +54,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * estimate, against the free space where that is the person's to know). Results upload from memory, never a temporary
  * plaintext file, and never resume. One row of ids per run (SaveRunRow) lets a cancel, a refusal, a 402, a failure or a
  * killed app leave no new file behind: open uploads aborted, what was published deleted forever, or moved to the Trash
- * where the person may not delete forever (an editor in someone else's share) or where a folder it made holds, or may hold,
- * something it didn't put there (staysInTrash). A new version that already landed is kept,
+ * where the person may not delete forever (an editor in someone else's share) or where the server finds it isn't, or not only,
+ * what the run made any more (SaveRunRow.made). A new version that already landed is kept,
  * never rolled back, and the run says so.
  *
  * Each result is signed by its own sources (the weakest of them, the core's weakestCopyPrior), or as the person's own
@@ -82,10 +86,10 @@ data class SaveRunRow(val id: String, val workspaceId: String, val nodeIds: List
                       /* One folder of `holds` was found but its items couldn't be counted (in the Trash): never offered as empty. */
                       val uncounted: Boolean = false,
                       /*
-                       * How far this device had read the space's feed as the run started (SaveRunWriter.feedReached): whatever is in a
-                       * folder the run made was put there after it.
+                       * What each of its nodes is, by id: itself and all the run put below it, as made (the core's madeWith), for a
+                       * clean-up to delete forever that and nothing more. One with none is only ever put in the Trash.
                        */
-                      val since: Int = 0) {
+                      val made: Map<String, Made> = emptyMap()) {
     fun json(): JSONObject = JSONObject().put("id", id).put("workspaceId", workspaceId).put("nodeIds", JSONArray(nodeIds))
         .put("uploadIds", JSONArray(uploadIds)).put("at", at).put("launch", launch).also { if (done) it.put("done", true) }
         .also { if (uncertain.isNotEmpty()) it.put("uncertain", JSONObject(uncertain)) }
@@ -94,18 +98,22 @@ data class SaveRunRow(val id: String, val workspaceId: String, val nodeIds: List
         .also { account?.let { owner -> it.put("account", owner) } }
         .also { if (destinations.isNotEmpty()) it.put("destinations", JSONArray(destinations)) }
         .also { if (uncounted) it.put("uncounted", true) }
-        .also { if (since > 0) it.put("since", since) }
+        .also { json ->
+            if (made.isNotEmpty()) json.put("made", JSONObject(made.mapValues { (_, what) -> JSONObject().put("count", what.count.toInt()).put("digest", what.digest) }))
+        }
 
     companion object {
         fun from(json: JSONObject): SaveRunRow {
             fun list(name: String) = json.getJSONArray(name).let { array -> (0 until array.length()).map(array::getString) }
             val uncertain = json.optJSONObject("uncertain")?.let { held -> held.keys().asSequence().associateWith { held.getLong(it) } }.orEmpty()
+            val made = json.optJSONObject("made")?.let { held ->
+                held.keys().asSequence().associateWith { id -> held.getJSONObject(id).let { Made(it.getInt("count").toUInt(), it.getString("digest")) } }
+            }.orEmpty()
             return SaveRunRow(json.getString("id"), json.getString("workspaceId"), list("nodeIds"), list("uploadIds"), json.getLong("at"), json.getString("launch"),
                 json.optBoolean("done", false), uncertain, json.optString("chosen") == "delete",
                 if (json.has("holds")) json.getInt("holds") else null, json.optString("chosen") == "keep",
                 if (json.has("account")) json.getString("account") else null,
-                if (json.has("destinations")) list("destinations") else emptyList(), json.optBoolean("uncounted", false),
-                json.optInt("since", 0))
+                if (json.has("destinations")) list("destinations") else emptyList(), json.optBoolean("uncounted", false), made)
         }
     }
 }
@@ -348,7 +356,11 @@ sealed class SaveRoom {
 
 /* The server's answer for one item: in the Trash or deleted, not found, refused, or the space no longer this person's. */
 /* HELD: a family manager paused this person's changes (403 `held`): refused until the hold lifts, nothing ended. */
-enum class SaveItemFate { DONE, GONE, REFUSED, DENIED, HELD }
+/*
+ * CHANGED: not what the run made any more, so the server deleted nothing of it; UNCHECKED: a server from before it could
+ * tell, which deleted nothing either. Both are left in the Trash.
+ */
+enum class SaveItemFate { DONE, GONE, REFUSED, DENIED, HELD, CHANGED, UNCHECKED }
 
 /*
  * The server's answer to an abort (`data.upload` naming a finishing and a finished upload, packages/drive/src/server.ts):
@@ -386,24 +398,12 @@ interface SaveRunWriter {
     fun abortUpload(uploadId: String, workspaceId: String): SaveAbortFate
     /* Each item's fate; throws only when the request as a whole got no answer. */
     fun trash(ids: List<String>, workspaceId: String): Map<String, SaveItemFate>
-    fun purge(ids: List<String>, workspaceId: String): Map<String, SaveItemFate>
+    /* `made`: what the run made of each, deleted only while it is still that; null when the person asked for all in them to go. */
+    fun purge(ids: List<String>, made: Map<String, Made>?, workspaceId: String): Map<String, SaveItemFate>
     /* Whether the server lets this person delete forever there: a member (their own Drive, a family's folder). */
     /* Null when that isn't known (no answer, or a family folder whose family hasn't synced yet): the row is kept, asked again. */
     fun mayPurge(workspaceId: String): Boolean?
-    /*
-     * A number of the server's no later than now, after which every change still to come is numbered (how far this device has
-     * read the space's feed), so a clean-up needn't read the whole of it. 0, the feed from its start, when it knows none.
-     */
-    fun feedReached(workspaceId: String): Int = 0
-    /*
-     * Where the server has every item changed after `since`, as its feed says now: never this device's copy. Throws when
-     * there was no answer, or the session ended between pages.
-     */
-    fun changedSince(workspaceId: String, since: Int): ChangedItems
 }
-
-/* Items the server's feed named, by id: the folder each is in (those in the Trash included), and those deleted for good. */
-data class ChangedItems(val parents: Map<String, String>, val gone: Set<String> = emptySet())
 
 /* What a look at a folder found: how many items it holds, or that it is there and its items can't be counted (in the Trash). */
 sealed interface FolderCount {
@@ -413,9 +413,9 @@ sealed interface FolderCount {
 
 /*
  * What a clean-up did; LEFT when it couldn't finish (the row stays), NO_ACCESS when the space is no longer the person's (the
- * row goes). KEPT_IN_TRASH: a folder the run made holds something it didn't put there, so it is left in the Trash, to be put
- * back from there, and never deleted forever (the row goes; the web's `kept-in-trash`). UNCHECKED_IN_TRASH: left there the
- * same, since the server didn't say what it holds.
+ * row goes). KEPT_IN_TRASH: something the run made isn't, or may not be, only what it made any more, so it is left in the
+ * Trash, to be put back from there, and never deleted forever (the row goes; the web's `kept-in-trash`). UNCHECKED_IN_TRASH:
+ * left there the same, since the server is from before it could tell.
  */
 enum class SaveCleanup {
     DELETED, TRASHED, NOTHING, LEFT, NO_ACCESS, KEPT, KEPT_IN_TRASH, UNCHECKED_IN_TRASH;
@@ -504,7 +504,7 @@ object SaveRuns {
             SaveCleanup.NO_ACCESS -> " Some of what was made may still be there, and you can no longer remove it."
             // After a sign-out: what may stay with nothing more to ask.
             SaveCleanup.NOTHING -> " Some of what was made may still be there."
-            SaveCleanup.KEPT_IN_TRASH -> " What was made is in the Trash, not deleted, since something else may be in it."
+            SaveCleanup.KEPT_IN_TRASH -> " What was made is in the Trash, not deleted, since it may have changed."
             SaveCleanup.UNCHECKED_IN_TRASH -> " What was made is in the Trash, not deleted, since HushOS couldn’t check what’s in it."
             else -> ""
         }
@@ -736,12 +736,11 @@ object SaveRuns {
     /*
      * Aborts every upload the row names, removes its nodes; the row goes unless something is left. `completing`: the uploads
      * whose completion was sent (null for an interrupted run: any may have been); only those can land after an abort that
-     * got no answer. `folders`: which of the nodes are folders (null for an interrupted run: any may be). `everything`: the
-     * person was told that all a folder holds goes with it.
+     * got no answer. `everything`: the person was told that all a folder holds goes with it.
      */
     internal fun clean(row: SaveRunRow, writer: SaveRunWriter, journal: SaveRunJournal, versions: Set<String>, completing: Set<String>?,
                        published: Set<String>?, asked: Map<String, SaveAbortFate> = emptyMap(), mayExist: Set<String> = emptySet(),
-                       folders: Set<String>? = null, everything: Boolean = false, stillOn: () -> Boolean): Cleaned {
+                       everything: Boolean = false, stillOn: () -> Boolean): Cleaned {
         var unsettled = false
         var denied = false
         var kept = 0
@@ -801,7 +800,7 @@ object SaveRuns {
         val notFound = HashSet<String>()
         if (!stillOn()) return signedOutNow()
         val discarded = discard(row.nodeIds, row.workspaceId, writer, notFound, stillOn, { held = true }, published, row.destinations,
-            if (everything) emptySet() else folders, row.since)
+            if (everything) null else row.made)
         removed = discarded == SaveCleanup.DELETED || discarded == SaveCleanup.NOTHING || discarded.inTrash
         if (!stillOn()) return signedOutNow()
         // A folder whose creation got no answer, not found now: the server may still be making it. The row stays.
@@ -826,10 +825,10 @@ object SaveRuns {
         return Cleaned(cleanup, kept, uncertain, remains, waiting, onlyWaitingOn, pausedHere)
     }
 
-    /* `folders`: which of `ids` are looked into before they are deleted forever (null: any may be a folder), from `since` on. */
+    /* `made`: what each of `ids` is deleted as (SaveRunRow.made); null when the person was told all in it goes. */
     internal fun discard(ids: List<String>, workspaceId: String, writer: SaveRunWriter, notFound: MutableSet<String>? = null,
                          stillOn: () -> Boolean, onHeld: () -> Unit = {}, published: Set<String>? = null,
-                         destinations: List<String> = emptyList(), folders: Set<String>? = null, since: Int = 0): SaveCleanup {
+                         destinations: List<String> = emptyList(), made: Map<String, Made>?): SaveCleanup {
         if (ids.isEmpty()) return SaveCleanup.NOTHING
         return try {
             if (!stillOn()) return SaveCleanup.LEFT
@@ -855,42 +854,21 @@ object SaveRuns {
             val mayPurge = writer.mayPurge(workspaceId) ?: return SaveCleanup.LEFT
             if (!mayPurge) return SaveCleanup.TRASHED
             if (!stillOn()) return SaveCleanup.LEFT
-            // A folder is deleted forever with everything in it, so the server is asked what is inside first: what someone put
-            // there meanwhile is theirs. In the Trash already, nothing more can be put in. No answer: it stays there.
-            val looked = inTrash.filter { folders?.contains(it) ?: true }
-            val changed = if (looked.isEmpty()) ChangedItems(emptyMap()) else orUnknown { writer.changedSince(workspaceId, since) }
-            val stays = changed?.let { staysInTrash(looked, ids + published.orEmpty(), it) } ?: looked.toSet()
-            // Something found inside one, or only no word of what is.
-            val keptAs = if (looked.any { it in stays && changed?.parents?.containsKey(it) == true }) SaveCleanup.KEPT_IN_TRASH else SaveCleanup.UNCHECKED_IN_TRASH
-            val going = inTrash - stays
-            if (!stillOn()) return SaveCleanup.LEFT
-            if (going.isEmpty()) return keptAs
-            val purged = writer.purge(going, workspaceId)
+            // Deleted forever only while it is still what the run made, which the server decides as it deletes it: anyone may
+            // have added to it, saved over it or renamed it meanwhile. What this run has no record of is never asked for.
+            val going = inTrash.filter { made == null || it in made }
+            if (going.isEmpty()) return SaveCleanup.KEPT_IN_TRASH
+            val purged = writer.purge(going, made, workspaceId)
             if (going.any { purged[it] == SaveItemFate.HELD }) { onHeld(); return SaveCleanup.LEFT }
-            if (going.any { purged[it] != SaveItemFate.DONE && purged[it] != SaveItemFate.GONE }) return SaveCleanup.LEFT
-            if (going.size < inTrash.size) keptAs else SaveCleanup.DELETED
+            val answers = going.map { purged[it] ?: SaveItemFate.REFUSED }
+            if (answers.any { it == SaveItemFate.REFUSED || it == SaveItemFate.DENIED }) return SaveCleanup.LEFT
+            if (SaveItemFate.UNCHECKED in answers) SaveCleanup.UNCHECKED_IN_TRASH
+            else if (going.size < inTrash.size || SaveItemFate.CHANGED in answers) SaveCleanup.KEPT_IN_TRASH else SaveCleanup.DELETED
         } catch (interrupted: InterruptedException) {
             throw interrupted
         } catch (error: Exception) {
             SaveCleanup.LEFT
         }
-    }
-
-    /*
-     * Of a run's items, what stays in the Trash: each of `folders` with anything at all below it that isn't `ours`, or that the
-     * server didn't speak of, and whatever of the run's is inside one (it can only go with its folder).
-     */
-    internal fun staysInTrash(folders: List<String>, ours: Collection<String>, changed: ChangedItems): Set<String> {
-        val inside = changed.parents.entries.groupBy({ it.value }, { it.key })
-        val stays = HashSet<String>()
-        for (folder in folders) {
-            if (folder in changed.gone) continue
-            val below = LinkedHashSet<String>()
-            val next = ArrayDeque(listOf(folder))
-            while (next.isNotEmpty()) for (id in inside[next.removeFirst()].orEmpty()) if (below.add(id)) next.add(id)
-            if (folder !in changed.parents || !ours.containsAll(below)) { stays += folder; stays += below }
-        }
-        return stays
     }
 
     /*
@@ -953,8 +931,29 @@ class SaveRun private constructor(
     @Volatile internal var registered: (() -> Unit)? = null
     /* Nodes whose publication was sent (a folder's creation, a file's completion) or that landed. */
     private val published = HashSet<String>()
-    /* The folders among them: what a clean-up looks inside before it deletes one forever. */
-    private val foldersSent = HashSet<String>()
+    /*
+     * What the run made, kept in the row under the row's node it goes with (SaveRunRow.made): from the ids minted here, never
+     * from a reply or a listing, which may already show someone's change. One of the row's own nodes as it is sent, what is
+     * inside it only once the server said it is there. Whatever is missed leaves the folder in the Trash, not deleted.
+     * `topOf`: the folders the run made, each with the row's node it is in (or is). `landing`: files on their way into one, by
+     * their upload. All under the lock.
+     */
+    private val topOf = HashMap<String, String>()
+    private val landing = HashMap<String, MadeItem>()
+    private fun note(item: MadeItem) {
+        val top = topOf[item.parentId] ?: item.id
+        row = row.copy(made = row.made + (top to madeWith(row.made[top].takeIf { top != item.id }, item)))
+    }
+    private fun land(uploadId: String) { landing.remove(uploadId)?.let(::note) }
+    private fun folderItem(id: String, parent: String) = MadeItem(id, parent, 1u, null)
+
+    /* A folder's creation answered: it is there. */
+    private fun folderMade(id: String, parent: String) = synchronized(lock) {
+        topOf[id] = topOf[parent] ?: id
+        if (parent !in topOf) return@synchronized
+        note(folderItem(id, parent))
+        if (!sealed) runCatching { journal.put(row) }
+    }
     /* New files' nodes, by their upload: what a completion publishes. */
     private val nodeOfUpload = HashMap<String, String>()
     private var stopping: CompletableFuture<SaveRunStopped>? = null
@@ -993,7 +992,7 @@ class SaveRun private constructor(
             // The account that makes it, written into its row: only that account's later launches recover it.
             val account = writer.account ?: throw SaveRuns.signedOut()
             val row = SaveRunRow(UUID.randomUUID().toString(), ws, emptyList(), emptyList(), now(), SaveRuns.launch, account = account,
-                destinations = targets.map { it.id }, since = writer.feedReached(ws))
+                destinations = targets.map { it.id })
             try {
                 journal.put(row)
             } catch (_: SaveUnrecorded) {
@@ -1041,7 +1040,7 @@ class SaveRun private constructor(
         runCatching { journal.put(next) }
     }
 
-    private fun noteBegun(ids: Vault.BegunIds, tracked: Boolean, version: Boolean) = synchronized(lock) {
+    private fun noteBegun(ids: Vault.BegunIds, folder: String, tracked: Boolean, version: Boolean) = synchronized(lock) {
         if (ids.uploadId in settledUploads) return@synchronized
         // Begun after the run stopped (or its account signed out): nothing is sent, the vault aborts it.
         if (sealed) throw IllegalStateException("This save run is stopping.")
@@ -1051,6 +1050,7 @@ class SaveRun private constructor(
         if (version) versionUploads += ids.uploadId
         row = row.copy(uploadIds = if (ids.uploadId in row.uploadIds) row.uploadIds else row.uploadIds + ids.uploadId,
             nodeIds = if (tracked && ids.nodeId !in row.nodeIds) row.nodeIds + ids.nodeId else row.nodeIds)
+        if (!version) MadeItem(ids.nodeId, folder, 1u, ids.versionId).let { if (tracked) note(it) else landing[ids.uploadId] = it }
         journal.put(row)
         // Stopped or signed out while it was written: nothing is sent, the vault aborts it.
         if (sealed) throw IllegalStateException("This save run is stopping.")
@@ -1065,7 +1065,7 @@ class SaveRun private constructor(
         ids ?: return
         synchronized(lock) {
             settledUploads += ids.uploadId
-            landed?.let { published += it }
+            landed?.let { published += it; land(ids.uploadId) }
             if (sealed) return
             if (kept) keptVersions++
             // The row keeps the id minted here: a reply's id is never adopted as something to delete (the vault checks the
@@ -1145,15 +1145,15 @@ class SaveRun private constructor(
     }
 
     /* A new folder's id, minted and on disk before its creation is sent; a run stopping, or a refused write, throws. */
-    private fun recordFolder(id: String) = synchronized(lock) {
+    private fun recordFolder(id: String, parent: String) = synchronized(lock) {
         if (sealed) throw IllegalStateException("This save run is stopping.")
         // Uncertain until answered: a launch after a crash finds it so.
         row = row.copy(nodeIds = row.nodeIds + id, uncertain = row.uncertain + (id to now()))
+        note(folderItem(id, parent))
         journal.put(row)
         // Stopped or signed out while it was written: the creation is not sent.
         if (sealed) throw IllegalStateException("This save run is stopping.")
         published += id
-        foldersSent += id
         creating.incrementAndGet()
     }
 
@@ -1161,7 +1161,6 @@ class SaveRun private constructor(
     private fun sending(id: String) = synchronized(lock) {
         if (sealed) throw IllegalStateException("This save run is stopping.")
         published += id
-        foldersSent += id
         creating.incrementAndGet()
     }
 
@@ -1201,11 +1200,11 @@ class SaveRun private constructor(
                 var sent: String? = null
                 try {
                     madeHere = writer.makeFolder(parentNow, given, copy) { id ->
-                        if (recordIt) recordFolder(id) else if (!journal.live) throw IllegalStateException("Signed out.") else sending(id)
+                        if (recordIt) recordFolder(id, into.id) else if (!journal.live) throw IllegalStateException("Signed out.") else sending(id)
                         sent = id
                         registered?.invoke()
                     }
-                    sent?.let(::answered)
+                    sent?.let { folderMade(it, into.id); answered(it) }
                 } catch (error: Exception) {
                     // No answer: the server may still be making it (before the count drops, so a waiting stop sees it).
                     val id = sent
@@ -1235,7 +1234,7 @@ class SaveRun private constructor(
             // sign-out nothing is asked of the server or written for that account.
             val done = waiting.get()
             if (!synchronized(lock) { abandoned } && SaveRuns.discard(listOf(made.id), row.workspaceId, writer, stillOn = { journal.live },
-                destinations = row.destinations, since = row.since) == SaveCleanup.LEFT)
+                destinations = row.destinations, made = row.made) == SaveCleanup.LEFT)
                 keepLate(made.id, done.cleanup == SaveCleanup.LEFT)
             throw done
         }
@@ -1375,7 +1374,7 @@ class SaveRun private constructor(
                 // The begin's ids are on disk before a part is sent (a refused write aborts the upload there).
                 val onBegun: (Vault.BegunIds) -> Unit = { ids ->
                     started = ids
-                    noteBegun(ids, tracked, version)
+                    noteBegun(ids, folder.id, tracked, version)
                 }
                 val onCompleting: (String) -> Unit = { uploadId -> completingNow(uploadId) }
                 val landed = when (body) {
@@ -1395,7 +1394,7 @@ class SaveRun private constructor(
                     val done = waiting.get()
                     if (tracked && !synchronized(lock) { abandoned } &&
                         SaveRuns.discard(listOf(landed.id), row.workspaceId, writer, stillOn = { journal.live },
-                            destinations = row.destinations, folders = emptySet()) == SaveCleanup.LEFT)
+                            destinations = row.destinations, made = row.made) == SaveCleanup.LEFT)
                         keepLate(landed.id, done.cleanup == SaveCleanup.LEFT)
                     throw done
                 }
@@ -1448,7 +1447,7 @@ class SaveRun private constructor(
                     continue
                 }
                 // Kept in the row: the stop aborts its upload and removes its node, whatever got that far.
-                started?.let { runCatching { noteBegun(it, tracked, version) } }
+                started?.let { runCatching { noteBegun(it, folder.id, tracked, version) } }
                 if (error is SaveUnrecorded) throw stop(SaveRunStopped.Reason.FAILED, SaveRuns.UNRECORDED)
                 val noRoom = SaveRuns.isNoRoom(error)
                 throw stop(if (noRoom) SaveRunStopped.Reason.NO_ROOM else SaveRunStopped.Reason.FAILED, if (noRoom) null else SaveRuns.reason(error),
@@ -1486,10 +1485,12 @@ class SaveRun private constructor(
             // Folder creations already sent settle next (a lost answer included): one the server creates after the clean-up
             // looked would otherwise be left with its row gone.
             while (creating.get() > 0) Thread.sleep(5)
+            // An upload whose abort says it had finished is there after all, and was made here.
+            synchronized(lock) { for ((uploadId, fate) in asked) if (fate == SaveAbortFate.FINISHED) land(uploadId) }
             val (held, versions, keptBefore) = synchronized(lock) { Triple(row, versionUploads.toSet(), keptVersions) }
-            val (sent, out, folders) = synchronized(lock) { Triple(completing.toSet(), published.toSet(), foldersSent.toSet()) }
+            val (sent, out) = synchronized(lock) { completing.toSet() to published.toSet() }
             val maybe = synchronized(lock) { mayExist.toSet() }
-            val cleaned = SaveRuns.clean(held, writer, journal, versions, sent, out, asked, maybe, folders, stillOn = stillOn)
+            val cleaned = SaveRuns.clean(held, writer, journal, versions, sent, out, asked, maybe, stillOn = stillOn)
             val total = keptBefore + cleaned.kept
             done = SaveRunStopped(reason, SaveRuns.words(reason, shared, failure, total, cleaned.uncertain, cleaned.remains, cleaned.held),
                 cleaned.cleanup, total, cleaned.uncertain, sessionRefused = refused)
@@ -1839,9 +1840,46 @@ class VaultSaveWriter(private val vault: Vault, private val epoch: SaveRunJourna
     }
 
     /* As trash: a write in its own scope, through the family's gate. */
-    override fun purge(ids: List<String>, workspaceId: String): Map<String, SaveItemFate> = writing {
+    override fun purge(ids: List<String>, made: Map<String, Made>?, workspaceId: String): Map<String, SaveItemFate> = writing {
         vault.familyTarget(workspaceId)
-        purgeNow(ids, workspaceId)
+        if (made == null) purgeNow(ids, workspaceId) else purgeMade(ids, made, workspaceId)
+    }
+
+    /*
+     * Each only while it is still what was made of it, decided by the server as it deletes it (packages/drive/src/api.ts,
+     * purge-batch). What a request had no time for (`busy`) is sent again while that gets further. A server from before this
+     * refuses the request rather than delete without looking, so all of it is UNCHECKED and stays in the Trash.
+     */
+    private fun purgeMade(ids: List<String>, made: Map<String, Made>, workspaceId: String): Map<String, SaveItemFate> {
+        val fates = HashMap<String, SaveItemFate>()
+        for (batch in ids.chunked(MAX_TRASH_BATCH)) {
+            var waiting = batch
+            while (waiting.isNotEmpty()) {
+                waiting.forEach { fates[it] = SaveItemFate.REFUSED }
+                if (!stillOn()) break
+                val answers = try {
+                    vault.api.purgeMade(workspaceId, made.filterKeys { it in waiting }, sessionCheck)
+                } catch (error: Exception) {
+                    val fate = when {
+                        error is BatchUnsupported -> SaveItemFate.UNCHECKED
+                        error is ApiError && error.held -> SaveItemFate.HELD
+                        error is NotFound || (error is ApiError && error.status == 403) -> SaveItemFate.DENIED
+                        else -> throw error
+                    }
+                    waiting.forEach { fates[it] = fate }
+                    break
+                }
+                for (answer in answers) fates[answer.id] = when {
+                    answer is Purged -> SaveItemFate.DONE
+                    answer is BatchRefusal && answer.reason == "changed" -> SaveItemFate.CHANGED
+                    answer is BatchRefusal && answer.reason == "not-found" -> SaveItemFate.GONE
+                    else -> SaveItemFate.REFUSED
+                }
+                val busy = answers.filter { it is BatchRefusal && it.reason == "busy" }.map { it.id }
+                waiting = if (busy.size < waiting.size) busy else emptyList()
+            }
+        }
+        return fates
     }
 
     private fun purgeNow(ids: List<String>, workspaceId: String): Map<String, SaveItemFate> = ids.associateWith { id ->
@@ -1868,26 +1906,6 @@ class VaultSaveWriter(private val vault: Vault, private val epoch: SaveRunJourna
         if (workspaceId.equals(own, ignoreCase = true)) return true
         val shares = SaveRuns.orUnknown { vault.api.sharedWithMe() } ?: return null
         return if (shares.any { it.workspaceId.equals(workspaceId, ignoreCase = true) }) false else null
-    }
-
-    override fun feedReached(workspaceId: String): Int =
-        SaveRuns.orUnknown { maxOf(vault.mirror.cursor(workspaceId), vault.areaIndexes[workspaceId.lowercase()]?.cursor ?: 0) } ?: 0
-
-    override fun changedSince(workspaceId: String, since: Int): ChangedItems {
-        val parents = HashMap<String, String>()
-        val gone = HashSet<String>()
-        var cursor = since
-        do {
-            // Each page only while this session lasts: a sign-out stops the look, unanswered.
-            sessionCheck()
-            val page = vault.api.changes(workspaceId, cursor)
-            for (change in page.changes) when (change.kind) {
-                "node" -> change.node?.let { node -> node.parentId?.let { parents[node.id.lowercase()] = it.lowercase() } }
-                "tombstone" -> change.nodeId?.lowercase()?.let { parents -= it; gone += it }
-            }
-            cursor = page.nextCursor
-        } while (page.hasMore)
-        return ChangedItems(parents, gone)
     }
 
     companion object {

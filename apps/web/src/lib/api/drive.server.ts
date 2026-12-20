@@ -23,6 +23,7 @@ import {
     linkSecretSchema,
     linkTokenSchema,
     metadataEnvelopeSchema,
+    madeBatchSchema,
     nodeBatchSchema,
     nodeEnvelopesSchema,
     partSchema,
@@ -455,16 +456,27 @@ export const driveApi = new Elysia()
                 async ({ user, params, body }) =>
                     drive.restoreNodes(user.id, params.id, body.nodeIds),
             )
-            // Delete forever for a selection in the Trash: per-item results, in order.
+            // Delete forever for a selection in the Trash: per-item results, in order. `made`: a
+            // clean-up's, each only while it is still what was made (packages/drive/src/api.ts).
             .post(
                 '/drive/workspaces/:id/purge-batch',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    body: t.Object({ nodeIds: nodeBatchSchema }),
+                    body: t.Union([
+                        t.Object({ made: madeBatchSchema }),
+                        t.Object({ nodeIds: nodeBatchSchema }),
+                    ]),
                     response: { 200: purgeBatchResponse },
                 },
                 async ({ user, params, body }) =>
-                    drive.purgeNodes(user.id, params.id, body.nodeIds),
+                    'made' in body
+                        ? drive.purgeNodes(
+                              user.id,
+                              params.id,
+                              body.made.map((item) => item.id),
+                              body.made,
+                          )
+                        : drive.purgeNodes(user.id, params.id, body.nodeIds),
             )
             .post(
                 '/drive/uploads',
