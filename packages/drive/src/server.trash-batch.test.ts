@@ -1,4 +1,4 @@
-import { madeWith } from '@hushos/crypto/made';
+import { madeWith, nothingMade } from '@hushos/crypto/made';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { db } from '../../db/src/client';
@@ -209,16 +209,24 @@ describe('delete forever for a selection', () => {
 
     test('a clean-up’s goes only while it is what was made, and says in words why one stayed', async () => {
         const [same, renamed] = [await folder(owner, top), await folder(owner, top)];
-        await server.trashNodes(owner.userId, owner.workspaceId, [same.id, renamed.id]);
-        const made = [same, renamed].map(({ id }, at) => ({
-            id,
-            ...madeWith(undefined, {
+        const trashed = await server.trashNodes(owner.userId, owner.workspaceId, [
+            same.id,
+            renamed.id,
+        ]);
+        const made = trashed.results.map((item, at) => {
+            if (item.status !== 'trashed') throw new Error(item.status);
+            const { id, trashedAt } = item;
+            return {
                 id,
-                parentId: top.id,
-                metadataVersion: 1 + at,
-                versionId: null,
-            }),
-        }));
+                trashedAt,
+                ...madeWith(nothingMade(), {
+                    id,
+                    parentId: top.id,
+                    metadataVersion: 1 + at,
+                    versionId: null,
+                }),
+            };
+        });
         const { results } = await server.purgeNodes(
             owner.userId,
             owner.workspaceId,

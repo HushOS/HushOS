@@ -14,7 +14,8 @@ fn every_case_is_what_the_server_makes_of_it() {
     let cases = fixture["cases"].as_array().expect("cases");
     assert!(cases.len() >= 10);
     for case in cases {
-        let mut made = None;
+        let key = case["made"]["key"].as_str().expect("key").to_owned();
+        let mut made = Made { key, ..nothing_made().expect("nothing") };
         for item in case["items"].as_array().expect("items") {
             let text = |key: &str| item[key].as_str().map(str::to_owned);
             let item = MadeItem {
@@ -23,18 +24,19 @@ fn every_case_is_what_the_server_makes_of_it() {
                 metadata_version: item["metadataVersion"].as_u64().expect("version") as u32,
                 version_id: text("versionId"),
             };
-            made = Some(made_with(made, item).expect("made"));
+            made = made_with(made, item).expect("made");
         }
-        let made = made.expect("an item");
         assert_eq!(u64::from(made.count), case["made"]["count"], "{}", case["name"]);
         assert_eq!(made.digest, case["made"]["digest"], "{}", case["name"]);
     }
 }
 
 #[test]
-fn a_record_that_is_no_digest_is_refused_rather_than_added_to() {
+fn a_record_that_cannot_be_read_is_refused_rather_than_added_to() {
     let item = MadeItem { id: "a".into(), parent_id: "b".into(), metadata_version: 1, version_id: None };
-    for digest in [String::new(), "0".repeat(63), "g".repeat(64), "é".repeat(32)] {
-        assert!(made_with(Some(Made { count: 1, digest }), item.clone()).is_err());
+    for broken in [String::new(), "0".repeat(63), "g".repeat(64), "é".repeat(32)] {
+        let nothing = nothing_made().expect("nothing");
+        assert!(made_with(Made { digest: broken.clone(), ..nothing.clone() }, item.clone()).is_err());
+        assert!(made_with(Made { key: broken, ..nothing }, item.clone()).is_err());
     }
 }

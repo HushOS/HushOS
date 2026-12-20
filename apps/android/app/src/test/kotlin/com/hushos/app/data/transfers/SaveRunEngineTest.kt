@@ -185,7 +185,7 @@ class SaveRunEngineTest {
                     val ids = body.getJSONArray("nodeIds")
                     200 to JSONObject().put("results", JSONArray((0 until ids.length()).map { i ->
                         val id = ids.getString(i)
-                        if (runCatching { server.node(id) }.isSuccess) { server.trash(id); JSONObject().put("id", id).put("status", "trashed") }
+                        if (runCatching { server.node(id) }.isSuccess) { server.trash(id); JSONObject().put("id", id).put("status", "trashed").put("trashedAt", server.node(id).trashedAt) }
                         else JSONObject().put("id", id).put("status", "refused").put("reason", "not-found")
                     }))
                 }

@@ -957,7 +957,14 @@ export async function purgeNodes(
         driveRepository.purgeNodes({
             workspaceId,
             nodeIds,
-            made: made && new Map(made.map((item) => [item.id, item])),
+            made:
+                made &&
+                new Map(
+                    made.map(({ id, trashedAt, ...what }) => [
+                        id,
+                        { ...what, trashedAt: new Date(trashedAt) },
+                    ]),
+                ),
             writer: userId,
         }),
     );

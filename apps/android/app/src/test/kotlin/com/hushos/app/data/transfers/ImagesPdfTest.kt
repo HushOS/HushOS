@@ -147,8 +147,8 @@ class ImagesPdfTest {
         override fun lookFolder(id: String, workspaceId: String): FolderCount? = null
         override fun refreshFolder(folder: Opened): Opened = folder
         override fun abortUpload(uploadId: String, workspaceId: String) = SaveAbortFate.ABORTED
-        override fun trash(ids: List<String>, workspaceId: String) = ids.associateWith { files.remove(it); SaveItemFate.DONE }
-        override fun purge(ids: List<String>, made: Map<String, com.hushos.core.Made>?, workspaceId: String) = ids.associateWith { files.remove(it); SaveItemFate.DONE }
+        override fun trash(ids: List<String>, workspaceId: String, told: (String, String) -> Unit) = ids.associateWith { files.remove(it); SaveItemFate.DONE }
+        override fun purge(ids: List<String>, made: Map<String, com.hushos.app.data.transfers.MadeAndTrashed>?, workspaceId: String) = ids.associateWith { files.remove(it); SaveItemFate.DONE }
         override fun mayPurge(workspaceId: String): Boolean? = true
     }
 

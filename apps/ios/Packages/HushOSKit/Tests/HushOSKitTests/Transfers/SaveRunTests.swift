@@ -271,7 +271,8 @@ actor FakeWriter: SaveRunWriter {
     /* Awaited once a trash is sent, before it is answered (a request on its way). */
     var trashing: (@Sendable () async -> Void)?
     func set(trashing: @escaping @Sendable () async -> Void) { self.trashing = trashing }
-    func trash(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] {
+    func trash(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool,
+               told: @escaping @Sendable (String, String) -> Void) async throws -> [String: SaveItemFate] {
         guard stillOn() else { return Dictionary(uniqueKeysWithValues: ids.map { ($0, .refused) }) }
         sent.append("trash")
         await trashing?()
@@ -282,28 +283,34 @@ actor FakeWriter: SaveRunWriter {
                 fates[id] = .gone
             } else if live.remove(id) != nil {
                 trashed.insert(id)
+                trashings += 1
+                trashedAt[id] = "trash-\(trashings)"
+                told(id, trashedAt[id]!)
                 fates[id] = .done
             } else { fates[id] = trashed.contains(id) ? .done : .gone }
         }
         afterTrash?()
+        // The next batch's answer never came.
+        if losesNextBatch { throw DriveAPIError.transport("The network connection was lost.") }
         return fates
     }
-    func purge(_ ids: [String], as made: [String: Made]?, in workspaceId: String,
+    func purge(_ ids: [String], as made: [String: MadeAndTrashed]?, in workspaceId: String,
                while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] {
         guard stillOn() else { return Dictionary(uniqueKeysWithValues: ids.map { ($0, .refused) }) }
         sent.append("purge")
+        await beforePurge?()
         // A server from before it could tell refuses the whole request, and deletes nothing.
         if made != nil, tooOld { return Dictionary(uniqueKeysWithValues: ids.map { ($0, .unchecked) }) }
         // An item a test only says is there (a row's) sits in the run's folder, as it was made.
         let now = live.union(trashed).map { changed[$0] ?? MadeItem(id: $0, parentId: places[$0] ?? "f", metadataVersion: 1, versionId: versions[$0]) }
         var fates: [String: SaveItemFate] = [:]
         for id in ids {
-            if busy.contains(id) { fates[id] = .refused } else if trashed.contains(id), let made, !stillMade(id, made[id], among: now) {
+            if busy.contains(id) { fates[id] = .refused } else if trashed.contains(id), let made, !stillMade(id, made[id], trashedAt[id], among: now) {
                 fates[id] = .changed
             } else if trashed.remove(id) != nil {
                 purged.insert(id)
                 fates[id] = .done
-            } else { fates[id] = .gone }
+            } else { fates[id] = live.contains(id) ? .putBack : .gone }
         }
         return fates
     }
@@ -316,6 +323,18 @@ actor FakeWriter: SaveRunWriter {
     var versions: [String: String] = [:]
     var changed: [String: MadeItem] = [:]
     var tooOld = false
+    var losesNextBatch = false
+    func set(losesNextBatch: Bool) { self.losesNextBatch = losesNextBatch }
+    var beforePurge: (@Sendable () async -> Void)?
+    func set(beforePurge: @escaping @Sendable () async -> Void) { self.beforePurge = beforePurge }
+    /* When each item went to the Trash: every time it does is another time. */
+    var trashedAt: [String: String] = [:]
+    private var trashings = 0
+    func free(_ id: String) { busy.remove(id) }
+    /* Someone takes `id` out of the Trash, and may put it there again. */
+    func putBack(_ id: String, again: Bool = false) {
+        if again { trashings += 1; trashedAt[id] = "trash-\(trashings)" } else { trashed.remove(id); live.insert(id) }
+    }
     func set(tooOld: Bool) { self.tooOld = tooOld }
     /* Someone else's item, put there since. */
     func add(_ id: String, in folder: String) { live.insert(id); places[id] = folder }
@@ -879,6 +898,55 @@ let own = SaveSources.ownWriting
             #expect(stopped.message == said, "\(what)")
             #expect(rows.list().isEmpty, "\(what)")
         }
+    }
+
+    /*
+     * What a clean-up couldn't finish with is in the Trash by its doing: put back by someone before the next one, it is left
+     * where they put it, and trashed again by them it stays in the Trash. Fails if the next launch's Delete moves it back to
+     * the Trash, or deletes it for good there.
+     */
+    @Test(arguments: [false, true]) func whatACleanUpLeftInTheTrashAndSomeonePutBackIsLeftToThem(_ again: Bool) async throws {
+        let writer = FakeWriter()
+        let rows = journal()
+        let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: rows)
+        let made = try await run.folder("Archive", sources: own)
+        await writer.busy(made.id)
+        #expect(await run.cancel().cleanup == .left)
+        await writer.free(made.id)
+        await writer.putBack(made.id, again: again)
+        let trashes = await writer.sent.filter { $0 == "trash" }.count
+        let row = try #require(rows.list().first)
+        #expect(await SaveRuns.cleanUp(row, writer: writer, journal: rows) == (again ? .keptInTrash : .putBack))
+        #expect(await writer.sent.filter { $0 == "trash" }.count == trashes)
+        #expect(await writer.live.contains(made.id) == !again)
+        #expect(await writer.purged.isEmpty)
+        #expect(rows.list().isEmpty)
+    }
+
+    /* What one batch of a trash moved is kept though the next got no answer, so it is never trashed again once put back. */
+    @Test func whatOneBatchTrashedIsKeptThoughTheNextGotNoAnswer() async throws {
+        let writer = FakeWriter()
+        let rows = journal()
+        let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: rows)
+        let made = try await run.folder("Archive", sources: own)
+        await writer.set(losesNextBatch: true)
+        #expect(await run.cancel().cleanup == .left)
+        await writer.set(losesNextBatch: false)
+        await writer.putBack(made.id)
+        #expect(await SaveRuns.cleanUp(try #require(rows.list().first), writer: writer, journal: rows) == .putBack)
+        #expect(await writer.live.contains(made.id))
+    }
+
+    /* Put back while the run was still being cancelled: said to be there, never "Nothing was saved". */
+    @Test func aFolderPutBackAsItsRunWasCancelledIsSaidToBeThere() async throws {
+        let writer = FakeWriter()
+        let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: journal())
+        let made = try await run.folder("Archive", sources: own)
+        await writer.set(beforePurge: { await writer.putBack(made.id) })
+        let stopped = await run.cancel()
+        #expect(stopped.cleanup == .putBack)
+        #expect(stopped.message == "Cancelled. Some of what was made was put back from the Trash, so it’s still there.")
+        #expect(await writer.live.contains(made.id))
     }
 
     /*
@@ -1644,7 +1712,7 @@ let own = SaveSources.ownWriting
     @Test func aKeepWhileADeleteIsUnderWayWaitsAndNeverSaysKeptOfWhatWent() async throws {
         let rows = journal()
         let made = SaveRunRow(id: "made", workspaceId: "ws", nodeIds: ["node-x"], uploadIds: [], at: Date(), launch: "an-earlier-launch",
-                              made: ["node-x": try madeWith(made: nil, item: MadeItem(id: "node-x", parentId: "f", metadataVersion: 1, versionId: nil))])
+                              made: ["node-x": try madeWith(made: nothingMade(), item: MadeItem(id: "node-x", parentId: "f", metadataVersion: 1, versionId: nil))])
         try rows.put(made)
         let writer = FakeWriter()
         await writer.makeLive("node-x")
@@ -2630,7 +2698,7 @@ extension OnFakeDrive {
          * work in it, and nothing was deleted forever; without it the same cancel deletes the folder. A server from before
          * refuses to be told what was made, and nothing is sent it that deletes without looking.
          */
-        @Test(arguments: ["nothing", "moved in", "saved over", "an older server"])
+        @Test(arguments: ["nothing", "moved in", "saved over", "put back", "an older server", "an older server, past its cap"])
         func whatAnotherDeviceDidInTheRunsFolderSurvivesACancel(_ since: String) async throws {
             let server = try FakeDrive()
             let vault = try await vault(server)
@@ -2645,7 +2713,9 @@ extension OnFakeDrive {
                 guard method == "POST", parts.last == "purge-batch" else { return nil }
                 // Its body had to have `nodeIds`.
                 if since == "an older server" { return (422, ["type": "validation", "on": "body"]) }
-                return server.locked { purgeMadeAnswer(body, nodes: &server.nodes, trashed: { $0.trashedAt != nil }) }
+                if since == "an older server, past its cap" { return (413, ["code": "too-large", "message": "Too large."]) }
+                if since == "put back" { server.locked { for (id, node) in server.nodes where node.trashedAt != nil { server.nodes[id] = node.with(trashedAt: .some(nil)) } } }
+                return server.locked { purgeMadeAnswer(body, nodes: &server.nodes, trashed: \.trashedAt) }
             }
             defer { server.intercept = nil }
             let target = try #require(try await vault.children(of: server.root).first { $0.id == server.b })
@@ -2653,12 +2723,17 @@ extension OnFakeDrive {
             let out = try await run.folder("Out", in: target, sources: own)
             let inner = try await run.folder("Inner", in: out, sources: own)
             let file = try await run.file(Data("made".utf8), name: "made.txt", mime: nil, sources: own, in: inner)
+            // As Compress and a large file out of an archive go up.
+            let stream = EntryStream(size: 4, capacity: 4)
+            Thread { try? stream.write(chunk: Data("zip!".utf8)); stream.finish() }.start()
+            _ = try await run.file(streaming: stream, name: "made.zip", mime: "application/zip", sources: own, in: out)
             server.locked {
                 if since == "moved in" { server.nodes[server.f] = server.nodes[server.f]!.with(parentId: inner.id) }
                 if since == "saved over" { server.nodes[file.id] = server.nodes[file.id]!.with(version: server.nodes[server.g]!.currentVersion) }
             }
             let stopped = await run.cancel()
-            #expect(stopped.cleanup == (since == "nothing" ? .deleted : since == "an older server" ? .uncheckedInTrash : .keptInTrash))
+            #expect(stopped.cleanup == (since == "nothing" ? .deleted : since.hasPrefix("an older server") ? .uncheckedInTrash
+                : since == "put back" ? .putBack : .keptInTrash))
             #expect((server.locked { server.nodes[out.id] } == nil) == (since == "nothing"))
             #expect((server.locked { server.nodes[file.id] } == nil) == (since == "nothing"))
             #expect(deletes.value == 0)

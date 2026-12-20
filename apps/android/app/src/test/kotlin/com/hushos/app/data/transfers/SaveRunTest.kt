@@ -27,9 +27,9 @@ import com.hushos.app.data.vault.SaveStale
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.Integrity
-import com.hushos.core.Made
 import com.hushos.core.MadeItem
 import com.hushos.core.madeWith
+import com.hushos.core.nothingMade
 import com.hushos.core.NodeMetadata
 import com.hushos.core.PlannedResult
 import com.hushos.core.TrustedKeys
@@ -272,7 +272,7 @@ class SaveRunTest {
         /* Every request a clean-up sends, in order; and a hook that runs once a trash has been answered. */
         val sent = java.util.Collections.synchronizedList(ArrayList<String>())
         var afterTrash: (() -> Unit)? = null
-        override fun trash(ids: List<String>, workspaceId: String): Map<String, SaveItemFate> {
+        override fun trash(ids: List<String>, workspaceId: String, told: (String, String) -> Unit): Map<String, SaveItemFate> {
             sent += "trash"
             if (offline) throw Unreachable()
             val fates = ids.associateWith { id ->
@@ -281,7 +281,7 @@ class SaveRunTest {
                     denied -> SaveItemFate.DENIED
                     id in refuse -> SaveItemFate.REFUSED
                     id in unreachable -> SaveItemFate.GONE
-                    live.remove(id) -> { trashed += id; SaveItemFate.DONE }
+                    live.remove(id) -> { trashed += id; trashedAt[id] = "trash-${++trashings}"; told(id, trashedAt.getValue(id)); SaveItemFate.DONE }
                     id in trashed -> SaveItemFate.DONE
                     else -> SaveItemFate.GONE
                 }
@@ -289,15 +289,16 @@ class SaveRunTest {
             afterTrash?.invoke()
             return fates
         }
-        override fun purge(ids: List<String>, made: Map<String, Made>?, workspaceId: String) = ids.also { sent += "purge" }.associateWith { id ->
+        override fun purge(ids: List<String>, made: Map<String, MadeAndTrashed>?, workspaceId: String) = ids.also { sent += "purge"; beforePurge?.invoke() }.associateWith { id ->
             // An item a test only says is there (a row's) sits in the run's folder, as it was made.
             val now = (live + trashed).map { changed[it] ?: MadeItem(it, places[it] ?: "f", 1u, versions[it]) }
             when {
                 // A server from before it could tell refuses the whole request, and deletes nothing.
                 made != null && tooOld -> SaveItemFate.UNCHECKED
                 id in busy -> SaveItemFate.REFUSED
-                made != null && id in trashed && !stillMade(id, made[id], now) -> SaveItemFate.CHANGED
+                made != null && id in trashed && !stillMade(id, made[id], trashedAt[id], now) -> SaveItemFate.CHANGED
                 trashed.remove(id) -> { purged += id; SaveItemFate.DONE }
+                id in live -> SaveItemFate.PUT_BACK
                 else -> SaveItemFate.GONE
             }
         }
@@ -307,6 +308,14 @@ class SaveRunTest {
         val versions = HashMap<String, String>()
         val changed = HashMap<String, MadeItem>()
         var tooOld = false
+        var beforePurge: (() -> Unit)? = null
+        /* When each item went to the Trash: every time it does is another time. */
+        val trashedAt = HashMap<String, String>()
+        private var trashings = 0
+        /* Someone takes `id` out of the Trash, and may put it there again. */
+        fun putBack(id: String, again: Boolean = false) {
+            if (again) trashedAt[id] = "trash-${++trashings}" else { trashed -= id; live += id }
+        }
         /* Someone else's item, put there since. */
         fun add(id: String, folder: String) { live += id; places[id] = folder }
         fun change(id: String, parent: String? = null, metadataVersion: UInt = 1u, version: String? = null) {
@@ -520,10 +529,10 @@ class SaveRunTest {
         val inTrash = CountDownLatch(1)
         val release = CountDownLatch(1)
         val slow = object : SaveRunWriter by writer {
-            override fun trash(ids: List<String>, workspaceId: String): Map<String, SaveItemFate> {
+            override fun trash(ids: List<String>, workspaceId: String, told: (String, String) -> Unit): Map<String, SaveItemFate> {
                 inTrash.countDown()
                 release.await(5, TimeUnit.SECONDS)
-                return writer.trash(ids, workspaceId)
+                return writer.trash(ids, workspaceId, told)
             }
         }
         val slowRun = SaveRun.start(slow, listOf(opened("f")), emptyList(), journal())
@@ -636,6 +645,59 @@ class SaveRunTest {
             }, stopped.message)
             assertTrue(case.what, rows.list().isEmpty())
         }
+    }
+
+    /*
+     * What a clean-up couldn't finish with is in the Trash by its doing: put back by someone before the next one, it is left
+     * where they put it, and trashed again by them it stays in the Trash. Fails if the next launch's Delete moves it back to
+     * the Trash, or deletes it for good there.
+     */
+    @Test
+    fun whatACleanUpLeftInTheTrashAndSomeonePutBackIsLeftToThem() {
+        for (again in listOf(false, true)) {
+            val writer = FakeWriter()
+            val rows = journal()
+            val run = SaveRun.start(writer, listOf(opened("f")), emptyList(), rows)
+            val made = run.folder("Archive", own)
+            writer.busy += made.id
+            assertEquals(SaveCleanup.LEFT, run.cancel().cleanup)
+            writer.busy -= made.id
+            writer.putBack(made.id, again)
+            val trashes = writer.sent.count { it == "trash" }
+            assertEquals(if (again) SaveCleanup.KEPT_IN_TRASH else SaveCleanup.PUT_BACK, SaveRuns.cleanUp(rows.list().single(), writer, rows))
+            assertEquals(trashes, writer.sent.count { it == "trash" })
+            assertEquals(!again, made.id in writer.live)
+            assertTrue(writer.purged.isEmpty())
+            assertTrue(rows.list().isEmpty())
+        }
+    }
+
+    /* What one batch of a trash moved is kept though the next got no answer, so it is never trashed again once put back. */
+    @Test
+    fun whatOneBatchTrashedIsKeptThoughTheNextGotNoAnswer() {
+        val writer = FakeWriter()
+        val rows = journal()
+        val run = SaveRun.start(writer, listOf(opened("f")), emptyList(), rows)
+        val made = run.folder("Archive", own)
+        writer.afterTrash = { throw Unreachable() }
+        assertEquals(SaveCleanup.LEFT, run.cancel().cleanup)
+        writer.afterTrash = null
+        writer.putBack(made.id)
+        assertEquals(SaveCleanup.PUT_BACK, SaveRuns.cleanUp(rows.list().single(), writer, rows))
+        assertTrue(made.id in writer.live)
+    }
+
+    /* Put back while the run was still being cancelled: said to be there, never "Nothing was saved". */
+    @Test
+    fun aFolderPutBackAsItsRunWasCancelledIsSaidToBeThere() {
+        val writer = FakeWriter()
+        val run = SaveRun.start(writer, listOf(opened("f")), emptyList(), journal())
+        val made = run.folder("Archive", own)
+        writer.beforePurge = { writer.putBack(made.id) }
+        val stopped = run.cancel()
+        assertEquals(SaveCleanup.PUT_BACK, stopped.cleanup)
+        assertEquals("Cancelled. Some of what was made was put back from the Trash, so it’s still there.", stopped.message)
+        assertTrue(made.id in writer.live)
     }
 
     /*
@@ -1421,7 +1483,7 @@ class SaveRunTest {
     fun aKeepWhileADeleteIsUnderWayWaitsAndNeverSaysKeptOfWhatWent() {
         val rows = journal()
         val made = SaveRunRow("made", "ws", listOf("node-x"), emptyList(), 1L, "an-earlier-launch", account = "me",
-            made = mapOf("node-x" to madeWith(null, MadeItem("node-x", "f", 1u, null))))
+            made = mapOf("node-x" to madeWith(nothingMade(), MadeItem("node-x", "f", 1u, null))))
         rows.put(made)
         val trashing = CountDownLatch(1)
         val release = CountDownLatch(1)
@@ -2199,15 +2261,15 @@ class SaveResultTest {
         val writer = VaultSaveWriter(vault, epoch) { throw IllegalStateException("not asked") }
         // Every item not found, one by one: not made yet or out of reach, and nothing tells which. Uncertain (refused, the row
         // kept), never lost access and never gone.
-        assertEquals(setOf(SaveItemFate.REFUSED), writer.trash(listOf("nope-1", "nope-2"), vault.workspaceId).values.toSet())
-        val fates = writer.trash(listOf(id), vault.workspaceId)
+        assertEquals(setOf(SaveItemFate.REFUSED), writer.trash(listOf("nope-1", "nope-2"), vault.workspaceId) { _, _ -> }.values.toSet())
+        val fates = writer.trash(listOf(id), vault.workspaceId) { _, _ -> }
         assertEquals(SaveItemFate.DONE, fates[id])
         val batches = server.requests.count { it.endsWith("/trash-batch") }
         assertEquals(2, batches)
         assertEquals(1, server.requests.count { it.endsWith("/nodes/$id/trash") })
         // Signed out: nothing more is sent, one item or another.
         epoch.end()
-        assertEquals(SaveItemFate.REFUSED, writer.trash(listOf(other), vault.workspaceId)[other])
+        assertEquals(SaveItemFate.REFUSED, writer.trash(listOf(other), vault.workspaceId) { _, _ -> }[other])
         assertTrue(server.requests.none { it.endsWith("/nodes/$other/trash") })
         server.extraRoutes = null
     }
@@ -2329,8 +2391,8 @@ class SaveResultTest {
             }
         }
         val writer = VaultSaveWriter(vault) { StorageAllowance(1L shl 40, 0L, 1L shl 40) }
-        assertEquals(mapOf("node-x" to SaveItemFate.HELD), writer.trash(listOf("node-x"), vault.workspaceId))
-        assertEquals(mapOf("node-x" to SaveItemFate.HELD), writer.purge(listOf("node-x"), mapOf("node-x" to Made(1u, "0".repeat(64))), vault.workspaceId))
+        assertEquals(mapOf("node-x" to SaveItemFate.HELD), writer.trash(listOf("node-x"), vault.workspaceId) { _, _ -> })
+        assertEquals(mapOf("node-x" to SaveItemFate.HELD), writer.purge(listOf("node-x"), mapOf("node-x" to MadeAndTrashed(nothingMade(), "then")), vault.workspaceId))
         assertEquals(SaveAbortFate.HELD, vault.api.abortUploadFate("up-x", vault.workspaceId))
         // The reservations ledger keeps it too: nothing ended, asked again after the hold (never taken for gone).
         assertEquals(Reservations.Abort.PENDING, vault.api.abortUpload("up-x", vault.workspaceId))
@@ -2709,17 +2771,23 @@ class SaveResultTest {
         vault.listChildren(server.root)
         val epoch = SaveRunJournal.Epoch()
         val writer = VaultSaveWriter(vault, epoch) { StorageAllowance(1L shl 40, 0L, 1L shl 40) }
-        for (since in listOf("nothing", "moved in", "saved over", "an older server")) {
+        for (since in listOf("nothing", "moved in", "saved over", "put back", "an older server", "an older server, past its cap")) {
             server.extraRoutes = { method, segments, _, body ->
                 when {
                     method == "POST" && segments.lastOrNull() == "trash-batch" ->
                         200 to JSONObject().put("results", org.json.JSONArray((0 until body.getJSONArray("nodeIds").length()).map { i ->
                             val id = body.getJSONArray("nodeIds").getString(i)
                             server.trash(id)
-                            JSONObject().put("id", id).put("status", "trashed").put("trashedAt", "now").put("changeSeq", 1)
+                            JSONObject().put("id", id).put("status", "trashed").put("trashedAt", server.node(id).trashedAt).put("changeSeq", 1)
                         }))
                     // Its body had to have `nodeIds`.
                     since == "an older server" && segments.lastOrNull() == "purge-batch" -> 422 to JSONObject().put("type", "validation")
+                    since == "an older server, past its cap" && segments.lastOrNull() == "purge-batch" -> 413 to JSONObject().put("code", "too-large")
+                    since == "put back" && segments.lastOrNull() == "purge-batch" -> {
+                        val made = body.getJSONArray("made")
+                        for (i in 0 until made.length()) server.node(made.getJSONObject(i).getString("id")).trashedAt = null
+                        null
+                    }
                     else -> null
                 }
             }
@@ -2727,13 +2795,18 @@ class SaveResultTest {
             val out = run.folder("Out", SaveSources.OwnWriting)
             val inner = run.folder("Inner", SaveSources.OwnWriting, out)
             val file = run.file("made".toByteArray(), "made.txt", "text/plain", SaveSources.OwnWriting, folder = inner)
+            // As Compress and a large file out of an archive go up.
+            val stream = EntryStream(4, capacity = 4)
+            Thread { runCatching { stream.write("zip!".toByteArray()) }; stream.finish() }.start()
+            run.file(stream, "made.zip", "application/zip", SaveSources.OwnWriting, folder = out)
             if (since == "moved in") server.moveAs(theirs, inner.id)
             if (since == "saved over") server.newVersion(file.id, "newer".toByteArray())
             val asked = server.requests.size
             val stopped = run.cancel()
             assertEquals(since, when (since) {
                 "nothing" -> SaveCleanup.DELETED
-                "an older server" -> SaveCleanup.UNCHECKED_IN_TRASH
+                "an older server", "an older server, past its cap" -> SaveCleanup.UNCHECKED_IN_TRASH
+                "put back" -> SaveCleanup.PUT_BACK
                 else -> SaveCleanup.KEPT_IN_TRASH
             }, stopped.cleanup)
             assertTrue(since, server.requests.drop(asked).none { it.startsWith("DELETE ") })
@@ -2742,7 +2815,7 @@ class SaveResultTest {
                 continue
             }
             assertEquals(since, inner.id, server.node(file.id).parentId)
-            assertTrue(since, vault.api.trashListing(vault.workspaceId, null).items.any { it.node.id == out.id })
+            assertEquals(since, since != "put back", vault.api.trashListing(vault.workspaceId, null).items.any { it.node.id == out.id })
         }
         assertTrue(server.children(server.node(theirs).parentId!!).any { it.id == theirs })
         server.extraRoutes = null
@@ -2766,7 +2839,7 @@ class SaveResultTest {
                 else -> null
             }
         }
-        val fates = writer.trash(ids, vault.workspaceId)
+        val fates = writer.trash(ids, vault.workspaceId) { _, _ -> }
         assertEquals(1, server.requests.count { it.endsWith("/trash-batch") })
         assertEquals(SaveItemFate.DONE, fates["node-0"])
         assertEquals(SaveItemFate.REFUSED, fates[ids.last()])
@@ -2775,7 +2848,7 @@ class SaveResultTest {
         val again = VaultSaveWriter(vault, later) { throw IllegalStateException("not asked") }
         server.extraRoutes = null
         server.dropReply = { method, path -> (method == "POST" && path.endsWith("/trash-batch")).also { if (it) later.end() } }
-        assertThrows(SessionEnded::class.java) { again.trash(listOf("node-y"), vault.workspaceId) }
+        assertThrows(SessionEnded::class.java) { again.trash(listOf("node-y"), vault.workspaceId) { _, _ -> } }
         assertEquals(2, server.requests.count { it.endsWith("/trash-batch") })
         server.dropReply = null
         // Purge, each asked for by the person: one request per id, none after the sign-out.

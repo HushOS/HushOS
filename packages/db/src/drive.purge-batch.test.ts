@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { CREATED_METADATA_VERSION, madeWith, type Made } from '@hushos/crypto/made';
+import { CREATED_METADATA_VERSION, madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
@@ -440,22 +440,19 @@ describe('deleting a selection forever', () => {
         'on a slow database %s one statement, not one a node, so a request still purges more than the first',
         async (_what, asked) => {
             const ids = (await folders(root, 60)).map((node) => node.id);
-            const made = new Map(
-                ids.map((id) => [
-                    id,
-                    madeWith(undefined, {
-                        id,
-                        parentId: root.id,
-                        metadataVersion: 1,
-                        versionId: null,
-                    }),
-                ]),
-            );
-            await drive.trashNodes({
+            const trashed = await drive.trashNodes({
                 workspaceId: owner.workspaceId,
                 nodeIds: ids,
                 writer: owner.userId,
             });
+            const made = new Map(
+                trashed.map((outcome) => {
+                    if (outcome.status !== 'trashed') throw new Error(outcome.status);
+                    const { id, trashedAt } = outcome;
+                    const item = { id, parentId: root.id, metadataVersion: 1, versionId: null };
+                    return [id, { ...madeWith(nothingMade(), item), trashedAt }];
+                }),
+            );
             // 10 ms a statement: a walk a node alone would spend 600 ms, past this budget.
             const slow = await slowDatabase(10, () =>
                 drive.purgeNodes({
@@ -515,17 +512,30 @@ describe('deleting a selection forever', () => {
 describe('deleting what was made, and nothing else', () => {
     type Item = { id: string; parentId: string; versionId?: string };
     const madeOf = (...items: Item[]) =>
-        items.reduce<Made | undefined>(
+        items.reduce(
             (made, { versionId = null, ...item }) =>
                 madeWith(made, { ...item, versionId, metadataVersion: CREATED_METADATA_VERSION }),
-            undefined,
-        )!;
-    const purgeMade = (made: Record<string, Made>, nodeIds = Object.keys(made)) =>
+            nothingMade(),
+        );
+    const trashedAt = async (id: string) =>
+        (await rows([id])).get(id)!.trashedAt ?? new Date('2026-01-01');
+    /* As the caller's own trash answered it: the one standing now, unless `since` says another. */
+    const purgeMade = async (
+        made: Record<string, Made>,
+        { nodeIds = Object.keys(made), since }: { nodeIds?: string[]; since?: Date } = {},
+    ) =>
         drive.purgeNodes({
             workspaceId: owner.workspaceId,
             nodeIds,
             writer: owner.userId,
-            made: new Map(Object.entries(made)),
+            made: new Map(
+                await Promise.all(
+                    Object.entries(made).map(
+                        async ([id, what]) =>
+                            [id, { ...what, trashedAt: since ?? (await trashedAt(id)) }] as const,
+                    ),
+                ),
+            ),
         });
     /* A folder holding a file and a folder with a file of its own, as a run makes them. */
     async function extracted() {
@@ -583,12 +593,8 @@ describe('deleting what was made, and nothing else', () => {
             expiresAt: null,
         });
 
-    test('a folder still as it was made goes, and all it holds after it, put back and trashed again meanwhile', async () => {
+    test('a folder still as it was made goes, and all it holds after it', async () => {
         const { top, near, deep, made } = await extracted();
-        await trashEach([top.id]);
-        expect((await drive.restoreNode({ ...at(top.id), writer: owner.userId })).status).toBe(
-            'ok',
-        );
         await trashEach([top.id]);
         expect(summary(await purgeMade({ [top.id]: made }))).toEqual({ [top.id]: 'purged' });
         while (await drive.purgeDescendants());
@@ -654,13 +660,17 @@ describe('deleting what was made, and nothing else', () => {
         );
     });
 
-    test('put back, added to and trashed again between the look and the delete: it stays', async () => {
+    test('put back by someone it stays there, and trashed again by them it stays in the Trash', async () => {
         const { top, made } = await extracted();
         await trashEach([top.id]);
-        await drive.restoreNode({ ...at(top.id), writer: owner.userId });
-        await ok(move(await file(root), top));
+        const since = await trashedAt(top.id);
+        await ok(drive.restoreNode({ ...at(top.id), writer: owner.userId }));
+        expect(summary(await purgeMade({ [top.id]: made }, { since }))).toEqual({
+            [top.id]: 'refused not-trashed',
+        });
+        // Nothing in it changed, but this trash is theirs, not the one the clean-up made.
         await trashEach([top.id]);
-        expect(summary(await purgeMade({ [top.id]: made }))).toEqual({
+        expect(summary(await purgeMade({ [top.id]: made }, { since }))).toEqual({
             [top.id]: 'refused changed',
         });
     });
@@ -678,7 +688,9 @@ describe('deleting what was made, and nothing else', () => {
             [top.id]: made,
             [beside.id]: said(beside, root),
         };
-        expect(summary(await purgeMade(all, [...Object.keys(all), unsaid.id]))).toEqual({
+        expect(
+            summary(await purgeMade(all, { nodeIds: [...Object.keys(all), unsaid.id] })),
+        ).toEqual({
             [deep.id]: 'refused changed',
             [top.id]: 'refused changed',
             [beside.id]: 'purged',
@@ -710,49 +722,100 @@ describe('deleting what was made, and nothing else', () => {
                 workspaceId: owner.workspaceId,
                 nodeIds: [top.id],
                 writer: stranger.userId,
-                made: new Map([[top.id, said]]),
+                made: new Map([[top.id, { ...said, trashedAt: new Date() }]]),
             });
         for (const said of [made, { ...made, count: made.count + 1 }])
             expect(summary(await asked(said))).toEqual({ [top.id]: 'refused not-found' });
     });
 
-    test('a folder of ten thousand goes within the lock’s budget, and one more thing in it keeps it', async () => {
+    /* A folder of `count` things, itself included, all of them folders: and what was made of it. */
+    async function holding(count: number) {
         const [top] = await folders(root, 1);
         const [one] = await folders(top!, 1);
-        await db.transaction(async (tx) => {
+        const seq = await workspaceSeq();
+        const result = await db.transaction(async (tx) => {
             await tx.execute(sql`select set_config('hushos.numbers_by_hand', 'on', true)`);
-            await tx.execute(sql`
+            const { rows: inside } = await tx.execute<{ id: string }>(sql`
                 insert into drive_nodes
                 select (jsonb_populate_record(n, jsonb_build_object(
-                    'id', gen_random_uuid(), 'change_seq', 1000 + i))).*
-                from drive_nodes n, generate_series(1, 9999) i where n.id = ${one!.id}`);
+                    'id', gen_random_uuid(), 'change_seq', ${seq}::int + i))).*
+                from drive_nodes n, generate_series(1, ${count - 2}::int) i
+                where n.id = ${one!.id}
+                returning id`);
             await tx.execute(
-                sql`update workspaces set change_seq = 20000 where id = ${owner.workspaceId}`,
+                sql`update workspaces set change_seq = ${seq + count} where id = ${owner.workspaceId}`,
             );
+            return inside;
         });
-        const inside = await db
-            .select({ id: driveNodes.id })
-            .from(driveNodes)
-            .where(eq(driveNodes.parentId, top!.id));
-        expect(inside).toHaveLength(10_000);
         const made = madeOf(
             { id: top!.id, parentId: root.id },
-            ...inside.map(({ id }) => ({ id, parentId: top!.id })),
+            ...[one!, ...result].map(({ id }) => ({ id, parentId: top!.id })),
         );
-        await folders(one!, 1);
-        await trashEach([top!.id]);
-        expect(summary(await purgeMade({ [top!.id]: made }))).toEqual({
-            [top!.id]: 'refused changed',
+        expect(made.count).toBe(count);
+        return { top: top!, one: one!, made };
+    }
+
+    test('as many things as one request looks through go within the lock’s time, and one more keeps them', async () => {
+        const most = await holding(drive.MAX_MADE_ITEMS);
+        const over = await holding(drive.MAX_MADE_ITEMS + 1);
+        const added = await holding(10_000);
+        await folders(added.one, 1);
+        await trashEach([most.top.id, over.top.id, added.top.id]);
+        // Nothing in either changed, or one thing did.
+        for (const { top, made } of [over, added])
+            expect(summary(await purgeMade({ [top.id]: made }))).toEqual({
+                [top.id]: 'refused changed',
+            });
+        expect(summary(await purgeMade({ [most.top.id]: most.made }))).toEqual({
+            [most.top.id]: 'purged',
         });
-        const [added] = await db.select().from(driveNodes).where(eq(driveNodes.parentId, one!.id));
-        const all = madeWith(made, {
-            id: added!.id,
-            parentId: one!.id,
-            metadataVersion: 1,
-            versionId: null,
+    }, 60_000);
+
+    test('what is past one request’s share waits for the next, and goes then', async () => {
+        const first = await holding(15_000);
+        const second = await holding(15_000);
+        await trashEach([first.top.id, second.top.id]);
+        const both = { [first.top.id]: first.made, [second.top.id]: second.made };
+        expect(summary(await purgeMade(both))).toEqual({
+            [first.top.id]: 'purged',
+            [second.top.id]: 'refused busy',
         });
-        expect(summary(await purgeMade({ [top!.id]: all }))).toEqual({ [top!.id]: 'purged' });
-    }, 30_000);
+        expect(summary(await purgeMade({ [second.top.id]: second.made }))).toEqual({
+            [second.top.id]: 'purged',
+        });
+    }, 60_000);
+
+    test('the planner is only told how to read for the look itself, not for the delete after it', async () => {
+        const { top, made } = await extracted();
+        await trashEach([top.id]);
+        const since = await trashedAt(top.id);
+        const proto = pg.Client.prototype;
+        const query = Object.getOwnPropertyDescriptor(proto, 'query')!;
+        const original = query.value as (this: pg.Client, ...args: unknown[]) => unknown;
+        const scans: string[] = [];
+        Object.defineProperty(proto, 'query', {
+            ...query,
+            value: function (this: pg.Client, ...args: unknown[]) {
+                const asked = args[0] as { text?: string };
+                if (!asked.text?.startsWith('update "drive_nodes"'))
+                    return original.apply(this, args);
+                return (original.call(this, 'show enable_seqscan') as Promise<pg.QueryResult>).then(
+                    ({ rows: [row] }) => {
+                        scans.push(row.enable_seqscan);
+                        return original.apply(this, args);
+                    },
+                );
+            },
+        });
+        try {
+            expect(summary(await purgeMade({ [top.id]: made }, { since }))).toEqual({
+                [top.id]: 'purged',
+            });
+        } finally {
+            Object.defineProperty(proto, 'query', query);
+        }
+        expect(scans).toEqual(['on']);
+    });
 });
 
 describe('the workspace’s lock', () => {

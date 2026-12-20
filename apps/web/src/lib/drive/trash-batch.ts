@@ -400,7 +400,8 @@ export async function purgeBatch(
             parts.refuse,
         );
         for (const answer of again) latest.set(answer.node.id, answer);
-        if (!again.some(({ item }) => item?.status === 'purged')) break;
+        // An answer of any kind is further: one request looks through only so much (api.ts `made`).
+        if (again.every(({ item }) => item?.status === 'refused' && item.reason === 'busy')) break;
     }
     const answers = roots.map((node) => latest.get(node.id)!);
     return {

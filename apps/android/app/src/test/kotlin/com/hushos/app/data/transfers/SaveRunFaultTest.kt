@@ -82,7 +82,7 @@ class SaveRunFaultTest {
         /* After a fault is counted, outside the lock: the person's own act. */
         fun act(fault: Fault?) { if (fault in PEOPLE) interrupt?.invoke(fault!!) }
 
-        data class Node(var state: String, val parent: String, val version: String? = null)
+        data class Node(var state: String, val parent: String, val version: String? = null, var at: String? = null)
         data class Upload(var status: String, val nodeId: String, val version: Boolean, val parent: String)
         private val nodes = HashMap<String, Node>()
         private val uploads = HashMap<String, Upload>()
@@ -135,18 +135,20 @@ class SaveRunFaultTest {
         }
         fun create(id: String, parent: String) = synchronized(lock) { nodes[id] = Node("live", parent) }
         fun names(parent: String) = synchronized(lock) { nodes.filter { it.value.parent == parent && it.value.state == "live" }.keys.toList() }
-        fun trash(ids: List<String>) = synchronized(lock) {
+        /* `told`: what this very request moved, and when. */
+        fun trash(ids: List<String>, told: MutableMap<String, String>) = synchronized(lock) {
             ids.associateWith { id ->
                 val node = nodes[id]
+                if (node?.state == "live") told[id] = "trash-${++next}".also { node.at = it }
                 if (node != null && node.state != "purged") { node.state = "trash"; SaveItemFate.DONE } else SaveItemFate.GONE
             }
         }
         /* As the server does: each only while it is exactly what `made` says (null: whatever it holds). */
-        fun purge(ids: List<String>, made: Map<String, com.hushos.core.Made>?) = synchronized(lock) {
+        fun purge(ids: List<String>, made: Map<String, MadeAndTrashed>?) = synchronized(lock) {
             val now = nodes.filterKeys { !gone(it) }.map { (id, node) -> com.hushos.core.MadeItem(id, node.parent, 1u, node.version) }
             ids.associateWith { id ->
                 val node = nodes[id]
-                if (made != null && node?.state == "trash" && !stillMade(id, made[id], now)) SaveItemFate.CHANGED
+                if (made != null && node?.state == "trash" && !stillMade(id, made[id], node.at, now)) SaveItemFate.CHANGED
                 else if (node?.state == "trash") { node.state = "purged"; SaveItemFate.DONE } else SaveItemFate.GONE
             }
         }
@@ -242,8 +244,11 @@ class SaveRunFaultTest {
         override fun refreshFolder(folder: Opened): Opened = folder
         override fun abortUpload(uploadId: String, workspaceId: String): SaveAbortFate =
             runCatching { call(Point.ABORT, { world.abort(uploadId) }, { SaveAbortFate.DENIED }) }.getOrDefault(SaveAbortFate.UNKNOWN)
-        override fun trash(ids: List<String>, workspaceId: String) = call(Point.TRASH, { world.trash(ids) }, { ids.associateWith { SaveItemFate.REFUSED } })
-        override fun purge(ids: List<String>, made: Map<String, com.hushos.core.Made>?, workspaceId: String) = call(Point.PURGE, { world.purge(ids, made) }, { ids.associateWith { SaveItemFate.REFUSED } })
+        override fun trash(ids: List<String>, workspaceId: String, told: (String, String) -> Unit): Map<String, SaveItemFate> {
+            val moved = HashMap<String, String>()
+            return call(Point.TRASH, { world.trash(ids, moved) }, { ids.associateWith { SaveItemFate.REFUSED } }).also { moved.forEach(told) }
+        }
+        override fun purge(ids: List<String>, made: Map<String, MadeAndTrashed>?, workspaceId: String) = call(Point.PURGE, { world.purge(ids, made) }, { ids.associateWith { SaveItemFate.REFUSED } })
         override fun mayPurge(workspaceId: String): Boolean? = true
     }
 

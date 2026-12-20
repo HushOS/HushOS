@@ -204,7 +204,7 @@ import Testing
             return false
         }
         let answers = try reply(200, #"{"results":[{"id":"a","status":"trashed","trashedAt":"t","changeSeq":7},{"id":"b","status":"covered","by":"a"},{"id":"c","status":"refused","reason":"root","message":"No"},{"id":"d","status":"restored","changeSeq":9}]}"#)
-        #expect(answers == [.trashed(id: "a", changeSeq: 7), .covered(id: "b", by: "a"), .refused(id: "c", reason: "root", message: "No"), .restored(id: "d", changeSeq: 9)])
+        #expect(answers == [.trashed(id: "a", changeSeq: 7, at: "t"), .covered(id: "b", by: "a"), .refused(id: "c", reason: "root", message: "No"), .restored(id: "d", changeSeq: 9)])
         #expect(throws: DriveAPIError.self) { try reply(200, "<html>") }
     }
 

@@ -169,6 +169,12 @@ export type RunRow = {
      */
     made?: Record<string, Made>;
     /*
+     * The nodes a clean-up has put in the Trash, by id, with the time the server answered. One of them
+     * found out of it since was put back by someone: it is never trashed again. One trashed at
+     * another time was too, and then trashed by them: never deleted forever here.
+     */
+    trashed?: Record<string, string>;
+    /*
      * What made it, when the next open words its question by it: `extract`, a new folder and its
      * tree ("Extracting into a folder was interrupted"). A word, never a name.
      */

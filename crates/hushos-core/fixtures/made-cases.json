@@ -1,5 +1,5 @@
 {
-    "about": "What a save run's clean-up says it made (packages/crypto/src/drive/made.ts madeWith, crates/hushos-core/src/drive/made.rs made_with), which the server compares before it deletes it forever: each case's items, added one at a time, give `made`. The digests were computed with Python's hashlib from the rule in made.ts, by neither twin.",
+    "about": "What a save run's clean-up says it made (packages/crypto/src/drive/made.ts madeWith, crates/hushos-core/src/drive/made.rs made_with), which the server compares before it deletes it forever: each case's items, added one at a time under `made.key`, give `made`. The digests were computed with Python's hmac from the rule in made.ts, by neither twin.",
     "cases": [
         {
             "name": "one file",
@@ -12,8 +12,9 @@
                 }
             ],
             "made": {
+                "key": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b01",
                 "count": 1,
-                "digest": "0024168f54f5b86a801408e20fa139d9b916c0e1c5d3725945b844900ffa61f9"
+                "digest": "42c1533d8cc73ea120bb10b95264f5428e959d7c63c4a6bbee1270b20b87ec50"
             }
         },
         {
@@ -27,8 +28,9 @@
                 }
             ],
             "made": {
+                "key": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b01",
                 "count": 1,
-                "digest": "57df5d42f3814193914ea8051bf7abd444569bb1524de313a8908f8f4d34dcc0"
+                "digest": "61b6d50b1d9fa35463ac0110c0d4f26f49bd67ee4171e291d6542b210e371bb3"
             }
         },
         {
@@ -60,8 +62,9 @@
                 }
             ],
             "made": {
+                "key": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b01",
                 "count": 4,
-                "digest": "ef991b999e7760948cda738a91685a7074b45795218d24f2bc83ce5861299f25"
+                "digest": "e68177790b9c29d3d134c755ef6a07fd5212b2acafa7cc5f554f8f9f1d9e6dc9"
             }
         },
         {
@@ -93,8 +96,9 @@
                 }
             ],
             "made": {
+                "key": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b01",
                 "count": 4,
-                "digest": "ef991b999e7760948cda738a91685a7074b45795218d24f2bc83ce5861299f25"
+                "digest": "e68177790b9c29d3d134c755ef6a07fd5212b2acafa7cc5f554f8f9f1d9e6dc9"
             }
         },
         {
@@ -126,8 +130,9 @@
                 }
             ],
             "made": {
+                "key": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b01",
                 "count": 4,
-                "digest": "ef991b999e7760948cda738a91685a7074b45795218d24f2bc83ce5861299f25"
+                "digest": "e68177790b9c29d3d134c755ef6a07fd5212b2acafa7cc5f554f8f9f1d9e6dc9"
             }
         },
         {
@@ -159,8 +164,9 @@
                 }
             ],
             "made": {
+                "key": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b01",
                 "count": 4,
-                "digest": "ea46266f3be44266a7f414914dac14962ba536ffa3c771c71365645bcaba19f7"
+                "digest": "57f63d99b0f069ed1f1c5a5a98cfb320bfa84782e5e34750a7dbb19cad327fd1"
             }
         },
         {
@@ -192,8 +198,9 @@
                 }
             ],
             "made": {
+                "key": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b01",
                 "count": 4,
-                "digest": "3d85cbc54e8a0c7d939f293040eb54e81e6ff2cd80c07af86cadd3091b5dcd19"
+                "digest": "cbbd65797bbb3969340ba65dd8a02681e0a74cc49265f054edd51279ffadd67e"
             }
         },
         {
@@ -225,8 +232,9 @@
                 }
             ],
             "made": {
+                "key": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b01",
                 "count": 4,
-                "digest": "762d9b6a712c34ce2e7b2d959cb50d00466c9d452734cb0bff97e917b478108a"
+                "digest": "97f036a1dc2fe61562a4d04e55cd942b26a7d595192c827d59d478c766ac6ae2"
             }
         },
         {
@@ -258,8 +266,9 @@
                 }
             ],
             "made": {
+                "key": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b01",
                 "count": 4,
-                "digest": "8fcdc1987a74bb0a7607e2811e0db012b21011c95b92e4f1ad4703a696389f6c"
+                "digest": "f36cbb91f0f799aa9565b9279940ae53a20846959c7fd2c0c6ac8cd85ed4d58c"
             }
         },
         {
@@ -285,8 +294,43 @@
                 }
             ],
             "made": {
+                "key": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b01",
                 "count": 3,
-                "digest": "57df5d42f3814193914ea8051bf7abd444569bb1524de313a8908f8f4d34dcc0"
+                "digest": "61b6d50b1d9fa35463ac0110c0d4f26f49bd67ee4171e291d6542b210e371bb3"
+            }
+        },
+        {
+            "name": "the same tree under another key",
+            "items": [
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "parentId": "0a1b2c3d-0000-4000-8000-0000000000f0",
+                    "metadataVersion": 1,
+                    "versionId": null
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000002",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": null
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000003",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000001",
+                    "metadataVersion": 1,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000a3"
+                },
+                {
+                    "id": "0a1b2c3d-0000-4000-8000-000000000004",
+                    "parentId": "0a1b2c3d-0000-4000-8000-000000000002",
+                    "metadataVersion": 1,
+                    "versionId": "0a1b2c3d-0000-4000-8000-0000000000a4"
+                }
+            ],
+            "made": {
+                "key": "0000000000000000000000000000000000000000000000000000000000000000",
+                "count": 4,
+                "digest": "1442bad83a8ec9cd24d9966fe3c218158873cc8de645def3657c375d7e0ac6f9"
             }
         }
     ]

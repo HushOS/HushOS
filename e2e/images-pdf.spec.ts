@@ -11,7 +11,13 @@ import {
     looksUpright,
     readPdf,
 } from '../apps/web/src/lib/images-pdf/pdf-reader.testkit';
-import { e2eDatabase, grip, newPersistentContext, registerAccount } from './helpers';
+import {
+    e2eDatabase,
+    grip,
+    holdFirstLanded,
+    newPersistentContext,
+    registerAccount,
+} from './helpers';
 
 /*
  * One PDF from a selection of images (docs/file-tools-design.md, section 7 (b)): three images
@@ -235,6 +241,14 @@ test('a run cancelled while its PDF uploads leaves nothing', async () => {
     await expect(row(page, 'Cancelled.pdf')).toHaveCount(0);
     // A cancelled run leaves no record behind to ask about.
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
+});
+
+test('a run cancelled as its PDF landed leaves nothing, not in the Trash either', async () => {
+    const run = await holdFirstLanded(page);
+    await onePdf(page, ['page-1.jpg', 'page-2.jpg']);
+    await dialog(page).getByRole('textbox', { name: 'Name' }).fill('Landed.pdf');
+    await dialog(page).getByRole('button', { name: 'Make PDF' }).click();
+    await run.cancel('Making Landed.pdf');
 });
 
 function storage() {

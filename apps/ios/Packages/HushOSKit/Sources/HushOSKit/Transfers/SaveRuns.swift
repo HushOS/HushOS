@@ -83,6 +83,15 @@ final class SentIds: @unchecked Sendable {
     func add(_ more: [String]) { lock.withLock { held.formUnion(more) } }
 }
 
+/* When a clean-up's items went to the Trash, by id (its trash's answers, and those of one before it). */
+final class TrashTimes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: [String: String]
+    init(_ held: [String: String]) { self.held = held }
+    var all: [String: String] { lock.withLock { held } }
+    func moved(_ id: String, _ at: String) { lock.withLock { held[id] = at } }
+}
+
 /* The ids begin made, handed from the upload's closure to the run. */
 final class BegunBox: @unchecked Sendable {
     private let lock = NSLock()
@@ -146,16 +155,29 @@ public struct SaveRunRow: Codable, Equatable, Sendable {
      * to delete forever that and nothing more. One with none is only ever put in the Trash.
      */
     public var made: [String: Made]?
+    /*
+     * The nodes a clean-up has put in the Trash, by id, with the time the server answered. One of them found out of it since
+     * was put back by someone: it is never trashed again. One trashed at another time was too, and then trashed by them:
+     * never deleted forever here.
+     */
+    public var trashed: [String: String]?
+}
+
+/* What a clean-up says of an item: what the run made of it, and when its own trash moved it there. */
+public struct MadeAndTrashed: Equatable, Sendable {
+    public let made: Made
+    public let trashedAt: String
 }
 
 extension Made: @retroactive Codable {
-    private enum Keys: CodingKey { case count, digest }
+    private enum Keys: CodingKey { case key, count, digest }
     public init(from decoder: Decoder) throws {
         let held = try decoder.container(keyedBy: Keys.self)
-        self.init(count: try held.decode(UInt32.self, forKey: .count), digest: try held.decode(String.self, forKey: .digest))
+        self.init(key: try held.decode(String.self, forKey: .key), count: try held.decode(UInt32.self, forKey: .count), digest: try held.decode(String.self, forKey: .digest))
     }
     public func encode(to encoder: Encoder) throws {
         var held = encoder.container(keyedBy: Keys.self)
+        try held.encode(key, forKey: .key)
         try held.encode(count, forKey: .count)
         try held.encode(digest, forKey: .digest)
     }
@@ -484,9 +506,9 @@ public enum SaveRoom: Sendable, Equatable {
 /* `held`: a family manager paused this person's changes (403 `held`): refused until the hold lifts, nothing ended. */
 /*
  * `changed`: not what the run made any more, so the server deleted nothing of it; `unchecked`: a server from before it
- * could tell, which deleted nothing either. Both are left in the Trash.
+ * could tell, which deleted nothing either. Both are left in the Trash. `putBack`: no longer in it, so someone took it out.
  */
-public enum SaveItemFate: Sendable, Equatable { case done, gone, refused, denied, held, changed, unchecked }
+public enum SaveItemFate: Sendable, Equatable { case done, gone, refused, denied, held, changed, unchecked, putBack }
 
 /* What a run asks of the drive. The vault is one; tests stand one in. */
 public protocol SaveRunWriter: Sendable {
@@ -524,9 +546,11 @@ public protocol SaveRunWriter: Sendable {
      * between two sends nothing more; what goes unsent is `refused` (an abort `unknown`), left for later.
      */
     func abortUpload(_ uploadId: String, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async -> DriveAPI.AbortFate
-    func trash(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate]
-    /* `made`: what the run made of each, deleted only while it is still that; nil when the person asked for all in them to go. */
-    func purge(_ ids: [String], as made: [String: Made]?, in workspaceId: String,
+    /* `told`: each item this very request moved, and when. */
+    func trash(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool,
+               told: @escaping @Sendable (String, String) -> Void) async throws -> [String: SaveItemFate]
+    /* `made`: what the run made of each and when it trashed it, deleted only while both are still so; nil when the person asked for all in them to go. */
+    func purge(_ ids: [String], as made: [String: MadeAndTrashed]?, in workspaceId: String,
                while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate]
     /* Whether the server lets this person delete forever there: a member (their own Drive, a family's folder). */
     /* Nil when that isn't known (no answer, or a family folder whose family hasn't synced yet): the row is kept, asked again later. */
@@ -539,14 +563,16 @@ public protocol SaveRunWriter: Sendable {
  * longer the person's, and the row goes. `keptInTrash`: something the run made isn't, or may
  * not be, only what it made any more, so it is left in the Trash, to be put back from there,
  * and never deleted forever (the row goes; the web's `kept-in-trash`). `uncheckedInTrash`:
- * left there the same, since the server is from before it could tell.
+ * left there the same, since the server is from before it could tell. `putBack`: someone took
+ * some of it out of the Trash again, so that is left where they put it (the row goes).
  */
 public enum SaveCleanup: Sendable, Equatable {
-    case deleted, trashed, nothing, left, noAccess, kept, keptInTrash, uncheckedInTrash
+    case deleted, trashed, nothing, left, noAccess, kept, keptInTrash, uncheckedInTrash, putBack
 
     /* Something of it is still somewhere: said beside a failure's own words. */
-    var leavesSome: Bool { self == .left || inTrash }
-    var inTrash: Bool { self == .keptInTrash || self == .uncheckedInTrash }
+    var leavesSome: Bool { self == .left || keeps }
+    /* Settled, with something of it kept where the person can find it. */
+    var keeps: Bool { self == .keptInTrash || self == .uncheckedInTrash || self == .putBack }
 }
 
 /* What Keep did: kept (now, or already, perhaps from another screen), gone (deleted meanwhile), or signed out first. */
@@ -667,7 +693,8 @@ public enum SaveRuns {
             : remains == .noAccess ? " Some of what was made may still be there, and you can no longer remove it."
             : remains == .nothing ? " Some of what was made may still be there."
             : remains == .keptInTrash ? " What was made is in the Trash, not deleted, since it may have changed."
-            : remains == .uncheckedInTrash ? " What was made is in the Trash, not deleted, since HushOS couldn’t check what’s in it." : ""
+            : remains == .uncheckedInTrash ? " What was made is in the Trash, not deleted, since HushOS couldn’t check what’s in it."
+            : remains == .putBack ? " Some of what was made was put back from the Trash, so it’s still there." : ""
         let opening: String
         switch reason {
         case .cancelled: opening = "Cancelled."
@@ -866,8 +893,15 @@ public enum SaveRuns {
         let mayExist = Set((row.uncertain ?? [:]).filter { now.timeIntervalSince($0.value) < creationSettle }.keys)
         // Offered as a folder found since, with how many items it holds (`holds`): the answer was for them all.
         let cleaned = await clean(row, writer: writer, journal: journal, versions: [], completing: nil, published: nil, mayExist: mayExist,
-                                  everything: row.holds != nil || row.uncounted == true, stillOn: { journal.stillOn })
+                                  everything: row.holds != nil || row.uncounted == true, stillOn: { journal.stillOn },
+                                  onTrashed: { times in
+                                      var next = row
+                                      next.trashed = times
+                                      journal.swap(row, next)
+                                  })
         guard journal.stillOn else { return .left }
+        // As its trash left it on disk (onTrashed).
+        let row = journal.list().first { $0.id == row.id } ?? row
         // Kept only to wait for folders that may still land, all else done: the row names just those, with the person's
         // answer, and later opens only look for them (interrupted).
         if cleaned.cleanup == .left, let waitingOn = cleaned.onlyWaitingOn {
@@ -947,7 +981,8 @@ public enum SaveRuns {
      */
     static func clean(_ row: SaveRunRow, writer: SaveRunWriter, journal: SaveRunJournal, versions: Set<String>,
                       completing: Set<String>?, published: Set<String>?, asked: [String: DriveAPI.AbortFate] = [:],
-                      mayExist: Set<String> = [], everything: Bool = false, stillOn: @escaping @Sendable () -> Bool) async
+                      mayExist: Set<String> = [], everything: Bool = false, stillOn: @escaping @Sendable () -> Bool,
+                      onTrashed: @escaping @Sendable ([String: String]) -> Void = { _ in }) async
         -> (cleanup: SaveCleanup, kept: Int, uncertain: Int, remains: SaveCleanup?, waiting: Bool, onlyWaitingOn: [String]?, held: Bool) {
         var unsettled = false
         var denied = false
@@ -1014,8 +1049,9 @@ public enum SaveRuns {
         let notFound = SentIds()
         guard stillOn() else { return signedOutNow() }
         let discarded = await discard(row.nodeIds, in: row.workspaceId, writer: writer, notFound: notFound, stillOn: stillOn, held: held,
-                                      published: published, destinations: row.destinations ?? [], made: everything ? nil : row.made ?? [:])
-        removed = discarded == .deleted || discarded == .nothing || discarded.inTrash
+                                      published: published, destinations: row.destinations ?? [], made: everything ? nil : row.made ?? [:],
+                                      trashed: row.trashed ?? [:], onTrashed: onTrashed)
+        removed = discarded == .deleted || discarded == .nothing || discarded.keeps
         guard stillOn() else { return signedOutNow() }
         // A folder whose creation got no answer, not found now: the server may still be making it. The row stays.
         let waitingOn = mayExist.intersection(notFound.ids).sorted()
@@ -1036,18 +1072,34 @@ public enum SaveRuns {
         // Said by whether anything may remain: a pause that kept only a reservation (a version never published) keeps
         // the row for later but says nothing remains.
         let pausedHere = held.isHeld && cleanup == .left && someRemain
-        let remains: SaveCleanup? = pausedHere ? .left : someRemain ? (cleanup == .left ? .left : .noAccess) : discarded.inTrash ? discarded : nil
+        let remains: SaveCleanup? = pausedHere ? .left : someRemain ? (cleanup == .left ? .left : .noAccess) : discarded.keeps ? discarded : nil
         return (cleanup, kept, uncertain, remains, waiting, onlyWaitingOn, pausedHere)
     }
 
     /* `made`: what each of `ids` is deleted as (SaveRunRow.made); nil when the person was told all in it goes. */
     static func discard(_ ids: [String], in workspaceId: String, writer: SaveRunWriter, notFound: SentIds? = nil,
                         stillOn: @escaping @Sendable () -> Bool, held: HeldFlag? = nil, published: Set<String>? = nil,
-                        destinations: [String] = [], made: [String: Made]?) async -> SaveCleanup {
+                        destinations: [String] = [], made: [String: Made]?, trashed before: [String: String] = [:],
+                        onTrashed: @escaping @Sendable ([String: String]) -> Void = { _ in }) async -> SaveCleanup {
         guard !ids.isEmpty else { return .nothing }
         do {
             guard stillOn() else { return .left }
-            var trashed = try await writer.trash(ids, in: workspaceId, while: stillOn)
+            // One it put there before isn't trashed again: out of the Trash now, someone took it out.
+            let moved = TrashTimes(before)
+            let asked = ids.filter { before[$0] == nil }
+            // On disk before anything else, one batch's when the next got no answer too: a clean-up cut short here is taken up
+            // from it by the next launch.
+            func keep() { if moved.all.count > before.count, stillOn() { onTrashed(moved.all) } }
+            var trashed: [String: SaveItemFate] = [:]
+            do {
+                if !asked.isEmpty { trashed = try await writer.trash(asked, in: workspaceId, while: stillOn, told: moved.moved) }
+            } catch {
+                keep()
+                throw error
+            }
+            keep()
+            for id in ids where before[id] != nil { trashed[id] = .done }
+            let times = moved.all
             // A family manager's pause: nothing ended, the rest is left for after the hold.
             if ids.contains(where: { trashed[$0] == .held }) {
                 held?.hold()
@@ -1074,16 +1126,23 @@ public enum SaveRuns {
             guard mayPurge else { return .trashed }
             guard stillOn() else { return .left }
             // Deleted forever only while it is still what the run made, which the server decides as it deletes it: anyone may
-            // have added to it, saved over it or renamed it meanwhile. What this run has no record of is never asked for.
-            let going = inTrash.filter { made == nil || made?[$0] != nil }
+            // have added to it, saved over it or renamed it meanwhile, or put it back and trashed it again. What this run has no
+            // record of making or trashing is never asked for.
+            let said = made.map { made in
+                Dictionary(uniqueKeysWithValues: inTrash.compactMap { id in
+                    made[id].flatMap { what in times[id].map { (id, MadeAndTrashed(made: what, trashedAt: $0)) } }
+                })
+            }
+            let going = inTrash.filter { said == nil || said?[$0] != nil }
             if going.isEmpty { return .keptInTrash }
-            let purged = try await writer.purge(going, as: made, in: workspaceId, while: stillOn)
+            let purged = try await writer.purge(going, as: said, in: workspaceId, while: stillOn)
             if going.contains(where: { purged[$0] == .held }) {
                 held?.hold()
                 return .left
             }
             let answers = going.map { purged[$0] ?? .refused }
-            guard answers.allSatisfy({ [.done, .gone, .changed, .unchecked].contains($0) }) else { return .left }
+            guard answers.allSatisfy({ [.done, .gone, .changed, .unchecked, .putBack].contains($0) }) else { return .left }
+            if answers.contains(.putBack) { return .putBack }
             if answers.contains(.unchecked) { return .uncheckedInTrash }
             return going.count < inTrash.count || answers.contains(.changed) ? .keptInTrash : .deleted
         } catch {
@@ -1170,8 +1229,8 @@ final class RunState: @unchecked Sendable {
     private var landing: [String: MadeItem] = [:]
     private func note(_ item: MadeItem) {
         let top = topOf[item.parentId] ?? item.id
-        let held = top == item.id ? nil : row.made?[top]
-        row.made = (row.made ?? [:]).merging([top: try? madeWith(made: held, item: item)].compactMapValues { $0 }) { $1 }
+        guard let held = top == item.id ? try? nothingMade() : row.made?[top], let made = try? madeWith(made: held, item: item) else { return }
+        row.made = (row.made ?? [:]).merging([top: made]) { $1 }
     }
     private func land(_ uploadId: String) {
         if let item = landing.removeValue(forKey: uploadId) { note(item) }
@@ -1186,6 +1245,13 @@ final class RunState: @unchecked Sendable {
             guard topOf[parent] != nil else { return }
             note(Self.folder(id, in: parent))
             if !sealed { try? journal.put(row) }
+        }
+    }
+    /* What the stop's clean-up put in the Trash, kept in the row it may leave: the one write after the seal. */
+    func trashed(_ times: [String: String]) {
+        lock.withLock {
+            row.trashed = times
+            try? journal.put(row)
         }
     }
     /* All of it, those uploads included whose abort said they had finished. */
@@ -1592,7 +1658,8 @@ public actor SaveRun {
             let done = await stopping.value
             if !state.abandoned,
                await SaveRuns.discard([made.id], in: state.snapshot.workspaceId, writer: writer, stillOn: { state.journal.stillOn },
-                                      destinations: state.snapshot.destinations ?? [], made: state.snapshot.made ?? [:]) == .left {
+                                      destinations: state.snapshot.destinations ?? [], made: state.snapshot.made ?? [:],
+                                      trashed: state.snapshot.trashed ?? [:], onTrashed: { state.trashed($0) }) == .left {
                 state.keepLate(made.id, stopKeptRow: done.cleanup == .left)
             }
             throw done
@@ -1762,7 +1829,8 @@ public actor SaveRun {
                     // Not after a sign-out: the session that could is ending, and nothing is deleted for it.
                     if tracked, !state.abandoned,
                        await SaveRuns.discard([landed.id], in: state.snapshot.workspaceId, writer: writer, stillOn: { state.journal.stillOn },
-                                              destinations: state.snapshot.destinations ?? [], made: state.snapshot.made ?? [:]) == .left {
+                                              destinations: state.snapshot.destinations ?? [], made: state.snapshot.made ?? [:],
+                                      trashed: state.snapshot.trashed ?? [:], onTrashed: { state.trashed($0) }) == .left {
                         state.keepLate(landed.id, stopKeptRow: done.cleanup == .left)
                     }
                     throw done
@@ -1850,7 +1918,7 @@ public actor SaveRun {
             row.made = state.made(finished: asked.filter { $0.value == .finished }.map(\.key))
             let (cleanup, kept, uncertain, remains, _, _, held) = await SaveRuns.clean(row, writer: writer, journal: state.journal, versions: state.versionUploads,
                                                                            completing: state.completingUploads, published: state.published,
-                                                                           asked: asked, mayExist: state.mayExist, stillOn: stillOn)
+                                                                           asked: asked, mayExist: state.mayExist, stillOn: stillOn, onTrashed: { state.trashed($0) })
             let total = keptBefore + kept
             var done = SaveRunStopped(reason: reason, message: SaveRuns.words(reason, shared: shared, failure: failure, kept: total, uncertain: uncertain,
                                                                               remains: remains, held: held),
@@ -2073,14 +2141,16 @@ extension Vault: SaveRunWriter {
      * entry whether it writes as a family's (familyTarget), so the final gate lets a family folder's clean-up through, and
      * refuses it (the clean-up left for later) while the folder may not be written.
      */
-    public func trash(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] {
+    public func trash(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool,
+                      told: @escaping @Sendable (String, String) -> Void) async throws -> [String: SaveItemFate] {
         try await writing {
             _ = try familyTarget(workspaceId)
-            return try await trashNow(ids, in: workspaceId, stillOn)
+            return try await trashNow(ids, in: workspaceId, stillOn, told)
         }
     }
 
-    private func trashNow(_ ids: [String], in workspaceId: String, _ stillOn: () -> Bool) async throws -> [String: SaveItemFate] {
+    private func trashNow(_ ids: [String], in workspaceId: String, _ stillOn: () -> Bool,
+                          _ told: (String, String) -> Void) async throws -> [String: SaveItemFate] {
         var fates: [String: SaveItemFate] = [:]
         for start in stride(from: 0, to: ids.count, by: TrashBatch.maxBatch) {
             let batch = Array(ids[start ..< min(ids.count, start + TrashBatch.maxBatch)])
@@ -2135,7 +2205,10 @@ extension Vault: SaveRunWriter {
             }
             for answer in answers {
                 switch answer {
-                case .trashed, .covered: fates[answer.id] = .done
+                case let .trashed(id, _, at):
+                    fates[id] = .done
+                    if !at.isEmpty { told(id, at) }
+                case .covered: fates[answer.id] = .done
                 case let .refused(id, reason, _): fates[id] = reason == "trashed" ? .done : reason == "not-found" ? .gone : .refused
                 case .restored, .purged: fates[answer.id] = .refused
                 }
@@ -2145,7 +2218,7 @@ extension Vault: SaveRunWriter {
     }
 
     /* As trash: a write in its own scope, through the family's gate. */
-    public func purge(_ ids: [String], as made: [String: Made]?, in workspaceId: String,
+    public func purge(_ ids: [String], as made: [String: MadeAndTrashed]?, in workspaceId: String,
                       while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] {
         try await writing {
             _ = try familyTarget(workspaceId)
@@ -2159,7 +2232,7 @@ extension Vault: SaveRunWriter {
      * purge-batch). What a request had no time for (`busy`) is sent again while that gets further. A server from before this
      * refuses the request rather than delete without looking, so all of it is `unchecked` and stays in the Trash.
      */
-    private func purgeMade(_ ids: [String], as made: [String: Made], in workspaceId: String, _ stillOn: () -> Bool) async throws -> [String: SaveItemFate] {
+    private func purgeMade(_ ids: [String], as made: [String: MadeAndTrashed], in workspaceId: String, _ stillOn: () -> Bool) async throws -> [String: SaveItemFate] {
         var fates: [String: SaveItemFate] = [:]
         for start in stride(from: 0, to: ids.count, by: TrashBatch.maxBatch) {
             var waiting = Array(ids[start ..< min(ids.count, start + TrashBatch.maxBatch)])
@@ -2184,7 +2257,7 @@ extension Vault: SaveRunWriter {
                     case .purged(let id):
                         remove(id, in: workspaceId)
                         fates[id] = .done
-                    case let .refused(id, reason, _): fates[id] = reason == "changed" ? .changed : reason == "not-found" ? .gone : .refused
+                    case let .refused(id, reason, _): fates[id] = reason == "changed" ? .changed : reason == "not-trashed" ? .putBack : reason == "not-found" ? .gone : .refused
                     case .covered, .trashed, .restored: break
                     }
                 }

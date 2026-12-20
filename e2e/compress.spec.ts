@@ -14,7 +14,14 @@ import { basename, dirname, join } from 'node:path';
 import { S3Client, SQL } from 'bun';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { CANARY as CANARY_TEXT } from './fixtures/archives/make';
-import { e2eDatabase, grip, newPersistentContext, registerAccount, rightClick } from './helpers';
+import {
+    e2eDatabase,
+    grip,
+    holdFirstLanded,
+    newPersistentContext,
+    registerAccount,
+    rightClick,
+} from './helpers';
 
 /*
  * Compress (docs/file-tools-design.md, section 7 (f)): a folder of mixed files (a text file, a JPEG,
@@ -342,6 +349,15 @@ test('a cancel half-way leaves no file and no open upload', async () => {
     await page.reload();
     await expect(row(page, 'Mixed.zip')).toBeVisible({ timeout: 60_000 });
     await expect(row(page, 'Mixed (2).zip')).toHaveCount(0);
+});
+
+test('a cancel as the zip landed leaves nothing, not in the Trash either', async () => {
+    test.setTimeout(600_000);
+    const run = await holdFirstLanded(page);
+    await openCompress(page, 'Mixed');
+    await expect(dialog(page).getByLabel('Name')).toHaveValue('Mixed (2).zip', { timeout: 30_000 });
+    await dialog(page).getByRole('button', { name: 'Continue' }).click();
+    await run.cancel('Compressing Mixed (2).zip');
 });
 
 test('no plaintext reaches storage: not the store, IndexedDB, Cache Storage, the private file system or the profile', async () => {

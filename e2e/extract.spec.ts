@@ -12,7 +12,14 @@ import {
     streamedFile,
     writeFixture,
 } from './fixtures/archives/make';
-import { e2eDatabase, grip, newPersistentContext, openFolder, registerAccount } from './helpers';
+import {
+    e2eDatabase,
+    grip,
+    holdFirstLanded,
+    newPersistentContext,
+    openFolder,
+    registerAccount,
+} from './helpers';
 
 /*
  * Extract (docs/file-tools-design.md, section 7 (d)), against e2e/fixtures/archives and their
@@ -467,6 +474,13 @@ test('a cancel leaves in the Trash, not deleted, a folder in which another tab s
         createHash('sha256').update('written since\n').digest('hex'),
     );
     await other.close();
+});
+
+test('a cancel once the first file landed leaves nothing, not in the Trash either', async () => {
+    const run = await holdFirstLanded(page);
+    await openExtract(page, 'extract-tree.zip');
+    await dialog(page).getByRole('button', { name: 'Extract', exact: true }).click();
+    await run.cancel('Extracting extract-tree.zip');
 });
 
 test('no plaintext reaches storage: not the store, IndexedDB, Cache Storage, the private file system or the profile', async () => {

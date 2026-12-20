@@ -71,7 +71,7 @@ final class FaultWorld: @unchecked Sendable {
     func onInterrupt(_ hook: @escaping @Sendable (Fault) -> Void) { lock.withLock { interrupt = hook } }
     func signOut() { lock.withLock { signedOut = true } }
 
-    struct Node { var state: String; let parent: String; let name: String; var version: String? }
+    struct Node { var state: String; let parent: String; let name: String; var version: String?; var at: String? }
     struct Upload { var status: String; let nodeId: String; let version: Bool; let parent: String }
     private var nodes: [String: Node] = [:]
     private var uploads: [String: Upload] = [:]
@@ -146,26 +146,33 @@ final class FaultWorld: @unchecked Sendable {
     func names(in parent: String) -> [String] {
         lock.withLock { nodes.values.filter { $0.parent == parent && $0.state == "live" }.map(\.name) }
     }
-    func trash(_ ids: [String]) -> [String: SaveItemFate] {
+    /* `told`: what this very request moved, and when. */
+    func trash(_ ids: [String]) -> (fates: [String: SaveItemFate], told: [String: String]) {
         lock.withLock {
             var fates: [String: SaveItemFate] = [:]
+            var told: [String: String] = [:]
             for id in ids {
                 if var node = nodes[id], node.state != "purged" {
+                    if node.state == "live" {
+                        next += 1
+                        node.at = "trash-\(next)"
+                        told[id] = node.at
+                    }
                     node.state = "trash"
                     nodes[id] = node
                     fates[id] = .done
                 } else { fates[id] = .gone }
             }
-            return fates
+            return (fates, told)
         }
     }
     /* As the server does: each only while it is exactly what `made` says (nil: whatever it holds). */
-    func purge(_ ids: [String], as made: [String: Made]?) -> [String: SaveItemFate] {
+    func purge(_ ids: [String], as made: [String: MadeAndTrashed]?) -> [String: SaveItemFate] {
         lock.withLock {
             let now = nodes.filter { !gone($0.key) }.map { MadeItem(id: $0.key, parentId: $0.value.parent, metadataVersion: 1, versionId: $0.value.version) }
             var fates: [String: SaveItemFate] = [:]
             for id in ids {
-                if let made, nodes[id]?.state == "trash", !stillMade(id, made[id], among: now) {
+                if let made, nodes[id]?.state == "trash", !stillMade(id, made[id], nodes[id]?.at, among: now) {
                     fates[id] = .changed
                 } else if var node = nodes[id], node.state == "trash" {
                     node.state = "purged"
@@ -287,11 +294,14 @@ struct FaultyDrive: SaveRunWriter {
         guard stillOn() else { return .unknown }
         return (try? await call(.abort, { world.abort(uploadId) }, refused: { .denied })) ?? .unknown
     }
-    func trash(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] {
+    func trash(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool,
+               told: @escaping @Sendable (String, String) -> Void) async throws -> [String: SaveItemFate] {
         guard stillOn() else { return Dictionary(uniqueKeysWithValues: ids.map { ($0, .refused) }) }
-        return try await call(.trash, { world.trash(ids) }, refused: { Dictionary(uniqueKeysWithValues: ids.map { ($0, .refused) }) })
+        let answer = try await call(.trash, { world.trash(ids) }, refused: { (fates: Dictionary(uniqueKeysWithValues: ids.map { ($0, .refused) }), told: [:]) })
+        for (id, at) in answer.told { told(id, at) }
+        return answer.fates
     }
-    func purge(_ ids: [String], as made: [String: Made]?, in workspaceId: String,
+    func purge(_ ids: [String], as made: [String: MadeAndTrashed]?, in workspaceId: String,
                while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] {
         guard stillOn() else { return Dictionary(uniqueKeysWithValues: ids.map { ($0, .refused) }) }
         return try await call(.purge, { world.purge(ids, as: made) }, refused: { Dictionary(uniqueKeysWithValues: ids.map { ($0, .refused) }) })

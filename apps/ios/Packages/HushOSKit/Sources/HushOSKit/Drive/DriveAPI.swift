@@ -456,12 +456,15 @@ public final class DriveAPI: Sendable {
 
     /*
      * Deletes forever what a clean-up made, each item only while it is still that (packages/drive/src/api.ts, purge-batch).
-     * Sent without `nodeIds`, so a server from before it refuses the body (400 or 422) and deletes nothing: Unsupported.
+     * Sent without `nodeIds`, so a server from before it refuses the body (422; 413 where it is past that server's smaller
+     * cap) and deletes nothing: Unsupported.
      */
-    public func purgeMade(workspaceId: String, made: [(id: String, as: Made)]) async throws -> [TrashBatch.Answer] {
-        let items = made.map { ["id": $0.id, "count": $0.as.count, "digest": $0.as.digest] as [String: Any] }
+    public func purgeMade(workspaceId: String, made: [(id: String, as: MadeAndTrashed)]) async throws -> [TrashBatch.Answer] {
+        let items = made.map { id, what in
+            ["id": id, "trashedAt": what.trashedAt, "key": what.made.key, "count": what.made.count, "digest": what.made.digest] as [String: Any]
+        }
         let (status, data) = try await send(try mutation("/workspaces/\(workspaceId)/purge-batch", body: ["made": items]))
-        if status == 400 || status == 422 { throw TrashBatch.Unsupported() }
+        if status == 413 || status == 422 { throw TrashBatch.Unsupported() }
         return try TrashBatch.answers(status: status, data: data, session: session.tag)
     }
 

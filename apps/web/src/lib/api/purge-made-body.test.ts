@@ -11,7 +11,15 @@ import { loadApi, type ApiRoute } from '@/test/api-app';
  */
 
 const ID = '00000000-0000-4000-8000-000000000001';
-const made = [{ id: ID, count: 3, digest: 'ab'.repeat(32) }];
+const made = [
+    {
+        id: ID,
+        trashedAt: new Date().toISOString(),
+        key: 'cd'.repeat(32),
+        count: 3,
+        digest: 'ab'.repeat(32),
+    },
+];
 
 type Route = ApiRoute & { hooks: { body?: unknown } };
 
@@ -44,7 +52,9 @@ test('a delete forever takes ids, or what was made of each, which is never dropp
     for (const wrong of [
         { ...made[0], count: 0 },
         { ...made[0], digest: 'ab' },
-        { id: ID, count: 3 },
+        { ...made[0], key: undefined },
+        { ...made[0], trashedAt: undefined },
+        { ...made[0], trashedAt: 'yesterday' },
     ])
         expect(await send({ made: [wrong] })).toBe(422);
     // What every release before took, as restore still does: ids, or nothing happens.

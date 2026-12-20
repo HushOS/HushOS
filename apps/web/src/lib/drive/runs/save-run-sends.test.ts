@@ -1,11 +1,17 @@
-import { DriveApiError, type PurgeBatchItem, type TrashBatchItem } from '@hushos/drive/api';
+import {
+    DriveApiError,
+    type PurgeBatchItem,
+    type PurgeRefusal,
+    type TrashBatchItem,
+} from '@hushos/drive/api';
 import { MAX_TRASH_BATCH } from '@hushos/drive/protocol';
 import { describe, expect, test } from 'vitest';
 import { cleanUpSends, type CleanUpClient } from '@/lib/drive/runs/save-run-sends';
 
 /* A clean-up nobody asked for never sends the plain delete. */
 const neverAsked = () => Promise.reject(new Error('A plain delete forever was sent.'));
-const made = { 'node-a': { count: 2, digest: 'ab' } };
+const what = { trashedAt: 'then', key: 'cd', count: 2, digest: 'ab' };
+const made = { 'node-a': what };
 
 /*
  * A save run's clean-up after a sign-out: nothing more is sent for that session, between two
@@ -53,7 +59,7 @@ describe('a sign-out during a clean-up', () => {
     test(`during the first of two trash batches (${MAX_TRASH_BATCH + 1} ids): no second is sent`, async () => {
         const { sent, sends } = session();
         const ids = Array.from({ length: MAX_TRASH_BATCH + 1 }, (_, i) => `node-${i}`);
-        const fates = await sends.trash('ws', ids);
+        const fates = await sends.trash('ws', ids, () => {});
         expect(sent).toEqual([`trash ${MAX_TRASH_BATCH}`]);
         expect(fates.get(ids[MAX_TRASH_BATCH]!)).toBe('refused');
     });
@@ -149,7 +155,7 @@ describe('a family folder that may not be changed', () => {
     test('read-only or re-keyed from the start: nothing is trashed or deleted forever', async () => {
         const { sent, sends } = family([changed]);
         const ids = Array.from({ length: MAX_TRASH_BATCH + 1 }, (_, i) => `node-${i}`);
-        const trashed = await sends.trash('ws-family', ids);
+        const trashed = await sends.trash('ws-family', ids, () => {});
         expect([...trashed.values()].every((fate) => fate === 'refused')).toBe(true);
         const purged = await sends.purge('ws-family', ['node-a'], made);
         expect(purged.get('node-a')).toBe('refused');
@@ -159,7 +165,7 @@ describe('a family folder that may not be changed', () => {
     test('its keys changing between two batches, or before a resend: nothing more is sent', async () => {
         const between = family([null, changed]);
         const ids = Array.from({ length: MAX_TRASH_BATCH + 1 }, (_, i) => `node-${i}`);
-        const trashed = await between.sends.trash('ws-family', ids);
+        const trashed = await between.sends.trash('ws-family', ids, () => {});
         expect(between.sent).toEqual([`trash ${MAX_TRASH_BATCH}`]);
         expect(trashed.get(ids[MAX_TRASH_BATCH]!)).toBe('refused');
         // A delete forever the workspace was too busy for is not sent again once it may not be.
@@ -197,7 +203,7 @@ describe('the clean-up where each request leaves', () => {
             async () => null,
             { pause: async () => {}, refuseNow: () => now.refused },
         );
-        expect((await sends.trash('ws', ['node-a'])).get('node-a')).toBe('refused');
+        expect((await sends.trash('ws', ['node-a'], () => {})).get('node-a')).toBe('refused');
         Object.assign(now, { on: true, refused: null });
         expect((await sends.purge('ws', ['node-a'], made)).get('node-a')).toBe('refused');
         expect(sent).toEqual([]);
@@ -205,36 +211,81 @@ describe('the clean-up where each request leaves', () => {
 });
 
 describe('a delete forever of what a run made', () => {
-    test('says what was made of each, and one that changed is told apart from one refused', async () => {
+    /* A server answering each item as `reasons` says, in turn; the last one standing. */
+    function answering(...reasons: Record<string, PurgeRefusal | null>[]) {
         const sent: unknown[] = [];
         const sends = cleanUpSends(
             () => true,
             () => ({
-                trashMany: async () => ({ results: [] }),
+                trashMany: async (_ws, ids) => ({
+                    results: ids.map((id): TrashBatchItem =>
+                        id === 'node-a'
+                            ? { id, status: 'trashed', trashedAt: 'then', changeSeq: 1 }
+                            : { id, status: 'refused', reason: 'trashed', message: 'It is there.' },
+                    ),
+                }),
                 purgeMany: neverAsked,
                 purgeMade: async (_ws, items) => {
+                    const answer = reasons[Math.min(sent.length, reasons.length - 1)]!;
                     sent.push(items);
                     return {
-                        results: items.map(({ id }): PurgeBatchItem => ({
-                            id,
-                            status: 'refused',
-                            reason: id === 'node-a' ? 'changed' : 'not-trashed',
-                            message: 'No.',
-                        })),
+                        results: items.map(({ id }): PurgeBatchItem => {
+                            const reason = answer[id] ?? null;
+                            return reason
+                                ? { id, status: 'refused', reason, message: 'No.' }
+                                : { id, status: 'purged', changeSeq: 2 };
+                        }),
                     };
                 },
             }),
             async () => {},
             async () => null,
+            { pause: async () => {} },
         );
-        const said = { ...made, 'node-b': { count: 1, digest: 'cd' } };
-        const fates = await sends.purge('ws', ['node-a', 'node-b'], said);
+        return { sent, sends };
+    }
+
+    test('says what was made and trashed, and tells one changed, one put back and one refused apart', async () => {
+        const said = { ...made, 'node-b': { ...what, count: 1 }, 'node-c': { ...what, count: 3 } };
+        const { sent, sends } = answering({
+            'node-a': 'changed',
+            'node-b': 'not-trashed',
+            'node-c': 'root',
+        });
+        const fates = await sends.purge('ws', ['node-a', 'node-b', 'node-c'], said);
         expect(sent).toEqual([
             [
-                { id: 'node-a', count: 2, digest: 'ab' },
-                { id: 'node-b', count: 1, digest: 'cd' },
+                { id: 'node-a', ...what },
+                { id: 'node-b', ...what, count: 1 },
+                { id: 'node-c', ...what, count: 3 },
             ],
         ]);
-        expect(Object.fromEntries(fates)).toEqual({ 'node-a': 'changed', 'node-b': 'refused' });
+        expect(Object.fromEntries(fates)).toEqual({
+            'node-a': 'changed',
+            'node-b': 'put-back',
+            'node-c': 'refused',
+        });
+    });
+
+    test('what one request had no share left for is sent again, though the rest of it stayed', async () => {
+        const { sent, sends } = answering(
+            { 'node-a': 'changed', 'node-b': 'busy', 'node-c': 'busy' },
+            { 'node-b': 'changed', 'node-c': 'busy' },
+            {},
+        );
+        const said = { ...made, 'node-b': what, 'node-c': what };
+        const fates = await sends.purge('ws', ['node-a', 'node-b', 'node-c'], said);
+        expect(sent).toHaveLength(3);
+        expect(Object.fromEntries(fates)).toEqual({
+            'node-a': 'changed',
+            'node-b': 'changed',
+            'node-c': 'done',
+        });
+    });
+
+    test('only what this very trash moved is told, with its time', async () => {
+        const told: [string, string][] = [];
+        await answering({}).sends.trash('ws', ['node-a', 'node-b'], (...each) => told.push(each));
+        expect(told).toEqual([['node-a', 'then']]);
     });
 });

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { madeWith } from '@hushos/crypto/made';
+import { madeWith, nothingMade } from '@hushos/crypto/made';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import {
@@ -692,9 +692,11 @@ describe('rotation', () => {
             expect(await rotations.finishRotation(ws)).toBe(true);
             if (what === 'a folder a save run made') {
                 const at = { workspaceId: owner.workspaceId, writer: owner.userId };
-                await drive.trashNode({ ...at, nodeId: project.id });
+                const trashed = await drive.trashNode({ ...at, nodeId: project.id });
+                if (trashed.status !== 'ok') throw new Error(trashed.status);
+                const trashedAt = trashed.node.trashedAt!;
                 const made = madeWith(
-                    madeWith(undefined, {
+                    madeWith(nothingMade(), {
                         id: project.id,
                         parentId: rootId,
                         metadataVersion: 1,
@@ -711,7 +713,7 @@ describe('rotation', () => {
                     await drive.purgeNodes({
                         ...at,
                         nodeIds: [project.id],
-                        made: new Map([[project.id, made]]),
+                        made: new Map([[project.id, { ...made, trashedAt }]]),
                     }),
                 ).toMatchObject([{ status: 'purged' }]);
                 return;

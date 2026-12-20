@@ -4,7 +4,13 @@ import {
     chunkCount,
     paddedLength,
 } from '@hushos/crypto/drive';
-import { CREATED_METADATA_VERSION, madeWith, type Made, type MadeItem } from '@hushos/crypto/made';
+import {
+    CREATED_METADATA_VERSION,
+    madeWith,
+    nothingMade,
+    type Made,
+    type MadeItem,
+} from '@hushos/crypto/made';
 import type { SignatureForm } from '@hushos/crypto/signatures';
 import { DriveApiError, heldCode, type NodeView, type TrashBatchItem } from './api';
 import type { DriveNode } from './client';
@@ -122,9 +128,17 @@ export class SaveRefused extends Error {
  * open. `kept-in-trash`: something it made isn't, or may not be, only what it
  * made any more (a file someone added to its folder, a newer version, a new
  * name, a share), so it stays in the Trash, to be put back from there, and is
- * never deleted forever; the row goes.
+ * never deleted forever; the row goes. `put-back`: someone took some of it out
+ * of the Trash again, so that is left where they put it; the row goes.
  */
-export type Cleanup = 'deleted' | 'trashed' | 'kept-in-trash' | 'nothing' | 'left' | 'no-access';
+export type Cleanup =
+    | 'deleted'
+    | 'trashed'
+    | 'kept-in-trash'
+    | 'put-back'
+    | 'nothing'
+    | 'left'
+    | 'no-access';
 
 export type StopReason = 'cancelled' | 'no-room' | 'failed' | 'locked' | 'signed-out';
 
@@ -197,7 +211,7 @@ export function stoppedWords(
         failure?: string | null;
         keptVersions?: number;
         uncertainVersions?: number;
-        remains?: 'left' | 'no-access' | 'stays' | 'held' | 'in-trash' | null;
+        remains?: 'left' | 'no-access' | 'stays' | 'held' | 'in-trash' | 'put-back' | null;
     } = {},
 ) {
     const kept = options.keptVersions ?? 0;
@@ -213,7 +227,9 @@ export function stoppedWords(
                   ? ' Changes are paused in this family, so what was made is still there. You’ll be asked about it next time.'
                   : options.remains === 'in-trash'
                     ? ' What was made is in the Trash, not deleted, since it may have changed.'
-                    : '';
+                    : options.remains === 'put-back'
+                      ? ' Some of what was made was put back from the Trash, so it’s still there.'
+                      : '';
     const opening =
         reason === 'failed'
             ? sentence(options.failure ?? 'This couldn’t be saved.')
@@ -301,9 +317,10 @@ export function unsettledAbort(fate: AbortFate) {
  * forever), `gone` (not found: nothing to remove), `refused` (anything else, a
  * purge left `busy` after its retries included), `denied` (the whole request
  * refused because the workspace is no longer this person's: 403 or 404), `changed` (not what the
- * run made any more: not deleted forever, in the Trash whole).
+ * run made any more: not deleted forever, in the Trash whole), `put-back` (no longer in the Trash:
+ * someone took it out).
  */
-export type ItemFate = 'done' | 'gone' | 'refused' | 'denied' | 'held' | 'changed';
+export type ItemFate = 'done' | 'gone' | 'refused' | 'denied' | 'held' | 'changed' | 'put-back';
 
 /*
  * What an abort's answer means for a clean-up (the server's abortUpload names a
@@ -501,16 +518,21 @@ export type SaveRunDeps = {
      * To the Trash, then (where `mayPurge`) deleted forever: each item's fate.
      * Throws only when the request as a whole got no answer.
      */
-    trash: (workspaceId: string, nodeIds: string[]) => Promise<Map<string, ItemFate>>;
+    trash: (
+        workspaceId: string,
+        nodeIds: string[],
+        /* Told of each item this very request moved, and when. */
+        onTrashed: (id: string, at: string) => void,
+    ) => Promise<Map<string, ItemFate>>;
     /*
-     * `made`: what the run made of each, which the server deletes only while it is still that
-     * (`changed` otherwise, the item left in the Trash whole). Null when the person asked for
-     * everything in them to go.
+     * `made`: what the run made of each and when it trashed it, which the server deletes only while
+     * both are still so (`changed` otherwise, the item left in the Trash whole). Null when the person
+     * asked for everything in them to go.
      */
     purge: (
         workspaceId: string,
         nodeIds: string[],
-        made: Record<string, Made> | null,
+        made: Record<string, Made & { trashedAt: string }> | null,
     ) => Promise<Map<string, ItemFate>>;
     /*
      * Whether the person may delete forever in a workspace: the server lets
@@ -834,7 +856,7 @@ function createRun(
      */
     const note = (top: string, item: MadeItem) => {
         const held = top === item.id ? undefined : row.made?.[top];
-        row.made = { ...row.made, [top]: madeWith(held, item) };
+        row.made = { ...row.made, [top]: madeWith(held ?? nothingMade(), item) };
     };
     const landed = (output: Pending) => {
         const top = output.made && madeFolders.get(output.made.parentId);
@@ -895,6 +917,7 @@ function createRun(
         uploadIds: [...row.uploadIds],
         ...(row.uncertain ? { uncertain: [...row.uncertain] } : {}),
         ...(row.made ? { made: { ...row.made } } : {}),
+        ...(row.trashed ? { trashed: { ...row.trashed } } : {}),
     });
     const writable = () => current() && !sealed;
     const persist = () => {
@@ -1266,6 +1289,10 @@ function createRun(
                 onFinished: (uploadId) => {
                     for (const output of pending.values())
                         if (output.uploadId === uploadId) landed(output);
+                },
+                onTrashed: (trashed) => {
+                    row.trashed = trashed;
+                    return persist();
                 },
                 mayExist,
                 current,
@@ -1639,6 +1666,8 @@ async function cleanUp(
         published?: Set<string>;
         /* Told of each upload found finished: a new file of it is there after all (`row.made`). */
         onFinished?: (uploadId: string) => void;
+        /* What is in the Trash by this run's doing, for its row, before anything is deleted forever. */
+        onTrashed: (trashed: Record<string, string>) => Promise<unknown>;
         /* The person was told everything in what goes is deleted with it. */
         everything?: boolean;
         /* Folders whose creation got no definite answer: one not found yet may still be made. */
@@ -1655,7 +1684,7 @@ async function cleanUp(
      * `held` when a family manager's pause kept the clean-up from them (the row kept for later),
      * `stays` when a sign-out stopped the clean-up (the journal went with the account).
      */
-    remains: 'left' | 'no-access' | 'held' | 'stays' | 'in-trash' | null;
+    remains: 'left' | 'no-access' | 'held' | 'stays' | 'in-trash' | 'put-back' | null;
     /* Kept for a folder whose creation may still land (mayExist), not found yet. */
     waiting: boolean;
     /* Those folders, when they are all that kept the row: everything else was settled. */
@@ -1747,10 +1776,12 @@ async function cleanUp(
         {
             published: options.published,
             made: options.everything ? null : (row.made ?? {}),
+            trashed: row.trashed,
+            onTrashed: options.onTrashed,
             destinations: row.destinations,
         },
     ).catch((): Cleanup => 'left');
-    removed = discarded === 'deleted' || discarded === 'nothing' || discarded === 'kept-in-trash';
+    removed = ['deleted', 'nothing', 'kept-in-trash', 'put-back'].includes(discarded);
     // A folder whose creation went unanswered, not found now: the server may still make it.
     if (!stillOn()) return signedOutNow();
     const waitingOn = [...(options.mayExist ?? [])].filter((id) => notFound.has(id));
@@ -1783,7 +1814,9 @@ async function cleanUp(
     const remains = !someRemain
         ? discarded === 'kept-in-trash'
             ? ('in-trash' as const)
-            : null
+            : discarded === 'put-back'
+              ? discarded
+              : null
         : held && cleanup === 'left'
           ? ('held' as const)
           : cleanup === 'left'
@@ -1870,13 +1903,32 @@ async function discard(
         published?: Set<string>;
         /* What each node is deleted as (RunRow `made`); null when the person was told all in it goes. */
         made?: Record<string, Made> | null;
+        /* Those an earlier clean-up of this run put in the Trash, and when (RunRow `trashed`). */
+        trashed?: Record<string, string>;
+        onTrashed?: (trashed: Record<string, string>) => Promise<unknown>;
         /* The folders the nodes were made in (the run's targets); without them, reach is unknown. */
         destinations?: string[];
     } = {},
 ): Promise<Cleanup> {
     if (!nodeIds.length) return 'nothing';
     if (!stillOn()) return 'left';
-    const trashed = await deps.trash(workspaceId, nodeIds);
+    // One it put there before isn't trashed again: out of the Trash now, someone took it out.
+    const before = reach.trashed ?? {};
+    const moved: Record<string, string> = {};
+    const asked = nodeIds.filter((id) => !before[id]);
+    let trashed = new Map<string, ItemFate>();
+    let times = before;
+    try {
+        if (asked.length)
+            trashed = await deps.trash(workspaceId, asked, (id, at) => void (moved[id] = at));
+    } finally {
+        // On disk before anything else, one batch's when the next got no answer too: a clean-up cut
+        // short here is taken up from it by the next open.
+        times = { ...before, ...moved };
+        if (Object.keys(moved).length && stillOn())
+            await Promise.resolve(reach.onTrashed?.(times)).catch(() => {});
+    }
+    for (const id of nodeIds) if (before[id]) trashed.set(id, 'done');
     if (nodeIds.some((id) => trashed.get(id) === 'held')) {
         onHeld();
         return 'left';
@@ -1907,17 +1959,23 @@ async function discard(
     if (!stillOn()) return 'left';
     // Deleted forever only while it is still what the run made, which the server decides as it
     // deletes it: anyone may have added to it, saved over it or renamed it meanwhile, put back and
-    // trashed again included. What this run has no record of is never asked for.
+    // trashed again included. What this run has no record of making or trashing is never asked for.
     const { made = {} } = reach;
-    const going = inTrash.filter((id) => made === null || made[id]);
+    const said: Record<string, Made & { trashedAt: string }> = {};
+    for (const id of inTrash)
+        if (made?.[id] && times[id]) said[id] = { ...made[id], trashedAt: times[id] };
+    const going = inTrash.filter((id) => made === null || said[id]);
     if (!going.length) return 'kept-in-trash';
-    const purged = await deps.purge(workspaceId, going, made);
+    if (!stillOn()) return 'left';
+    const purged = await deps.purge(workspaceId, going, made && said);
     if (going.some((id) => purged.get(id) === 'held')) {
         onHeld();
         return 'left';
     }
     const fateOf = (id: string) => purged.get(id) ?? 'refused';
-    if (going.some((id) => !['done', 'gone', 'changed'].includes(fateOf(id)))) return 'left';
+    if (going.some((id) => !['done', 'gone', 'changed', 'put-back'].includes(fateOf(id))))
+        return 'left';
+    if (going.some((id) => fateOf(id) === 'put-back')) return 'put-back';
     const deleted = going.filter((id) => fateOf(id) !== 'changed');
     return deleted.length < inTrash.length ? 'kept-in-trash' : 'deleted';
 }
@@ -2133,6 +2191,10 @@ async function cleanUpNow(deps: SaveRunDeps, row: RunRow) {
         current,
         // Offered as a folder found since, with how many items it holds: the answer was for them all.
         everything: row.holds !== undefined || row.uncounted === true,
+        onTrashed: async (trashed) => {
+            const next = { ...row, trashed };
+            if (await swapRow(deps, row, next)) row = next;
+        },
     });
     // Kept only to wait for folders that may still land, all else done: the row names just those,
     // with the person's answer, and later opens only look for them (interruptedRuns).

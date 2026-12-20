@@ -25,7 +25,7 @@ import {
     topFolders,
     type ShareRecordInput,
 } from './family-shares';
-import { madeWith, type Made } from '@hushos/crypto/made';
+import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { heldObjectCondition } from './reports';
 import { settlingPool, storageFigures, type StorageFigures } from './pool';
 import { openShareCursor, sealShareCursor } from './share-cursor';
@@ -3711,22 +3711,30 @@ function purgeRefusal(chain: Walk | null, workspaceId: string) {
 }
 
 /*
+ * How many items, over a whole request, a purge looks at to see that they are still what was made
+ * (stillAsMade): past the 10,000 files and 10,000 folders an archive may be extracted to. It took
+ * 0.14 s of the 2 s a batch may hold the lock (BATCH_HOLD_MS) on a laptop, in step with the number.
+ */
+export const MAX_MADE_ITEMS = 25_000;
+
+/*
  * Which of the nodes `made` names are, with everything below them, still exactly what their maker
- * made (@hushos/crypto/made): each thing where it was made, under the metadata it was made with (a
- * rename or a tag raises its version, a key change's re-seal doesn't), each file with the one version
- * it was made with and none being uploaded onto it, nothing added or gone, nothing inside put in the
- * Trash on its own, and no live share or link on any of it. Asked under the workspace's lock, which
- * every write that could change the answer takes.
+ * made (@hushos/crypto/made): each thing where it was made, under the metadata it was made with (a new
+ * name or colour raises its version; a key change's re-seal doesn't, nor a tag, which isn't kept in
+ * it), each file with the one version it was made with and none being uploaded onto it, nothing added
+ * or gone, nothing inside put in the Trash on its own, and no live share or link on any of it. Asked
+ * under the workspace's lock, which every write that could change the answer takes.
  *
- * The same two statements however many nodes there are, reading no more below any of them than one thing past
- * the most any maker says there is. The index on a node's parent leaves out what is in the Trash on
- * its own, so that is looked for once, in the workspace's Trash. `offset 0`, with table scans off,
- * holds each node's children and versions to a look-up in their index: left to the planner, whose
- * counts are from before the files were made, ten thousand of them read every node there is once each.
+ * The same few statements however many nodes there are, reading no more below each than one thing
+ * past what its maker says there is: the caller holds those to MAX_MADE_ITEMS. The index on a node's
+ * parent leaves out what is in the Trash on its own, so that is looked for once, in the workspace's
+ * Trash. `offset 0`, with table scans off for this one query, holds each node's children and versions
+ * to a look-up in their index: left to the planner, whose counts are from before the files were made,
+ * ten thousand of them read every node there is once each.
  */
 async function stillAsMade(tx: Tx, workspaceId: string, made: ReadonlyMap<string, Made>) {
     if (!made.size) return new Set<string>();
-    const most = Math.max(...[...made.values()].map(({ count }) => count));
+    const asked = [...made].map(([id, { count }]) => `${id}:${count}`).join(',');
     await tx.execute(sql`set local enable_seqscan = off`);
     const { rows } = await tx.execute<{
         root: string;
@@ -3737,7 +3745,10 @@ async function stillAsMade(tx: Tx, workspaceId: string, made: ReadonlyMap<string
         touched: boolean;
     }>(sql`
         select r.root, m.*
-        from unnest(string_to_array(${[...made.keys()].join(',')}, ',')::uuid[]) as r(root)
+        from (
+            select split_part(one, ':', 1)::uuid as root, split_part(one, ':', 2)::int as said
+            from unnest(string_to_array(${asked}, ',')) as one
+        ) r
         cross join lateral (
             with recursive below as (
                 select id, parent_id, metadata_version from drive_nodes where id = r.root
@@ -3764,10 +3775,11 @@ async function stillAsMade(tx: Tx, workspaceId: string, made: ReadonlyMap<string
                 where node_id = b.id and status <> 'purged'
                 offset 0
             ) v on true
-            limit ${most + 1}
+            limit r.said + 1
         ) m
     `);
-    const found = new Map<string, Made>();
+    await tx.execute(sql`set local enable_seqscan to default`);
+    const found = new Map([...made].map(([id, { key }]) => [id, nothingMade(key)]));
     const touched = new Set<string>();
     for (const row of rows) {
         if (row.touched) touched.add(row.root);
@@ -3777,18 +3789,21 @@ async function stillAsMade(tx: Tx, workspaceId: string, made: ReadonlyMap<string
             metadataVersion: row.metadata_version,
             versionId: row.version_id,
         };
-        found.set(row.root, madeWith(found.get(row.root), item));
+        found.set(row.root, madeWith(found.get(row.root)!, item));
     }
     return new Set(
         [...made].flatMap(([id, said]) => {
-            const is = found.get(id);
-            const same = is?.count === said.count && is.digest === said.digest;
+            const is = found.get(id)!;
+            const same = is.count === said.count && is.digest === said.digest;
             return same && !touched.has(id) ? [id] : [];
         }),
     );
 }
 
-/* `changed`: not what the request said was made there (`made`), so nothing of it went. */
+/* What a clean-up says of an item: what it made of it, and when it put it in the Trash itself. */
+export type MadeAndTrashed = Made & { trashedAt: Date };
+
+/* `changed`: not what the request said was made and trashed there (`made`), so nothing of it went. */
 export type PurgeRefusal = 'not-found' | 'root' | 'not-trashed' | 'busy' | 'changed';
 export type PurgeOutcome =
     | { id: string; status: 'purged'; changeSeq: number }
@@ -3821,13 +3836,16 @@ export type PurgeOutcome =
  * With `made`, a clean-up's delete that nobody asked for: each node goes only while it and all it
  * holds are still what the caller made (stillAsMade), checked under the same lock it is purged under.
  * One that isn't, or that `made` doesn't speak of, is refused `changed`, and whatever else of the
- * request is inside it with it: it stays in the Trash whole.
+ * request is inside it with it: it stays in the Trash whole. So is one whose `trashed_at` isn't the
+ * caller's own: someone put it back, and it was trashed again since. One put back and still there is
+ * `not-trashed`, as for any delete. One of more than MAX_MADE_ITEMS is never looked through, so never
+ * deleted this way; a request of more altogether leaves the rest `busy`.
  */
 export async function purgeNodes(input: {
     workspaceId: string;
     nodeIds: string[];
     writer: string;
-    made?: ReadonlyMap<string, Made>;
+    made?: ReadonlyMap<string, MadeAndTrashed>;
     /* How long it may keep purging once it holds the lock; tests set it low. */
     budgetMs?: number;
 }) {
@@ -3850,18 +3868,31 @@ export async function purgeNodes(input: {
         });
         const passed = new Set(checked.filter((entry) => !entry.refusal).map((entry) => entry.id));
         if (made) {
-            const asMade = await stillAsMade(
-                tx,
-                workspaceId,
-                new Map([...made].filter(([id]) => passed.has(id))),
-            );
-            inTime();
-            // One inside another of them was put in the Trash on its own, so the other is kept
-            // back, and it with it. One only in the Trash through a folder was moved there since.
-            for (const entry of checked)
+            // Put in the Trash by the caller and there since; small enough to look through at all; and
+            // of those, as many as one request looks through, the rest waiting for the next.
+            const looked = new Map<string, Made>();
+            let items = 0;
+            for (const entry of checked) {
+                const said = made.get(entry.id);
+                // Only in the Trash through a folder: moved there since.
                 if (entry.refusal === 'not-trashed' && entry.chain!.trashed)
                     entry.refusal = 'changed';
-                else if (
+                if (entry.refusal) continue;
+                const trashedAt = new Date(entry.chain!.node.trashed_at!).getTime();
+                if (said?.trashedAt.getTime() !== trashedAt || said.count > MAX_MADE_ITEMS)
+                    entry.refusal = 'changed';
+                else if (items + said.count > MAX_MADE_ITEMS) entry.refusal = 'busy';
+                else {
+                    items += said.count;
+                    looked.set(entry.id, said);
+                }
+            }
+            const asMade = await stillAsMade(tx, workspaceId, looked);
+            inTime();
+            // One inside another of them was put in the Trash on its own, so the other is kept
+            // back, and it with it.
+            for (const entry of checked)
+                if (
                     !entry.refusal &&
                     (!asMade.has(entry.id) ||
                         entry.chain!.ancestors.some((ancestor) => passed.has(ancestor.id)))
@@ -3911,7 +3942,7 @@ export async function purgeNodes(input: {
  * refused, docs/editing-design.md "As built: cleaned share copies"), only while it is still nothing
  * but that: the version the maker minted is the copy's current and only one, none is being uploaded
  * onto it, nobody has a live share or link on it, and it is where and as it was made (its parent and
- * its metadata's version, which a move, a rename or a tag changes and a key change's re-seal doesn't). The copy is in sight from the moment it is
+ * its metadata's version, which a move, a new name or a colour changes and a key change's re-seal or a tag doesn't). The copy is in sight from the moment it is
  * saved, so in a family folder or a shared one someone may have saved over it or shared it by now,
  * and deleting it by its id would take their work. Checked under the workspace's lock, which every
  * version, share and link takes too, and removed in the same transaction: deleted forever for who
@@ -3937,7 +3968,7 @@ export async function removeUnsharedCopy(input: {
         if (!atLeast(access.role, 'editor')) return { status: 'forbidden' as const };
         if (chain.node.parent_id === null || chain.node.kind !== 'file')
             return { status: 'changed' as const };
-        const made = madeWith(undefined, {
+        const made = madeWith(nothingMade(), {
             id: input.nodeId,
             parentId: input.parentId,
             metadataVersion: input.metadataVersion,

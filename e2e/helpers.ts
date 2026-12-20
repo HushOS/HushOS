@@ -15,6 +15,7 @@ import {
     type Request,
     type Worker,
 } from '@playwright/test';
+import { SQL } from 'bun';
 import { strToU8, zipSync } from 'fflate';
 import * as XLSX from 'xlsx';
 
@@ -685,4 +686,57 @@ export async function rightClick(
         if ((await page.locator('[role=menu][data-open]').count()) > 0) return;
         await menuGone();
     }
+}
+
+/*
+ * A run cancelled once the server has its first file and the page doesn't know yet: nobody touched
+ * what it made, so all of it is deleted forever, and nothing is left in the Trash. Held before the
+ * run starts; `cancel` waits for the file, cancels and checks. A tool that changed what it made after
+ * uploading it would fail this (packages/crypto/src/drive/made.ts).
+ */
+export async function holdFirstLanded(page: Page) {
+    let land!: (id: string) => void;
+    const landed = new Promise<string>((resolve) => (land = resolve));
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let first = true;
+    const complete = (url: URL) => /\/api\/drive\/uploads\/[^/]+\/complete$/.test(url.pathname);
+    await page.route(complete, async (route) => {
+        if (!first) return route.continue();
+        first = false;
+        const response = await route.fetch();
+        const answer = (await response.json()) as { node: { id: string } };
+        land(answer.node.id);
+        await released;
+        await route.fulfill({ response }).catch(() => {});
+    });
+    return {
+        async cancel(name: string) {
+            const transfers = page.locator('section[aria-label=Transfers]');
+            const id = await landed;
+            await transfers.getByRole('button', { name: `Cancel ${name}` }).click();
+            await page.getByRole('alertdialog').getByRole('button', { name: 'Stop' }).click();
+            await expect(page.getByRole('alertdialog')).toHaveCount(0);
+            release();
+            await expect(transfers).toContainText(/Cancelled\. Nothing was saved\./, {
+                timeout: 120_000,
+            });
+            await page.unrouteAll({ behavior: 'ignoreErrors' });
+            const database = new SQL(e2eDatabase().url);
+            try {
+                // Itself, or the folder the run made around it, which takes it along.
+                const [file] = await database`
+                    with recursive up as (
+                        select id, parent_id, purged_at from drive_nodes where id = ${id}
+                        union all
+                        select n.id, n.parent_id, n.purged_at
+                        from drive_nodes n join up on n.id = up.parent_id
+                    )
+                    select bool_or(purged_at is not null) as gone from up`;
+                expect(file.gone).toBe(true);
+            } finally {
+                await database.close();
+            }
+        },
+    };
 }

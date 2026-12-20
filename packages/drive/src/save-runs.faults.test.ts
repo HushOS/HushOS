@@ -18,7 +18,7 @@ import {
     type SaveRunDeps,
 } from './save-runs';
 import { freeLock } from './save-runs.locks.harness';
-import { asMade, stillMade } from './save-runs.made.harness';
+import { asMade, stillMade, trashClock } from './save-runs.made.harness';
 import type { EnqueueInput, TransferManagerOptions, UploadItem } from './transfers';
 
 /*
@@ -141,6 +141,7 @@ function server() {
     /* Reservations some row on disk named at some point: the journal knew of them. */
     const recorded = new Set<string>();
     let next = 0;
+    const clock = trashClock();
     const gone = (id: string): boolean => {
         const node = nodes.get(id);
         if (!node) return true;
@@ -192,12 +193,13 @@ function server() {
                 .filter((n) => n.parent === parent && n.state === 'live')
                 .map((n) => n.name);
         },
-        trash(ids: string[]) {
+        trash(ids: string[], told: Map<string, string>) {
             const fates = new Map<string, ItemFate>();
             for (const id of ids) {
                 const node = nodes.get(id);
                 if (!node || node.state === 'purged') fates.set(id, 'gone');
                 else {
+                    if (node.state === 'live') clock.moved(id, told);
                     node.state = 'trash';
                     fates.set(id, 'done');
                 }
@@ -205,19 +207,19 @@ function server() {
             return fates;
         },
         /* As packages/db's purgeNodes: only while it is exactly what `made` says (stillAsMade). */
-        purge(ids: string[], made: Record<string, Made> | null) {
+        purge(ids: string[], made: Record<string, Made & { trashedAt: string }> | null) {
             const fates = new Map<string, ItemFate>();
             const now = published().map((id) =>
                 asMade(id, nodes.get(id)!.parent, nodes.get(id)!.version),
             );
             for (const id of ids) {
                 const node = nodes.get(id);
-                if (node?.state === 'trash' && !stillMade(now, id, made && made[id]))
+                if (node?.state === 'trash' && !stillMade(now, id, clock.at(id), made && made[id]))
                     fates.set(id, 'changed');
                 else if (node?.state === 'trash') {
                     node.state = 'purged';
                     fates.set(id, 'done');
-                } else fates.set(id, 'gone');
+                } else fates.set(id, node?.state === 'live' ? 'put-back' : 'gone');
             }
             return fates;
         },
@@ -436,12 +438,16 @@ function processOf(
                           ).length,
                 refuse,
             ),
-        trash: (_ws, ids) =>
-            call(
+        trash: async (_ws, ids, onTrashed) => {
+            const told = new Map<string, string>();
+            const fates = await call(
                 'trash',
-                () => srv.trash(ids),
+                () => srv.trash(ids, told),
                 () => new Map(ids.map((id) => [id, 'refused' as const])),
-            ),
+            );
+            for (const [id, at] of told) onTrashed(id, at);
+            return fates;
+        },
         purge: (_ws, ids, made) =>
             call(
                 'purge',

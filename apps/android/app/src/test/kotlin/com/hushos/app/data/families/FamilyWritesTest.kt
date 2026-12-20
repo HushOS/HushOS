@@ -104,7 +104,7 @@ class FamilyWritesTest {
                     val ids = body.getJSONArray("nodeIds")
                     200 to org.json.JSONObject().put("results", org.json.JSONArray((0 until ids.length()).map { i ->
                         val id = ids.getString(i)
-                        if (runCatching { server.node(id) }.isSuccess) { server.trash(id); org.json.JSONObject().put("id", id).put("status", "trashed") }
+                        if (runCatching { server.node(id) }.isSuccess) { server.trash(id); org.json.JSONObject().put("id", id).put("status", "trashed").put("trashedAt", server.node(id).trashedAt) }
                         else org.json.JSONObject().put("id", id).put("status", "refused").put("reason", "not-found")
                     }))
                 }

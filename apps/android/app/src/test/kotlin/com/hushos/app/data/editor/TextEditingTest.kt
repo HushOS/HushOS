@@ -292,8 +292,8 @@ class TextEditingTest {
         override fun lookFolder(id: String, workspaceId: String): FolderCount? = null
         override fun refreshFolder(folder: Opened): Opened = folder
         override fun abortUpload(uploadId: String, workspaceId: String) = SaveAbortFate.ABORTED
-        override fun trash(ids: List<String>, workspaceId: String) = emptyMap<String, SaveItemFate>()
-        override fun purge(ids: List<String>, made: Map<String, com.hushos.core.Made>?, workspaceId: String) = emptyMap<String, SaveItemFate>()
+        override fun trash(ids: List<String>, workspaceId: String, told: (String, String) -> Unit) = emptyMap<String, SaveItemFate>()
+        override fun purge(ids: List<String>, made: Map<String, com.hushos.app.data.transfers.MadeAndTrashed>?, workspaceId: String) = emptyMap<String, SaveItemFate>()
         override fun mayPurge(workspaceId: String): Boolean? = true
     }
 

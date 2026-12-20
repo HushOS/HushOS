@@ -1,7 +1,7 @@
 import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { madeWith, type MadeItem } from '@hushos/crypto/made';
+import { madeWith, nothingMade, type MadeItem } from '@hushos/crypto/made';
 import { describe, expect, test } from 'vitest';
 import {
     CHUNK_TAG_BYTES,
@@ -23,7 +23,7 @@ import {
 import { countedPool, wholeGibUp } from '../../db/src/pool-count';
 import { DriveApiError, type NodeView } from './api';
 import type { DriveNode } from './client';
-import { asMade, stillMade } from './save-runs.made.harness';
+import { asMade, stillMade, trashClock } from './save-runs.made.harness';
 import { createMemoryRunJournal, type RunRow } from './journal';
 import {
     ALREADY_SAVED,
@@ -467,6 +467,7 @@ function world(
         held: false,
         /* Every node the server has been given, as it is now (who made it, and what they did to it). */
         nodes: new Map<string, MadeItem>(),
+        clock: trashClock(),
         /* Items in a folder, for lookFolder. */
         items: new Map<string, number>(),
         /* There, but out of this person's reach (a share that ended): answered not found. */
@@ -534,8 +535,9 @@ function world(
             if (server.finished.has(uploadId)) return 'finished';
             return server.open.delete(uploadId) ? 'aborted' : 'gone';
         },
-        trash: async (_ws, ids) => {
+        trash: async (_ws, ids, onTrashed) => {
             if (server.offline) throw new Error('offline');
+            const told = new Map<string, string>();
             const fates = new Map<string, ItemFate>();
             for (const id of ids) {
                 if (server.held) fates.set(id, 'held');
@@ -544,9 +546,11 @@ function world(
                 else if (server.unreachable.has(id)) fates.set(id, 'gone');
                 else if (server.live.delete(id)) {
                     server.trash.add(id);
+                    server.clock.moved(id, told);
                     fates.set(id, 'done');
                 } else fates.set(id, server.trash.has(id) ? 'done' : 'gone');
             }
+            for (const [id, at] of told) onTrashed(id, at);
             return fates;
         },
         purge: async (_ws, ids, made) => {
@@ -556,13 +560,18 @@ function world(
                 if (server.busy.has(id)) fates.set(id, 'refused');
                 else if (
                     server.trash.has(id) &&
-                    !stillMade([...server.nodes.values()], id, made && made[id])
+                    !stillMade(
+                        [...server.nodes.values()],
+                        id,
+                        server.clock.at(id),
+                        made && made[id],
+                    )
                 )
                     fates.set(id, 'changed');
                 else if (server.trash.delete(id)) {
                     server.purged.add(id);
                     fates.set(id, 'done');
-                } else fates.set(id, 'gone');
+                } else fates.set(id, server.live.has(id) ? 'put-back' : 'gone');
             }
             return fates;
         },
@@ -1242,6 +1251,74 @@ describe('a save run', () => {
         },
     );
 
+    /* Someone takes `id` out of the Trash, and may put it there again. */
+    function putBack(w: ReturnType<typeof world>, id: string, again = false) {
+        w.server.trash.delete(id);
+        if (!again) return void w.server.live.add(id);
+        w.server.trash.add(id);
+        w.server.clock.moved(id, new Map());
+    }
+
+    test.each([
+        ['put back', false, 'put-back'],
+        ['put back and trashed again by them', true, 'kept-in-trash'],
+    ] as const)(
+        'what a clean-up left in the Trash, %s before the next open, is neither trashed nor deleted by it',
+        async (_what, again, cleanup) => {
+            const w = world();
+            const run = await tree(w);
+            // Trashed, and the delete forever never got through: the row is kept for the next open.
+            w.server.busy.add('made-1');
+            const id = run.id;
+            expect((await run.cancel()).cleanup).toBe('left');
+            w.server.busy.clear();
+            putBack(w, 'made-1', again);
+            const asked: string[][] = [];
+            const trash = w.deps.trash;
+            w.deps.trash = async (ws, ids, told) => (asked.push(ids), trash(ws, ids, told));
+            expect(await cleanUpInterrupted(w.deps, w.runs.rows.get(id)!)).toBe(cleanup);
+            expect(asked).toEqual([]);
+            expect(w.server.live.has('made-1')).toBe(!again);
+            expect(w.server.trash.has('made-1')).toBe(again);
+            expect([...w.server.purged]).toEqual(['node-c']);
+            expect(w.runs.rows.size).toBe(0);
+        },
+    );
+
+    test('what one batch of a trash moved is kept though the next got no answer', async () => {
+        const w = world();
+        const run = await tree(w);
+        const trash = w.deps.trash;
+        w.deps.trash = async (ws, ids, told) => {
+            await trash(ws, ids.slice(0, 1), told);
+            throw new TypeError('Failed to fetch');
+        };
+        expect((await run.cancel()).cleanup).toBe('left');
+        w.deps.trash = trash;
+        putBack(w, 'made-1');
+        expect(await cleanUpInterrupted(w.deps, w.runs.rows.get(run.id)!)).toBe('put-back');
+        expect(w.server.live.has('made-1')).toBe(true);
+        expect([...w.server.purged]).toEqual(['node-c']);
+    });
+
+    test('a folder put back as its run was cancelled is said to be there, never “Nothing was saved”', async () => {
+        const w = world();
+        const run = await tree(w);
+        const purge = w.deps.purge;
+        w.deps.purge = (ws, ids, made) => {
+            putBack(w, 'made-1');
+            return purge(ws, ids, made);
+        };
+        const stopped = await run.cancel();
+        expect(stopped.cleanup).toBe('put-back');
+        expect(stopped.message).toBe(
+            'Cancelled. Some of what was made was put back from the Trash, so it’s still there.',
+        );
+        expect(w.server.live.has('made-1')).toBe(true);
+        expect(w.server.trash.size).toBe(0);
+        expect(w.runs.rows.size).toBe(0);
+    });
+
     test('an upload cancelled as the server finished it counts as made: its folder still goes', async () => {
         const w = world();
         const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
@@ -1824,7 +1901,7 @@ describe('a save run', () => {
         // What the clean-up asks to remove, batch by batch.
         const asked: string[][] = [];
         const trash = w.deps.trash.bind(w.deps);
-        w.deps.trash = async (ws, ids) => (asked.push(ids), trash(ws, ids));
+        w.deps.trash = async (ws, ids, told) => (asked.push(ids), trash(ws, ids, told));
         await expect(run.folder('Again', own)).rejects.toMatchObject({ reason: 'failed' });
         await run.cancel().catch(() => {});
         // Named beside it, the folder never made would have the gate refuse the whole batch.
@@ -1884,9 +1961,9 @@ describe('a save run', () => {
         };
         const trashed: string[] = [];
         const trash = w.deps.trash;
-        w.deps.trash = async (ws, ids) => {
+        w.deps.trash = async (ws, ids, told) => {
             trashed.push(...ids);
-            return trash(ws, ids);
+            return trash(ws, ids, told);
         };
         const making = run.folder('Archive', own);
         await tick();
@@ -2512,7 +2589,7 @@ describe('a save run', () => {
             account: 'me',
             workspaceId: 'ws-own',
             nodeIds: ['node-a'],
-            made: { 'node-a': madeWith(undefined, asMade('node-a', 'f', null)) },
+            made: { 'node-a': madeWith(nothingMade(), asMade('node-a', 'f', null)) },
             uploadIds: [],
             at: 1,
         };
@@ -2520,10 +2597,10 @@ describe('a save run', () => {
         w.deps.mayPurge = async () => null;
         expect(await cleanUpInterrupted(w.deps, left)).toBe('left');
         expect(w.server.trash.has('node-a')).toBe(true);
-        expect(w.runs.rows.get('r')).toEqual(left);
+        expect(w.runs.rows.get('r')).toEqual({ ...left, trashed: { 'node-a': 'trash-1' } });
         // Known later: deleted forever, and the row goes.
         w.deps.mayPurge = async () => true;
-        expect(await cleanUpInterrupted(w.deps, left)).toBe('deleted');
+        expect(await cleanUpInterrupted(w.deps, w.runs.rows.get('r')!)).toBe('deleted');
         expect(w.server.purged.has('node-a')).toBe(true);
         expect(w.runs.rows.size).toBe(0);
         expect(abortFateOf(new DriveApiError('Sign in again.', 'forbidden', 401))).toBe('unknown');
@@ -2670,9 +2747,9 @@ describe('a save run', () => {
         const sent: string[] = [];
         const { trash, purge, mayPurge, abortUpload } = w.deps;
         w.deps.abortUpload = (ws, id) => (sent.push('abort'), abortUpload(ws, id));
-        w.deps.trash = async (ws, ids) => {
+        w.deps.trash = async (ws, ids, told) => {
             sent.push('trash');
-            const fates = await trash(ws, ids);
+            const fates = await trash(ws, ids, told);
             // Signed out while the trash was on its way (another account may sign in next).
             session = false;
             return fates;
@@ -2852,8 +2929,8 @@ describe('a save run', () => {
         w.server.live.add('node-x');
         // The sign-out lands while the clean-up asks the server: the journal goes with the account.
         const trash = w.deps.trash;
-        w.deps.trash = async (ws, ids) => {
-            const fates = await trash(ws, ids);
+        w.deps.trash = async (ws, ids, told) => {
+            const fates = await trash(ws, ids, told);
             session = false;
             w.runs.rows.clear();
             return fates;
@@ -3493,7 +3570,7 @@ describe('a save run', () => {
             account: 'me',
             workspaceId: 'ws-own',
             nodeIds: ['node-a'],
-            made: { 'node-a': madeWith(undefined, asMade('node-a', 'f', null)) },
+            made: { 'node-a': madeWith(nothingMade(), asMade('node-a', 'f', null)) },
             uploadIds: ['up-b'],
             at: 1,
         };

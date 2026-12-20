@@ -17,9 +17,9 @@ export const DEFAULT_BODY_BYTES = 64 * KiB;
 
 /*
  * MAX_TRASH_BATCH ids are about 7.8 KB of JSON (`{"nodeIds":[...]}`, 39 bytes an id); a clean-up's
- * purge, with what it made of each, about 28 KB (`{"made":[...]}`, 142 bytes an item at most).
+ * purge, with what it made of each, about 51 KB (`{"made":[...]}`, 254 bytes an item at most).
  */
-export const TRASH_BATCH_BODY_BYTES = 32 * KiB;
+export const TRASH_BATCH_BODY_BYTES = 56 * KiB;
 
 /*
  * A rotation request: clients send a work page in parts of at most 4 MiB (ROTATION_REQUEST_BYTES

@@ -1,4 +1,4 @@
-import { madeWith } from '@hushos/crypto/made';
+import { madeWith, nothingMade } from '@hushos/crypto/made';
 import {
     IDBCursor,
     IDBCursorWithValue,
@@ -159,9 +159,10 @@ function recoveryTab(runs: RunJournal, exclusive: SaveRunDeps['exclusive'], sent
         current: () => true,
         account: 'me',
         exclusive,
-        trash: async (_ws: string, ids: string[]) => {
+        trash: async (_ws: string, ids: string[], onTrashed: (id: string, at: string) => void) => {
             sent.push(`trash ${ids.join(',')}`);
             await gate;
+            for (const id of ids) onTrashed(id, 'now');
             return new Map(ids.map((id) => [id, 'done' as const]));
         },
         purge: async (_ws: string, ids: string[]) => {
@@ -182,7 +183,7 @@ const offered: RunRow = {
     account: 'me',
     workspaceId: 'ws',
     nodeIds: ['made'],
-    made: { made: madeWith(undefined, asMade('made', 'f', null)) },
+    made: { made: madeWith(nothingMade(), asMade('made', 'f', null)) },
     uploadIds: ['up'],
     at: 1,
 };

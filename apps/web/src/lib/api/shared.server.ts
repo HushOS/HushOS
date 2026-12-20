@@ -331,6 +331,9 @@ export const nodeBatchSchema = t.Array(uuidSchema, {
 export const madeBatchSchema = t.Array(
     t.Object({
         id: uuidSchema,
+        // As the trash route answered it (toISOString).
+        trashedAt: t.String({ pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$' }),
+        key: t.String({ pattern: '^[0-9a-f]{64}$' }),
         count: t.Integer({ minimum: 1, maximum: 1_000_000 }),
         digest: t.String({ pattern: '^[0-9a-f]{64}$' }),
     }),

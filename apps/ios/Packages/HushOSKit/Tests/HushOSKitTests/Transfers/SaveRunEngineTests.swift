@@ -68,7 +68,7 @@ final class EngineWorld: @unchecked Sendable {
     var live = true
     var cancel: (@Sendable () -> Void)?
     var signOut: (@Sendable () -> Void)?
-    var trashed = Set<String>()
+    var trashed: [String: String] = [:]
     /* Creations the server takes up late: judged only once they are in. */
     private var lateHere: [Task<Void, Never>] = []
     func later(_ work: Task<Void, Never>) { lock.withLock { lateHere.append(work) } }
@@ -151,13 +151,13 @@ extension OnFakeDrive {
                     return (200, ["results": server.locked {
                         ids.map { id -> [String: Any] in
                             guard server.nodes[id] != nil else { return ["id": id, "status": "refused", "reason": "not-found"] }
-                            world.trashed.insert(id)
-                            return ["id": id, "status": "trashed"]
+                            if world.trashed[id] == nil { world.trashed[id] = "trash-\(world.trashed.count)" }
+                            return ["id": id, "status": "trashed", "trashedAt": world.trashed[id]!]
                         }
                     }])
                 }
                 if point == .purge {
-                    return server.locked { purgeMadeAnswer(body, nodes: &server.nodes, trashed: { world.trashed.contains($0.id) }) }
+                    return server.locked { purgeMadeAnswer(body, nodes: &server.nodes, trashed: { world.trashed[$0.id] }) }
                 }
                 return nil
             }
@@ -178,7 +178,7 @@ extension OnFakeDrive {
             }
             let workspace = s.into.node.workspaceId
             #expect(try await s.vault.trash(["node-x"], in: workspace, while: { true }) == ["node-x": .held])
-            #expect(try await s.vault.purge(["node-x"], as: ["node-x": HushOSCore.Made(count: 1, digest: String(repeating: "0", count: 64))], in: workspace, while: { true }) == ["node-x": .held])
+            #expect(try await s.vault.purge(["node-x"], as: ["node-x": MadeAndTrashed(made: try nothingMade(), trashedAt: "then")], in: workspace, while: { true }) == ["node-x": .held])
             #expect(await s.vault.abortUpload("up-x", in: workspace, pause: .zero, while: { true }) == .held)
         }
 
@@ -323,7 +323,7 @@ extension OnFakeDrive {
             // Only where an answer or a row's write was lost, which can leave what the run knows it made short of what is there.
             let forgets = s.world.plan.map { [.lost, .crash, .death, .outage, .slow, .late].contains($0.fault) } ?? false
             var inTrashSaid = false
-            func inTrash(_ id: String) -> Bool { lineage(s, id).contains { s.world.trashed.contains($0) } }
+            func inTrash(_ id: String) -> Bool { lineage(s, id).contains { s.world.trashed[$0] != nil } }
             func said(_ id: String) -> Bool { excused || (inTrashSaid && inTrash(id)) }
             if case .stopped(let stopped) = outcome, !dead {
                 excused = stopped.message.contains("can no longer remove it") || (signedOut && stopped.message.contains("may still be there"))

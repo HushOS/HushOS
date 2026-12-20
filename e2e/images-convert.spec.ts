@@ -5,7 +5,14 @@ import { S3Client, SQL } from 'bun';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import Vips from 'wasm-vips';
 import { heifExtras } from '../apps/web/src/lib/images/heif';
-import { e2eDatabase, grip, newPersistentContext, registerAccount, rightClick } from './helpers';
+import {
+    e2eDatabase,
+    grip,
+    holdFirstLanded,
+    newPersistentContext,
+    registerAccount,
+    rightClick,
+} from './helpers';
 
 /*
  * Image conversion (docs/file-tools-design.md, section 7 (e)), against the production build: a
@@ -279,6 +286,14 @@ test('a run cancelled while it uploads leaves nothing', async () => {
     for (const name of ['wide.webp', 'quadrants.webp'])
         await expect(row(page, name)).toHaveCount(0);
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
+});
+
+test('a run cancelled once its first image landed leaves nothing, not in the Trash either', async () => {
+    const run = await holdFirstLanded(page);
+    await convert(page, ['wide.png', 'quadrants.jpg']);
+    await dialog(page).getByRole('button', { name: 'WebP' }).click();
+    await dialog(page).getByRole('button', { name: 'Convert', exact: true }).click();
+    await run.cancel('Converting 2 images');
 });
 
 function storage() {

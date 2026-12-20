@@ -32,7 +32,7 @@ async function refused(answer: Request | Response, status: number) {
 
 describe('a batch trash, restore or purge body', () => {
     test('past its cap is a 413', async () => {
-        const huge = JSON.stringify({ nodeIds: Array.from({ length: 900 }, (_, n) => id(n)) });
+        const huge = JSON.stringify({ nodeIds: Array.from({ length: 1_600 }, (_, n) => id(n)) });
         expect(huge.length).toBeGreaterThan(TRASH_BATCH_BODY_BYTES);
         expect(huge.length).toBeLessThan(DEFAULT_BODY_BYTES);
         for (const route of ['trash-batch', 'restore-batch', 'purge-batch']) {
@@ -59,6 +59,8 @@ describe('a batch trash, restore or purge body', () => {
         const made = JSON.stringify({
             made: Array.from({ length: MAX_TRASH_BATCH }, (_, n) => ({
                 id: id(n),
+                trashedAt: new Date().toISOString(),
+                key: 'f'.repeat(64),
                 count: 1_000_000,
                 digest: 'f'.repeat(64),
             })),

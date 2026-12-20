@@ -182,9 +182,9 @@ class FakeDrive : AutoCloseable {
         val results = (0 until made.length()).map { made.getJSONObject(it) }.map { said ->
             val id = said.getString("id")
             val node = nodes[id]
-            val what = com.hushos.core.Made(said.getInt("count").toUInt(), said.getString("digest"))
+            val what = com.hushos.app.data.transfers.MadeAndTrashed(com.hushos.core.Made(said.getString("key"), said.getInt("count").toUInt(), said.getString("digest")), said.getString("trashedAt"))
             val refusal = if (node == null) "not-found" else if (node.trashedAt == null) "not-trashed"
-                else if (!com.hushos.app.data.transfers.stillMade(id, what, items)) "changed" else null
+                else if (!com.hushos.app.data.transfers.stillMade(id, what, node.trashedAt, items)) "changed" else null
             val answer = JSONObject().put("id", id)
             if (refusal != null) return@map answer.put("status", "refused").put("reason", refusal).put("message", "It stays.")
             fun purge(at: String) { children(at).forEach { purge(it.id) }; nodes.remove(at) }

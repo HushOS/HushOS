@@ -1,5 +1,6 @@
 package com.hushos.app.data.drive
 
+import com.hushos.app.data.transfers.MadeAndTrashed
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.SaveAbortFate
 import com.hushos.app.data.trust.OwnedShare
@@ -7,7 +8,6 @@ import com.hushos.app.data.trust.ServedIdentity
 import com.hushos.app.data.vault.RotationWork
 import com.hushos.app.data.vault.RotationWorkNode
 import com.hushos.core.ByteRange
-import com.hushos.core.Made
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -709,14 +709,20 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     /*
      * Deletes forever what a clean-up made, each item only while it is still that (packages/drive/src/api.ts, purge-batch).
-     * Sent without `nodeIds`, so a server from before it refuses the body (400 or 422) and deletes nothing: BatchUnsupported.
+     * Sent without `nodeIds`, so a server from before it refuses the body (422; 413 where it is past that server's smaller
+     * cap) and deletes nothing: BatchUnsupported.
      */
-    fun purgeMade(workspaceId: String, made: Map<String, Made>, before: () -> Unit = {}): List<BatchAnswer> {
-        val items = made.map { (id, what) -> JSONObject().put("id", id).put("count", what.count.toInt()).put("digest", what.digest) }
+    fun purgeMade(workspaceId: String, made: Map<String, MadeAndTrashed>, before: () -> Unit = {}): List<BatchAnswer> {
+        val items = made.map { (id, what) ->
+            JSONObject().put("id", id).put("trashedAt", what.trashedAt).put("key", what.made.key).put("count", what.made.count.toInt())
+                .put("digest", what.made.digest)
+        }
         return try {
             againOnce { before(); batch(workspaceId, "/workspaces/$workspaceId/purge-batch", JSONObject().put("made", org.json.JSONArray(items))) }
         } catch (error: ApiError) {
-            throw if (error.status == 400 || error.status == 422) BatchUnsupported() else error
+            throw if (error.status == 422) BatchUnsupported() else error
+        } catch (error: BatchRefused) {
+            throw if (error.kind == BatchRefused.Kind.TOO_LARGE) BatchUnsupported() else error
         }
     }
 

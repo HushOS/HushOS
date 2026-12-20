@@ -364,8 +364,9 @@ actor TextBench: SaveRunWriter {
     func refreshFolder(_ folder: Opened) async throws -> Opened { folder }
     func keyChangePause(_ workspaceId: String, attempt: Int) async throws {}
     func abortUpload(_ uploadId: String, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async -> DriveAPI.AbortFate { .aborted }
-    func trash(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] { [:] }
-    func purge(_ ids: [String], as made: [String: Made]?, in workspaceId: String,
+    func trash(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool,
+               told: @escaping @Sendable (String, String) -> Void) async throws -> [String: SaveItemFate] { [:] }
+    func purge(_ ids: [String], as made: [String: MadeAndTrashed]?, in workspaceId: String,
                while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] { [:] }
     func mayPurge(_ workspaceId: String) async -> Bool? { true }
 }
