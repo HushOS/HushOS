@@ -413,6 +413,35 @@ class DamagedItemTest {
         assertEquals(setOf("Sub", "good.txt"), vault.listChildren(folder).map { it.name }.toSet() - "version.txt")
     }
 
+    /*
+     * A folder made while the change runs, at keys newer than it gives, with old files moved into it: they open, and can't be
+     * given new keys under it. More of them than the server hands out at once, so nothing on a page can be tried. Fails if
+     * the walk gives up there: everything after them would keep the keys someone was just stopped from using.
+     */
+    @Test
+    fun aKeyChangeGoesPastAPageOfWhatItCantTryYet() {
+        val folder = server.folder(server.root, "Plans")
+        val old = (1..5).map { server.file(folder, "old $it.txt", text("old")) }
+        val sub = server.folder(folder, "Sub")
+        val deeper = server.folder(sub, "Deeper")
+        val good = listOf(sub, deeper, server.file(deeper, "deep.txt", text("deep")))
+        vault.listChildren(server.root)
+        val item = vault.resolve(folder)
+        server.rotationBatch = 2
+        var made: String? = null
+        server.beforeRotationSend = {
+            if (made == null) made = server.folder(folder, "New").also { new -> old.forEach { server.moveAs(it, new) } }
+        }
+
+        assertThrows(RotationStuck::class.java) { vault.rotate(item) }
+        val target = server.node(folder).keyEpoch
+        assertTrue("the new folder is past the change", server.node(made!!).keyEpoch > target)
+        assertEquals(listOf(target, target, target), good.map { server.node(it).keyEpoch })
+        assertEquals(listOf("Sub", "Deeper", "deep.txt"), good.map { server.record(it).name })
+        assertTrue("tried no more than a few rounds", old.all { server.node(it).keyEpoch < target })
+        assertEquals("still owed", listOf(server.workspace to folder), PendingRotations.of(app).all())
+    }
+
     /* Two changes owed, the first's item damaged: the second finishes, and the first stays owed. Fails if it waits, or is dropped as deleted. */
     @Test
     fun anOwedKeyChangeThatCantFinishHoldsUpNoOther() {

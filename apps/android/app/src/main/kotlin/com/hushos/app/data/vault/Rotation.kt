@@ -153,6 +153,31 @@ internal fun deferChildren(nodes: List<RotationWorkNode>): List<RotationWorkNode
 }
 
 /*
+ * Where a walk asks for work next, as the iPhone's WorkCursor. A page that took its new keys, all but what doesn't open,
+ * is passed. One that took some of them otherwise (a refusal, children held back for a later batch) starts the work over,
+ * so parents come first. One that took none is passed too: what can't take a new key yet, or ever, stays in the work and
+ * comes first in it, so starting over there would hide everything after a page of it. Four rounds of the whole work in a
+ * row with nothing applied, and the walk can't finish.
+ */
+internal class WorkCursor {
+    var after: String? = null
+        private set
+    private var idle = 0
+    private var moved = false
+
+    /* `settled`: each node of the page was applied, or doesn't open. False once the walk can't finish. */
+    fun next(page: RotationWork, applied: Int, settled: Boolean): Boolean {
+        if (applied > 0) moved = true
+        // A page that names itself as the next one is the last.
+        after = if (page.nodes.isEmpty() || (applied > 0 && !settled)) null else page.nextCursor?.takeIf { it != after }
+        if (after != null) return true
+        idle = if (moved) 0 else idle + 1
+        moved = false
+        return idle <= 3
+    }
+}
+
+/*
  * Subtree rotation, as the web does it after a share is revoked: every node
  * below the root gets a fresh key at the target epoch, parents first; its
  * metadata, versions, live shares (to keys the pins vouch for) and links are
@@ -220,8 +245,7 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
         previous[at.second] = kept.previousEpoch to kept.previousKey
     }
     var done = 0
-    var cursor: String? = null
-    var idle = 0
+    val cursor = WorkCursor()
     // What couldn't be sealed again here, and what is below it, which waits for its folder's new key.
     val damaged = HashSet<String>()
     var newer = false
@@ -260,11 +284,10 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
     }
 
     while (true) {
-        val work = api.rotationWork(ws, rootId, cursor)
+        val work = api.rotationWork(ws, rootId, cursor.after)
         if (work.done) break
         if (work.nodes.isEmpty()) {
-            cursor = null
-            if (++idle > 3) throw if (newer) NewerFormat() else RotationStuck()
+            if (!cursor.next(work, applied = 0, settled = false)) throw if (newer) NewerFormat() else RotationStuck()
             continue
         }
         // A node of another workspace is not this rotation's; one in a later format can't be re-sealed here.
@@ -432,11 +455,7 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
         }
         done += applied
         progress(done)
-        // Everything applied, or damaged: continue past the batch, however many of those lead the list; otherwise (a refusal,
-        // or children held back for a later batch) start over so parents come first.
-        cursor = if (work.nodes.all { it.node.id in damaged || it.node.id in landed }) work.nextCursor?.takeIf { it != cursor } else null
-        idle = if (applied > 0) 0 else if (cursor != null) idle else idle + 1
-        if (idle > 3) throw if (newer) NewerFormat() else RotationStuck()
+        if (!cursor.next(work, applied, settled = work.nodes.all { it.node.id in damaged || it.node.id in landed })) throw if (newer) NewerFormat() else RotationStuck()
     }
     // Envelopes changed under every folder: what this device listed is stale.
     nodes.forgetRows()
