@@ -1,0 +1,25 @@
+e2e/areas.ts
+  s_4677cab5ae2f49::t_2c86519f8c603b 306
+e2e/families.spec.ts
+  s_4677cab5ae2f49::t_b1cc3a95d1d4dd 21,23,64-66,1302-1442
+e2e/helpers.ts
+  s_4677cab5ae2f49::t_e13802dc4970cc 196-235
+e2e/kept-items.spec.ts
+  s_4677cab5ae2f49::t_6dfd9401ce6882 5,73
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6134ccd1b0fc68a9d5d31de83c83b82becb9a9e4",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
