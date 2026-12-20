@@ -1,0 +1,454 @@
+import { writeFile } from 'node:fs/promises';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { encode } from '../src/primitives/keys';
+import type { KeptInput, KeptItem, KeptVerdict } from '../src/drive/kept';
+import {
+    CAROL,
+    DAVE,
+    garbage,
+    keptDrive,
+    keyOf,
+    OWNER,
+    type KeptDrive,
+    type KeptDriveNode,
+} from '../src/drive/kept-testkit';
+
+/*
+ * Writes crates/hushos-core/fixtures/kept-cases.json: what a device is to make of the keys and names
+ * the server kept (src/drive/kept.ts and its twin). Every verdict, and every key an item is to open
+ * to, is stated here by hand; nothing is asked of the code they test. The format is in kept-cases.md
+ * beside it. The nonces come from a counter, so a run changes nothing unless a case did.
+ * Run with `bun run --cwd packages/crypto fixtures:kept`.
+ */
+const fixture = new URL('../../../crates/hushos-core/fixtures/kept-cases.json', import.meta.url);
+
+let count = 0;
+crypto.getRandomValues = ((out: Uint8Array) => {
+    const bytes = sha256(new TextEncoder().encode(`kept cases ${count++}`));
+    for (let at = 0; at < out.length; at++) out[at] = bytes[at % 32]!;
+    return out;
+}) as typeof crypto.getRandomValues;
+
+type Verdict = KeptVerdict extends infer V
+    ? V extends unknown
+        ? Omit<V, 'id' | 'changeSeq'>
+        : never
+    : never;
+type Expected = {
+    item: KeptDriveNode;
+    verdict: Verdict;
+    /* Every key the item has had at its present epoch, that a device can open. */
+    keys: Uint8Array[];
+};
+const cases: unknown[] = [];
+const bytes = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/* As the server sends it: whether a key was put back is said of the item. */
+const asServed = (item: KeptItem) => ({
+    ...item,
+    keys: item.keys.map(({ keyEpoch, keyEnvelope, parentId, parentKeyEpoch, replacedBy }) => ({
+        keyEpoch,
+        keyEnvelope,
+        parentId,
+        parentKeyEpoch,
+        replacedBy,
+    })),
+});
+
+async function add(
+    name: string,
+    made: (
+        drive: KeptDrive,
+    ) => Promise<Expected[] | { expected: Expected[]; change: (input: KeptInput) => KeptInput }>,
+    options: { family?: boolean } = {},
+) {
+    const drive = await keptDrive(name, options);
+    const done = await made(drive);
+    const { expected, change } = Array.isArray(done)
+        ? { expected: done, change: (input: KeptInput) => input }
+        : done;
+    const input = change(drive.read());
+    const there = input.page.items.map((item) => item.node.id);
+    if (there.length !== expected.length) throw new Error(`${name}: ${there.length} items`);
+    cases.push({
+        name,
+        workspaceId: input.workspaceId,
+        workspaceKeys: input.workspaceKeys.map(({ version, key }) => ({
+            version,
+            key: encode(key),
+        })),
+        family: input.family && {
+            version: input.family.version,
+            topKey: encode(input.family.topKey),
+        },
+        ...(input.tries === undefined ? {} : { tries: input.tries }),
+        page: {
+            ...input.page,
+            items: input.page.items.map(asServed),
+            above: input.page.above.map(asServed),
+        },
+        expected: expected.map(({ item, verdict, keys }) => ({
+            id: item.id,
+            changeSeq: item.changeSeq,
+            ...verdict,
+            keys: keys.map(encode).sort(bytes),
+        })),
+    });
+}
+const confirm = { do: 'confirm' } as const;
+const repair = (parts: Partial<Extract<Verdict, { do: 'repair' }>>) =>
+    ({ do: 'repair', key: null, name: null, newKeys: true, by: CAROL, ...parts }) as const;
+const keptFrom = (from: KeptDriveNode[]) => from.map((folder) => folder.id).sort(bytes);
+const back = (...from: KeptDriveNode[]) => ({
+    key: { back: true, from: keptFrom(from), out: false },
+});
+/* The key change alone puts it right: the key was reached through one that is no longer to be used. */
+const changed = (...from: KeptDriveNode[]) => ({
+    key: { back: false, from: keptFrom(from), out: false },
+});
+
+await add('moved by an editor', async ({ root, make, move }) => {
+    const [photos, trips] = [await make('photos', root), await make('trips', root)];
+    const item = await make('item', photos);
+    await move(item, trips);
+    return [{ item, verdict: confirm, keys: [item.key] }];
+});
+await add('moved again and again, one of the folders deleted forever since', async (drive) => {
+    const { root, make, move } = drive;
+    const folders = [];
+    for (const name of ['a', 'b', 'c']) folders.push(await make(name, root));
+    const item = await make('item', folders[0]!);
+    for (const to of [1, 2, 0, 2]) await move(item, folders[to]!, { by: to ? CAROL : DAVE });
+    drive.remove(folders[1]!);
+    return [{ item, verdict: confirm, keys: [item.key] }];
+});
+await add('a move whose key opens for nobody', async ({ root, make, move }) => {
+    const [photos, trips] = [await make('photos', root), await make('trips', root)];
+    const item = await make('item', photos);
+    await move(item, trips, { envelope: garbage('once') });
+    return [{ item, verdict: repair(back(photos)), keys: [item.key] }];
+});
+await add('the same twice, and the folder it was in deleted forever', async (drive) => {
+    const { root, make, move } = drive;
+    const [photos, trips] = [await make('photos', root), await make('trips', root)];
+    const item = await make('item', photos);
+    await move(item, trips, { envelope: garbage('first') });
+    await move(item, root, { envelope: garbage('second') });
+    drive.remove(photos);
+    return [{ item, verdict: repair(back(photos)), keys: [item.key] }];
+});
+await add('garbage after honest moves by someone else: nobody is named', async (drive) => {
+    const { root, make, move } = drive;
+    const [photos, trips] = [await make('photos', root), await make('trips', root)];
+    const item = await make('item', photos);
+    await move(item, trips, { by: DAVE });
+    await move(item, photos, { envelope: garbage('third') });
+    return [{ item, verdict: repair({ ...back(photos, trips), by: null }), keys: [item.key] }];
+});
+await add('the key swapped for another that opens', async ({ root, make, move }) => {
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    const other = keyOf('swapped');
+    await move(item, root, { key: other });
+    return [{ item, verdict: repair(back(photos)), keys: [item.key, other] }];
+});
+await add('swapped twice', async ({ root, make, move }) => {
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    const [one, two] = [keyOf('swap one'), keyOf('swap two')];
+    await move(item, root, { key: one });
+    await move(item, photos, { key: two });
+    return [{ item, verdict: repair(back(photos)), keys: [item.key, one, two] }];
+});
+await add('swapped, and the right key put back by whoever swapped it', async (drive) => {
+    const { root, make, move } = drive;
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    const other = keyOf('swapped and back');
+    await move(item, root, { key: other });
+    await move(item, photos, { key: item.key });
+    return [{ item, verdict: repair({}), keys: [item.key, other] }];
+});
+await add(
+    'swapped and renamed under the other key: the oldest name says which is right',
+    async (d) => {
+        const photos = await d.make('photos', d.root);
+        const item = await d.make('item', photos);
+        const other = keyOf('swapped and renamed');
+        await d.move(item, d.root, { key: other });
+        await d.rename(item, { name: 'Their name' });
+        // Their name is as good as any: it is sealed again under the right key.
+        return [{ item, verdict: repair({ ...back(photos), name: 2 }), keys: [item.key, other] }];
+    },
+);
+await add('a key put back that has had no new keys since', async ({ root, make, move }) => {
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    await move(item, root, { envelope: garbage('before a repair') });
+    await move(item, root, { by: OWNER, key: item.key, seen: true });
+    return [{ item, verdict: repair({ by: null }), keys: [item.key] }];
+});
+await add('folders moved into each other lead round in a circle', async ({ root, make, move }) => {
+    const [a, b] = [await make('a', root), await make('b', root)];
+    const item = await make('item', a);
+    await move(a, b);
+    await move(item, b);
+    await move(item, a);
+    await move(a, root);
+    await move(b, a);
+    await move(item, b);
+    await move(item, root);
+    return [a, b, item].map((each) => ({ item: each, verdict: confirm, keys: [each.key] }));
+});
+await add('kept under a folder’s key that was swapped', async ({ root, make, move }) => {
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    const other = keyOf('photos, swapped');
+    await move(photos, root, { key: other });
+    // By a device that still has the folder's right key: its wrap opens under the kept one only.
+    await move(item, root, { key: item.key });
+    return [
+        { item: photos, verdict: repair(back(root)), keys: [photos.key, other] },
+        { item, verdict: confirm, keys: [item.key] },
+    ];
+});
+await add('kept under each of a swapped folder’s two keys', async ({ root, make, move }) => {
+    const photos = await make('photos', root);
+    const before = await make('before', photos);
+    const other = keyOf('photos, swapped too');
+    await move(photos, root, { key: other });
+    const after = await make('after', photos);
+    // A device that tried one of them only would find nothing here to repair.
+    const swaps = [keyOf('before, swapped'), keyOf('after, swapped')] as const;
+    await move(before, root, { key: swaps[0] });
+    await move(after, root, { key: swaps[1] });
+    return [
+        { item: photos, verdict: repair(back(root)), keys: [photos.key, other] },
+        { item: before, verdict: repair(back(photos)), keys: [before.key, swaps[0]] },
+        { item: after, verdict: repair(back(photos)), keys: [after.key, swaps[1]] },
+    ];
+});
+await add('taken out of a folder that opens for nobody', async ({ root, make, move }) => {
+    const photos = await make('photos', root);
+    const shut = await make('shut', root, { by: CAROL, envelope: garbage('a folder') });
+    const item = await make('item', photos);
+    await move(item, shut);
+    await move(item, photos);
+    // Perhaps another key was sealed in there: nobody can say, so it isn't confirmed.
+    return [{ item, verdict: repair({}), keys: [item.key] }];
+});
+await add('left in a folder that opens for nobody', async ({ root, make, move }) => {
+    const photos = await make('photos', root);
+    const shut = await make('shut', root, { by: CAROL, envelope: garbage('a folder') });
+    const inner = await make('inner', shut);
+    const item = await make('item', photos);
+    await move(item, inner);
+    const key = { back: true, from: [photos.id], out: true };
+    return [{ item, verdict: repair({ key }), keys: [item.key] }];
+});
+await add('the same bytes sent again under another folder', async ({ root, make, move }) => {
+    const [photos, trips] = [await make('photos', root), await make('trips', root)];
+    const item = await make('item', photos);
+    await move(item, trips, { envelope: item.keyEnvelope });
+    const garbled = { item, verdict: repair(back(photos)), keys: [item.key] };
+    return [garbled];
+});
+await add('the same bytes under another folder, then moved by an honest device', async (drive) => {
+    const { root, make, move } = drive;
+    const [photos, trips] = [await make('photos', root), await make('trips', root)];
+    const item = await make('item', photos);
+    await move(item, trips, { envelope: item.keyEnvelope });
+    await move(item, root);
+    // Garbage under a folder whose key is known stands in nobody's way.
+    return [{ item, verdict: confirm, keys: [item.key] }];
+});
+await add('moved inside a folder in the middle of a key change', async (drive) => {
+    const { root, make, move, rekey } = drive;
+    const photos = await make('photos', root);
+    const [june, july] = [await make('june', photos), await make('july', photos)];
+    const item = await make('item', june);
+    await rekey(photos);
+    await move(item, july);
+    return [{ item, verdict: confirm, keys: [item.key] }];
+});
+await add('re-keyed by a key change that hasn’t finished', async (drive) => {
+    const { root, make, move, rekey } = drive;
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    await move(item, root, { key: keyOf('before the change') });
+    await rekey(item);
+    return [{ item, verdict: { do: 'wait', for: 'key-change' }, keys: [item.key] }];
+});
+for (const [name, broken] of [
+    ['sixty-four deep', false],
+    ['sixty-four deep, with a key that opens for nobody', true],
+] as const)
+    await add(name, async ({ root, make, move }) => {
+        let folder = root;
+        for (let depth = 1; depth < 63; depth++) folder = await make(`folder ${depth}`, folder);
+        const item = await make('item', folder);
+        await move(item, folder, broken ? { envelope: garbage('deep') } : {});
+        const verdict = broken ? repair(back(folder)) : confirm;
+        return [{ item, verdict, keys: [item.key] }];
+    });
+await add('a hundred kept keys, every other one garbage', async ({ root, make, move }) => {
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    const keys = [item.key];
+    for (let at = 0; at < 100; at++) {
+        const key = keyOf(`of a hundred ${at}`);
+        if (at % 2 && at < 99) keys.push(key);
+        await move(item, root, at % 2 && at < 99 ? { key } : { envelope: garbage(`${at}`) });
+    }
+    return [{ item, verdict: repair(back(photos)), keys }];
+});
+await add('a name that opens for nobody', async ({ root, make, move, rename }) => {
+    const item = await make('item', await make('photos', root));
+    await move(item, root, { by: DAVE });
+    await rename(item, { envelope: garbage('a name') });
+    return [{ item, verdict: repair({ name: 1, newKeys: false }), keys: [item.key] }];
+});
+await add('a name that opens for nobody over another person’s', async ({ root, make, rename }) => {
+    const item = await make('item', root);
+    await rename(item, { by: DAVE, name: 'Dave’s name' });
+    await rename(item, { envelope: garbage('over it') });
+    return [{ item, verdict: repair({ name: 2, newKeys: false }), keys: [item.key] }];
+});
+await add('a key and a name that open for nobody', async ({ root, make, move, rename }) => {
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    await move(item, root, { envelope: garbage('both') });
+    await rename(item, { envelope: garbage('both names') });
+    return [{ item, verdict: repair({ ...back(photos), name: 1 }), keys: [item.key] }];
+});
+await add('a name that never opened', async ({ root, make, rename }) => {
+    const item = await make('item', root);
+    item.metadataEnvelope = garbage('from the start');
+    await rename(item, { by: DAVE, envelope: garbage('and since') });
+    return [{ item, verdict: { do: 'stuck', what: 'name' }, keys: [item.key] }];
+});
+await add('a key that never opened', async ({ root, make, move }) => {
+    const item = await make('item', root, { envelope: garbage('never') });
+    await move(item, root, { envelope: garbage('nor since') });
+    return [{ item, verdict: { do: 'stuck', what: 'key' }, keys: [] }];
+});
+await add('inside a folder whose own key has to go back first', async ({ root, make, move }) => {
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    const loose = await make('loose', photos);
+    await move(photos, root, { envelope: garbage('the folder') });
+    await move(item, photos, { envelope: garbage('the item') });
+    await move(loose, photos);
+    const wait = { do: 'wait', for: 'folder' } as const;
+    return [
+        { item: photos, verdict: repair(back(root)), keys: [photos.key] },
+        { item, verdict: wait, keys: [item.key] },
+        { item: loose, verdict: wait, keys: [loose.key] },
+    ];
+});
+await add('in the Trash', async ({ root, make, move }) => {
+    const photos = await make('photos', root);
+    const [item, broken] = [await make('item', photos), await make('broken', photos)];
+    await move(item, photos);
+    await move(broken, photos, { envelope: garbage('trashed') });
+    photos.trashedAt = '2026-12-20T00:00:00.000Z';
+    return [
+        { item, verdict: confirm, keys: [item.key] },
+        { item: broken, verdict: { do: 'wait', for: 'trash' }, keys: [broken.key] },
+    ];
+});
+await add('in a format from later than this client', async ({ root, make, move }) => {
+    const later = await make('later', root);
+    const [item, inside] = [await make('item', root), await make('inside', later)];
+    await move(item, root);
+    await move(inside, later);
+    later.suite = item.suite = 2;
+    const verdict = { do: 'wait', for: 'format' } as const;
+    return [
+        { item, verdict, keys: [] },
+        { item: inside, verdict, keys: [inside.key] },
+    ];
+});
+await add('steps the server left out', async ({ root, make, move }) => {
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    await move(item, root);
+    await move(item, photos, { envelope: garbage('cut') });
+    await move(item, root);
+    return {
+        expected: [{ item, verdict: repair({}), keys: [item.key] }],
+        change: (input) => ({ ...input, page: { ...input.page, cut: true } }),
+    };
+});
+await add('more to try than one page may take', async ({ root, make, move }) => {
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    await move(item, root);
+    // The top folder and the item as it is, and nothing of what was kept.
+    return {
+        expected: [{ item, verdict: repair({}), keys: [item.key] }],
+        change: (input) => ({ ...input, tries: 2 }),
+    };
+});
+await add(
+    'in a family, moved before its own key change and not re-keyed yet',
+    async ({ root, make, move, rekeyFamily }) => {
+        const photos = await make('photos', root);
+        const [item, broken] = [await make('item', photos), await make('broken', photos)];
+        await move(item, photos);
+        await rekeyFamily(root);
+        await move(broken, photos, { envelope: garbage('in a family') });
+        return [
+            { item, verdict: confirm, keys: [item.key] },
+            // Its key leads up to the old one only, which someone removed may have.
+            { item: broken, verdict: repair(changed(photos)), keys: [broken.key] },
+        ];
+    },
+    { family: true },
+);
+await add(
+    'in a family, inside a folder in the middle of a key change',
+    async ({ root, make, move, rekey }) => {
+        const photos = await make('photos', root);
+        const june = await make('june', photos);
+        const item = await make('item', june);
+        await move(item, photos, { envelope: garbage('mid change') });
+        await rekey(photos);
+        return [{ item, verdict: repair(changed(june)), keys: [item.key] }];
+    },
+    { family: true },
+);
+await add(
+    'in a family, moved out of a folder in the middle of a key change',
+    async ({ root, make, move, rekey }) => {
+        const photos = await make('photos', root);
+        const june = await make('june', photos);
+        const item = await make('item', june);
+        await rekey(photos);
+        await move(item, root, { envelope: garbage('out mid change') });
+        return [{ item, verdict: repair(changed(june)), keys: [item.key] }];
+    },
+    { family: true },
+);
+await add(
+    'in a family',
+    async ({ root, make, move }) => {
+        const photos = await make('photos', root);
+        const item = await make('item', photos);
+        await move(item, root, { envelope: garbage('family') });
+        return [{ item, verdict: repair(back(photos)), keys: [item.key] }];
+    },
+    { family: true },
+);
+
+await writeFile(
+    fixture,
+    `${JSON.stringify(
+        {
+            about: 'What a device makes of the keys and names kept when someone else’s move or rename replaced them (packages/crypto/src/drive/kept.ts and its twin in this crate). The format and the rules are in kept-cases.md. Written by packages/crypto/scripts/kept-cases.ts; every expected verdict and key is stated there by hand.',
+            cases,
+        },
+        null,
+        4,
+    )}\n`,
+);
