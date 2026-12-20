@@ -1,5 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import { createCryptoSession, type CryptoRequests, type CryptoResults } from '@hushos/crypto';
+import {
+    createCryptoSession,
+    CryptoError,
+    type CryptoRequests,
+    type CryptoResults,
+} from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import {
     generateKey,
@@ -364,6 +369,7 @@ const keptNow = async () => {
 const settled: Omit<KeptPass, 'confirmed' | 'rekeyed' | 'restored'> = {
     left: 0,
     leftAt: new Map(),
+    retry: false,
     more: false,
     next: undefined,
 };
@@ -993,17 +999,15 @@ describe('many at once', () => {
             a.id < b.id ? -1 : 1,
         );
         for (const item of made) await hers(item, trips, { envelope: noise() });
-        const call = await unlocked();
         const bad = made[0]!.id;
-        const refusing = (async (operation: string, input: { nodeId?: string }) => {
-            // As the worker refuses a key it may not use, or a folder it may not write.
-            if (operation === 'driveRewrapNode' && input.nodeId === bad)
-                throw new Error('This folder’s keys changed. Reload to continue.');
-            return call(operation as never, input as never);
-        }) as unknown as Call;
-        const { client, requests } = await browser(refusing);
+        let moves = 0;
+        const { client, requests } = await browser(undefined, async (what, send) => {
+            if (what === 'move' && ++moves === 1)
+                throw new DriveApiError('Nested too deep.', 'too-deep', 409);
+            return send();
+        });
         const first = await pass(client);
-        expect(first).toMatchObject({ restored: 2, rekeyed: 2, left: 1, more: false });
+        expect(first).toMatchObject({ restored: 2, rekeyed: 2, left: 1, retry: false });
         expect([...first.leftAt.keys()]).toEqual([bad]);
         // Remembered: nothing about it is tried again until it, or a folder above it, changes.
         requests.length = 0;
@@ -1013,6 +1017,36 @@ describe('many at once', () => {
         await hers(made[0]!, shared, { envelope: noise() });
         expect(await pass(well, { known: first.leftAt })).toMatchObject({ restored: 1, left: 0 });
     });
+
+    test.each(['a key change running', 'the worker'])(
+        'one refused by %s is remembered by nothing, and put right at the next look',
+        async (by) => {
+            await hers(photos, trips, { envelope: noise() });
+            let passing = true;
+            const call = await unlocked();
+            const refusing = (async (operation: string, input: unknown) => {
+                if (passing && by === 'the worker' && operation === 'driveRewrapNode')
+                    throw new CryptoError('Open the containing folder first.');
+                return call(operation as never, input as never);
+            }) as unknown as Call;
+            const { client } = await browser(refusing, async (what, send) => {
+                if (passing && by !== 'the worker' && what === 'move')
+                    throw new DriveApiError('Try again in a moment.', 'rotating', 409);
+                return send();
+            });
+            const first = await pass(client);
+            expect(first).toMatchObject({ restored: 0, left: 1, retry: true, more: false });
+            // It is over, and nothing in the drive changed.
+            passing = false;
+            expect(await pass(client, { known: first.leftAt })).toMatchObject({
+                restored: 1,
+                rekeyed: 1,
+                left: 0,
+                retry: false,
+            });
+            expect(await tree(trips)).toMatchObject({ Photos: 'folder' });
+        },
+    );
 
     test('a server in trouble is no fault of the item’s: the pass ends, and nothing is remembered', async () => {
         await hers(photos, trips, { envelope: noise() });

@@ -47,6 +47,11 @@ export type KeptPass = {
      * each with the newest change number among those. The caller hands them back (`known`).
      */
     leftAt: Map<string, number>;
+    /*
+     * One of them failed for a reason that passes with nothing in the drive changed (its folder not to
+     * be written just then, a key change running): another look is due, whatever the feed says.
+     */
+    retry: boolean;
     /* The bounds ended it: another would go on, from `next` (from the top without it). */
     more: boolean;
     next: string | undefined;
@@ -141,8 +146,7 @@ export function createKeptPass(does: {
     const stale = (error: unknown) => error instanceof DriveApiError && error.code === 'stale';
     /*
      * Whether a failure is of the pass, not of the item it came at: no network, a server in trouble or
-     * asking for a rest, access gone, or writes held back. Anything else says this item can't be put
-     * right now (its folder can't be written, it was trashed meanwhile): the rest goes on.
+     * asking for a rest, access gone, or writes held back. After anything else the rest goes on.
      */
     const endsPass = (error: unknown) =>
         error instanceof DriveApiError
@@ -150,6 +154,13 @@ export function createKeptPass(does: {
               error.status >= 500 ||
               [401, 403, 408, 429].includes(error.status)
             : isUnsent(error) || error instanceof TypeError;
+    /*
+     * Whether the server refused the item as it stands, so it would again until something about it
+     * changes. A key change ends without touching the item, and what the worker refuses (a key not
+     * opened yet, a family it can't write to just then) says nothing about the item at all.
+     */
+    const refusesItem = (error: unknown) =>
+        error instanceof DriveApiError && error.code !== 'rotating';
 
     /*
      * A page that can't be judged ends the pass with that much left, and no more to do at once: the
@@ -162,6 +173,7 @@ export function createKeptPass(does: {
             restored: 0,
             left: 0,
             leftAt: new Map(),
+            retry: false,
             more: false,
             next: undefined,
         };
@@ -254,7 +266,9 @@ export function createKeptPass(does: {
                 // Changed by someone meanwhile: judged again from what is there now.
                 if (stale(error)) return false;
                 if (endsPass(error)) throw error;
-                left.set(verdict.id, stampOf(folders, verdict.id));
+                const refused = refusesItem(error);
+                left.set(verdict.id, refused ? stampOf(folders, verdict.id) : null);
+                if (!refused) done.retry = true;
                 return true;
             }
             const whole = verdict.key === null || verdict.key.back;

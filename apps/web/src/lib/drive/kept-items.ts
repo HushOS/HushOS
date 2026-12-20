@@ -135,7 +135,7 @@ async function look(workspaceId: string, drive: Drive) {
     const { head } = drive;
     const known = new Map(Object.entries(checkedOf(workspaceId).left));
     const found = new Map<string, number>();
-    let [moved, shown] = [false, false];
+    let [moved, shown, retry] = [false, false, false];
     let pass: KeptPass | null = null;
     try {
         do {
@@ -150,13 +150,15 @@ async function look(workspaceId: string, drive: Drive) {
                 known.set(id, stamp);
                 found.set(id, stamp);
             }
+            retry ||= pass.retry;
             shown ||= pass.restored + pass.rekeyed > 0;
             moved ||= shown || pass.confirmed > 0;
         } while (pass.more && (await settledPage(client, stands)));
         if (!stands()) return;
-        // Nothing moved and something is left: the same until the drive changes. Through to the end,
-        // only what was found on the way is still there to remember.
-        remember(workspaceId, pass.left && !moved ? head : 0, pass.more ? known : found);
+        // Nothing moved and something is left: the same until the drive changes, unless it failed for
+        // a reason that passes. Through to the end, only what was found on the way is still there to
+        // remember.
+        remember(workspaceId, pass.left && !moved && !retry ? head : 0, pass.more ? known : found);
         drive.idle = moved ? 0 : drive.idle + 1;
         drive.restUntil = Date.now() + Math.min(REST_MS * 2 ** drive.idle, LONGEST_REST_MS);
     } catch {

@@ -53,9 +53,10 @@ vi.mock('@/lib/drive/drive', () => ({
         },
         settleKept: async (_: string, options: KeptOptions) => {
             world.passes.push(options);
-            const none = { confirmed: 0, rekeyed: 0, restored: 0, left: 0, more: false };
+            const none = { confirmed: 0, rekeyed: 0, restored: 0, left: 0 };
             const leftAt = new Map<string, number>();
-            return { ...none, leftAt, next: undefined, ...(await world.answer(options)) };
+            const ends = { retry: false, more: false, next: undefined };
+            return { ...none, leftAt, ...ends, ...(await world.answer(options)) };
         },
     }),
 }));
@@ -160,6 +161,23 @@ test('what it can do nothing about is left until the drive changes, across reloa
     say(8);
     await settle();
     expect(world.passes).toHaveLength(2);
+});
+
+test('what failed for a passing reason is looked at again with nothing changed, after a longer rest each time', async () => {
+    world.answer = async () => ({ left: 1, retry: true });
+    const looksIn = async (minutes: number) => {
+        const before = world.passes.length;
+        for (let at = 0; at < minutes * 60_000; at += 8_000) {
+            say(7);
+            await settle(8_000);
+        }
+        return world.passes.length - before;
+    };
+    expect(await looksIn(5)).toBeGreaterThanOrEqual(2);
+    expect(await looksIn(60)).toBeLessThanOrEqual(8);
+    // Nor does a reload keep it from being looked at.
+    await tab();
+    expect(await looksIn(1)).toBe(1);
 });
 
 test('looks that come to nothing are further and further apart, and close together again once one does', async () => {
