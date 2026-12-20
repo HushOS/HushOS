@@ -73,6 +73,7 @@ import {
     type RekeyView,
 } from './api';
 import { MAX_FOLDER_BATCH, ROOT_NAME } from './protocol';
+import { createKeptPass } from './kept';
 import { rotationParts } from './rotation-parts';
 import { holdFolder, takeFolders } from './walk-holds';
 import { createWalkPages, type UnopenedItem } from './walk-pages';
@@ -658,6 +659,8 @@ export class GrantUnrecordedError<T = unknown> extends Error {
         this.name = 'GrantUnrecordedError';
     }
 }
+/* The most pages of kept items a key change opens the keys of, 200 items each (`openKept`). */
+const KEPT_PAGES_FOR_WALK = 50;
 /* How long a wait to write lasts before it is said (`aloud`): less is nothing to say. */
 const WAIT_SAID_MS = 2_000;
 /*
@@ -756,6 +759,7 @@ const READS: ReadonlySet<string> = new Set([
     'document',
     'nodeLinks',
     'nodeShares',
+    'kept',
     'rekeysDue',
     'reportOperators',
     'shareChanges',
@@ -3315,7 +3319,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function resealOnce(node: DriveNode, change: Parameters<typeof reseal>[1]) {
         const ws = node.workspaceId;
         const checked = (await verify([node])).get(node.id);
-        const { metadataEnvelope, metadataSignature } = await rpc('driveSealMetadata', {
+        // Its name has to have opened too: one that didn't may be under another key than this one.
+        const row = node.metadata ? seenRow(node) : undefined;
+        const { metadataEnvelope, metadataSignature, seen } = await rpc('driveSealMetadata', {
             workspaceId: ws,
             nodeId: node.id,
             kind: node.kind,
@@ -3323,14 +3329,27 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             metadataVersion: node.metadataVersion + 1,
             metadata: change(node.metadata ?? { mime: null, size: null, modified: null }),
             signAs: signatureFormFor(checked?.metadata),
+            row,
         });
         const result = await api.rename(ws, node.id, {
             metadataVersion: node.metadataVersion,
             keyEpoch: node.keyEpoch,
             metadataEnvelope,
             metadataSignature,
+            ...(seen ? { changeSeq: node.changeSeq! } : {}),
         });
         return (await decorate([result.node]))[0]!;
+    }
+    /*
+     * An item's envelope for the worker to open again as a write is prepared, which then names the
+     * item's change number (SeenChange in api.ts) only if the key it wraps or seals under is the one
+     * in there: not one opened earlier, from a row that has been replaced since. Undefined for an item
+     * with no number (someone else's share), which names none.
+     */
+    function seenRow(node: NodeView) {
+        if (node.changeSeq === null) return undefined;
+        const { parentKeyEpoch, keyEnvelope } = node;
+        return { parentId: parentRef(node), parentKeyEpoch, keyEnvelope };
     }
     /* One item as the server has it now, its key opened again; undefined when it isn't there. */
     async function lookAgain(node: DriveNode): Promise<DriveNode | undefined> {
@@ -3373,7 +3392,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     ([was, is]) =>
                         was!.keyEpoch === is!.keyEpoch || rekeyedHere.get(is!.id) === is!.keyEpoch,
                 );
-                const moved = now.keyEpoch !== item.keyEpoch || there.keyEpoch !== into.keyEpoch;
+                // Renamed, or given a new version, where it was: the same item, at its new number.
+                const moved =
+                    now.keyEpoch !== item.keyEpoch ||
+                    there.keyEpoch !== into.keyEpoch ||
+                    now.changeSeq !== item.changeSeq;
                 if (!ours || !(moved || held)) throw error;
                 item = now;
                 into = there;
@@ -3385,13 +3408,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // Never under a key a walk's batch holds pending in `destination` (walk-holds.ts).
         // Confirmed before the hold is taken: nothing waits on the server holding a walk up.
         await ready(ws);
-        const { keyEnvelope } = await holdFolder(worker, ws, destination, () =>
+        const { keyEnvelope, seen } = await holdFolder(worker, ws, destination, () =>
             rpc('driveRewrapNode', {
                 workspaceId: ws,
                 nodeId: node.id,
                 parentId: destination.id,
                 parentKeyEpoch: destination.keyEpoch,
                 keyEpoch: node.keyEpoch,
+                row: seenRow(node),
             }),
         );
         const result = await api.move(ws, node.id, {
@@ -3399,8 +3423,139 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             parentKeyEpoch: destination.keyEpoch,
             keyEnvelope,
             keyEpoch: node.keyEpoch,
+            ...(seen ? { changeSeq: node.changeSeq!, sameKey: true } : {}),
         });
         return (await decorate([result.node]))[0]!;
+    }
+
+    /*
+     * What the server kept when someone else's move or rename replaced it (kept.ts), one bounded pass:
+     * honest moves confirmed, a lost key or name put back, and new keys for the item after that. Only
+     * for the owner, or a manager in a family folder; the server refuses anyone else.
+     */
+    const settleKept = createKeptPass({
+        api,
+        judge: (workspaceId, page) => rpc('driveJudgeKept', { workspaceId, page }),
+        open: (folders) => decorate(folders),
+        folder: async (id) => {
+            const folder = await listFolder(id).then(
+                (listing) => listing.folder,
+                () => null,
+            );
+            return folder?.openError === null ? folder : null;
+        },
+        async putBack(node, to) {
+            const ws = node.workspaceId;
+            await ready(ws);
+            // The page said where the server stands: what else changed is filed first (rule 9).
+            await admitQueued(ws);
+            const { keyEnvelope } = await holdFolder(worker, ws, to, () =>
+                rpc('driveRewrapNode', {
+                    workspaceId: ws,
+                    nodeId: node.id,
+                    parentId: to.id,
+                    parentKeyEpoch: to.keyEpoch,
+                    keyEpoch: node.keyEpoch,
+                    kept: true,
+                }),
+            );
+            // The number of the row the key was found wrong in, and never `sameKey`.
+            const result = await api.move(ws, node.id, {
+                parentId: to.id,
+                parentKeyEpoch: to.keyEpoch,
+                keyEnvelope,
+                keyEpoch: node.keyEpoch,
+                changeSeq: node.changeSeq!,
+            });
+            remember([result.node]);
+            return result.node;
+        },
+        async rename(node, was, metadata) {
+            const ws = node.workspaceId;
+            await admitQueued(ws);
+            // Signed as any rename is: by what the record it comes from verifies as.
+            const checked = (await verify([{ ...node, ...was, currentVersion: null }])).get(
+                node.id,
+            );
+            const { metadataEnvelope, metadataSignature } = await rpc('driveSealMetadata', {
+                workspaceId: ws,
+                nodeId: node.id,
+                kind: node.kind,
+                keyEpoch: node.keyEpoch,
+                metadataVersion: node.metadataVersion + 1,
+                metadata,
+                signAs: signatureFormFor(checked?.metadata),
+                kept: true,
+            });
+            const result = await api.rename(ws, node.id, {
+                metadataVersion: node.metadataVersion,
+                keyEpoch: node.keyEpoch,
+                metadataEnvelope,
+                metadataSignature,
+                changeSeq: node.changeSeq!,
+            });
+            return result.node;
+        },
+    });
+    /*
+     * New keys for an item a pass put right (`settleKept`): `rotate`, after finishing the key change
+     * this drive already had running, which the very item may have held up. `busy` when that one
+     * can't finish, and `unopened` when this one can't: either holds up every other. In a family
+     * folder a running change is the family's to walk (lib/families/family-work.ts).
+     */
+    async function changeKeptKeys(node: NodeView): Promise<'rekeyed' | 'busy' | 'unopened'> {
+        const ws = node.workspaceId;
+        if (options.view) {
+            const result = await rekeyItem(ws, node.id).catch((error: unknown) => {
+                if (error instanceof RotationUnopenedError) return 'unopened' as const;
+                throw error;
+            });
+            return result === 'top' ? 'busy' : result;
+        }
+        try {
+            await rotate(node);
+            return 'rekeyed';
+        } catch (error) {
+            if (error instanceof RotationUnopenedError) return 'unopened';
+            if (!(error instanceof DriveApiError) || error.code !== 'rotating') throw error;
+        }
+        try {
+            const { rotation } = await api.workspace();
+            if (rotation) await walkRotation(rotation);
+            // It may have been in that one.
+            if (!(await api.kept(ws, { item: node.id })).items.length) return 'rekeyed';
+            await rotate(node);
+            return 'rekeyed';
+        } catch (error) {
+            const held = error instanceof DriveApiError && error.code === 'rotating';
+            if (held || error instanceof RotationUnopenedError) return 'busy';
+            throw error;
+        }
+    }
+    /*
+     * The keys kept for this workspace's items, opened in the worker for a key change that met
+     * something it can't open: what a device that had a swapped key sealed opens with nothing else.
+     * False when there are none, or this account may not read them.
+     */
+    async function openKept(ws: string) {
+        let any = false;
+        try {
+            let after: string | undefined;
+            for (let pages = 0; pages < KEPT_PAGES_FOR_WALK; pages++) {
+                const page = await api.kept(ws, after ? { after } : {});
+                // One that can't be judged opens nothing more: the walk ends as it would have.
+                const judged =
+                    page.items.length > 0 &&
+                    (await rpc('driveJudgeKept', { workspaceId: ws, page }).catch(() => null));
+                if (judged) any = true;
+                if (!page.nextCursor) break;
+                after = page.nextCursor;
+            }
+        } catch (error) {
+            // A member who doesn't manage the family, or a server from before this.
+            if (!(error instanceof DriveApiError) || error.status >= 500) throw error;
+        }
+        return any;
     }
 
     /*
@@ -4526,13 +4681,27 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         let listPutBack = false;
         let done = 0;
         // Which page of the work is next, and what doesn't open and is passed (walk-pages.ts).
-        const pages = createWalkPages(rootId);
+        let pages = createWalkPages(rootId);
+        let keptOpened = false;
         // The round each parent was last listed in: one that stays shut isn't listed again for every page.
         const listed = new Map<string, number>();
         // A node the worker would not carry into the new tree (design 2.10): only a manager clears it.
         let notCarried = false;
         // A family-folder node with shares or links, which family folders do not take (design 3.4).
         let shared = false;
+        /*
+         * At the end of a walk that leaves something: once more from the top, with every key the server
+         * kept for this workspace's items, before anything is called broken.
+         */
+        async function withKept() {
+            if (keptOpened) return false;
+            keptOpened = true;
+            if (!(await openKept(ws))) return false;
+            pages = createWalkPages(rootId);
+            listed.clear();
+            notCarried = shared = false;
+            return true;
+        }
         for (;;) {
             // News heard since the last batch is filed first, with nothing held here: a walk that
             // stopped for it would leave someone removed with the old keys for longer.
@@ -4587,7 +4756,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // Nothing here can take a new key: on to the next page, with nothing more asked for it.
             if (!open.length) {
                 pages.walked(work, new Set());
-                if (pages.end()) break;
+                if (pages.end() && !(await withKept())) break;
                 continue;
             }
             if (group && options.familyShares) family = await familyCarryInput(ws, mark);
@@ -4860,7 +5029,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             done += applied;
             onProgress?.(done);
             pages.walked(work, kept);
-            if (pages.end()) break;
+            if (pages.end() && !(await withKept())) break;
         }
         if (pages.end() === 'late')
             throw new Error(
@@ -5292,26 +5461,35 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             );
         // Confirmed before the hold is taken: nothing waits on the server holding a walk up.
         await ready(ws);
-        const { keyEnvelope } = await holdFolder(worker, ws, toRoot, () =>
+        const { keyEnvelope, seen } = await holdFolder(worker, ws, toRoot, () =>
             rpc('driveRewrapNode', {
                 workspaceId: ws,
                 nodeId: node.id,
                 parentId: toRoot.id,
                 parentKeyEpoch: toRoot.keyEpoch,
                 keyEpoch: node.keyEpoch,
+                row: seenRow(node),
             }),
         );
-        const result = await sendAdmitted(
-            ws,
-            undefined,
-            () =>
-                server.restore(ws, node.id, {
-                    parentKeyEpoch: toRoot.keyEpoch,
-                    keyEnvelope,
-                    keyEpoch: node.keyEpoch,
-                }),
-            { check: beforeSend },
-        );
+        const send = (named: boolean) =>
+            sendAdmitted(
+                ws,
+                undefined,
+                () =>
+                    server.restore(ws, node.id, {
+                        parentKeyEpoch: toRoot.keyEpoch,
+                        keyEnvelope,
+                        keyEpoch: node.keyEpoch,
+                        ...(named ? { changeSeq: node.changeSeq!, sameKey: true } : {}),
+                    }),
+                { check: beforeSend },
+            );
+        // Changed since it was listed, and still the same item in the Trash: restored as before this
+        // was asked, naming no number, and what it replaces is kept.
+        const result = await send(seen).catch((error: unknown) => {
+            if (!seen || !keyMoved(error)) throw error;
+            return send(false);
+        });
         return (await decorate([result.node]))[0]!;
     }
 
@@ -5547,6 +5725,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         renameTop,
         recolour,
         move,
+        settleKept,
+        changeKeptKeys,
         copyFile,
         copyTree,
         versions,

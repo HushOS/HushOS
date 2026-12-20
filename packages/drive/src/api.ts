@@ -987,6 +987,11 @@ export interface DriveApi {
     ): Promise<{ link: LinkView; changeSeq?: number | null }>;
     /* Change feeds: the caller's workspace, and each share received (410 once it is revoked). */
     changes(workspaceId: string, since: number, limit?: number): Promise<ChangeFeed>;
+    kept(workspaceId: string, ask: { after?: string; item?: string }): Promise<KeptPage>;
+    confirmKept(
+        workspaceId: string,
+        items: KeptConfirmation[],
+    ): Promise<{ results: KeptConfirmResult[] }>;
     /* Sealed workspace documents, replaced whole; a write names the version it saw (0 for none) and is refused stale. */
     document(workspaceId: string, kind: string): Promise<{ document: DocumentView | null }>;
     putDocument(

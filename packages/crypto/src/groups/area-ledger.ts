@@ -161,6 +161,12 @@ export function createAreaLedger() {
     const ownPrevNodeKeys: NodeKeys = new Map();
     const guestPrevNodeKeys: NodeKeys = new Map();
     const pendingNodeKeys = new Map<string, PendingKey>();
+    /*
+     * The keys judgeKept (drive/kept.ts) opened for items that had one replaced, by node and epoch,
+     * the right one first. They open what is inside such an item, and what a key change finds there
+     * sealed under any of them; they are never what a write in a group area wraps under (`lineage`).
+     */
+    const keptNodeKeys = new Map<string, Uint8Array<ArrayBuffer>[]>();
     /* The area key version each cached group area root key was opened under (driveOpenNodes). */
     const rootOpenedUnder = new Map<string, number>();
     /*
@@ -387,6 +393,13 @@ export function createAreaLedger() {
         if (!rootIds.has(key) && parentKeyEpoch === areaWrite.get(key)) rootIds.set(key, nodeId);
         return true;
     }
+    /* The area's root key, once a root at its write version was opened here (rootSeen). */
+    function areaRootKey(workspaceId: string) {
+        const groupId = familyOf(workspaceId);
+        const root = groupId && rootIds.get(areaSlot(groupId, workspaceId));
+        const held = root ? nodeKey(workspaceId, root) : undefined;
+        return held && rootedAtWriteVersion(workspaceId, root!) ? held.key : null;
+    }
     /* Whether a top-level row is another node than the root this family's area already has. */
     function notTheRoot(workspaceId: string, nodeId: string) {
         const groupId = familyOf(workspaceId);
@@ -569,6 +582,7 @@ export function createAreaLedger() {
                 zeroPending(pending);
                 pendingNodeKeys.delete(at);
             }
+        for (const at of keptNodeKeys.keys()) if (at.startsWith(`${workspaceId}/`)) dropKept(at);
     }
     /* Every key, zeroed: a lock. */
     function clear() {
@@ -580,10 +594,52 @@ export function createAreaLedger() {
         }
         for (const pending of pendingNodeKeys.values()) zeroPending(pending);
         pendingNodeKeys.clear();
+        for (const at of keptNodeKeys.keys()) dropKept(at);
         rootOpenedUnder.clear();
         lineage.clear();
         workspaceKeys.clear();
         personal.clear();
+    }
+    const keptSlot = (workspaceId: string, nodeId: string, epoch: number) =>
+        `${slot(workspaceId, nodeId)}:${epoch}`;
+    function dropKept(at: string) {
+        for (const key of keptNodeKeys.get(at) ?? []) key.fill(0);
+        keptNodeKeys.delete(at);
+    }
+    /* The keys an item has had at one epoch, the right one first: the ledger's from here. */
+    function holdKept(
+        workspaceId: string,
+        nodeId: string,
+        epoch: number,
+        keys: Uint8Array<ArrayBuffer>[],
+    ) {
+        dropKept(keptSlot(workspaceId, nodeId, epoch));
+        if (keys.length) keptNodeKeys.set(keptSlot(workspaceId, nodeId, epoch), keys);
+    }
+    function keptAt(workspaceId: string, nodeId: string, epoch: number) {
+        if (heldBack(workspaceId)) return [];
+        return keptNodeKeys.get(keptSlot(workspaceId, nodeId, epoch)) ?? [];
+    }
+    /*
+     * A node's key as the server has it now, where the session held another at the same epoch: one
+     * someone had put in its place, and that another device has put right since. `rootedAt` as ever.
+     */
+    function correctNodeKey(
+        workspaceId: string,
+        nodeId: string,
+        epoch: number,
+        key: Uint8Array,
+        rootedAt: number | null,
+    ) {
+        const held = nodeKey(workspaceId, nodeId);
+        if (held?.epoch !== epoch || held.key.every((byte, at) => byte === key[at])) return;
+        rememberNodeKey(
+            workspaceId,
+            nodeId,
+            key.slice() as Uint8Array<ArrayBuffer>,
+            epoch,
+            rootedAt,
+        );
     }
     function nodeKeysOf(workspaceId: string) {
         return workspaceKeys.has(workspaceId) ? ownNodeKeys : guestNodeKeys;
@@ -848,8 +904,14 @@ export function createAreaLedger() {
                     keyEpoch: node.keyEpoch,
                 })) as Uint8Array<ArrayBuffer>;
             } catch (error) {
-                heldPrevious?.fill(0);
-                throw error;
+                const [kept] = keptAt(workspaceId, node.id, node.keyEpoch);
+                if (areaRoot || !kept || !(error instanceof CryptoError)) {
+                    heldPrevious?.fill(0);
+                    throw error;
+                }
+                // Its envelope opens for nobody, and the key it had is kept: to read with.
+                key = kept.slice();
+                rootedAt = null;
             }
             // Uncommitted while the envelope opened: neither kept nor handed out.
             if (heldBack(workspaceId)) {
@@ -904,6 +966,8 @@ export function createAreaLedger() {
             } catch {
                 /* The previous parent key is not held here; only rotated nodes open. */
             }
+            if (!previous && !areaRoot)
+                previous = keptAt(workspaceId, node.id, node.prevKeyEpoch)[0]?.slice() ?? null;
             // An area root's old key this device opened itself, held now or kept
             // from an earlier open, outranks whatever the served envelope opens to:
             // a previous envelope holding another key would otherwise replace it and
@@ -966,19 +1030,30 @@ export function createAreaLedger() {
      * previous one, when the parent rotated first).
      */
     async function currentKeyOf(workspaceId: string, node: RotatingNodeKey) {
+        // A key someone put in its place is kept beside the right one, which goes first.
+        const [right] = keptAt(workspaceId, node.id, node.keyEpoch);
+        if (right) return right.slice();
         const cached = nodeKey(workspaceId, node.id);
         if (cached && cached.epoch === node.keyEpoch) return cached.key.slice();
-        return (await openNodeKey(
-            decode(node.keyEnvelope, 72),
-            parentKeyFor(workspaceId, node.parentId, node.wrappedParentKeyEpoch),
-            {
+        const open = async (parentKey: Uint8Array) =>
+            (await openNodeKey(decode(node.keyEnvelope, 72), parentKey, {
                 workspaceId,
                 nodeId: node.id,
                 parentId: node.parentId,
                 parentKeyEpoch: node.wrappedParentKeyEpoch,
                 keyEpoch: node.keyEpoch,
-            },
-        )) as Uint8Array<ArrayBuffer>;
+            })) as Uint8Array<ArrayBuffer>;
+        try {
+            return await open(parentKeyFor(workspaceId, node.parentId, node.wrappedParentKeyEpoch));
+        } catch (error) {
+            // Wrapped by a device that had another of its folder's keys (keptNodeKeys).
+            if (error instanceof CryptoError)
+                for (const key of keptAt(workspaceId, node.parentId, node.wrappedParentKeyEpoch)) {
+                    const opened = await open(key).catch(() => null);
+                    if (opened) return opened;
+                }
+            throw error;
+        }
     }
     /*
      * The key a walk replaces (or re-wraps), the caller's to zero. A family
@@ -1005,11 +1080,12 @@ export function createAreaLedger() {
         const cached = nodeKey(workspaceId, node.id);
         try {
             // What the key is rooted at: this device's own copy, or the envelope's path.
-            const rootedAt =
-                cached && cached.epoch === node.keyEpoch
-                    ? (lineage.get(slot(workspaceId, node.id)) ?? null)
-                    : parentKeyAndRoot(workspaceId, node.parentId, node.wrappedParentKeyEpoch)
-                          .rootedAt;
+            const rootedAt = keptAt(workspaceId, node.id, node.keyEpoch).length
+                ? null
+                : cached && cached.epoch === node.keyEpoch
+                  ? (lineage.get(slot(workspaceId, node.id)) ?? null)
+                  : parentKeyAndRoot(workspaceId, node.parentId, node.wrappedParentKeyEpoch)
+                        .rootedAt;
             // In a group area, a key reached through one the rotation replaces is anyone's who
             // held that key: a removed member and the server can plant a node under a folder's
             // old key already at the target, and re-wrapping it would carry their key into the
@@ -1071,7 +1147,13 @@ export function createAreaLedger() {
         workspaceId: string,
         node: RotatingNodeKey,
         targetEpoch: number,
-        rekey: (keys: { old: Uint8Array; fresh: Uint8Array; parentKey: Uint8Array }) => Promise<T>,
+        rekey: (keys: {
+            old: Uint8Array;
+            /* Others it has had at this epoch, under which some of what it holds may be sealed. */
+            others: readonly Uint8Array[];
+            fresh: Uint8Array;
+            parentKey: Uint8Array;
+        }) => Promise<T>,
     ): Promise<
         | { rewrap: true; keyEnvelope: Uint8Array; key: Uint8Array<ArrayBuffer> }
         | { rewrap: false; result: T }
@@ -1101,7 +1183,8 @@ export function createAreaLedger() {
         const fresh = generateKey();
         try {
             const parent = freshKeyParent(workspaceId, node);
-            const result = await rekey({ old, fresh, parentKey: parent.key });
+            const others = keptAt(workspaceId, node.id, node.keyEpoch).slice(1);
+            const result = await rekey({ old, others, fresh, parentKey: parent.key });
             setPending(workspaceId, node.id, {
                 fresh,
                 epoch: targetEpoch,
@@ -1123,19 +1206,50 @@ export function createAreaLedger() {
     async function rewrapNode(
         workspaceId: string,
         node: { id: string; parentId: string; parentKeyEpoch: number; keyEpoch: number },
+        /* A kept key to put back instead (judgeKept's, which says whether a write may use it). */
+        back?: Uint8Array,
     ) {
         requireWritable(workspaceId);
-        const entry = writableNodeKey(workspaceId, node.id);
-        if (!entry) throw new CryptoError('Open the containing folder first.');
-        if (entry.epoch !== node.keyEpoch) throw new CryptoError(ITEM_CHANGED);
+        const entry = back ? undefined : writableNodeKey(workspaceId, node.id);
+        if (!back && !entry) throw new CryptoError('Open the containing folder first.');
+        if (entry && entry.epoch !== node.keyEpoch) throw new CryptoError(ITEM_CHANGED);
         const parentKey = wrapKeyFor(workspaceId, node.parentId, node.parentKeyEpoch);
-        return wrapNodeKey(entry.key, parentKey, {
+        return wrapNodeKey(back ?? entry!.key, parentKey, {
             workspaceId,
             nodeId: node.id,
             parentId: node.parentId,
             parentKeyEpoch: node.parentKeyEpoch,
             keyEpoch: node.keyEpoch,
         });
+    }
+    /*
+     * Whether the key the session holds for a node is the one a served row's envelope opens to, by
+     * opening it: what a write that names the row's change number has to know (SeenChange in
+     * packages/drive/src/api.ts). Held at the same epoch isn't enough: a key put in another's place
+     * has its epoch.
+     */
+    async function holdsKeyOf(workspaceId: string, row: ServedNodeKey) {
+        const held = nodeKey(workspaceId, row.id);
+        if (held?.epoch !== row.keyEpoch) return false;
+        try {
+            const opened = await openNodeKey(
+                decode(row.keyEnvelope, 72),
+                parentKeyFor(workspaceId, row.parentId, row.parentKeyEpoch),
+                {
+                    workspaceId,
+                    nodeId: row.id,
+                    parentId: row.parentId,
+                    parentKeyEpoch: row.parentKeyEpoch,
+                    keyEpoch: row.keyEpoch,
+                },
+            );
+            const same = opened.every((byte, at) => byte === held.key[at]);
+            opened.fill(0);
+            return same;
+        } catch (error) {
+            if (error instanceof CryptoError) return false;
+            throw error;
+        }
     }
     /* The server took the batch: each node's fresh key is its own, the old one its previous. */
     function commitPending(workspaceId: string, nodeIds: string[]) {
@@ -1225,6 +1339,11 @@ export function createAreaLedger() {
         currentKeyOf,
         rotateKey,
         rewrapNode,
+        holdKept,
+        keptAt,
+        areaRootKey,
+        correctNodeKey,
+        holdsKeyOf,
         commitPending,
         dropPending,
         dropAllPending,

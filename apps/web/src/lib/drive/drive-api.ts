@@ -276,6 +276,10 @@ const serverApi: DriveApi = {
                 .shares({ id: shareId })
                 .changes.get({ query: cursor ? { cursor } : {} }),
         ),
+    kept: (workspaceId, query) =>
+        unwrapDrive(api().workspaces({ id: workspaceId }).kept.get({ query })),
+    confirmKept: (workspaceId, items) =>
+        unwrapDrive(api().workspaces({ id: workspaceId }).kept.confirm.post({ items })),
     rekeysDue: (workspaceId) => unwrapDrive(api().workspaces({ id: workspaceId }).rekeys.get()),
     workspaceGrants: (workspaceId) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).grants.get()),

@@ -44,6 +44,7 @@ import {
     type SettingsKeyEnvelope,
 } from './trust/contacts';
 import { settingsOpenFor } from './trust/settings-marks';
+import { judgeKept, keptRef, type KeptInput, type KeptVerdict } from './drive/kept';
 import { openShareKey, sealShareKey, type GranteeSecrets, type ShareContext } from './drive/shares';
 import {
     copyForm,
@@ -573,6 +574,9 @@ type BaseRequests = {
         metadataVersion: number;
         metadata: NodeMetadata;
         signAs?: SignatureForm;
+        /* As driveRewrapNode's. */
+        row?: SeenRow;
+        kept?: boolean;
     };
     /*
      * Who wrote each record, checked against keys the caller trusts: `signers`
@@ -606,13 +610,28 @@ type BaseRequests = {
      * passed here, where the keys and the family ledger are: a helper knows neither.
      */
     driveOwnSigner: { workspaceId: string; signers: DriveSigners };
-    /* The same node key rewrapped under another parent's key, for a move. */
+    /*
+     * The same node key rewrapped under another parent's key, for a move. `row`: the item as the
+     * caller's write will name it, whose envelope is opened now to say whether it holds this very key
+     * (`seen`). `kept`: the key judgeKept called right goes instead, and is the node's from here.
+     */
     driveRewrapNode: {
         workspaceId: string;
         nodeId: string;
         parentId: string;
         parentKeyEpoch: number;
         keyEpoch: number;
+        row?: SeenRow;
+        kept?: boolean;
+    };
+    /*
+     * What to make of a page of what moves and renames replaced (drive/kept.ts). The keys it opened
+     * stay here: a key change tries each of an item's, and a put-back or a name sealed again
+     * (`kept`, above and on driveSealMetadata) uses the one it named.
+     */
+    driveJudgeKept: {
+        workspaceId: string;
+        page: KeptInput['page'];
     };
     /*
      * Uploads. Prepare mints the content key and nonce for one object and wraps the
@@ -1057,11 +1076,16 @@ type BaseResults = {
         }[];
     };
     driveOpenNodes: { nodes: DriveOpenedNode[] };
-    driveSealMetadata: { metadataEnvelope: string; metadataSignature: string };
+    driveSealMetadata: { metadataEnvelope: string; metadataSignature: string; seen: boolean };
+    driveJudgeKept: {
+        verdicts: KeptVerdict[];
+        /* The name of each item whose name is to be sealed again. */
+        names: { id: string; metadata: NodeMetadata }[];
+    };
     driveVerify: { nodes: DriveVerifiedNode[] };
     driveVerifyAs: { nodes: DriveVerifiedNode[] };
     driveOwnSigner: DriveOwnSigner;
-    driveRewrapNode: { keyEnvelope: string };
+    driveRewrapNode: { keyEnvelope: string; seen: boolean };
     driveUploadPrepare: {
         contentNonce: string;
         contentKeyEnvelope: string;
@@ -1155,6 +1179,9 @@ const WORKSPACE_GRANT_CHANGED =
 export const PART_SILENCE_MS = 10 * 60_000;
 /* While a PUT is out, the worker tells the page it is still alive this often (under its 120 s watch). */
 export const PART_HEARTBEAT_MS = 30_000;
+
+/* An item's key envelope as a row has it (DriveNodeEnvelopes). */
+export type SeenRow = { parentId: string; parentKeyEpoch: number; keyEnvelope: string };
 
 export function createCryptoSession() {
     const security = createSecurityChange();
@@ -1735,6 +1762,7 @@ export function createCryptoSession() {
         forgetIdentity();
         forgetSettingsKey();
         stashKey = undefined;
+        keptRights.clear();
         groups.forget();
         ledger.clear();
         for (const objectId of uploads.keys()) forgetUpload(objectId, Infinity);
@@ -1803,6 +1831,7 @@ export function createCryptoSession() {
         node: RotateNodeInput;
         judge: RecordJudge;
         old: Uint8Array;
+        others?: readonly Uint8Array[];
         fresh: Uint8Array;
         parentKey: Uint8Array;
         carried?: ReadonlySet<string>;
@@ -1827,6 +1856,14 @@ export function createCryptoSession() {
         if (error.versionId) return { unopened: 'version', versionId: error.versionId };
         return { unopened: keyOpened ? 'name' : 'key' };
     }
+    /* Items whose first kept key (`holdKept`) is the one judgeKept named to put back or seal a name with. */
+    const keptRights = new Set<string>();
+    function keptRight(workspaceId: string, nodeId: string, keyEpoch: number) {
+        const [right] = ledger.keptAt(workspaceId, nodeId, keyEpoch);
+        if (!right || !keptRights.has(`${workspaceId}/${nodeId}:${keyEpoch}`))
+            throw new CryptoError(ITEM_CHANGED);
+        return right;
+    }
     async function rotateOne(
         workspaceId: string,
         targetEpoch: number,
@@ -1841,7 +1878,7 @@ export function createCryptoSession() {
             workspaceId,
             node,
             targetEpoch,
-            ({ old, fresh, parentKey }) => {
+            ({ old, others, fresh, parentKey }) => {
                 keyed.opened = true;
                 return rekeyNode({
                     workspaceId,
@@ -1850,6 +1887,7 @@ export function createCryptoSession() {
                     node,
                     judge,
                     old,
+                    others,
                     fresh,
                     parentKey,
                     ...(carried ? { carried } : {}),
@@ -3144,9 +3182,12 @@ export function createCryptoSession() {
             case 'driveSealMetadata': {
                 const { workspaceId, nodeId, kind, metadataVersion } = message.input;
                 requireWritable(workspaceId);
-                const entry = writableNodeKey(workspaceId, nodeId);
+                const { keyEpoch, row } = message.input;
+                const entry = message.input.kept
+                    ? { key: keptRight(workspaceId, nodeId, keyEpoch), epoch: keyEpoch }
+                    : writableNodeKey(workspaceId, nodeId);
                 if (!entry) throw new CryptoError('Open the containing folder first.');
-                if (entry.epoch !== message.input.keyEpoch) throw new CryptoError(ITEM_CHANGED);
+                if (entry.epoch !== keyEpoch) throw new CryptoError(ITEM_CHANGED);
                 if (!identityKey) throw new CryptoError('Open your identity first.');
                 const metadataEnvelope = await sealMetadata(message.input.metadata, entry.key, {
                     workspaceId,
@@ -3160,6 +3201,9 @@ export function createCryptoSession() {
                         metadataEnvelope,
                         message.input.signAs ?? 'ordinary',
                     ),
+                    seen: row
+                        ? await ledger.holdsKeyOf(workspaceId, { id: nodeId, keyEpoch, ...row })
+                        : false,
                 };
             }
             case 'driveOwnSigner':
@@ -3284,14 +3328,87 @@ export function createCryptoSession() {
                 return { nodes };
             }
             case 'driveRewrapNode': {
-                const { workspaceId, nodeId, parentId, parentKeyEpoch, keyEpoch } = message.input;
-                const keyEnvelope = await ledger.rewrapNode(workspaceId, {
-                    id: nodeId,
-                    parentId,
-                    parentKeyEpoch,
-                    keyEpoch,
+                const { workspaceId, nodeId, parentId, parentKeyEpoch, keyEpoch, row } =
+                    message.input;
+                const back = message.input.kept
+                    ? keptRight(workspaceId, nodeId, keyEpoch)
+                    : undefined;
+                const node = { id: nodeId, parentId, parentKeyEpoch, keyEpoch };
+                const keyEnvelope = await ledger.rewrapNode(workspaceId, node, back);
+                if (back)
+                    rememberNodeKey(
+                        workspaceId,
+                        nodeId,
+                        back.slice() as Uint8Array<ArrayBuffer>,
+                        keyEpoch,
+                        rootOf(workspaceId, parentId, parentKeyEpoch),
+                    );
+                return {
+                    keyEnvelope: encode(keyEnvelope),
+                    seen: row
+                        ? await ledger.holdsKeyOf(workspaceId, { id: nodeId, keyEpoch, ...row })
+                        : false,
+                };
+            }
+            case 'driveJudgeKept': {
+                const { workspaceId, page } = message.input;
+                const area = isArea(workspaceId);
+                const version = area ? ledger.writeVersion(workspaceId)! : null;
+                // The family's top folder, opened here as its member list names its key.
+                const topKey = area ? ledger.areaRootKey(workspaceId) : null;
+                if (area && !topKey) throw new CryptoError('Open the containing folder first.');
+                const versions = ledger.workspaceVersions(workspaceId);
+                if (!versions) throw new CryptoError('Open Drive first.');
+                const judged = await judgeKept({
+                    workspaceId,
+                    workspaceKeys: versions.map((each) => ({
+                        version: each,
+                        key: ledger.workspaceKey(workspaceId, each)!,
+                    })),
+                    family: topKey ? { version: version!, topKey } : null,
+                    page,
                 });
-                return { keyEnvelope: encode(keyEnvelope) };
+                // Locked while it was working: nothing of it is held.
+                if (expected !== generation)
+                    for (const held of judged.keys.values())
+                        for (const { key } of held) key.fill(0);
+                checkGeneration(expected);
+                const taken = new Set<Uint8Array>();
+                for (const { node } of [...page.above, ...page.items]) {
+                    const first = judged.right.get(node.id) ?? judged.present.get(node.id);
+                    for (const epoch of new Set([node.keyEpoch, node.prevKeyEpoch ?? 0])) {
+                        const held = judged.keys.get(keptRef(node.id, epoch)) ?? [];
+                        const ordered = [...held].sort(
+                            (a, b) => Number(b === first) - Number(a === first),
+                        );
+                        for (const { key } of held) taken.add(key);
+                        ledger.holdKept(
+                            workspaceId,
+                            node.id,
+                            epoch,
+                            ordered.map(({ key }) => key as Uint8Array<ArrayBuffer>),
+                        );
+                    }
+                    const now = judged.present.get(node.id);
+                    if (now)
+                        ledger.correctNodeKey(
+                            workspaceId,
+                            node.id,
+                            node.keyEpoch,
+                            now.key,
+                            now.writes ? version : null,
+                        );
+                    const seal = judged.right.get(node.id);
+                    const at = `${workspaceId}/${node.id}:${node.keyEpoch}`;
+                    if (seal?.writes) keptRights.add(at);
+                    else keptRights.delete(at);
+                }
+                for (const held of judged.keys.values())
+                    for (const { key } of held) if (!taken.has(key)) key.fill(0);
+                return {
+                    verdicts: judged.verdicts,
+                    names: [...judged.names].map(([id, metadata]) => ({ id, metadata })),
+                };
             }
             case 'driveUploadPrepare': {
                 const { workspaceId, nodeId, versionId, objectId, plaintextSize } = message.input;

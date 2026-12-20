@@ -6,6 +6,7 @@ import {
     contentKeyContext,
     metadataContext,
     openMetadata,
+    openEnvelopeBytes,
     openVersion,
     originOpeningKey,
     rekeyEnvelope,
@@ -503,6 +504,11 @@ export async function rekeyNode(input: {
     node: RotateNodeInput;
     judge: RecordJudge;
     old: Uint8Array;
+    /*
+     * Other keys the node has had at its epoch (drive/kept.ts): a device that had one sealed some of
+     * this under it. Each envelope is opened with the first that opens it, `old` before them.
+     */
+    others?: readonly Uint8Array[];
     fresh: Uint8Array;
     parentKey: Uint8Array;
     ownerKind: 'group' | 'personal';
@@ -533,9 +539,26 @@ export async function rekeyNode(input: {
         parentKeyEpoch: node.parentKeyEpoch,
         keyEpoch: targetEpoch,
     });
+    const keyOf = async (envelope: Uint8Array, aad: Uint8Array) => {
+        if (input.others?.length)
+            for (const key of [old, ...input.others])
+                try {
+                    (await openEnvelopeBytes(envelope, key, aad)).fill(0);
+                    return key;
+                } catch (error) {
+                    if (!(error instanceof CryptoError)) throw error;
+                }
+        return old;
+    };
     // The one switch (rekeyedFor): outside it, exactly what rotations wrote before.
     const inScope = rekeyedFor({ ownerKind: input.ownerKind });
     const resealRecord = inScope ? rekeyRecord : legacyRecord;
+    const metadataAad = metadataContext({
+        workspaceId,
+        nodeId,
+        metadataVersion: node.metadataVersion,
+    });
+    const metadataEnvelope = decode(node.metadataEnvelope);
     const metadata = await resealRecord({
         record: 'metadata',
         statement: {
@@ -544,18 +567,14 @@ export async function rekeyNode(input: {
             kind: node.kind,
             metadataVersion: node.metadataVersion,
         },
-        aad: metadataContext({
-            workspaceId,
-            nodeId,
-            metadataVersion: node.metadataVersion,
-        }),
-        envelope: decode(node.metadataEnvelope),
+        aad: metadataAad,
+        envelope: metadataEnvelope,
         signer: node.metadataSigner,
         signature: node.metadataSignature,
         rekey: node.metadataRekey,
         keyEpoch: node.keyEpoch,
         targetEpoch,
-        old,
+        old: await keyOf(metadataEnvelope, metadataAad),
         fresh,
         judge,
         by,
@@ -568,6 +587,13 @@ export async function rekeyNode(input: {
             version.contentKeyEnvelope,
             suite === LEGACY_CONTENT_SUITE ? KEY_ENVELOPE_BYTES : VERSION_ENVELOPE_BYTES,
         );
+        const aad = contentKeyContext({
+            workspaceId,
+            nodeId,
+            versionId: version.id,
+            objectId: version.objectId,
+            suite,
+        });
         const resealedVersion = await resealRecord({
             record: 'version',
             statement: {
@@ -577,13 +603,7 @@ export async function rekeyNode(input: {
                 objectId: version.objectId,
                 contentSuite: suite,
             },
-            aad: contentKeyContext({
-                workspaceId,
-                nodeId,
-                versionId: version.id,
-                objectId: version.objectId,
-                suite,
-            }),
+            aad,
             envelope,
             signer: version.signer,
             signature: version.signature,
@@ -591,7 +611,7 @@ export async function rekeyNode(input: {
             plaintextSize: version.plaintextSize,
             keyEpoch: node.keyEpoch,
             targetEpoch,
-            old,
+            old: await keyOf(envelope, aad),
             fresh,
             judge,
             by,
@@ -657,10 +677,12 @@ export async function rekeyNode(input: {
         const newCtx = { workspaceId, nodeId, keyEpoch: targetEpoch, linkId: link.id };
         // A secret that no longer opens (an older derivation, a damaged row) is a link to end, not a
         // rotation to fail on every retry: as the phones do.
-        let opened: Awaited<ReturnType<typeof openLinkSecret>>;
-        try {
-            opened = await openLinkSecret(decode(link.secretEnvelope), old, oldCtx);
-        } catch {
+        let opened: Awaited<ReturnType<typeof openLinkSecret>> | undefined;
+        for (const key of [old, ...(input.others ?? [])])
+            opened ??= await openLinkSecret(decode(link.secretEnvelope), key, oldCtx).catch(
+                () => undefined,
+            );
+        if (!opened) {
             links.push({ id: link.id, unsealable: true });
             continue;
         }

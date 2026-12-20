@@ -162,6 +162,7 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     rekeysDue: read,
     workspaceGrants: read,
     reportOperators: read,
+    kept: read,
     downloadUrl: read,
     // Sent by POST for the length of its list; signs URLs and stores nothing.
     downloadUrls: read,
@@ -227,6 +228,10 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     allocateEpochs: {
         kind: 'exempt',
         why: 'takes unused key numbers and nothing else; what is sealed and sent with them is asked of the gate itself',
+    },
+    confirmKept: {
+        kind: 'exempt',
+        why: 'changes no item and wraps no key; each is named with its change number, which the server checks',
     },
     abortUpload: {
         kind: 'exempt',

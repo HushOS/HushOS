@@ -83,6 +83,8 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
     createVersionLink: ['w', 'n', 'v', {} as never],
     updateLink: ['w', 'l', {} as never],
     changes: ['w', 0],
+    kept: ['w', {}],
+    confirmKept: ['w', []],
     document: ['w', 'tags'],
     putDocument: ['w', 'tags', {} as never],
     shareChanges: ['s'],
@@ -149,6 +151,7 @@ describe('every Drive request', () => {
         expect(methods.filter((method) => DRIVE_ROUTES[method].kind === 'exempt').sort()).toEqual([
             'abortUpload',
             'allocateEpochs',
+            'confirmKept',
         ]);
     });
 

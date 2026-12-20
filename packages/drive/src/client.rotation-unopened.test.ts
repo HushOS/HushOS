@@ -193,6 +193,8 @@ async function browser(call: Call = mine) {
             asked('start', id, server.startRotation(owner.userId, ws, id)),
         rotationWork: (_ws: string, id: string, after?: string | null) =>
             asked('work', after ?? 'top', server.rotationWork(owner.userId, ws, id, after)),
+        kept: (_ws: string, ask: { after?: string }) =>
+            asked('kept', ws, server.kept(owner.userId, ws, ask)),
         rename: (_ws: string, id: string, input: Parameters<typeof server.renameNode>[3]) =>
             asked('rename', id, server.renameNode(owner.userId, ws, id, input)),
         rotateNodes: async (_ws: string, id: string, nodes: server.RotatedNodeWire[]) => {
@@ -360,18 +362,15 @@ describe('a key change among items that don’t open', () => {
     });
 
     test('says so at once when the item itself doesn’t open', async () => {
-        const inside = await folder(shared, 'Plans');
-        const elsewhere = await folder(shared, 'Elsewhere');
-        await server.moveNode(editor.userId, owner.workspaceId, inside.id, {
-            parentId: elsewhere.id,
-            parentKeyEpoch: 1,
-            keyEnvelope: b64(randomBytes(72)),
-        });
-        await plant({ id: inside.id, keyEpoch: 1 }, 450);
+        const [planted] = await plant(shared, 1);
+        const broken = { id: planted!, workspaceId: owner.workspaceId, parentId: shared.id };
+        await plant({ id: planted!, keyEpoch: 1 }, 450);
         const { client, requests } = await browser(await unlocked());
-        const stopped = await client.rotate(inside as never).catch((error: unknown) => error);
+        const stopped = await client
+            .rotate({ ...broken, kind: 'folder' })
+            .catch((error: unknown) => error);
         expect((stopped as RotationUnopenedError).items).toEqual([
-            { id: inside.id, parentId: elsewhere.id, what: 'key' },
+            { id: planted, parentId: shared.id, what: 'key' },
         ]);
         expect(requests.filter(({ what }) => what === 'work')).toHaveLength(1);
     });

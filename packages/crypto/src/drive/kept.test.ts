@@ -36,7 +36,10 @@ test.each(cases)('$name', async ({ expected, ...input }) => {
             topKey: decode(input.family.topKey),
         },
     });
-    if (!expected) return void (await expect(judged).rejects.toBeInstanceOf(CryptoError));
+    if (!expected) {
+        await expect(judged).rejects.toBeInstanceOf(CryptoError);
+        return;
+    }
     const { verdicts, keys } = await judged;
     const epochs = new Map(input.page.items.map(({ node }) => [node.id, node.keyEpoch]));
     const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : 1);
