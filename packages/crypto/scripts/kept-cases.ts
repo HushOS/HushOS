@@ -832,6 +832,254 @@ await add(
     { family: true },
 );
 
+/* What each half of a rule is for, where nothing above tells it from the other. */
+await add(
+    'in a folder whose key opens and is another than its own',
+    async ({ root, make, move }) => {
+        const photos = await make('photos', root);
+        const item = await make('item', photos);
+        const other = keyOf('the folder, swapped');
+        await move(photos, root, { key: other });
+        await move(item, photos, { envelope: garbage('in a swapped folder') });
+        // Put back now, it would be under the key the folder is about to lose.
+        return [
+            { item: photos, verdict: repair(back(root)), keys: [photos.key, other] },
+            { item, verdict: { do: 'wait', for: 'folder' }, keys: [item.key] },
+        ];
+    },
+);
+await add('in a folder of two keys, no telling which is right', async ({ root, make, move }) => {
+    const photos = await make('photos', root);
+    photos.metadataEnvelope = garbage('the folder’s only name');
+    const item = await make('item', photos);
+    const other = keyOf('the folder’s other key');
+    await move(photos, root, { key: other });
+    await move(item, photos, { envelope: garbage('in a folder of two keys') });
+    // The folder's present key opens, and no other is to take its place: nothing to wait for.
+    return [
+        { item: photos, verdict: { do: 'stuck', what: 'name' }, keys: [photos.key, other] },
+        { item, verdict: repair(back(photos)), keys: [item.key] },
+    ];
+});
+await add('in a top folder that opens for nobody', async ({ root, make, move }) => {
+    root.keyEnvelope = garbage('the top folder');
+    const item = await make('item', root);
+    await move(item, root);
+    return [{ item, verdict: { do: 'wait', for: 'folder' }, keys: [] }];
+});
+await add('itself in the Trash, its folder not', async ({ root, make, move }) => {
+    const item = await make('item', root);
+    await move(item, root, { envelope: garbage('in the Trash itself') });
+    item.trashedAt = '2026-12-20T00:00:00.000Z';
+    return [{ item, verdict: { do: 'wait', for: 'trash' }, keys: [item.key] }];
+});
+await add(
+    'kept under a folder that was itself in one that opens for nobody',
+    async ({ root, make, move }) => {
+        const photos = await make('photos', root);
+        const shut = await make('shut', root, { by: CAROL, envelope: garbage('a folder') });
+        const inner = await make('inner', photos);
+        const item = await make('item', root);
+        await move(inner, shut);
+        await move(inner, photos);
+        await move(item, inner, { envelope: garbage('under a key of its time in there') });
+        await move(item, root);
+        // Perhaps the folder had another key in there, and the item was wrapped under that one.
+        return [inner, item].map((each) => ({ item: each, verdict: repair({}), keys: [each.key] }));
+    },
+);
+await add(
+    'the same, under a folder in there that opens by itself',
+    async ({ root, make, move }) => {
+        const photos = await make('photos', root);
+        const shut = await make('shut', root, { by: CAROL, envelope: garbage('a folder') });
+        const inner = await make('inner', photos);
+        const deep = await make('deep', inner);
+        const item = await make('item', root);
+        await move(inner, shut);
+        await move(inner, photos);
+        await move(item, deep, { envelope: garbage('under a folder that is as it was') });
+        await move(item, root);
+        // That folder has only the one wrap, and it opens: its key is the only one it has had.
+        return [
+            { item: inner, verdict: repair({}), keys: [inner.key] },
+            { item, verdict: confirm, keys: [item.key] },
+        ];
+    },
+);
+await add(
+    'swapped for the key it had before a key change, which opens its name from then',
+    async (drive) => {
+        const { root, make, move, rename, change } = drive;
+        const photos = await make('photos', root);
+        const item = await make('item', photos);
+        const former = { key: item.key, name: item.metadataEnvelope, keyEpoch: item.keyEpoch };
+        await rename(item, {});
+        await change(item);
+        await move(item, root, { key: former.key });
+        await rename(item, { name: 'Their name' });
+        item.names.unshift({
+            keyEpoch: former.keyEpoch,
+            metadataVersion: 1,
+            metadataEnvelope: former.name,
+        });
+        // Its oldest name of all says nothing: whoever lost access at the key change has that key.
+        return [
+            { item, verdict: repair({ ...back(photos), name: 3 }), keys: [item.key, former.key] },
+        ];
+    },
+);
+await add('the same, and no name since the key change opens', async (drive) => {
+    const { root, make, move, rename, change } = drive;
+    const item = await make('item', await make('photos', root));
+    const former = { key: item.key, name: item.metadataEnvelope, keyEpoch: item.keyEpoch };
+    await rename(item, {});
+    await change(item);
+    item.metadataEnvelope = garbage('since the key change');
+    await move(item, root, { key: former.key });
+    item.names = [{ keyEpoch: former.keyEpoch, metadataVersion: 1, metadataEnvelope: former.name }];
+    return [{ item, verdict: { do: 'stuck', what: 'name' }, keys: [item.key, former.key] }];
+});
+await add('kept from before a key change, in a folder that opens for nobody', async (drive) => {
+    const { root, make, move, change } = drive;
+    const photos = await make('photos', root);
+    const shut = await make('shut', root, { by: CAROL, envelope: garbage('a folder') });
+    const item = await make('item', photos);
+    await move(item, shut);
+    await move(item, photos);
+    const { keys } = item;
+    await change(item);
+    item.keys = keys;
+    await move(item, root);
+    // Whatever key it had in there, it has another since.
+    return [{ item, verdict: confirm, keys: [item.key] }];
+});
+await add('a key change that hasn’t finished, and only a name kept', async (drive) => {
+    const { root, make, rekey, rename } = drive;
+    const item = await make('item', root);
+    await rekey(item);
+    await rename(item, {});
+    return [{ item, verdict: confirm, keys: [item.key] }];
+});
+await add(
+    'in a family, the top folder’s previous key under the ordinary label',
+    async ({ root, make, move, rekeyFamily, wrap }) => {
+        const item = await make('item', root);
+        await move(item, root);
+        await rekeyFamily(root);
+        const { key, epoch: keyEpoch } = root.prev!;
+        root.prev!.envelope = await wrap({ id: root.id, keyEpoch }, key, null);
+        return [{ item, verdict: confirm, keys: [item.key] }];
+    },
+    { family: true },
+);
+await add(
+    'in a family, its top folder still under the version before its own',
+    async ({ root, make, move }) => {
+        const photos = await make('photos', root);
+        const item = await make('item', photos);
+        await move(item, photos, { envelope: garbage('under an old version') });
+        return {
+            // Whoever was removed since has that version of the drive's key.
+            expected: [{ item, verdict: repair(changed(photos)), keys: [item.key] }],
+            change: (input) => ({
+                ...input,
+                workspaceKeys: [...input.workspaceKeys, { version: 2, key: keyOf('version 2') }],
+                family: { ...input.family!, version: 2 },
+            }),
+        };
+    },
+    { family: true },
+);
+const withTries = (tries: number) => (input: KeptInput) => ({ ...input, tries });
+await add(
+    'tries that run out between a folder’s previous key and its present one',
+    async ({ root, make, move, rekey }) => {
+        const photos = await make('photos', root);
+        const item = await make('item', photos);
+        await move(item, photos);
+        await rekey(photos);
+        // The top folder, then the previous one: what the folder is now isn't known.
+        return {
+            expected: [{ item, verdict: { do: 'wait', for: 'folder' }, keys: [] }],
+            change: withTries(2),
+        };
+    },
+);
+for (const [name, envelope] of [
+    ['just enough tries, each pair counted once', null],
+    ['the same, with a key that opens for nobody', garbage('counted once')],
+] as const)
+    await add(name, async ({ root, make, move }) => {
+        const photos = await make('photos', root);
+        const item = await make('item', photos);
+        await move(item, root, envelope ? { envelope } : {});
+        // The two folders and the item as they are, the folders' two steps, and the kept key.
+        return {
+            expected: [
+                { item, verdict: envelope ? repair(back(photos)) : confirm, keys: [item.key] },
+            ],
+            change: withTries(6),
+        };
+    });
+await add(
+    'tries that run out before the steps, and before the keys found last',
+    async ({ root, make, move }) => {
+        const photos = await make('photos', root);
+        const item = await make('item', photos);
+        const other = keyOf('found first');
+        await move(item, root, { key: other });
+        await move(item, photos, { envelope: garbage('with tries for one of two') });
+        // As they are now, the top folder's step, and then what is under its key: the item's, not the step.
+        return {
+            expected: [{ item, verdict: { do: 'stuck', what: 'name' }, keys: [other] }],
+            change: withTries(5),
+        };
+    },
+);
+await add(
+    'tries that run out after what is kept for a folder above, before the item’s own',
+    async ({ root, make, move }) => {
+        const photos = await make('photos', root);
+        const item = await make('item', root);
+        await move(photos, root);
+        await move(item, photos, { envelope: garbage('after the folder’s') });
+        return {
+            expected: [{ item, verdict: { do: 'stuck', what: 'key' }, keys: [] }],
+            // As a page of few items has it: the folder only above.
+            change: (input) => {
+                const [folder] = input.page.items.filter(({ node }) => node.id === photos.id);
+                const items = input.page.items.filter(({ node }) => node.id === item.id);
+                const page = { items, above: [folder!, ...input.page.above] };
+                return { ...onPage(input, page), tries: 5 };
+            },
+        };
+    },
+);
+
+/* Text the two JSON readers could differ on, in a field no app has yet (ambiguousJson in drive.ts). */
+const nested = (depth: number) => {
+    const inside = depth - 1;
+    return `{"name":"deep","later":${'['.repeat(inside)}${']'.repeat(inside)}}`;
+};
+for (const [name, text, opens] of [
+    ['a name nested as deep as any may be', nested(64), true],
+    ['a name nested deeper than that', nested(65), false],
+    ['a name beside a number of two digits’ exponent', '{"name":"n","later":-1.5E+99}', true],
+    ['a name beside a number of three', '{"name":"n","later":[1e999]}', false],
+    ['a name beside a number of 64 characters', `{"name":"n","later":${'9'.repeat(64)}}`, true],
+    ['a name beside a longer number', `{"name":"n","later":${'9'.repeat(65)}}`, false],
+] as const)
+    await add(
+        `${name}${opens ? '' : ': the one before goes back'}`,
+        async ({ root, make, named, rename }) => {
+            const item = await make('item', root);
+            await rename(item, { envelope: await named(item.id, item.key, 2, { text }) });
+            const verdict = opens ? confirm : repair({ name: 1, newKeys: false });
+            return [{ item, verdict, keys: [item.key] }];
+        },
+    );
+
 await writeFile(
     fixture,
     `${JSON.stringify(
