@@ -20,6 +20,7 @@ import {
     verifiedByLine,
     vouchedByLine,
     type SignerNames,
+    restoredWords,
 } from './integrity-lines';
 
 /*
@@ -718,5 +719,36 @@ describe('a re-keyed item', () => {
                 family,
             ),
         ).toBeNull();
+    });
+});
+
+describe('what a restored item says', () => {
+    const first = (name: string) => name.split(' ')[0]!;
+    const names = {
+        userId: 'ME',
+        checked: { carol: 'Carol Holm', anna: 'Anna Holm (Holm family)', odd: 'sam@example.com' },
+        vouched: { anna: { name: 'Anna Holm', email: 'anna@example.com', family: 'Holm family' } },
+        family: {
+            name: 'Holm family',
+            members: {
+                dave: { name: 'Dave Holm', email: 'dave@example.com' },
+                blank: { name: '', email: 'blank@example.com' },
+            },
+        },
+    };
+    test.each<[string, string | null, string]>([
+        ['a contact', 'CAROL', 'Restored after Carol’s change'],
+        ['someone taken on a family’s word', 'anna', 'Restored after Anna’s change'],
+        ['a member of the family', 'dave', 'Restored after Dave’s change'],
+        ['several people', null, 'Restored after a change by someone else'],
+        ['someone this person can’t name', 'nobody', 'Restored after a change by someone else'],
+        ['an address for a name', 'odd', 'Restored after a change by someone else'],
+        ['a member with no name', 'blank', 'Restored after a change by someone else'],
+        // An app of their own from before this: blaming someone else would be false.
+        ['this account', 'me', 'Restored after a change'],
+    ])('%s', (_, by, words) => {
+        expect(restoredWords(by, names, first)).toBe(words);
+        // On a tile the same, less what it has no room for.
+        expect(restoredWords(by, names, first, true)).toBe(words.replace(' by someone else', ''));
     });
 });

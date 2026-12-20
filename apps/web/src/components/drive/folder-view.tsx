@@ -64,6 +64,7 @@ import { ReportDialog } from '@/components/drive/dialogs/report-dialog';
 import { ShareDialog } from '@/components/drive/sharing/share-dialog';
 import { TagDialog } from '@/components/drive/tags/tag-dialog';
 import { TagStamps } from '@/components/drive/tags/tag-stamp';
+import { RestoredLine, useRestoredLine } from '@/components/drive/restored-line';
 import { UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
 import { isTyping, keyLabel } from '@/components/drive/shortcuts';
 import { AddMenu } from '@/components/drive/add-menu';
@@ -120,6 +121,7 @@ import { cue } from '@/lib/platform/sounds';
 import { placeTagsQueryOptions } from '@/lib/drive/tags';
 import { folderColour, tagsOf, type TagRegistry } from '@hushos/drive/client';
 import { trashSelection } from '@/lib/drive/trash-selection';
+import { restoredSeen } from '@/lib/drive/restored';
 import { useThumbnail } from '@/lib/viewers/thumbnails';
 import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
 import {
@@ -247,7 +249,10 @@ function NodeName({
         className: `truncate hover:underline ${node.openError ? 'text-muted-foreground italic' : ''}`,
         onClick: (event: MouseEvent) => {
             event.stopPropagation();
-            if (!(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) onOpen();
+            // Into a new tab or window: this one hasn't shown it.
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            restoredSeen(node.id);
+            onOpen();
         },
         onDoubleClick: (event: MouseEvent) => event.stopPropagation(),
         children: node.name,
@@ -481,6 +486,7 @@ const GridTile = memo(function GridTile({
     calls,
     pending,
 }: ItemProps & { count: number }) {
+    const { restored, id: restoredId } = useRestoredLine(node);
     return (
         <li
             ref={pending ? markPendingShown : calls.dragRef(node)}
@@ -504,6 +510,7 @@ const GridTile = memo(function GridTile({
             <button
                 type="button"
                 aria-label={node.name}
+                aria-describedby={restoredId}
                 aria-pressed={selected}
                 data-row-name
                 className="flex w-full min-w-0 cursor-default flex-col gap-2 text-left outline-none"
@@ -529,9 +536,13 @@ const GridTile = memo(function GridTile({
                             onOpen={() => calls.opened(node)}
                         />
                     </span>
-                    <span className="truncate text-xs text-muted-foreground tabular-nums">
-                        <SizeText node={node} folderWord="Folder" />
-                    </span>
+                    {restored ? (
+                        <RestoredLine restored={restored} id={restoredId} short />
+                    ) : (
+                        <span className="truncate text-xs text-muted-foreground tabular-nums">
+                            <SizeText node={node} folderWord="Folder" />
+                        </span>
+                    )}
                 </span>
             </button>
             <CornerCheck
@@ -731,6 +742,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         else if (selection.length === 1) showInfo(selection[0]!);
     }
     function open(node: DriveNode) {
+        restoredSeen(node.id);
         if (node.kind === 'folder') void navigate(folderLink(here, node.id));
         else showPreview(node);
     }

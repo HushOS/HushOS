@@ -36,6 +36,20 @@ function enqueue(work: () => Promise<void>) {
 }
 
 /*
+ * One item's key change behind those this tab walks already, for an item put right after someone
+ * else's change (lib/drive/kept-items.ts): what waits for keys to settle (`rotationSettled`) waits
+ * for it too, and nothing is said of it.
+ */
+export async function changeKeysInTurn<T>(work: () => Promise<T>): Promise<T> {
+    let outcome!: T;
+    await enqueue(async () => {
+        outcome = await work();
+    });
+    if (outcome === 'rekeyed') countFinishedRotation();
+    return outcome;
+}
+
+/*
  * When a rotation stops (most often because the people this person trusts
  * could not be loaded, and nothing is ever re-signed without them), it is
  * tried again after these pauses, then left for the next time Drive opens.
@@ -61,6 +75,8 @@ type KeyChange = {
     account: string | null;
     generation: number;
     work: () => Promise<{ rotated: number } | null>;
+    /* Started here because someone was stopped. One resumed may be for another reason (kept-items.ts). */
+    stopping: boolean;
     /* Whether the server said it holds it. */
     held: () => boolean;
     /* Whether the session of its last try is still the one here. */
@@ -106,9 +122,9 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
         if (attempt === 0 || last) {
             toast.add({
                 type: 'error',
-                title: name
-                    ? `Stopping access to “${name}” didn’t finish`
-                    : 'Stopping access didn’t finish',
+                title: change.stopping
+                    ? `Stopping access${name ? ` to “${name}”` : ''} didn’t finish`
+                    : `Securing ${name ? `“${name}”` : 'a folder'} didn’t finish`,
                 description: `${driveError(error)} ${
                     last
                         ? 'HushOS tries again the next time you open your files.'
@@ -136,12 +152,14 @@ const keyChange = (
     nodeId: string,
     work: KeyChange['work'],
     held: KeyChange['held'],
+    stopping: boolean,
 ): KeyChange => ({
     nodeId,
     account: here(),
     generation: deviceSession.generation(),
     work,
     held,
+    stopping,
     stands: sessionNow(),
 });
 
@@ -152,7 +170,7 @@ export function rotateAfterRevoke(queryClient: QueryClient, node: DriveNode) {
     const { id, workspaceId, kind, parentId } = node;
     const work = () =>
         driveClient.rotate({ id, workspaceId, kind, parentId }, undefined, () => (started = true));
-    const change = keyChange(id, work, () => started);
+    const change = keyChange(id, work, () => started, true);
     return enqueue(() => quietly(queryClient, change));
 }
 
@@ -202,6 +220,7 @@ export function resumePendingRotation(queryClient: QueryClient) {
             resumed,
             () => driveClient.resumeRotation(),
             () => true,
+            false,
         );
         void enqueue(() => quietly(queryClient, change));
     }

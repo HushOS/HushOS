@@ -787,6 +787,8 @@ const cases: Record<string, Case> = {
                         ],
                     },
                 ],
+                above: [{ node: nodes.folder, needsNewKeys: false, keys: [], names: [] }],
+                cut: false,
                 steps: [
                     {
                         nodeId: rootId,
@@ -799,9 +801,18 @@ const cases: Record<string, Case> = {
                 ],
                 nextCursor: fileId,
             } satisfies Reply<typeof drive.kept>,
-            none: { items: [], steps: [], nextCursor: null } satisfies Reply<typeof drive.kept>,
+            none: {
+                items: [],
+                above: [],
+                cut: false,
+                steps: [],
+                nextCursor: null,
+            } satisfies Reply<typeof drive.kept>,
         },
-        stray: (v) => [...v.steps, ...v.items.flatMap((i: any) => [i, ...i.keys, ...i.names])],
+        stray: (v) => [
+            ...v.steps,
+            ...v.items.concat(v.above).flatMap((i: any) => [i, ...i.keys, ...i.names]),
+        ],
         required: ['page', (v) => delete v.steps[0].previous],
     },
     'POST /drive/workspaces/:id/kept/confirm': {

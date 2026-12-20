@@ -38,37 +38,37 @@ describe('what to do about items that don’t open', () => {
             'a lost name is given again, never deleted',
             [item('name')],
             'An item in “Project” has an unreadable name',
-            'Rename it so HushOS can finish stopping access.',
+            'Rename it so HushOS can finish securing “Project”.',
         ],
         [
             'a key that is gone leaves only deleting forever, in a folder only the server knows',
             [item('key', 'reports')],
             'An item in “Reports” doesn’t open',
-            'Delete it forever so HushOS can finish stopping access.',
+            'Delete it forever so HushOS can finish securing “Project”.',
         ],
         [
             'an earlier version goes on its own, its file named and kept',
             [item('earlier-version', 'reports', 'tax')],
             'An earlier version of “tax.pdf” doesn’t open',
-            'Delete that version so HushOS can finish stopping access.',
+            'Delete that version so HushOS can finish securing “Project”.',
         ],
         [
             'many in different folders are placed by the item whose access was stopped',
             [item('key', 'photos'), item('version', 'reports')],
             '2 items in “Project” don’t open',
-            'Delete them forever so HushOS can finish stopping access.',
+            'Delete them forever so HushOS can finish securing “Project”.',
         ],
         [
             'of several kinds, what can be saved comes first and alone',
             [item('key'), item('earlier-version'), item('name')],
             'An item in “Project” has an unreadable name',
-            'Rename it first, so HushOS can finish stopping access.',
+            'Rename it first, so HushOS can finish securing “Project”.',
         ],
         [
             'no name is made up where none can be read',
             [item('key', 'gone')],
             'An item doesn’t open',
-            'Delete it forever so HushOS can finish stopping access.',
+            'Delete it forever so HushOS can finish securing “Project”.',
         ],
     ])('%s', async (_what, items, title, description) => {
         expect(await words(items)).toEqual({ title, description });

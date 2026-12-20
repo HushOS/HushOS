@@ -288,6 +288,23 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
         ],
         specs: ['families', 'editing-image-sharing'],
     },
+    // What someone else's move or rename replaced, checked and put right by the owner's browser.
+    {
+        paths: [
+            'crates/hushos-core/fixtures/kept-cases',
+            'packages/crypto/src/drive/kept',
+            'packages/crypto/src/groups/area-ledger',
+            'packages/crypto/src/groups/rotation-records',
+            'packages/db/src/kept',
+            'packages/drive/src/client.ts',
+            'packages/drive/src/kept',
+            `${DRIVE}/restored-line`,
+            `${LIB}/drive/kept-items`,
+            `${LIB}/drive/restored`,
+            `${LIB}/drive/rotation`,
+        ],
+        specs: ['families', 'kept-items', 'sharing'],
+    },
     { paths: [`${LIB}/api/groups`], specs: FAMILIES },
     { paths: [`${LIB}/api/admin`], specs: ['admin-storage', 'reports'] },
     { paths: [`${LIB}/api/billing`], specs: ['account', 'referrals'] },

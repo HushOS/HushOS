@@ -48,6 +48,12 @@ export const ACCOUNT_DATA = {
             // Which items that don't open this account was told of (lib/drive/unopened-items.ts): a
             // digest of random ids. In the clear while locked.
             'hushos.unopened-said:',
+            // Where each drive stood when a look at what others' moves replaced left nothing more to
+            // do (lib/drive/kept-items.ts): a change number per workspace id.
+            'hushos.kept-checked:',
+            // Items this browser restored after someone else's change, until seen (lib/drive/restored.ts):
+            // item and account ids and a time, as the tree mirror holds them, in the clear while locked.
+            'hushos.restored:',
         ],
     },
     /* This tab's sessionStorage; other tabs clear theirs when they see the sign-out. */
@@ -180,6 +186,8 @@ export const STORAGE_OWNERS: Record<
         local: ['hushos.family-shares-mark:', 'hushos.family-shares-pending:'],
     },
     'apps/web/src/lib/drive/unopened-items.ts': { local: ['hushos.unopened-said:'] },
+    'apps/web/src/lib/drive/kept-items.ts': { local: ['hushos.kept-checked:'] },
+    'apps/web/src/lib/drive/restored.ts': { local: ['hushos.restored:'] },
     'apps/web/src/routes/join/route.tsx': { session: ['hushos.invite'] },
     'apps/web/src/lib/auth/link-sent.ts': { session: ['hushos-link-sent'] },
     'apps/web/src/lib/groups/store.ts': { databases: ['hushos-groups', 'hushos-drive-mirror:'] },

@@ -99,6 +99,8 @@ describe('signing out of this browser', () => {
             `hushos.identity-seen:${ID}`,
             `hushos.identity-seen:${ID}:version`,
             `hushos.unopened-said:${ID}`,
+            `hushos.kept-checked:${ID}:drive`,
+            `hushos.restored:${ID}`,
             // How the site looks and sounds: kept.
             'hushos-sounds',
             'hushos.drive.view',

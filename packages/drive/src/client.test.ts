@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import type { DriveApi, NodeView, ServedIdentity } from './api';
+import { DriveApiError, type DriveApi, type NodeView, type ServedIdentity } from './api';
 import { createDriveClient, type Rpc, type SharingLedger } from './client';
 import type { TreeMirror } from './mirror';
 import { GranteeRefusedError, integrityIssues } from './trust';
@@ -844,6 +844,10 @@ describe('re-keyed records', () => {
             const api = {
                 ...h.api,
                 // Served until the server applies it, which a refused node never is.
+                // A member who doesn't manage the family is told nothing of what is kept.
+                kept: async () => {
+                    throw new DriveApiError('Not yours to see.', 'forbidden', 403);
+                },
                 rotationWork: async () => {
                     calls++;
                     if (h.wired.length) return { done: true, nextCursor: null, nodes: [] };

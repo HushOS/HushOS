@@ -338,6 +338,15 @@ export function driveOf(workspaceId: string, owner: string) {
             keyEpoch: row.keyEpoch,
         }).catch(() => null);
     }
+    /* A kept key under its folder's `parentKey`, or null. */
+    const keyUnder = (row: keptRepair.KeptKeyRow, parentKey: Uint8Array) =>
+        openNodeKey(row.key_envelope, parentKey, {
+            workspaceId,
+            nodeId: row.node_id,
+            parentId: row.parent_id,
+            parentKeyEpoch: row.parent_key_epoch,
+            keyEpoch: row.key_epoch,
+        }).catch(() => null);
     async function name(envelope: Buffer, id: string, version: number, key: Uint8Array) {
         return openMetadata(envelope, key, {
             workspaceId,
@@ -400,6 +409,8 @@ export function driveOf(workspaceId: string, owner: string) {
     return {
         workspaceId,
         owner,
+        /* The workspace's key. */
+        top,
         root,
         folder,
         upload,
@@ -412,6 +423,7 @@ export function driveOf(workspaceId: string, owner: string) {
         keptKeys,
         among,
         opens,
+        keyUnder,
         name,
         version,
         resealed,

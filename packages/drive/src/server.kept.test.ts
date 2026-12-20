@@ -6,7 +6,7 @@ import { metadataStatement } from '../../db/src/signatures';
 import { closeDatabase, createTestFamily, resetDatabase, signerFor } from '../../db/test/helpers';
 import { file, folder, keysOf, link, member, root, share, type Account } from '../test/fixtures';
 import type { KeptConfirmation } from './api';
-import { KEPT_CONFIRMS_PER_MINUTE } from './protocol';
+import { KEPT_CONFIRMS_PER_MINUTE, KEPT_READS_PER_MINUTE } from './protocol';
 import * as server from './server';
 
 /*
@@ -142,6 +142,33 @@ test('a grantee can’t find the owner’s change number out by naming it', asyn
         await expect(rename(carol, doc, changeSeq)).rejects.toMatchObject({ code: 'invalid' });
     const done = await move(owner, doc.id, top, { changeSeq: doc.changeSeq! });
     expect(done.node.parentId).toBe(top.id);
+});
+
+test('a grantee past the limit is told who can clear it, and the owner isn’t held to it', async () => {
+    const doc = await folder(owner, shared);
+    await move(carol, doc.id, shared, { keyEpoch: doc.keyEpoch });
+    await db.$client.query(
+        `insert into drive_kept_keys
+         select node_id, -n, workspace_id, key_envelope, key_epoch, parent_id, parent_key_epoch,
+                replaced_by, by_other, repaired
+         from drive_kept_keys, generate_series(1, 99) n`,
+    );
+    const refused = {
+        code: 'owner-first',
+        status: 409,
+        message: expect.stringContaining('until its owner or a family manager opens'),
+    };
+    await expect(move(carol, doc.id, shared)).rejects.toMatchObject(refused);
+    await expect(rename(carol, { ...doc, kind: 'folder' })).rejects.toMatchObject(refused);
+    await move(owner, doc.id, shared);
+});
+
+test('one account reads only so many pages a minute', async () => {
+    for (let sent = 0; sent < KEPT_READS_PER_MINUTE; sent++)
+        await server.kept(owner.userId, owner.workspaceId);
+    await expect(server.kept(owner.userId, owner.workspaceId)).rejects.toMatchObject({
+        status: 429,
+    });
 });
 
 test('one account confirms only so many times a minute', async () => {

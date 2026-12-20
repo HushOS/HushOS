@@ -22,6 +22,7 @@ export {
     type RotatedRecord,
     type ServedRekey,
     type Unopened,
+    type SeenRow,
     type SessionHooks,
     type DownloadChunkResult,
     type DownloadChunkProgress,
@@ -56,6 +57,7 @@ export type {
     SecurityWorkspaceGrant,
 } from './trust/security';
 export type { WorkspaceKeyEnvelope } from './drive/workspace';
+export type { KeptVerdict } from './drive/kept';
 export type { NodeAttributes, NodeMetadata } from './drive/drive';
 export type { Integrity, NodeKind, SignatureForm } from './primitives/signatures';
 export { checkId, deriveId, newId, type GroupIdKind, type IdKind } from './primitives/ids';

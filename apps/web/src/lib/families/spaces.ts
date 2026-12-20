@@ -30,7 +30,9 @@ import {
     pruneSpaces,
     refuseChange,
     registerSpace,
+    saidKept,
 } from '@/lib/drive/drive';
+import { folderWalkLock } from '@/lib/drive/folder-walk-lock';
 import { FOLDER_GONE } from '@/lib/drive/space-registry';
 import { driveApi, writeGate } from '@/lib/drive/drive-api';
 import { familyContext, type FamilyDetail } from '@/lib/families/families';
@@ -38,6 +40,7 @@ import { checkingFamily, familySynced, onFamilySynced } from '@/lib/families/fam
 import { familyIndexed, forgetFamilyIndex } from '@/lib/families/family-index-state';
 import { countFinishedRotation } from '@/lib/drive/rotation';
 import { unopenedWords, type UnopenedWords } from '@/lib/drive/unopened-items';
+import { restoredSeen } from '@/lib/drive/restored';
 import { restoreTransfers } from '@/lib/drive/transfers/transfers';
 import { sayWaiting } from '@/lib/drive/wait-notice';
 import { groupsApi } from '@/lib/groups/api';
@@ -139,6 +142,7 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
     const client = createDriveClient(authClient.rpc, driveApi, {
         writeGate,
         onWait: sayWaiting,
+        onKept: saidKept,
         mirror:
             typeof indexedDB === 'undefined'
                 ? undefined
@@ -453,12 +457,6 @@ export function useFamilyWalks(groupId: string) {
     return useMemo(() => all.filter((walk) => walk.groupId === groupId), [all, groupId]);
 }
 
-function areaWalkLock<T>(workspaceId: string, work: () => Promise<T>): Promise<T> {
-    if (typeof navigator !== 'undefined' && navigator.locks)
-        return navigator.locks.request(`hushos-area-walk:${workspaceId}`, work) as Promise<T>;
-    return work();
-}
-
 /*
  * Walks the key change running in one family folder to its end, with the family's trust; one
  * that ended meanwhile (another tab, another device) answers 404 and is done. The folder's
@@ -484,7 +482,7 @@ function walkFolder(
         else walkState.delete(workspaceId);
         publishWalks();
     };
-    const run = areaWalkLock(workspaceId, async () => {
+    const run = folderWalkLock(workspaceId, async () => {
         // This walk's own count from its first step: one that fails before it re-keys anything
         // (the folder not open, a sync refused) shows and reports nothing re-keyed.
         walkAttempts.set(workspaceId, attempt);
@@ -839,6 +837,7 @@ export function useAreaFeed(
                     } else if (change.kind === 'tombstone') {
                         if (change.parentId) folders.add(change.parentId);
                         folders.add(change.nodeId);
+                        restoredSeen(change.nodeId);
                     }
                 }
                 for (const id of folders)

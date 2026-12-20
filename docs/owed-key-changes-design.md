@@ -33,8 +33,9 @@ The server half is built; `docs/drive-design.md` states the rules in full and wh
 - **Kept:** every key that someone other than the owner replaces in a move or a restore, whatever was written under it, with its path: for each folder above, at the epoch the child names, the present envelope, the previous one during a change, and every kept key. Their order means nothing; a device tries each. A name is kept if it is the first replaced, or if its signer isn't the one replacing it.
 - **The owner is exempt** only when the write names the item's change number and nothing is kept for the item. An epoch exempts nobody, since a swapped key and the one put back over it share it. In a family an active manager counts as the owner, in that family's folders only.
 - **Confirm:** only when the present key and name open, and every kept key that opens is the present key. Garbage among the kept ones doesn't count once it was tried under every key of its folder. A folder that doesn't open blocks the confirm.
+- **Only the name lost:** it goes back by a rename, and the item is confirmed.
 - **Anything else ends with new keys.** If the present key is wrong, the right one goes back first. Until that key change the item can't be confirmed, and the kept rows tell the next device to carry on. The change opens what was written under a kept key and wraps it again.
-- **At 100** keys left by other people's writes, only the owner may move or rename the item. Counted by the server now, enforced with the clients' half: nothing released can clear them before.
+- **At 100** keys and names left by other people's writes, only the owner may move or rename the item.
 - **Served** only to the owner or a family's manager, never through a share or link. Kept until confirmed, given new keys or deleted forever, with no time limit.
 - The item then says “Restored after Carol's change”, or “Restored after a change by someone else” when the kept keys name more than one person.
 - **Released clients** show a broken item as broken until one of the owner's newer devices repairs it. Items broken before this shipped stay broken.

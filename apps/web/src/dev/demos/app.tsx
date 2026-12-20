@@ -164,6 +164,7 @@ export function FileRowsDemo() {
                                         <td className="min-w-0 p-0">
                                             <RowName
                                                 node={{
+                                                    id: row.id,
                                                     name: row.name,
                                                     metadataSigner: null,
                                                     currentVersion: null,

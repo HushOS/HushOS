@@ -32,6 +32,7 @@ import { familiesSyncAllKey } from '@/lib/families/families-keys';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import { forgetSpaceReads } from '@/lib/drive/forget-space';
 import { useChangeFeed } from '@/lib/drive/feed';
+import { watchKept } from '@/lib/drive/kept-items';
 import { preloadViewers } from '@/lib/viewers/preload';
 import { resumePendingRotation } from '@/lib/drive/rotation';
 import { prepareDownloads } from '@/lib/drive/transfers/downloads';
@@ -125,6 +126,10 @@ export function DriveRuntime({ user }: { user: SessionUser }) {
     }, [unlocked, user.id]);
     const workspaceId = opened.data?.workspaceId;
     useChangeFeed(workspaceId ?? null, opened.data?.changeSeq ?? 0);
+    // What others' moves and renames replaced, looked at in the background as a feed says there is some.
+    useEffect(() => {
+        if (workspaceId) return watchKept(queryClient);
+    }, [workspaceId, queryClient]);
     // The drive may be drawn from the workspace this device kept; when the server's turns out
     // another (a new grant or top folder), or refuses it, what was drawn is drawn again.
     useEffect(

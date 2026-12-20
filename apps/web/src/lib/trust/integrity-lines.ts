@@ -52,6 +52,29 @@ type Named =
     | { kind: 'member'; name: string; email: string | null }
     | { kind: 'unknown' };
 
+/*
+ * What is said of an item that got its key or its name back after a change (lib/drive/restored.ts). `by`:
+ * the one account whose change that was, or null for several or nobody known; a first name only where
+ * this person can name them. One's own, from an app too old to tell: nobody is blamed.
+ */
+export function restoredWords(
+    by: string | null,
+    names: SignerNames,
+    first: (name: string) => string,
+    /* A tile's width: with nobody to name, it ends before it would be cut. */
+    short = false,
+) {
+    const who = nameSigner(by ? { id: by } : null, names);
+    if (who.kind === 'you') return 'Restored after a change';
+    const name =
+        who.kind === 'contact'
+            ? (who.vouched?.name ?? who.name)
+            : who.kind === 'member' && who.name;
+    return name && name !== 'Someone' && !name.includes('@')
+        ? `Restored after ${first(name)}’s change`
+        : `Restored after a change${short ? '' : ' by someone else'}`;
+}
+
 /* Their own words are cleaned here, for every line that names them (shown-name.ts). */
 export function nameSigner(signer: Signer | null, names: SignerNames): Named {
     if (!signer) return { kind: 'unknown' };

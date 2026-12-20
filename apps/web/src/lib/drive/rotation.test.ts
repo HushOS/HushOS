@@ -357,7 +357,7 @@ describe('a key change that stopped, with a lock and an unlock before it is trie
             expect(tries).toBe(1);
             expect(said).toEqual(['2 items in “Project” don’t open']);
             expect(described).toEqual([
-                'Delete them forever so HushOS can finish stopping access.',
+                'Delete them forever so HushOS can finish securing “Project”.',
             ]);
             await opened();
             expect([tries, said.length]).toEqual([2, 1]);
@@ -384,6 +384,18 @@ describe('a key change that stopped, with a lock and an unlock before it is trie
             void rotateAfterRevoke(queryClient, stale);
             await vi.advanceTimersByTimeAsync(60_000);
             expect(said).toEqual(['Stopping access to “Renamed.pdf” didn’t finish']);
+
+            // Found running at the next opening, it may be of an item put right after someone's move,
+            // with nobody stopped: it isn't said that anyone was.
+            account.session += 2;
+            said.length = 0;
+            clients.personal.pendingRotation = () => ({ nodeId: stale.id });
+            clients.personal.resumeRotation = () => Promise.reject(new Error('Failed to fetch'));
+            resumePendingRotation(queryClient);
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(said).toEqual(['Securing “Renamed.pdf” didn’t finish']);
+            account.session += 2;
+            await vi.advanceTimersByTimeAsync(20 * 60_000);
         } finally {
             clients.personal.catalogued = () => null;
             vi.useRealTimers();

@@ -334,32 +334,33 @@ export const changesResponse = t.Object({
  * GET /drive/workspaces/:id/kept: what moves and renames replaced, with the wrapped keys above each
  * kept key (KeptPage). Its own reply, for the owner or a family's manager: nothing of it is on a node.
  */
-export const keptResponse = t.Object({
-    items: t.Array(
+const keptItem = t.Object({
+    node,
+    needsNewKeys: t.Boolean(),
+    keys: t.Array(
         t.Object({
-            node,
-            needsNewKeys: t.Boolean(),
-            keys: t.Array(
-                t.Object({
-                    keyEpoch: t.Integer(),
-                    keyEnvelope: t.String(),
-                    parentId: t.String(),
-                    parentKeyEpoch: t.Integer(),
-                    replacedBy: t.Nullable(signer),
-                }),
-            ),
-            names: t.Array(
-                t.Object({
-                    keyEpoch: t.Integer(),
-                    metadataVersion: t.Integer(),
-                    metadataEnvelope: t.String(),
-                    metadataSigner: t.Nullable(signer),
-                    metadataSignature: t.Nullable(t.String()),
-                    metadataRekey: rekey,
-                }),
-            ),
+            keyEpoch: t.Integer(),
+            keyEnvelope: t.String(),
+            parentId: t.String(),
+            parentKeyEpoch: t.Integer(),
+            replacedBy: t.Nullable(signer),
         }),
     ),
+    names: t.Array(
+        t.Object({
+            keyEpoch: t.Integer(),
+            metadataVersion: t.Integer(),
+            metadataEnvelope: t.String(),
+            metadataSigner: t.Nullable(signer),
+            metadataSignature: t.Nullable(t.String()),
+            metadataRekey: rekey,
+        }),
+    ),
+});
+export const keptResponse = t.Object({
+    items: t.Array(keptItem),
+    above: t.Array(keptItem),
+    cut: t.Boolean(),
     steps: t.Array(
         t.Object({
             nodeId: t.String(),

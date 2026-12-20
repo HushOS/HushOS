@@ -273,17 +273,47 @@ describe('a key someone else replaced', () => {
         expect(my.among(await my.keptKeys(item.id), item.key)).toBe(true);
     });
 
-    test('each row says whether someone else’s write made it, and any number of them goes through', async () => {
-        const item = await my.folder(shared);
-        for (let sent = 0; sent < 101; sent++) await spoil(item, shared);
-        await ok(my.move(item, shared, owner.userId));
+    test('a hundred times: then only the owner moves, restores or renames it, until it is settled', async () => {
+        const old = await my.folder(shared, 'Old');
+        const item = await my.folder(old, 'Item');
+        const other = await my.folder(old, 'Other');
         await ok(my.rename(item, carol.userId, 'Hers'));
+        for (let sent = 1; sent < drive.MAX_KEPT_BY_OTHERS; sent++) await spoil(item, old);
+        const was = await rowOf(item.id);
+        const refused = { status: 'too-many-kept' };
+        const dan = await account();
+        for (const by of [carol.userId, dan.userId]) {
+            expect(await my.move(item, shared, by)).toEqual(refused);
+            expect(await my.rename(item, by, 'Again')).toEqual(refused);
+        }
+        // Nothing was written, and nothing beside it is held up.
+        expect(await rowOf(item.id)).toEqual(was);
+        expect(await keysOf(item.id)).toHaveLength(drive.MAX_KEPT_BY_OTHERS - 1);
+        await ok(my.move(other, shared, carol.userId));
+        // The owner may, with a released app too, and that counts for nobody.
+        await ok(my.move(item, old, owner.userId));
         await ok(my.rename(item, owner.userId, 'Mine'));
-        const others = (await keysOf(item.id)).filter((key) => key.byOther);
-        expect([others.length, (await keysOf(item.id)).length]).toEqual([101, 102]);
-        expect(new Set((await namesOf(item.id)).map((name) => name.byOther))).toEqual(
-            new Set([false, true]),
-        );
+        expect(await my.move(item, old, carol.userId)).toEqual(refused);
+        const toRoot = { parentKeyEpoch: root.epoch, keyEnvelope: garbage() };
+        for (const id of [item.id, old.id])
+            await ok(
+                drive.trashNode({
+                    workspaceId: owner.workspaceId,
+                    nodeId: id,
+                    writer: owner.userId,
+                }),
+            );
+        const restore = (writer: string) =>
+            drive.restoreNode({
+                workspaceId: owner.workspaceId,
+                writer,
+                nodeId: item.id,
+                toRoot,
+            });
+        expect(await restore(carol.userId)).toEqual(refused);
+        await ok(restore(owner.userId));
+        expect(await my.confirm(item.id, await seqOf(item.id))).toBe('confirmed');
+        await ok(my.move(item, shared, carol.userId));
     });
 });
 
@@ -491,6 +521,23 @@ describe('a name', () => {
         expect(names).toHaveLength(4);
     });
 
+    test('of an item with a kept key is kept from the owner’s own rename: it says which key is right', async () => {
+        const item = await my.folder(shared, 'Taxes');
+        const hers = { ...item, key: generateKey() };
+        // With nothing kept, the owner's newer app leaves no name behind.
+        await ok(my.rename(item, owner.userId, 'Taxes 2026', 'seen'));
+        expect(await namesOf(item.id)).toEqual([]);
+        await ok(my.move(item, shared, carol.userId, { key: hers.key }));
+        await ok(my.rename(hers, owner.userId, 'Mine', 'seen'));
+        const [name, ...more] = await namesOf(item.id);
+        expect(more).toEqual([]);
+        expect(name!.byOther).toBe(false);
+        const { metadataEnvelope, metadataVersion } = name!;
+        expect(await my.name(metadataEnvelope, item.id, metadataVersion, item.key)).toBe(
+            'Taxes 2026',
+        );
+    });
+
     test('refused as stale keeps nothing', async () => {
         const item = await my.folder(shared);
         const refused = await signed.renameNode({
@@ -621,11 +668,11 @@ describe('reading', () => {
             select node_id, -n, workspace_id, key_envelope, key_epoch, parent_id, parent_key_epoch,
                    replaced_by, by_other, repaired
             from drive_kept_keys, generate_series(1, ${n}) n where node_id = ${id}`);
-    const page = async (after?: string) => {
+    const page = async (ask: { after?: string; item?: string } = {}) => {
         const next = await keptRepair.listKept({
             workspaceId: owner.workspaceId,
             userId: owner.userId,
-            after,
+            ...ask,
         });
         if (next.status !== 'ok') throw new Error(next.status);
         return next;
@@ -642,11 +689,100 @@ describe('reading', () => {
         const sizes = [];
         let after: string | undefined;
         do {
-            const next = await page(after);
+            const next = await page({ after });
             sizes.push(next.items.map((item) => item.keys.length));
             after = next.nextCursor ?? undefined;
         } while (after);
         expect(sizes).toEqual([[601], [601], [2 * keptRepair.KEPT_PAGE_ROWS + 1]]);
+    });
+
+    /* As many more wraps above what was kept from `folder`, numbered from `from`. */
+    const stepsFor = (folder: Item, from: number, rows: number) =>
+        db.execute(sql`
+            insert into drive_kept_steps
+            select s.*, n.* from (
+                select workspace_id, node_id, key_epoch from drive_kept_steps
+                where node_id = ${folder.id} limit 1) s,
+            lateral (
+                select substr(key_envelope, 1, 64) || int8send(n), parent_id, parent_key_epoch, previous
+                from generate_series(${from}::int, ${from + rows - 1}::int) n,
+                     (select * from drive_kept_steps where node_id = ${folder.id} limit 1) t) n`);
+
+    test('a page has every folder above its items as it is now, with what is kept for it', async () => {
+        const album = await my.folder(shared, 'Album');
+        const [item, beside] = [await my.folder(album), await my.folder(album)];
+        await ok(my.move(album, shared, carol.userId, { key: generateKey() }));
+        await ok(my.rename(album, carol.userId, garbage(296)));
+        await spoil(item, album);
+        const next = await page();
+        expect(next.items.map(({ node }) => node.id).sort()).toEqual([album.id, item.id].sort());
+        expect(next.above.map(({ node }) => node.id).sort()).toEqual([root.id, shared.id].sort());
+        // Alone, its folder is above it, with the one right key that opens the item's own.
+        const alone = await page({ item: item.id });
+        expect(alone.items.map(({ node }) => node.id)).toEqual([item.id]);
+        expect(alone.nextCursor).toBeNull();
+        const folder = alone.above.find(({ node }) => node.id === album.id)!;
+        expect([folder.keys.length, folder.names.length]).toEqual([1, 1]);
+        const key = await my.keyUnder(folder.keys[0]!, shared.key);
+        expect(my.among([key!], album.key)).toBe(true);
+        expect((await page({ item: beside.id })).items).toEqual([]);
+    });
+
+    test('too much above several items makes smaller pages; above one alone, it is cut', async () => {
+        const items = [];
+        const folders = [];
+        for (let at = 0; at < 4; at++) {
+            const folder = await my.folder(shared);
+            const item = await my.folder(folder);
+            await spoil(item, shared);
+            folders.push(folder);
+            items.push(item.id);
+        }
+        items.sort();
+        for (const folder of folders) await stepsFor(folder, 1, keptRepair.KEPT_PAGE_AROUND * 0.4);
+        const pages = [];
+        for (let after: string | undefined; ;) {
+            const next = await page({ after });
+            expect(next.cut).toBe(false);
+            expect(next.steps.length).toBeLessThanOrEqual(keptRepair.KEPT_PAGE_AROUND);
+            pages.push(next.items.map(({ node }) => node.id));
+            if (!next.nextCursor) break;
+            after = next.nextCursor;
+        }
+        expect(pages).toEqual([items.slice(0, 2), items.slice(2)]);
+
+        const most = keptRepair.KEPT_ALONE_AROUND;
+        await stepsFor(folders[0]!, 1 + keptRepair.KEPT_PAGE_AROUND * 0.4, most);
+        const alone = [];
+        for (const id of items) alone.push(await page({ item: id }));
+        expect(alone.filter(({ cut }) => cut)).toHaveLength(1);
+        for (const { steps } of alone) expect(steps.length).toBeLessThanOrEqual(most + 1);
+    }, 60_000);
+
+    test('of a path too long to send, the nearest steps are there and the farthest are not', async () => {
+        const near = await my.folder(shared, 'Near');
+        const item = await my.folder(near);
+        await spoil(item, shared);
+        await stepsFor(root, 1, keptRepair.KEPT_ALONE_AROUND + 10);
+        const { cut, steps } = await page({ item: item.id });
+        expect(cut).toBe(true);
+        const at = steps.map((step) => step.node_id);
+        expect(at.slice(0, 2)).toEqual([near.id, shared.id]);
+        expect(new Set(at.slice(2))).toEqual(new Set([root.id]));
+    }, 60_000);
+
+    test('a folder an item came from is above it too, for as long as it has the key it had', async () => {
+        const outer = await my.folder(shared, 'Outer');
+        const from = await my.folder(outer, 'From');
+        const item = await my.folder(from);
+        await spoil(item, root, owner.userId);
+        const above = async () =>
+            new Set((await page({ item: item.id })).above.map(({ node }) => node.id));
+        expect(await above()).toEqual(new Set([root.id, shared.id, outer.id, from.id]));
+        const change = await start(from);
+        await change.rekey(from, outer);
+        await change.finish();
+        expect(await above()).toEqual(new Set([root.id]));
     });
 
     test('passes over, and isn’t announced for, what is inside a folder deleted forever', async () => {

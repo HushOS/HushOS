@@ -15,6 +15,10 @@ vi.mock('@/components/ui/toast', () => ({
     toast: { add: (said: { title: string }) => toasts.push(said) },
 }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
+vi.mock('@/components/drive/restored-line', () => ({
+    RestoredLineWith: () => null,
+    useRestoredLine: () => ({ restored: null, id: undefined }),
+}));
 vi.mock('@/lib/viewers/thumbnails', () => ({ useThumbnail: () => null }));
 vi.mock('@/lib/drive/open-node', () => ({ useOpenNode: () => ({ folderLink: () => ({}) }) }));
 vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => true }));

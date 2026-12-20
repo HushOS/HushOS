@@ -1,3 +1,5 @@
+import { folderWalkLock } from '@/lib/drive/folder-walk-lock';
+import { keptFirst } from '@/lib/drive/kept-items';
 import { familyContext } from '@/lib/families/families';
 import { replaceKeys, runDue } from '@/lib/groups/removal';
 import type { SyncResult } from '@/lib/groups/sync';
@@ -41,6 +43,10 @@ export function startFamilyWork(
     setFamilyWork(groupId, { running: true });
     const pass = (async () => {
         try {
+            // Before any folder's keys change: what members' moves there replaced, put right first.
+            if (options.manager)
+                for (const area of result.areas)
+                    if (area.write === 'writable') await keptFirst(area.workspaceId);
             const report = await runDue(ctx, groupId, {
                 manager: options.manager,
                 areas: result.areas,
@@ -91,7 +97,9 @@ export function startFamilyWork(
                             targetEpoch: rotation.targetEpoch,
                         });
                     const { client } = await openArea(userId, groupId, area);
-                    const done = await client.rekeyDue(area.workspaceId);
+                    const done = await folderWalkLock(area.workspaceId, () =>
+                        client.rekeyDue(area.workspaceId),
+                    );
                     if (done.some((item) => item.result === 'top'))
                         await replaceKeys(ctx, groupId, area.workspaceId);
                     if (done.length > 0) options.onChanged();
