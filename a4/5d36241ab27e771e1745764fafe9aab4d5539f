@@ -1,0 +1,45 @@
+apps/web/src/content/security.mdx
+  s_4677cab5ae2f49::t_b46b2ea375a76a 524
+apps/web/src/lib/drive/rotation.test.ts
+  s_4677cab5ae2f49::t_0d3c5eab1796b4 1,32,59,61-66,324-357,362-363
+apps/web/src/lib/drive/rotation.ts
+  s_4677cab5ae2f49::t_02497793aac8aa 1-6,91-108,118
+docs/drive-design.md
+  s_4677cab5ae2f49::t_bda58c751838e2 1437-1448
+docs/integrity-design.md
+  s_4677cab5ae2f49::t_62128d81d9798d 343
+packages/crypto/src/drive/drive.ts
+  s_4677cab5ae2f49::t_f4e0ba4f5d707a 2,481
+packages/crypto/src/groups/rotation-records.ts
+  s_4677cab5ae2f49::t_bd3ab8b1d0a041 182-187,208
+packages/crypto/src/primitives/aead.ts
+  s_4677cab5ae2f49::t_9de4bf0a0af4c1 2,18,39
+packages/crypto/src/primitives/errors.ts
+  s_4677cab5ae2f49::t_8b604724db3898 9-19
+packages/crypto/src/session.rotation.test.ts
+  s_4677cab5ae2f49::t_dd2cef266954f2 968-1064
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_496398b02fd06c 2,77,924,928-934,1821-1825,1832,1840-1842,1852-1853,2838-2839,2862,2873,3096,3101,3134
+packages/drive/src/client.rotation-unopened.test.ts
+  s_4677cab5ae2f49::t_d201599c2cf15d 1-437
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_f2be4c03e656c9 76,629-651,859-860,1006,1014-1015,4551-4554,4564,4572-4580,4588,4593-4616,4760,4866-4870,4885-4886,4888-4895,4902
+packages/drive/src/walk-pages.ts
+  s_4677cab5ae2f49::t_1bf643fa8ee71d 1-108
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a45d36241ab27e771e1745764fafe9aab4d5539f",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
