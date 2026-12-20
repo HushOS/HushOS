@@ -1,0 +1,31 @@
+docs/drive-design.md
+  s_4677cab5ae2f49::t_22661c0a241ae6 774
+packages/db/src/drive.kept.test.ts
+  s_4677cab5ae2f49::t_8dd7e52b16351f 754
+packages/db/src/kept-repair.ts
+  s_4677cab5ae2f49::t_96e3d5129ef084 21-23,30
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_23e2d7050eb08d 212
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_0254820d9c0628 76-77
+packages/drive/src/server.kept.test.ts
+  s_4677cab5ae2f49::t_703366d4e7b92e 9,166-173
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_8f0c3859af3b89 37,3420-3425,3433,3487
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "13f3a92f0df841c9dba86ee75f7ba1f5ebfc48a0",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
