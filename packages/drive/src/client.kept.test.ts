@@ -27,7 +27,7 @@ import {
 import * as signed from '../../db/test/signed';
 import { minted, share, type Account } from '../test/fixtures';
 import { DriveApiError, type DriveApi, type NodeView } from './api';
-import { createDriveClient, RotationUnopenedError, type Rpc } from './client';
+import { createDriveClient, type Rpc, type RotationUnopenedError } from './client';
 import type { KeptPass, RestoredItem } from './kept';
 import { MAX_FOLDER_BATCH } from './protocol';
 import * as server from './server';
@@ -377,7 +377,12 @@ describe('an editor sends a move whose key opens for nobody', () => {
         const { items, ...done } = await pass(client);
         expect(done).toEqual({ ...settled, confirmed: 0, rekeyed: 1, restored: 1 });
         expect(items).toEqual([
-            { id: album!.id, workspaceId: owner.workspaceId, by: carol.userId },
+            {
+                id: album!.id,
+                workspaceId: owner.workspaceId,
+                by: carol.userId,
+                inside: [top.id, shared.id, trips.id],
+            },
         ]);
 
         const whole = {
@@ -654,7 +659,12 @@ describe('a name an editor wrote over', () => {
         const { items, ...done } = await pass(client);
         expect(done).toEqual({ ...settled, confirmed: 1, rekeyed: 0, restored: 1 });
         expect(items).toEqual([
-            { id: album!.id, workspaceId: owner.workspaceId, by: carol.userId },
+            {
+                id: album!.id,
+                workspaceId: owner.workspaceId,
+                by: carol.userId,
+                inside: [top.id, shared.id, trips.id],
+            },
         ]);
         expect(requests).not.toContain('start');
         expect(await tree(trips)).toEqual({ Album: 'folder' });
@@ -709,7 +719,7 @@ describe('a repair broken off', () => {
         'at any request, lost on the way %s, is finished by another device',
         async (way) => {
             for (let nth = 1; ; nth++) {
-                const [album] = await folders(photos, [`Album ${nth}`]);
+                const [album] = await folders(photos, [`Album ${String(nth)}`]);
                 await file(album!, 'photo.jpg');
                 await hers(album!, trips, { key: generateKey() });
                 await hers(album!, trips, { envelope: noise() });
@@ -738,11 +748,11 @@ describe('a repair broken off', () => {
                 const { client: next } = await browser();
                 if (next.pendingRotation()) await next.resumeRotation();
                 expect(await pass(next)).toMatchObject({ left: 0, more: false });
-                expect(await tree(trips, next), `${lost} lost`).toMatchObject({
-                    [`Album ${nth}`]: 'folder',
-                    [`Album ${nth}/photo.jpg`]: '1234 bytes',
+                expect(await tree(trips, next), `${String(lost)} lost`).toMatchObject({
+                    [`Album ${String(nth)}`]: 'folder',
+                    [`Album ${String(nth)}/photo.jpg`]: '1234 bytes',
                 });
-                expect(await keptNow(), `${lost} lost`).toBe(0);
+                expect(await keptNow(), `${String(lost)} lost`).toBe(0);
                 expect((await server.getWorkspace(owner.userId)).rotation).toBeNull();
                 expect((await now(album!.id)).keyEpoch).toBeGreaterThan(album!.keyEpoch);
             }
@@ -817,7 +827,7 @@ describe('many at once', () => {
     test('2,000 honest moves are confirmed in one pass that writes nothing else', async () => {
         const items = await folders(
             photos,
-            Array.from({ length: 2000 }, (_, at) => `Item ${at}`),
+            Array.from({ length: 2000 }, (_, at) => `Item ${String(at)}`),
         );
         const folderKey = await keyOf(trips);
         for (const item of items) {
@@ -836,7 +846,7 @@ describe('many at once', () => {
     test('a bounded number get new keys in one pass, and passes go on until none is left', async () => {
         const items = await folders(
             photos,
-            Array.from({ length: 30 }, (_, at) => `Item ${at}`),
+            Array.from({ length: 30 }, (_, at) => `Item ${String(at)}`),
         );
         for (const item of items) await hers(item, trips, { envelope: noise() });
         const { client } = await browser();

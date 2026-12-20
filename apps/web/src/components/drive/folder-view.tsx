@@ -64,6 +64,7 @@ import { ReportDialog } from '@/components/drive/dialogs/report-dialog';
 import { ShareDialog } from '@/components/drive/sharing/share-dialog';
 import { TagDialog } from '@/components/drive/tags/tag-dialog';
 import { TagStamps } from '@/components/drive/tags/tag-stamp';
+import { RestoredLine, useRestoredLine } from '@/components/drive/restored-line';
 import { UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
 import { isTyping, keyLabel } from '@/components/drive/shortcuts';
 import { AddMenu } from '@/components/drive/add-menu';
@@ -120,6 +121,7 @@ import { cue } from '@/lib/platform/sounds';
 import { placeTagsQueryOptions } from '@/lib/drive/tags';
 import { folderColour, tagsOf, type TagRegistry } from '@hushos/drive/client';
 import { trashSelection } from '@/lib/drive/trash-selection';
+import { restoredSeen } from '@/lib/drive/restored';
 import { useThumbnail } from '@/lib/viewers/thumbnails';
 import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
 import {
@@ -481,6 +483,7 @@ const GridTile = memo(function GridTile({
     calls,
     pending,
 }: ItemProps & { count: number }) {
+    const { restored, id: restoredId } = useRestoredLine(node);
     return (
         <li
             ref={pending ? markPendingShown : calls.dragRef(node)}
@@ -504,6 +507,7 @@ const GridTile = memo(function GridTile({
             <button
                 type="button"
                 aria-label={node.name}
+                aria-describedby={restoredId}
                 aria-pressed={selected}
                 data-row-name
                 className="flex w-full min-w-0 cursor-default flex-col gap-2 text-left outline-none"
@@ -529,9 +533,13 @@ const GridTile = memo(function GridTile({
                             onOpen={() => calls.opened(node)}
                         />
                     </span>
-                    <span className="truncate text-xs text-muted-foreground tabular-nums">
-                        <SizeText node={node} folderWord="Folder" />
-                    </span>
+                    {restored ? (
+                        <RestoredLine restored={restored} id={restoredId} short />
+                    ) : (
+                        <span className="truncate text-xs text-muted-foreground tabular-nums">
+                            <SizeText node={node} folderWord="Folder" />
+                        </span>
+                    )}
                 </span>
             </button>
             <CornerCheck
@@ -648,6 +656,11 @@ export function FolderView({ folderId }: { folderId: string }) {
     const router = useRouter();
     const search = useSearch({ strict: false }) as { preview?: string };
     const pushedPreview = useRef(false);
+    // Opened, the folder or a file in it: what its row said of being restored has been seen.
+    useEffect(
+        () => restoredSeen(folderId, ...(search.preview ? [search.preview] : [])),
+        [folderId, search.preview],
+    );
     /* The folder row or breadcrumb a drag is hovering, for its highlight. */
     const [dropOver, setDropOver] = useState<string | null>(null);
     // List or grid, remembered on this device. The view only mounts after unlock,

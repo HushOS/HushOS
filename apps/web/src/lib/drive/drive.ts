@@ -4,6 +4,7 @@ import {
     createIndexedDbMirror,
     fileKindRank,
     type DriveClient,
+    type DriveClientOptions,
     type DriveNode,
     type NodeKind,
 } from '@hushos/drive/client';
@@ -55,6 +56,20 @@ function unlockedUser() {
     return userId;
 }
 
+/*
+ * Whether others' moves and renames left something to check in a drive, as its feed last said: this
+ * account's own, and each family folder's (lib/drive/kept-items.ts listens).
+ */
+type KeptSaid = NonNullable<DriveClientOptions['onKept']>;
+const keptListeners = new Set<KeptSaid>();
+export const saidKept: KeptSaid = (workspaceId, kept) => {
+    for (const listener of keptListeners) listener(workspaceId, kept);
+};
+export function onKeptSaid(listener: KeptSaid) {
+    keptListeners.add(listener);
+    return () => void keptListeners.delete(listener);
+}
+
 export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     // The drive it opens is this account's own, a personal drive: its new folders need not ask for epochs.
     lowEpochs: true,
@@ -68,6 +83,7 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
               }),
     writeGate,
     onWait: sayWaiting,
+    onKept: saidKept,
     trustGranter,
     // The server names the grantee here (a rotation, the re-seal pass): a legacy pin whose
     // migration can't be saved for room is sealed to its own keys unsaved, never left out.

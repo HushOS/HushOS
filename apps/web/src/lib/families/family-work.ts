@@ -1,3 +1,4 @@
+import { keptFirst } from '@/lib/drive/kept-items';
 import { familyContext } from '@/lib/families/families';
 import { replaceKeys, runDue } from '@/lib/groups/removal';
 import type { SyncResult } from '@/lib/groups/sync';
@@ -41,6 +42,10 @@ export function startFamilyWork(
     setFamilyWork(groupId, { running: true });
     const pass = (async () => {
         try {
+            // Before any folder's keys change: what members' moves there replaced, put right first.
+            if (options.manager)
+                for (const area of result.areas)
+                    if (area.write === 'writable') await keptFirst(area.workspaceId);
             const report = await runDue(ctx, groupId, {
                 manager: options.manager,
                 areas: result.areas,

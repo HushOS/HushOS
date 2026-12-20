@@ -36,6 +36,20 @@ function enqueue(work: () => Promise<void>) {
 }
 
 /*
+ * One item's key change behind those this tab walks already, for an item put right after someone
+ * else's change (lib/drive/kept-items.ts): what waits for keys to settle (`rotationSettled`) waits
+ * for it too, and nothing is said of it.
+ */
+export async function changeKeysInTurn<T>(work: () => Promise<T>): Promise<T> {
+    let outcome!: T;
+    await enqueue(async () => {
+        outcome = await work();
+    });
+    countFinishedRotation();
+    return outcome;
+}
+
+/*
  * When a rotation stops (most often because the people this person trusts
  * could not be loaded, and nothing is ever re-signed without them), it is
  * tried again after these pauses, then left for the next time Drive opens.

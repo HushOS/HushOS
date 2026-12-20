@@ -4,6 +4,7 @@ import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-quer
 import { useEffect, useRef } from 'react';
 import { isLeaving } from '@/lib/auth/auth-view';
 import { driveClient, driveKeys, sharedQueryOptions } from '@/lib/drive/drive';
+import { restoredSeen } from '@/lib/drive/restored';
 
 /*
  * Listings stay fresh without a reload: the tab polls the workspace's change
@@ -29,6 +30,7 @@ function apply(queryClient: QueryClient, changes: (NodeChange | ShareChange)[]) 
             case 'tombstone':
                 if (change.parentId) folders.add(change.parentId);
                 folders.add(change.nodeId);
+                restoredSeen(change.nodeId);
                 trash = true;
                 break;
             case 'entered':

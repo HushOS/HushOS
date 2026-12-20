@@ -30,6 +30,7 @@ import {
     pruneSpaces,
     refuseChange,
     registerSpace,
+    saidKept,
 } from '@/lib/drive/drive';
 import { FOLDER_GONE } from '@/lib/drive/space-registry';
 import { driveApi, writeGate } from '@/lib/drive/drive-api';
@@ -38,6 +39,7 @@ import { checkingFamily, familySynced, onFamilySynced } from '@/lib/families/fam
 import { familyIndexed, forgetFamilyIndex } from '@/lib/families/family-index-state';
 import { countFinishedRotation } from '@/lib/drive/rotation';
 import { unopenedWords, type UnopenedWords } from '@/lib/drive/unopened-items';
+import { restoredSeen } from '@/lib/drive/restored';
 import { restoreTransfers } from '@/lib/drive/transfers/transfers';
 import { sayWaiting } from '@/lib/drive/wait-notice';
 import { groupsApi } from '@/lib/groups/api';
@@ -139,6 +141,7 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
     const client = createDriveClient(authClient.rpc, driveApi, {
         writeGate,
         onWait: sayWaiting,
+        onKept: saidKept,
         mirror:
             typeof indexedDB === 'undefined'
                 ? undefined
@@ -839,6 +842,7 @@ export function useAreaFeed(
                     } else if (change.kind === 'tombstone') {
                         if (change.parentId) folders.add(change.parentId);
                         folders.add(change.nodeId);
+                        restoredSeen(change.nodeId);
                     }
                 }
                 for (const id of folders)

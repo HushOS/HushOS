@@ -27,7 +27,13 @@ const KEY_CHANGES = 25;
 /* How often a page is read again when an item on it changed meanwhile, before it is left for the next pass. */
 const TRIES = 3;
 
-export type RestoredItem = { id: string; workspaceId: string; by: string | null };
+/* An item that has its key or its name back, after whose write (KeptVerdict `by`), and the folders it is in. */
+export type RestoredItem = {
+    id: string;
+    workspaceId: string;
+    by: string | null;
+    inside: string[];
+};
 export type KeptPass = {
     /* Items confirmed, given new keys, and given a key or a name back. */
     confirmed: number;
@@ -114,9 +120,9 @@ export function createKeptPass(does: {
             if (shut.length) await does.open(shut);
             for (const each of shut) opened.add(`${each.id}:${each.changeSeq}`);
         }
-        function restored(node: NodeView, by: string | null) {
+        function restored(node: NodeView, by: string | null, inside: string[]) {
             done.restored++;
-            onRestored?.({ id: node.id, workspaceId, by });
+            onRestored?.({ id: node.id, workspaceId, by, inside });
         }
         const alone = new Set<string>();
         const waiting = new Set<string>();
@@ -178,7 +184,7 @@ export function createKeptPass(does: {
                 throw error;
             }
             const whole = verdict.key === null || verdict.key.back;
-            if (whole && (verdict.key || verdict.name !== null)) restored(node, verdict.by);
+            if (whole && (verdict.key || verdict.name !== null)) restored(node, verdict.by, inside);
             if (verdict.newKeys)
                 due.set(node.id, { node, inside, ...(whole ? {} : { by: verdict.by }) });
             // Nothing but this name was wrong, and nothing has changed but by putting it back.
@@ -252,9 +258,11 @@ export function createKeptPass(does: {
         let asked = 0;
         for (const id of alone) {
             if (asked++ === ONE_BY_ONE) {
-                // Those asked for are settled by now, so the same pages have the rest.
-                done.more = true;
-                done.next = options.from;
+                // With any of those settled, the same pages have the rest; with none, they would again.
+                if (done.confirmed + done.restored) {
+                    done.more = true;
+                    done.next = options.from;
+                }
                 break;
             }
             await byItself(id);
@@ -262,7 +270,9 @@ export function createKeptPass(does: {
         // Inside a folder that has its key back by now, perhaps: again for as long as any comes free.
         for (let before = Infinity; waiting.size && waiting.size < before && done.restored;) {
             before = waiting.size;
-            for (const id of [...waiting]) {
+            // As they are now: looking at one may take it off the list, or put it back.
+            const asking = [...waiting];
+            for (const id of asking) {
                 if (!stands()) return done;
                 if (asked++ >= ONE_BY_ONE) break;
                 await byItself(id);
@@ -282,7 +292,7 @@ export function createKeptPass(does: {
             const outcome = await changeKeys(node);
             if (outcome === 'rekeyed') {
                 done.rekeyed++;
-                if (by !== undefined) restored(node, by);
+                if (by !== undefined) restored(node, by, inside);
                 continue;
             }
             left.add(node.id);

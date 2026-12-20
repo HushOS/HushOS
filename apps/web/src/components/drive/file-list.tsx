@@ -18,6 +18,7 @@ import {
 } from 'react';
 import type { DriveNode } from '@hushos/drive/client';
 import { FirstPaintContext, useHoldFirstPaint } from '@/components/drive/first-paint';
+import { RestoredLine, useRestoredLine } from '@/components/drive/restored-line';
 import { UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
 import { Spinner } from '@/components/shared/motion';
 import { Button } from '@/components/ui/button';
@@ -409,12 +410,13 @@ export function RowName({
     tags,
     onSelect,
 }: {
-    node: Pick<DriveNode, 'name' | 'metadataSigner' | 'currentVersion' | 'integrity'>;
+    node: Pick<DriveNode, 'id' | 'name' | 'metadataSigner' | 'currentVersion' | 'integrity'>;
     thumbnail: ReactNode;
     name: ReactNode;
     tags?: ReactNode;
     onSelect: (event: MouseEvent) => void;
 }) {
+    const { restored, id: restoredId } = useRestoredLine(node);
     return (
         <span className="inline-flex max-w-full min-w-0 items-stretch">
             <button
@@ -431,6 +433,7 @@ export function RowName({
                     <button
                         type="button"
                         data-row-name
+                        aria-describedby={restoredId}
                         className="block min-w-0 cursor-default truncate text-left text-[14px] font-medium outline-none md:text-[15px]"
                         onClick={onSelect}
                     >
@@ -438,7 +441,20 @@ export function RowName({
                     </button>
                     <UnverifiedMark node={node} variant="icon" />
                 </span>
-                {tags}
+                {restored ? (
+                    // Beside the tags, which give way whole (wrapped out of sight): it is there until
+                    // it has been seen.
+                    <span className="flex h-[18px] min-w-0 flex-wrap content-start items-center gap-x-1.5 overflow-hidden">
+                        <RestoredLine
+                            restored={restored}
+                            id={restoredId}
+                            className="max-w-full shrink-0 leading-[18px]"
+                        />
+                        {tags}
+                    </span>
+                ) : (
+                    tags
+                )}
             </span>
         </span>
     );

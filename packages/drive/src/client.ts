@@ -101,6 +101,7 @@ import {
 } from './trust';
 
 export type { UnopenedItem } from './walk-pages';
+export type { KeptOptions, KeptPass, RestoredItem } from './kept';
 
 /*
  * Browser orchestration for Drive. Keys live in the crypto worker and are reached
@@ -388,6 +389,11 @@ export type DriveClientOptions = {
      * returns takes that back, as the write goes on or is refused.
      */
     onWait?: (why: string) => () => void;
+    /*
+     * Called with each reply of the workspace's own feed: whether moves and renames left something
+     * for this account's device to check (`settleKept`), and the drive's change number then.
+     */
+    onKept?: (workspaceId: string, kept: { waiting: boolean; head: number }) => void;
     /*
      * Opens this account's identity in the worker: every write is signed with
      * it, and every check and share needs it. Started by `open`, and waited for
@@ -1531,6 +1537,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * a pull still on its way must not write the tree back. Where another tab signed out and this
      * one hasn't heard, the write is refused and the pull fails (TreeMirror.apply).
      */
+    function saidKept(workspaceId: string, page: ChangeFeed) {
+        // Absent from a server from before it, and 0 from one that says no head: nothing to go by.
+        if (page.kept !== undefined && page.head)
+            options.onKept?.(workspaceId, { waiting: page.kept, head: page.head });
+    }
     function pullFeed(workspaceId: string, from?: number) {
         const mirror = options.mirror!;
         const startedIn = generation;
@@ -1556,6 +1567,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             for (;;) {
                 const page = await api.changes(workspaceId, cursor, FEED_PAGE);
                 if (generation !== startedIn) break;
+                saidKept(workspaceId, page);
                 // Where the server stands, as each page says it: writes wait from the first page,
                 // before the next is awaited or this one reaches the mirror, until it is filed.
                 owe(newsOf(page));
@@ -5154,6 +5166,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         // Locked or withdrawn meanwhile: nothing of the page is taken in.
         if (generation !== startedIn) return page;
+        saidKept(workspaceId, page);
         for (const change of page.changes) if (change.kind === 'node') remember([change.node]);
         const mine = catalogueWorkspace === workspaceId;
         if (mine) heardChanges(workspaceId, page.changes);

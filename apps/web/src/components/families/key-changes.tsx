@@ -4,6 +4,7 @@ import { Spinner } from '@/components/shared/motion';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
+import { keptFirst } from '@/lib/drive/kept-items';
 import { useFamilyWork } from '@/lib/families/family-work';
 import { afterFamilyChange, familyContext } from '@/lib/families/families';
 import { errorCopy, outcomeCopy } from '@/lib/groups/copy';
@@ -110,6 +111,7 @@ export function FolderKeys({
         const name = area.name ?? 'the family folder';
         setBusy(area.workspaceId);
         try {
+            await keptFirst(area.workspaceId);
             const staged = await replaceKeys(familyContext(userId), groupId, area.workspaceId);
             const failed =
                 staged.status === 'sent'
