@@ -1,6 +1,14 @@
 import { CryptoError, UnopenedError } from '../primitives/errors';
 import { decode } from '../primitives/keys';
-import { openMetadata, openNodeKey, openPreviousRootKey, type NodeMetadata } from './drive';
+import {
+    CHUNK_TAG_BYTES,
+    ENVELOPE_NONCE_BYTES,
+    METADATA_ENVELOPE_MAX_BYTES,
+    openMetadata,
+    openNodeKey,
+    openPreviousRootKey,
+    type NodeMetadata,
+} from './drive';
 
 /*
  * What the owner's device (a manager's, in a family folder) makes of the keys and names the server
@@ -409,6 +417,17 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
     }
 
     const read = async (node: KeptNode, envelope: Envelope, version: number, key: KeptKey) => {
+        try {
+            const bytes = decode(envelope);
+            // No key opens what can't be an envelope of this suite at all.
+            if (
+                bytes.length <= ENVELOPE_NONCE_BYTES + CHUNK_TAG_BYTES ||
+                bytes.length > METADATA_ENVELOPE_MAX_BYTES
+            )
+                return null;
+        } catch {
+            return null;
+        }
         try {
             return await openMetadata(decode(envelope), key.key, {
                 workspaceId,

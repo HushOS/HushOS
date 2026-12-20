@@ -784,6 +784,31 @@ await addRefused(
     { family: true },
 );
 
+/* Last, so the cases above keep their nonces. Bytes that can't be a name's envelope in this suite, whatever the key. */
+const impossible = [
+    ['of ten bytes', encode(new Uint8Array(10).fill(7))],
+    ['of forty bytes', encode(new Uint8Array(40).fill(7))],
+    ['of a byte too many', encode(new Uint8Array(4137).fill(7))],
+    ['that isn’t base64url', 'no envelope!'],
+] as const;
+for (const [what, envelope] of impossible)
+    await add(`a name ${what}: the one before goes back`, async ({ root, make, rename }) => {
+        const item = await make('item', root);
+        await rename(item, { envelope });
+        return [{ item, verdict: repair({ name: 1, newKeys: false }), keys: [item.key] }];
+    });
+await add('an oldest name of ten bytes says nothing of which key is right', async (drive) => {
+    const { root, make, move, rename } = drive;
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    item.metadataEnvelope = impossible[0][1];
+    const other = keyOf('beside ten bytes');
+    await move(item, root, { key: other });
+    await rename(item, { name: 'Their name' });
+    await move(item, photos, { envelope: garbage('over ten bytes') });
+    return [{ item, verdict: repair(changed(photos, root)), keys: [item.key, other] }];
+});
+
 await writeFile(
     fixture,
     `${JSON.stringify(
