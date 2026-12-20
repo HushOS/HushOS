@@ -1601,7 +1601,7 @@ The device sends the item and its change number (`nodes/:id/rotation/freeze`, up
 - **The owner, or a manager:** “Doesn’t open” in the item's row and in Info, with **Try again** and **Delete forever**. If it fails: “It still doesn’t open.” Nothing is said about keys.
     - Delete forever is there only when a look by this very device, at this change number, tried everything and opened nothing. Never for `wait`, nor after a cut look.
     - The mark comes with the owner's listing and change feed only. A share, a link and their feeds never have it.
-- **A member of the family:** the item reads as unreadable, as today. Where their walk had to stop: “This finishes once a family manager opens the latest HushOS.”
+- **A member of the family:** the item reads as unreadable, as today. Where their walk had to stop: “This finishes once a family manager opens HushOS on an updated app.”
 - **Anyone refused:** “Nothing can be changed or added here until its owner or a family manager fixes a problem.”
 - **A carried name** reads as an unreadable one does today, and can be renamed. The notice of #667 goes.
 
