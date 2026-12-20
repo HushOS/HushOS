@@ -359,7 +359,8 @@ await add('a name that never opened', async ({ root, make, rename }) => {
     const item = await make('item', root);
     item.metadataEnvelope = garbage('from the start');
     await rename(item, { by: DAVE, envelope: garbage('and since') });
-    return [{ item, verdict: { do: 'stuck', what: 'name' }, keys: [item.key] }];
+    // Nothing goes back. The key change carries the name as it is, and drops the one kept.
+    return [{ item, verdict: repair({ by: DAVE }), keys: [item.key] }];
 });
 await add(
     'swapped and renamed, the name before it never opened: no key is called right',
@@ -422,8 +423,7 @@ await add('a key and a name lost, and no name that ever opened', async (drive) =
     item.metadataEnvelope = garbage('no name at all');
     await rename(item, { envelope: garbage('nor after') });
     await move(item, root, { envelope: garbage('and the key') });
-    // Its key goes back, so it can be renamed by hand. A key change couldn't finish before that.
-    return [{ item, verdict: repair({ ...back(photos), newKeys: false }), keys: [item.key] }];
+    return [{ item, verdict: repair(back(photos)), keys: [item.key] }];
 });
 for (const [name, metadata] of [
     ['a name that opens to text that is none', 'not a name'],
@@ -857,7 +857,7 @@ await add('in a folder of two keys, no telling which is right', async ({ root, m
     await move(item, photos, { envelope: garbage('in a folder of two keys') });
     // The folder's present key opens, and no other is to take its place: nothing to wait for.
     return [
-        { item: photos, verdict: { do: 'stuck', what: 'name' }, keys: [photos.key, other] },
+        { item: photos, verdict: repair({}), keys: [photos.key, other] },
         { item, verdict: repair(back(photos)), keys: [item.key] },
     ];
 });
@@ -938,7 +938,8 @@ await add('the same, and no name since the key change opens', async (drive) => {
     item.metadataEnvelope = garbage('since the key change');
     await move(item, root, { key: former.key });
     item.names = [{ keyEpoch: former.keyEpoch, metadataVersion: 1, metadataEnvelope: former.name }];
-    return [{ item, verdict: { do: 'stuck', what: 'name' }, keys: [item.key, former.key] }];
+    // Nothing goes back, the key from before least of all: both open what is inside.
+    return [{ item, verdict: repair({}), keys: [item.key, former.key] }];
 });
 await add('kept from before a key change, in a folder that opens for nobody', async (drive) => {
     const { root, make, move, change } = drive;
@@ -1079,6 +1080,69 @@ for (const [name, text, opens] of [
             return [{ item, verdict, keys: [item.key] }];
         },
     );
+
+/*
+ * No name opens: the item still gets new keys, and the key change carries the name as it is. Each of
+ * these stayed as it was before, with whichever key it had.
+ */
+await add('a name carried by a key change, the key swapped since', async (drive) => {
+    const { root, make, move, change } = drive;
+    const item = await make('item', await make('photos', root));
+    await change(item);
+    item.metadataEnvelope = garbage('carried by the key change');
+    const other = keyOf('after it was carried');
+    await move(item, root, { key: other });
+    // No key is called right, the present one no more than the other.
+    return [{ item, verdict: repair({}), keys: [item.key, other] }];
+});
+await add('the same, with garbage over the other key', async (drive) => {
+    const { root, make, move, change } = drive;
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    await change(item);
+    item.metadataEnvelope = garbage('carried by the key change too');
+    const other = keyOf('after it was carried too');
+    await move(item, root, { key: other });
+    await move(item, photos, { by: DAVE, envelope: garbage('over a carried item') });
+    const verdict = repair({ ...changed(photos, root), by: null });
+    return [{ item, verdict, keys: [item.key, other] }];
+});
+await add('no name that opens, moved by an honest device', async ({ root, make, move }) => {
+    const item = await make('item', await make('photos', root), { by: DAVE });
+    item.metadataEnvelope = garbage('a name of Dave’s');
+    await move(item, root);
+    // Every key is the same one. Who wrote the name is who it is put down to, not who moved it.
+    return [{ item, verdict: repair({ by: DAVE }), keys: [item.key] }];
+});
+await add('no name that opens, in a folder that opens for nobody', async ({ root, make, move }) => {
+    const photos = await make('photos', root);
+    const shut = await make('shut', root, { by: CAROL, envelope: garbage('a folder') });
+    const item = await make('item', photos);
+    item.metadataEnvelope = garbage('taken in there');
+    await move(item, shut);
+    const key = { back: true, from: [photos.id], out: true };
+    return [{ item, verdict: repair({ key }), keys: [item.key] }];
+});
+await add(
+    'in a family, no name that opens and a key only the key change may open with',
+    async ({ root, make, move, change }) => {
+        const photos = await make('photos', root);
+        const item = await make('item', photos);
+        item.metadataEnvelope = garbage('a family’s');
+        await move(item, root, { envelope: garbage('from before, with no name') });
+        await change(photos);
+        return [{ item, verdict: repair(changed(photos)), keys: [item.key] }];
+    },
+    { family: true },
+);
+await add('no name that opens, on a page that is cut', async ({ root, make, move }) => {
+    const item = await make('item', await make('photos', root));
+    item.metadataEnvelope = garbage('with steps left out');
+    await move(item, root);
+    // The key this name is under may be among what was left out: nothing is dropped for new keys.
+    const expected = [{ item, verdict: { do: 'stuck', what: 'name' } as const, keys: [item.key] }];
+    return { expected, change: cutShort };
+});
 
 await writeFile(
     fixture,

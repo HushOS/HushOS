@@ -557,10 +557,10 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
         const under = back ? good : now;
         // A present name under another of its keys is opened by the key change, its writer kept.
         const renamed = named && (!back || goes.under === good) ? null : goes;
-        if (renamed === undefined ? !back : renamed && !under)
-            return unread
-                ? { ...id, do: 'wait', for: 'format' }
-                : { ...id, do: 'stuck', what: 'name' };
+        if (renamed === undefined && !back && unread) return { ...id, do: 'wait', for: 'format' };
+        // Its key, or a name, may be among what was left out: nothing is settled without them.
+        if (renamed === undefined ? !back && cut : renamed && !under)
+            return { ...id, do: 'stuck', what: 'name' };
         if (under) right.set(node.id, under);
         if (renamed) names.set(node.id, renamed.metadata as NodeMetadata);
         const otherKeys = held.length > 1 || unknown || item.needsNewKeys;
@@ -587,8 +587,9 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
                   }
                 : null,
             name: renamed?.version ?? null,
-            // With no name to seal again a key change couldn't finish, and would hold up every other.
-            newKeys: goes !== undefined && (wrong || otherKeys),
+            // With no name that opens, the key change carries the present one as it is. Left out of one,
+            // an item whose key was swapped as well would keep whichever it has.
+            newKeys: goes === undefined ? !unread : wrong || otherKeys,
             by: people.size === 1 ? [...people][0]! : null,
         };
     }

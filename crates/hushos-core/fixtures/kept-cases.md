@@ -44,7 +44,7 @@ Folders above that lead round to each other, or to themselves, and one that is m
 | `confirm` | Nothing is lost. Confirm it with this `changeSeq`                                                                                                                                                  |
 | `repair`  | See below                                                                                                                                                                                          |
 | `wait`    | Not now. `for`: `folder` (one above it is repaired first), `key-change` (one has to finish), `trash`, `format` (newer than this app), `alone` (too much for one page: ask for this item by itself) |
-| `stuck`   | Nothing here helps, and what is kept stays. `what`: `key` (none opens, or it can't leave a folder that never opens) or `name` (none opens)                                                         |
+| `stuck`   | Nothing here helps, and what is kept stays. `what`: `key` (none opens, or it can't leave a folder that never opens) or `name` (none opens, and the page is cut)                                    |
 
 A `repair`, in this order:
 
@@ -54,7 +54,7 @@ A `repair`, in this order:
     - `out` true: the folder it is in will never open. Move it to the top folder. Never to one of `from`: that may be shared with other people by now, who could then open it.
     - `from`: the folders the right key was kept from, or any of its keys when none is called right, sorted.
 2. `name`, unless null: the metadata version to seal again, by an ordinary rename, under the key put back, or else the item's present one.
-3. `newKeys` true: an ordinary key change of the item. False: only the name was lost, so read the page again and confirm.
+3. `newKeys` true: an ordinary key change of the item. It seals again a name that opens, under whichever of its keys, and carries one that doesn't as it is. False: only the name was lost, so read the page again and confirm.
 
 `by` is the one person whose write replaced what goes back, or null when the kept keys name several. `key` or `name` not null means something was restored, which is when the item says so. A repair with both null only gives new keys.
 
@@ -79,7 +79,8 @@ A `repair`, in this order:
     - **Bytes that can't be an envelope of this suite don't open:** what isn't base64url, 40 bytes or fewer (no more than a nonce and a tag), or more than 4,136. The lengths belong to suite 1. A later suite with longer names is an item in a later format (`envelopeSuite`), which is `wait`, `format`, and never judged by these.
     - **Bytes that are no name don't open:** text that isn't UTF-8, isn't a JSON object, says a key twice, or has no valid name. Nor does text the two JSON readers could differ on, in any field: a lone surrogate, arrays and objects more than 64 deep (the record itself is one), a number of more than 64 characters or with an exponent of three digits. That is the same as under a wrong key, and where a name is opened for anything else it is refused too.
     - **A name this app refuses for anything else,** such as attributes of a later app, opens and can't be read. It is a witness for rule 5, and nothing older is sealed over it: the item is `wait`, `format`. A lost key still goes back first, with `newKeys` false.
-    - **With no name that opens,** a lost key still goes back, so that the item can be renamed by hand. `newKeys` is false, because a key change couldn't finish and would hold up every other.
+    - **With no name that opens,** nothing is sealed over the present one, and `newKeys` is true whatever else is wrong. A lost key goes back first; of several, none is called right (rule 5). Without new keys an item that was carried through a key change, its key swapped since, would keep whichever key it has. On a page that is cut it is `stuck`, `name`: the key its name is under may be among what was left out.
+        - **A device follows this only once its key changes can carry a name.** Before that the change can't finish, and holds up every other.
 10. A family's top folder may have its previous key sealed under the label of `openPreviousRootKey`. Try that first, then the ordinary one. If its present key isn't `topKey`, the whole page is refused.
 11. **A page that is cut decides nothing.** The tries running out is the same as cut.
     - With more than one item on it, every item is `wait`, `alone`.
