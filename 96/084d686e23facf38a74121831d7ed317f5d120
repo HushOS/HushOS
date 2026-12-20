@@ -1,0 +1,23 @@
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_9d135ddd853fed 252-253,255
+apps/web/src/components/drive/home-view.tsx
+  s_4677cab5ae2f49::t_79e74a1c865741 732-733,735
+e2e/kept-items.spec.ts
+  s_4677cab5ae2f49::t_2cfe448e4f3e36 123-142
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "96084d686e23facf38a74121831d7ed317f5d120",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
