@@ -1,5 +1,5 @@
 import sodium from 'libsodium-wrappers';
-import { CryptoError } from '../primitives/errors';
+import { CryptoError, UnopenedError } from '../primitives/errors';
 import { paddedLength } from '../primitives/padding';
 import { encryptKey, decryptKey } from '../primitives/aead';
 import { encode } from '../primitives/keys';
@@ -478,7 +478,7 @@ export async function openMetadata(
     } catch (error) {
         // A bad context is reported as such; only a failed decrypt reads as damage.
         if (error instanceof CryptoError) throw error;
-        throw new CryptoError('This item could not be opened. It may be damaged.');
+        throw new UnopenedError('This item could not be opened. It may be damaged.');
     }
     let parsed: unknown;
     try {
@@ -487,10 +487,10 @@ export async function openMetadata(
         // What the core would read differently (a key named twice, a lone surrogate): refused alike.
         if (ambiguousJson(text)) throw new CryptoError('Ambiguous JSON.');
     } catch {
-        throw new CryptoError('This item could not be opened. It may be damaged.');
+        throw new UnopenedError('This item could not be opened. It may be damaged.');
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-        throw new CryptoError('This item could not be opened. It may be damaged.');
+        throw new UnopenedError('This item could not be opened. It may be damaged.');
     const value = parsed as Record<string, unknown>;
     let attributes: NodeAttributes;
     try {
@@ -499,8 +499,14 @@ export async function openMetadata(
         // Refused whole, never trimmed: a re-save would otherwise drop what it could not read.
         throw new CryptoError('This item could not be opened. It may be damaged.');
     }
+    let name: string;
+    try {
+        name = checkName(value.name as string);
+    } catch {
+        throw new UnopenedError('This item could not be opened. It may be damaged.');
+    }
     return {
-        name: checkName(value.name as string),
+        name,
         mime: typeof value.mime === 'string' ? value.mime : null,
         size:
             typeof value.size === 'number' && Number.isSafeInteger(value.size) && value.size >= 0

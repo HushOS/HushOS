@@ -25,17 +25,20 @@ export function KeyChangeNotice({
     groupId,
     family,
     areas,
+    manager,
 }: {
     groupId: string;
     family: string;
     areas: readonly AreaState[];
+    manager: boolean;
 }) {
     const walks = useFamilyWalks(groupId);
     const work = useFamilyWork(groupId);
     const nameOf = (workspaceId: string) =>
         areas.find((area) => area.workspaceId === workspaceId)?.name ?? 'A family folder';
     const running = areas.filter((area) => area.view.rotation !== null);
-    const failed = walks.filter((walk) => walk.error !== null);
+    // What only a manager can put right is said to managers alone.
+    const failed = walks.filter((walk) => walk.error !== null && (manager || !walk.unopened));
     const done = walks.reduce((sum, walk) => sum + walk.done, 0);
     return (
         <>
@@ -54,9 +57,12 @@ export function KeyChangeNotice({
             )}
             {failed.map((walk) => (
                 <Alert key={walk.workspaceId} variant="warning" data-key-change="stopped">
-                    <AlertTitle>Replacing keys in {nameOf(walk.workspaceId)} stopped</AlertTitle>
+                    <AlertTitle>
+                        {walk.unopened?.title ??
+                            `Replacing keys in ${nameOf(walk.workspaceId)} stopped`}
+                    </AlertTitle>
                     <AlertDescription>
-                        {walk.error} {retryWords(walk.retry, family)}
+                        {walk.unopened?.description ?? walk.error} {retryWords(walk.retry, family)}
                     </AlertDescription>
                 </Alert>
             ))}

@@ -21,6 +21,7 @@ export {
     type RotatedNode,
     type RotatedRecord,
     type ServedRekey,
+    type Unopened,
     type SessionHooks,
     type DownloadChunkResult,
     type DownloadChunkProgress,

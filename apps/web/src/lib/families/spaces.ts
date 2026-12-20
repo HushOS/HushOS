@@ -1,6 +1,11 @@
 import type { GroupView, GroupWriter, SharingPolicy } from '@hushos/crypto';
 import type { NodeView, WorkspaceView } from '@hushos/drive/api';
-import { createDriveClient, createIndexedDbMirror, type DriveClient } from '@hushos/drive/client';
+import {
+    createDriveClient,
+    createIndexedDbMirror,
+    RotationUnopenedError,
+    type DriveClient,
+} from '@hushos/drive/client';
 import type { Pin } from '@hushos/drive/trust';
 import { useQueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
@@ -32,6 +37,7 @@ import { familyContext, type FamilyDetail } from '@/lib/families/families';
 import { checkingFamily, familySynced, onFamilySynced } from '@/lib/families/families-keys';
 import { familyIndexed, forgetFamilyIndex } from '@/lib/families/family-index-state';
 import { countFinishedRotation } from '@/lib/drive/rotation';
+import { unopenedWords, type UnopenedWords } from '@/lib/drive/unopened-items';
 import { restoreTransfers } from '@/lib/drive/transfers/transfers';
 import { sayWaiting } from '@/lib/drive/wait-notice';
 import { groupsApi } from '@/lib/groups/api';
@@ -416,6 +422,8 @@ export type FamilyWalk = {
     done: number;
     /* Why the last attempt stopped, worded for the person (errorCopy). */
     error: string | null;
+    /* What a manager can do about it, when only items that don't open are left (unopened-items.ts). */
+    unopened: UnopenedWords | null;
     /*
      * When it is tried again, once it stopped: a time (ms since the epoch), once this device is
      * back online, or null when this tab has no try of its own lined up (the next sync walks it).
@@ -480,7 +488,7 @@ function walkFolder(
         // This walk's own count from its first step: one that fails before it re-keys anything
         // (the folder not open, a sync refused) shows and reports nothing re-keyed.
         walkAttempts.set(workspaceId, attempt);
-        show({ groupId, workspaceId, done: 0, error: null, retry: null });
+        show({ groupId, workspaceId, done: 0, error: null, unopened: null, retry: null });
         let area = areas.get(workspaceId);
         if (!area || area.groupId !== groupId) {
             await syncLocked(familyContext(userId), groupId, { flush: false });
@@ -496,7 +504,14 @@ function walkFolder(
                     { nodeId: rotation.nodeId, targetEpoch: rotation.targetEpoch },
                     (done) => {
                         progress(done);
-                        show({ groupId, workspaceId, done, error: null, retry: null });
+                        show({
+                            groupId,
+                            workspaceId,
+                            done,
+                            error: null,
+                            unopened: null,
+                            retry: null,
+                        });
                     },
                 ),
             running: async () => stillRunning((await groupsApi.spaces()).spaces, groupId, rotation),
@@ -509,12 +524,21 @@ function walkFolder(
             show(null);
             if (mine()) walkAttempts.delete(workspaceId);
         },
-        (error: unknown) => {
+        async (error: unknown) => {
+            const client = areas.get(workspaceId)?.client;
+            const unopened =
+                error instanceof RotationUnopenedError && client
+                    ? await unopenedWords(client, error.items, {
+                          within: rotation.nodeId,
+                          family: true,
+                      })
+                    : null;
             show({
                 groupId,
                 workspaceId,
                 done: walkState.get(workspaceId)?.done ?? 0,
                 error: errorCopy(error),
+                unopened,
                 retry: null,
             });
             throw error;

@@ -1,4 +1,4 @@
-import { RotationRefusedError, type DriveNode } from '@hushos/drive/client';
+import { RotationRefusedError, RotationUnopenedError, type DriveNode } from '@hushos/drive/client';
 import { QueryClient, queryOptions } from '@tanstack/react-query';
 import { describe, expect, test, vi } from 'vitest';
 
@@ -29,7 +29,7 @@ const clients = vi.hoisted(() => ({
             throw new Error('This folder no longer exists.');
         },
         workspace: {},
-        catalogued: (_id: string): { name: string } | null => null,
+        catalogued: (_id: string): { name: string; openError: string | null } | null => null,
         pendingRotation: (): { nodeId: string } | null => null,
         resumeRotation: async (): Promise<unknown> => null,
         rotate: async (
@@ -56,8 +56,14 @@ vi.mock('@/lib/drive/drive', () => {
     };
 });
 const said = vi.hoisted(() => [] as string[]);
+const described = vi.hoisted(() => [] as string[]);
 vi.mock('@/components/ui/toast', () => ({
-    toast: { add: ({ title }: { title: string }) => void said.push(title) },
+    toast: {
+        add: ({ title, description }: { title: string; description: string }) => {
+            said.push(title);
+            described.push(description);
+        },
+    },
 }));
 // Moved on by every lock and unlock (lib/account/device-session.ts).
 const account = vi.hoisted(() => ({
@@ -315,11 +321,64 @@ describe('a key change that stopped, with a lock and an unlock before it is trie
         }
     });
 
+    test('stopped by items that don’t open is said once, resumed or not, with the way out, and never tried again from here', async () => {
+        vi.useFakeTimers();
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const server = stopping();
+        const stored = new Map<string, string>();
+        vi.stubGlobal('localStorage', {
+            getItem: (key: string) => stored.get(key) ?? null,
+            setItem: (key: string, value: string) => void stored.set(key, value),
+        });
+        clients.personal.catalogued = (id) =>
+            id === stale.id ? { name: 'Project', openError: null } : null;
+        let tries = 0;
+        let items = ['a', 'b'].map((id) => ({ id, parentId: id, what: 'key' as const }));
+        const stops = async () => {
+            tries++;
+            throw new RotationUnopenedError(items);
+        };
+        clients.personal.rotate = async (_node, _onProgress, onStarted) => {
+            server.pending = true;
+            onStarted!();
+            return stops();
+        };
+        clients.personal.resumeRotation = stops;
+        said.length = described.length = 0;
+        const opened = async () => {
+            account.session += 2;
+            resumePendingRotation(queryClient);
+            await rotationSettled();
+            await vi.advanceTimersByTimeAsync(20 * 60_000);
+        };
+        try {
+            await rotateAfterRevoke(queryClient, stale);
+            await vi.advanceTimersByTimeAsync(20 * 60_000);
+            expect(tries).toBe(1);
+            expect(said).toEqual(['2 items in “Project” don’t open']);
+            expect(described).toEqual([
+                'Delete them forever so HushOS can finish stopping access.',
+            ]);
+            await opened();
+            expect([tries, said.length]).toEqual([2, 1]);
+            // One of them gone and another come: news, placed by the item the server names.
+            items = ['b', 'c'].map((id) => ({ id, parentId: id, what: 'key' as const }));
+            await opened();
+            expect(said.slice(1)).toEqual(['2 items in “Project” don’t open']);
+            expect(tries).toBe(3);
+        } finally {
+            clients.personal.catalogued = () => null;
+            vi.unstubAllGlobals();
+            vi.useRealTimers();
+        }
+    });
+
     test('names the item as the catalogue has it now', async () => {
         vi.useFakeTimers();
         const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
         stopping();
-        clients.personal.catalogued = (id) => (id === stale.id ? { name: 'Renamed.pdf' } : null);
+        clients.personal.catalogued = (id) =>
+            id === stale.id ? { name: 'Renamed.pdf', openError: null } : null;
         said.length = 0;
         try {
             void rotateAfterRevoke(queryClient, stale);

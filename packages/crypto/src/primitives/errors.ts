@@ -7,6 +7,21 @@ export class CryptoError extends Error {
 }
 
 /*
+ * An envelope that fails its authentication under the key it should open with: damaged, or sealed
+ * with another key, or bytes its key opens to nonsense. Trying again changes nothing, unlike a key not held yet or a format not read.
+ */
+export class UnopenedError extends CryptoError {
+    constructor(
+        message: string,
+        /* The version of a file it is, where a file's versions are opened together. */
+        readonly versionId?: string,
+    ) {
+        super(message);
+        this.name = 'UnopenedError';
+    }
+}
+
+/*
  * A request refused before anything in the session changed, such as older
  * keys served than the ones open: the session is as it was, so neither the
  * worker nor the client has reason to start over or lock.

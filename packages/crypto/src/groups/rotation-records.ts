@@ -1,4 +1,4 @@
-import { CryptoError } from '../primitives/errors';
+import { CryptoError, UnopenedError } from '../primitives/errors';
 import {
     KEY_ENVELOPE_BYTES,
     LEGACY_CONTENT_SUITE,
@@ -179,6 +179,13 @@ export type RotatedRecord = {
     rekey: RekeyOut | null;
     dropOrigin?: true;
 };
+/*
+ * What of an item fails its authentication (UnopenedError), so that no later try opens it either:
+ * its key under its parent's, or its key opens and its name (with all sealed beside it) or a
+ * version doesn't. Absent for any other failure (a key not held, a format not read), which says
+ * nothing of the item.
+ */
+export type Unopened = 'key' | 'name' | 'version';
 export type RotatedNode =
     | {
           id: string;
@@ -199,7 +206,7 @@ export type RotatedNode =
           rewrap?: true;
           error?: undefined;
       }
-    | { id: string; error: string };
+    | { id: string; error: string; unopened?: Unopened; versionId?: string };
 
 /*
  * The open identity a rotation signs with, as the session holds it at each
@@ -588,6 +595,10 @@ export async function rekeyNode(input: {
             fresh,
             judge,
             by,
+        }).catch((error: unknown) => {
+            throw error instanceof UnopenedError
+                ? new UnopenedError(error.message, version.id)
+                : error;
         });
         versions.push({
             id: version.id,
