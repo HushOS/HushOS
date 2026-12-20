@@ -1537,7 +1537,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * a pull still on its way must not write the tree back. Where another tab signed out and this
      * one hasn't heard, the write is refused and the pull fails (TreeMirror.apply).
      */
+    /* What the workspace's own feed last said of it; unset until it did. */
+    let keptWaiting: boolean | undefined;
     function saidKept(workspaceId: string, page: ChangeFeed) {
+        keptWaiting = page.kept;
         // Absent from a server from before it, and 0 from one that says no head: nothing to go by.
         if (page.kept !== undefined && page.head)
             options.onKept?.(workspaceId, { waiting: page.kept, head: page.head });
@@ -3449,13 +3452,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         api,
         judge: (workspaceId, page) => rpc('driveJudgeKept', { workspaceId, page }),
         open: (folders) => decorate(folders),
-        folder: async (id) => {
-            const folder = await listFolder(id).then(
-                (listing) => listing.folder,
-                () => null,
-            );
-            return folder?.openError === null ? folder : null;
-        },
         async putBack(node, to) {
             const ws = node.workspaceId;
             await ready(ws);
@@ -3515,21 +3511,27 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * can't finish, and `unopened` when this one can't: either holds up every other. In a family
      * folder a running change is the family's to walk (lib/families/family-work.ts).
      */
-    async function changeKeptKeys(node: NodeView): Promise<'rekeyed' | 'busy' | 'unopened'> {
+    async function changeKeptKeys(
+        node: NodeView,
+    ): Promise<'rekeyed' | 'busy' | 'unopened' | 'refused'> {
         const ws = node.workspaceId;
-        if (options.view) {
-            const result = await rekeyItem(ws, node.id).catch((error: unknown) => {
-                if (error instanceof RotationUnopenedError) return 'unopened' as const;
+        /* What a walk that stopped says of it: that it can't finish, unless the server or the network failed. */
+        const stopped = (error: unknown) => {
+            if (error instanceof DriveApiError || error instanceof TypeError || isUnsent(error))
                 throw error;
-            });
-            return result === 'top' ? 'busy' : result;
+            return 'unopened' as const;
+        };
+        if (options.view) {
+            const result = await rekeyItem(ws, node.id).catch(stopped);
+            return result === 'top' ? 'refused' : result;
         }
         try {
             await rotate(node);
             return 'rekeyed';
         } catch (error) {
-            if (error instanceof RotationUnopenedError) return 'unopened';
-            if (!(error instanceof DriveApiError) || error.code !== 'rotating') throw error;
+            if (error instanceof RotationRefusedError) return 'refused';
+            if (!(error instanceof DriveApiError) || error.code !== 'rotating')
+                return stopped(error);
         }
         try {
             const { rotation } = await api.workspace();
@@ -3539,9 +3541,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             await rotate(node);
             return 'rekeyed';
         } catch (error) {
-            const held = error instanceof DriveApiError && error.code === 'rotating';
-            if (held || error instanceof RotationUnopenedError) return 'busy';
-            throw error;
+            if (error instanceof RotationRefusedError) return 'refused';
+            if (error instanceof DriveApiError && error.code === 'rotating') return 'busy';
+            stopped(error);
+            return 'busy';
         }
     }
     /*
@@ -3564,8 +3567,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 after = page.nextCursor;
             }
         } catch (error) {
-            // A member who doesn't manage the family, or a server from before this.
-            if (!(error instanceof DriveApiError) || error.status >= 500) throw error;
+            // A member who doesn't manage the family, or a server from before this, is told of none.
+            // Nor is it a reason to call the change failed where the feed says nothing is kept. Where
+            // something is, what didn't open may be fine, and must not be said to be beyond help.
+            const told = error instanceof DriveApiError && error.status < 500;
+            if (!told && keptWaiting !== false) throw error;
         }
         return any;
     }

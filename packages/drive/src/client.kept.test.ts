@@ -267,7 +267,12 @@ async function herName(node: NodeView, sent: { name: string; key?: Uint8Array } 
 /* ---- The owner's browser. ---- */
 
 type Fault = (request: string, send: () => Promise<unknown>) => Promise<unknown>;
-async function browser(call?: Call, fault: Fault = (_, send) => send()) {
+async function browser(
+    call?: Call,
+    fault: Fault = (_, send) => send(),
+    /* As a family folder's client opens: the workspace's view, and no grant of its own. */
+    asFamily = false,
+) {
     const ws = owner.workspaceId;
     const me = owner.userId;
     const requests: string[] = [];
@@ -306,17 +311,24 @@ async function browser(call?: Call, fault: Fault = (_, send) => send()) {
             asked('rotate', () => server.rotateNodes(me, ws, id, nodes)),
     } as unknown as DriveApi;
     const rpc = (call ?? (await unlocked())) as unknown as Rpc;
-    const client = createDriveClient(rpc, api, { signers: async () => ({}) });
+    const client = createDriveClient(rpc, api, {
+        signers: async () => ({}),
+        ...(asFamily ? { view: () => api.workspace() } : {}),
+    });
     await client.open(me);
     return { client, requests, sent };
 }
 type Client = Awaited<ReturnType<typeof browser>>['client'];
 
 /* One pass as the app runs it, a key change in it walked to its end. */
-async function pass(client: Client, more: { from?: string; before?: () => Promise<void> } = {}) {
+async function pass(
+    client: Client,
+    more: { from?: string; known?: Map<string, number>; before?: () => Promise<void> } = {},
+) {
     const restored: RestoredItem[] = [];
     const done = await client.settleKept(owner.workspaceId, {
         ...(more.from ? { from: more.from } : {}),
+        ...(more.known ? { known: more.known } : {}),
         onRestored: (item) => restored.push(item),
         changeKeys: async (node) => {
             await more.before?.();
@@ -351,6 +363,7 @@ const keptNow = async () => {
 };
 const settled: Omit<KeptPass, 'confirmed' | 'rekeyed' | 'restored'> = {
     left: 0,
+    leftAt: new Map(),
     more: false,
     next: undefined,
 };
@@ -434,7 +447,7 @@ describe('an editor sends a move whose key opens for nobody', () => {
         }
     });
 
-    test('into a folder that never opened: it comes back to the one it was in', async () => {
+    test('into a folder that never opened: it comes out to the top, never into one shared with others', async () => {
         const [album] = await folders(photos, ['Album']);
         await file(album!, 'photo.jpg');
         const { id, seed } = minted('node', owner.workspaceId);
@@ -464,7 +477,12 @@ describe('an editor sends a move whose key opens for nobody', () => {
         });
         const { client } = await browser();
         expect(await pass(client)).toMatchObject({ restored: 1, rekeyed: 1, left: 0 });
-        expect(await tree(photos)).toEqual({ Album: 'folder', 'Album/photo.jpg': '1234 bytes' });
+        // Photos, which it was in, is in what Carol may open: only the owner decides it goes back there.
+        expect(await tree(photos)).toEqual({});
+        expect(await tree(top)).toMatchObject({
+            Album: 'folder',
+            'Album/photo.jpg': '1234 bytes',
+        });
         expect(await keptNow()).toBe(0);
     });
 
@@ -601,6 +619,27 @@ describe('an editor puts another key in the place of the right one', () => {
         expect(await tree(trips, client)).toEqual(whole);
     });
 
+    test('and another tab still has her key: what it sends is caught, and all of it opens', async () => {
+        const [album] = await folders(photos, ['Album']);
+        await file(album!, 'photo.jpg');
+        await hers(album!, trips, { key: generateKey() });
+        const [first, second] = [await browser(), await browser()];
+        await second.client.listFolder(trips.id);
+        // The first tab puts the right key back, and stops there.
+        await first.client.settleKept(owner.workspaceId, { changeKeys: async () => 'busy' });
+        // The second still holds hers for the folder, and moves it.
+        const row = (await second.client.listFolder(trips.id)).children[0]!;
+        await second.client.move(row, (await second.client.listFolder(shared.id)).folder);
+        expect(second.sent.find(({ what }) => what === 'move')!.input).not.toHaveProperty(
+            'changeSeq',
+        );
+        expect(await pass(second.client)).toMatchObject({ restored: 1, rekeyed: 1, left: 0 });
+        const whole = { Album: 'folder', 'Album/photo.jpg': '1234 bytes' };
+        expect(await tree(shared)).toMatchObject(whole);
+        expect(await tree(shared, second.client)).toMatchObject(whole);
+        expect(await keptNow()).toBe(0);
+    });
+
     test('and back again: the item gets new keys, and nobody is told anything', async () => {
         const [album] = await folders(photos, ['Album']);
         await file(album!, 'photo.jpg');
@@ -635,6 +674,35 @@ describe('an editor puts another key in the place of the right one', () => {
         expect(await keptNow()).toBe(0);
     });
 
+    test.each([
+        ['nothing is kept', false, 'RotationUnopenedError'],
+        ['something is', true, 'DriveApiError'],
+    ])(
+        'kept keys out of reach as a key change ends, and the feed says %s',
+        async (_, waits, name) => {
+            // Planted by Carol, and never to be opened by anyone.
+            await hers(photos, trips, { envelope: noise() });
+            if (!waits)
+                await server.confirmKept(owner.userId, owner.workspaceId, [
+                    {
+                        id: photos.id,
+                        changeSeq: (await now(photos.id)).changeSeq!,
+                        everyKeptKeyIsThePresentOne: true,
+                    },
+                ]);
+            const { client } = await browser(undefined, async (what, send) => {
+                if (what === 'kept') throw new DriveApiError('Try later.', 'unavailable', 503);
+                return send();
+            });
+            await client.changesSince(owner.workspaceId, 0);
+            const [row] = (await client.listFolder(shared.id)).children.filter(
+                (n) => n.id === trips.id,
+            );
+            // Said to be beyond help only where no kept key could have opened it.
+            await expect(client.rotate(row!)).rejects.toMatchObject({ name });
+        },
+    );
+
     test('a key change finds what is in it under either key, with no look at it before', async () => {
         const [album] = await folders(photos, ['Album']);
         await file(album!, 'before.jpg');
@@ -647,6 +715,39 @@ describe('an editor puts another key in the place of the right one', () => {
         expect(await client.rotate(row!)).toMatchObject({ rotated: 3 });
         expect(await tree(trips)).toEqual({ Album: 'folder', 'Album/before.jpg': '1234 bytes' });
         expect(await keptNow()).toBe(0);
+    });
+});
+
+describe('in a family folder’s client, whose key changes others may be walking', () => {
+    test('a broken item gets its keys; while another change runs it is left for later, with the rest done', async () => {
+        const [a, b] = (await folders(photos, ['A', 'B'])) as [NodeView, NodeView];
+        await hers(a, trips, { envelope: noise() });
+        const { client } = await browser(undefined, undefined, true);
+        expect(await pass(client)).toMatchObject({ restored: 1, rekeyed: 1, left: 0 });
+
+        await hers(b, trips, { envelope: noise() });
+        await server.startRotation(owner.userId, owner.workspaceId, photos.id);
+        const held = await pass(client);
+        // Its key is back at once; nothing is remembered against it, since it isn't what is in the way.
+        expect(held).toMatchObject({ restored: 1, rekeyed: 0, left: 1, more: false });
+        expect(held.leftAt.size).toBe(0);
+        expect(await tree(trips)).toEqual({ A: 'folder', B: 'folder' });
+    });
+
+    test('an item whose keys are refused is left, and the next one isn’t', async () => {
+        const made = (await folders(photos, ['A', 'B'])).sort((x, y) => (x.id < y.id ? -1 : 1));
+        for (const item of made) await hers(item, trips, { envelope: noise() });
+        let starts = 0;
+        const { client } = await browser(
+            undefined,
+            async (what, send) => {
+                if (what === 'start' && ++starts === 1)
+                    throw new DriveApiError('Not this one.', 'forbidden', 403);
+                return send();
+            },
+            true,
+        );
+        expect(await pass(client)).toMatchObject({ restored: 2, rekeyed: 1, left: 1 });
     });
 });
 
@@ -863,6 +964,41 @@ describe('many at once', () => {
         });
         expect(await keptNow()).toBe(0);
     }, 60_000);
+
+    test('one that fails for a reason of its own is left, and what comes after it isn’t', async () => {
+        const made = (await folders(photos, ['A', 'B', 'C'])).sort((a, b) =>
+            a.id < b.id ? -1 : 1,
+        );
+        for (const item of made) await hers(item, trips, { envelope: noise() });
+        const call = await unlocked();
+        const bad = made[0]!.id;
+        const refusing = (async (operation: string, input: { nodeId?: string }) => {
+            // As the worker refuses a key it may not use, or a folder it may not write.
+            if (operation === 'driveRewrapNode' && input.nodeId === bad)
+                throw new Error('This folder’s keys changed. Reload to continue.');
+            return call(operation as never, input as never);
+        }) as unknown as Call;
+        const { client, requests } = await browser(refusing);
+        const first = await pass(client);
+        expect(first).toMatchObject({ restored: 2, rekeyed: 2, left: 1, more: false });
+        expect([...first.leftAt.keys()]).toEqual([bad]);
+        // Remembered: nothing about it is tried again until it, or a folder above it, changes.
+        requests.length = 0;
+        expect(await pass(client, { known: first.leftAt })).toMatchObject({ restored: 0, left: 1 });
+        expect(requests).toEqual(['kept']);
+        const { client: well } = await browser();
+        await hers(made[0]!, shared, { envelope: noise() });
+        expect(await pass(well, { known: first.leftAt })).toMatchObject({ restored: 1, left: 0 });
+    });
+
+    test('a server in trouble is no fault of the item’s: the pass ends, and nothing is remembered', async () => {
+        await hers(photos, trips, { envelope: noise() });
+        const { client } = await browser(undefined, async (what, send) => {
+            if (what === 'move') throw new DriveApiError('Try later.', 'unavailable', 503);
+            return send();
+        });
+        await expect(pass(client)).rejects.toMatchObject({ status: 503 });
+    });
 
     test('a page that can’t be judged decides nothing, and isn’t asked for again', async () => {
         await hers(photos, trips);

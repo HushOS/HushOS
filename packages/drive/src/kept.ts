@@ -7,6 +7,7 @@ import {
     type NodeView,
 } from './api';
 import { MAX_KEPT_CONFIRM } from './protocol';
+import { isUnsent } from './write-gate';
 
 /*
  * The owner's device (a manager's, in a family folder) settling what the server kept when someone
@@ -41,21 +42,78 @@ export type KeptPass = {
     restored: number;
     /* Items left as they are for now: in the Trash, in a key change, or not to be opened by this client. */
     left: number;
+    /*
+     * Those of them that another look would find the same until they, or a folder above them, change:
+     * each with the newest change number among those. The caller hands them back (`known`).
+     */
+    leftAt: Map<string, number>;
     /* The bounds ended it: another would go on, from `next` (from the top without it). */
     more: boolean;
     next: string | undefined;
 };
 export type KeptOptions = {
     from?: string;
+    /* Items earlier passes could do nothing about (`leftAt`): not looked at while nothing about them changed. */
+    known?: ReadonlyMap<string, number>;
     /* False once nothing more is to be done here (a lock, the tab hidden): the pass ends between two steps. */
     stands?: () => boolean;
     /* An item has its key or its name back. */
     onRestored?: (item: RestoredItem) => void;
-    /* Gives an item new keys; `busy` when another key change runs, which ends the pass. */
-    changeKeys: (node: NodeView) => Promise<'rekeyed' | 'busy' | 'unopened'>;
+    /*
+     * Gives an item new keys. `busy` when another key change runs, and `unopened` when this one can't
+     * finish: either ends the pass, since it holds every other up. `refused`: this item can't have any.
+     */
+    changeKeys: (node: NodeView) => Promise<'rekeyed' | 'busy' | 'unopened' | 'refused'>;
 };
 
 type Repair = Extract<KeptVerdict, { do: 'repair' }>;
+
+/* An item and the folders above it, as a page has them, the item first. */
+function chainOf(folders: ReadonlyMap<string, KeptItemView>, id: string) {
+    const chain: KeptItemView[] = [];
+    for (
+        let at = folders.get(id);
+        at && !chain.includes(at);
+        at = folders.get(at.node.parentId ?? '')
+    )
+        chain.push(at);
+    return chain;
+}
+const foldersOf = (page: KeptPage) =>
+    new Map([...page.above, ...page.items].map((each) => [each.node.id, each]));
+/*
+ * The page as the server would send it for `ids` alone: those items, the folders above them and above
+ * their kept keys, and the steps those lead to. It is all here already, so nothing is asked for.
+ */
+export function pageOf(page: KeptPage, ids: ReadonlySet<string>): KeptPage {
+    const folders = foldersOf(page);
+    const items = page.items.filter(({ node }) => ids.has(node.id));
+    const above = new Set<KeptItemView>();
+    for (const item of items)
+        for (const from of [item.node.id, ...item.keys.map((key) => key.parentId)])
+            for (const each of chainOf(folders, from)) if (!ids.has(each.node.id)) above.add(each);
+    const under = new Map<string, KeptPage['steps']>();
+    for (const step of page.steps) {
+        const at = `${step.nodeId}:${step.keyEpoch}`;
+        const there = under.get(at);
+        if (there) there.push(step);
+        else under.set(at, [step]);
+    }
+    const refs = [...items, ...above].flatMap(({ keys }) =>
+        keys.map((key) => `${key.parentId}:${key.parentKeyEpoch}`),
+    );
+    const steps: KeptPage['steps'] = [];
+    const seen = new Set<string>();
+    for (let at = refs.shift(); at !== undefined; at = refs.shift()) {
+        if (seen.has(at)) continue;
+        seen.add(at);
+        for (const step of under.get(at) ?? []) {
+            steps.push(step);
+            if (step.parentId) refs.push(`${step.parentId}:${step.parentKeyEpoch}`);
+        }
+    }
+    return { ...page, items, above: [...above], steps };
+}
 
 export function createKeptPass(does: {
     api: Pick<DriveApi, 'kept' | 'confirmKept'>;
@@ -65,8 +123,6 @@ export function createKeptPass(does: {
     ) => Promise<{ verdicts: KeptVerdict[]; names: { id: string; metadata: NodeMetadata }[] }>;
     /* Opens the folders' keys, the outermost first, so something can be wrapped under the last. */
     open: (folders: NodeView[]) => Promise<unknown>;
-    /* A folder's keys open, by asking the server; null when it isn't there or doesn't open. */
-    folder: (id: string) => Promise<NodeView | null>;
     /* The item's right key under `to`, as the ordinary move from the item as `node` has it. */
     putBack: (node: NodeView, to: NodeView) => Promise<NodeView>;
     /* The name sealed again under the item's key, as the ordinary rename; `was` is the record it comes from. */
@@ -82,8 +138,18 @@ export function createKeptPass(does: {
             super('This page decides nothing.');
         }
     }
-    const refused = (error: unknown, ...codes: string[]) =>
-        error instanceof DriveApiError && codes.includes(error.code);
+    const stale = (error: unknown) => error instanceof DriveApiError && error.code === 'stale';
+    /*
+     * Whether a failure is of the pass, not of the item it came at: no network, a server in trouble or
+     * asking for a rest, access gone, or writes held back. Anything else says this item can't be put
+     * right now (its folder can't be written, it was trashed meanwhile): the rest goes on.
+     */
+    const endsPass = (error: unknown) =>
+        error instanceof DriveApiError
+            ? error.status < 400 ||
+              error.status >= 500 ||
+              [401, 403, 408, 429].includes(error.status)
+            : isUnsent(error) || error instanceof TypeError;
 
     /*
      * A page that can't be judged ends the pass with that much left, and no more to do at once: the
@@ -95,6 +161,7 @@ export function createKeptPass(does: {
             rekeyed: 0,
             restored: 0,
             left: 0,
+            leftAt: new Map(),
             more: false,
             next: undefined,
         };
@@ -113,7 +180,16 @@ export function createKeptPass(does: {
         const { stands = () => true, onRestored, changeKeys } = options;
         /* Items to give new keys, by id, with the folders each is in, and what it is restored by if only they do it. */
         const due = new Map<string, { node: NodeView; inside: string[]; by?: string | null }>();
-        const left = new Set<string>();
+        /* Left items: the change number to remember each by, or null for one to look at again. */
+        const left = new Map<string, number | null>();
+        const known = options.known ?? new Map<string, number>();
+        const stampOf = (folders: ReadonlyMap<string, KeptItemView>, id: string) =>
+            Math.max(...chainOf(folders, id).map(({ node }) => node.changeSeq ?? 0));
+        function finish() {
+            done.left = left.size;
+            for (const [id, stamp] of left) if (stamp !== null) done.leftAt.set(id, stamp);
+            return done;
+        }
         const opened = new Set<string>();
         async function open(folders: NodeView[]) {
             const shut = folders.filter((each) => !opened.has(`${each.id}:${each.changeSeq}`));
@@ -124,8 +200,10 @@ export function createKeptPass(does: {
             done.restored++;
             onRestored?.({ id: node.id, workspaceId, by, inside });
         }
-        const alone = new Set<string>();
-        const waiting = new Set<string>();
+        /* Inside a folder still to be put right, each with its number. */
+        const waiting = new Map<string, number>();
+        let judgedAlone = 0;
+        let tooMany = false;
 
         async function confirm(items: { id: string; changeSeq: number }[]) {
             let stale = false;
@@ -139,33 +217,32 @@ export function createKeptPass(does: {
                 for (const result of results)
                     if (result.status === 'confirmed') done.confirmed++;
                     else if (result.reason === 'stale') stale = true;
-                    else left.add(result.id);
+                    else left.set(result.id, null);
             }
             return { stale };
         }
 
         /* A key and a name back where they are missing. False when the item changed meanwhile. */
         async function repair(page: KeptPage, names: Map<string, NodeMetadata>, verdict: Repair) {
-            const folders = new Map(
-                [...page.above, ...page.items].map((each) => [each.node.id, each]),
-            );
+            const folders = foldersOf(page);
             const item = folders.get(verdict.id)!;
             let node = item.node;
-            let inside: string[] = [];
-            for (let at = node.parentId; at; at = folders.get(at)?.node.parentId ?? null)
-                inside.unshift(at);
-            const above = inside.flatMap((id) => folders.get(id)?.node ?? []);
+            const above = chainOf(folders, verdict.id)
+                .slice(1)
+                .map((each) => each.node)
+                .reverse();
+            let inside = above.map(({ id }) => id);
             try {
+                // Named by the page and not on it: what the judge would have left waiting.
+                if (above.at(-1)?.id !== node.parentId) throw new Error('Its folder is missing.');
+                await open(above);
                 if (verdict.key?.back) {
-                    if (!verdict.key.out) {
-                        await open(above);
-                        node = await does.putBack(node, above.at(-1)!);
-                    } else {
-                        const moved = await takeOut(node, verdict.key.from, above[0]!);
-                        node = moved.node;
-                        inside = moved.inside;
-                    }
-                } else await open(above);
+                    // Out of a folder that never opens, to the top one: the folder it came from may
+                    // be shared with other people by now, who could then open it.
+                    const to = verdict.key.out ? above[0]! : above.at(-1)!;
+                    node = await does.putBack(node, to);
+                    if (verdict.key.out) inside = [to.id];
+                }
                 const name = names.get(verdict.id);
                 if (verdict.name !== null && name) {
                     const was =
@@ -175,78 +252,91 @@ export function createKeptPass(does: {
                 }
             } catch (error) {
                 // Changed by someone meanwhile: judged again from what is there now.
-                if (refused(error, 'stale')) return false;
-                // Trashed, deleted, or in a key change since the page was read: the next pass sees.
-                if (refused(error, 'not-found', 'trashed', 'parent-trashed', 'rotating')) {
-                    left.add(verdict.id);
-                    return true;
-                }
-                throw error;
+                if (stale(error)) return false;
+                if (endsPass(error)) throw error;
+                left.set(verdict.id, stampOf(folders, verdict.id));
+                return true;
             }
             const whole = verdict.key === null || verdict.key.back;
             if (whole && (verdict.key || verdict.name !== null)) restored(node, verdict.by, inside);
             if (verdict.newKeys)
                 due.set(node.id, { node, inside, ...(whole ? {} : { by: verdict.by }) });
             // Nothing but this name was wrong, and nothing has changed but by putting it back.
-            else await confirm([{ id: node.id, changeSeq: node.changeSeq ?? 0 }]);
+            else if (verdict.name !== null)
+                await confirm([{ id: node.id, changeSeq: node.changeSeq ?? 0 }]);
+            // Its key is back and no name of it can be read: there is more to do once it has one.
+            else left.set(node.id, null);
             return true;
         }
-        /* Out of a folder that never opens: to the first it was kept from that does, or else the top one. */
-        async function takeOut(node: NodeView, from: string[], top: NodeView) {
-            for (const id of from) {
-                const folder = await does.folder(id);
-                if (!folder) continue;
-                try {
-                    return { node: await does.putBack(node, folder), inside: [id] };
-                } catch (error) {
-                    if (!refused(error, 'not-found', 'parent-trashed', 'cycle', 'too-deep'))
-                        throw error;
-                }
+        /*
+         * One page: what is fine confirmed, what isn't repaired. What an earlier pass left is passed over,
+         * and only there as a folder above something else.
+         */
+        async function look(whole: KeptPage) {
+            const folders = foldersOf(whole);
+            const news = new Set<string>();
+            for (const { node } of whole.items) {
+                const stamp = stampOf(folders, node.id);
+                if (known.get(node.id) === stamp) left.set(node.id, stamp);
+                else news.add(node.id);
             }
-            await open([top]);
-            return { node: await does.putBack(node, top), inside: [top.id] };
+            if (!news.size) return false;
+            return judge(news.size === whole.items.length ? whole : pageOf(whole, news));
         }
-
-        /* One page: what is fine confirmed, what isn't repaired, the outermost first. */
-        async function look(page: KeptPage) {
+        async function judge(page: KeptPage): Promise<boolean> {
+            const folders = foldersOf(page);
             const { verdicts, names } = await does
                 .judge(workspaceId, page)
                 .catch((error: unknown) => {
                     throw new Undecided(error);
                 });
             const fine = verdicts.filter((verdict) => verdict.do === 'confirm');
-            let { stale } = fine.length
+            let { stale: again } = fine.length
                 ? await confirm(fine.map(({ id, changeSeq }) => ({ id, changeSeq })))
                 : { stale: false };
             const toSeal = new Map(names.map(({ id, metadata }) => [id, metadata]));
             for (const verdict of verdicts) {
-                waiting.delete(verdict.id);
-                if (verdict.do === 'stuck') left.add(verdict.id);
-                else if (verdict.do === 'wait')
-                    if (verdict.for === 'alone') alone.add(verdict.id);
-                    else if (verdict.for === 'folder') waiting.add(verdict.id);
-                    else left.add(verdict.id);
-                else if (verdict.do === 'repair') {
-                    if (!stands()) return false;
-                    if (!(await repair(page, toSeal, verdict))) stale = true;
-                }
+                const { id } = verdict;
+                waiting.delete(id);
+                left.delete(id);
+                if (!stands()) return false;
+                if (verdict.do === 'repair') {
+                    if (!(await repair(page, toSeal, verdict))) again = true;
+                } else if (verdict.do === 'wait' && verdict.for === 'folder')
+                    waiting.set(id, stampOf(folders, id));
+                else if (verdict.do === 'wait' && verdict.for === 'alone') {
+                    // Too much to try for all of them at once, so each from what is here, by itself.
+                    if (page.items.length === 1) left.set(id, stampOf(folders, id));
+                    else if (judgedAlone++ < ONE_BY_ONE)
+                        again = (await judge(pageOf(page, new Set([id])))) || again;
+                    else tooMany = true;
+                } else if (verdict.do !== 'confirm') left.set(id, stampOf(folders, id));
             }
-            return stale;
+            return again;
         }
         async function byItself(id: string) {
             for (let tries = 1; stands(); tries++) {
-                const stale = await look(await does.api.kept(workspaceId, { item: id }));
-                if (!stale || tries === TRIES) return;
+                const again = await look(await does.api.kept(workspaceId, { item: id }));
+                if (!again || tries === TRIES) return;
             }
         }
 
         let after = options.from;
         for (let pages = 0; ;) {
-            if (!stands()) return done;
+            if (!stands()) return finish();
             const page = await does.api.kept(workspaceId, after ? { after } : {});
-            let stale = await look(page);
-            for (let tries = 1; stale && tries < TRIES && stands(); tries++)
-                stale = await look(await does.api.kept(workspaceId, after ? { after } : {}));
+            let again = await look(page);
+            for (let tries = 1; again && tries < TRIES && stands(); tries++)
+                again = await look(await does.api.kept(workspaceId, after ? { after } : {}));
+            // Once some of those were settled, or are known, the same page has the rest.
+            if (tooMany) {
+                const learned = [...left].some(
+                    ([id, stamp]) => stamp !== null && known.get(id) !== stamp,
+                );
+                done.more = done.confirmed + done.restored > 0 || learned;
+                done.next = after;
+                break;
+            }
             after = page.nextCursor ?? undefined;
             if (!after) break;
             if (++pages === PAGES || due.size >= ONE_BY_ONE) {
@@ -255,35 +345,25 @@ export function createKeptPass(does: {
                 break;
             }
         }
-        let asked = 0;
-        for (const id of alone) {
-            if (asked++ === ONE_BY_ONE) {
-                // With any of those settled, the same pages have the rest; with none, they would again.
-                if (done.confirmed + done.restored) {
-                    done.more = true;
-                    done.next = options.from;
-                }
-                break;
-            }
-            await byItself(id);
-        }
         // Inside a folder that has its key back by now, perhaps: again for as long as any comes free.
+        let asked = 0;
         for (let before = Infinity; waiting.size && waiting.size < before && done.restored;) {
             before = waiting.size;
             // As they are now: looking at one may take it off the list, or put it back.
-            const asking = [...waiting];
+            const asking = [...waiting.keys()];
             for (const id of asking) {
-                if (!stands()) return done;
+                if (!stands()) return finish();
                 if (asked++ >= ONE_BY_ONE) break;
                 await byItself(id);
             }
         }
+        for (const [id, stamp] of waiting) left.set(id, stamp);
 
         // One change for all that is in an item, whatever else in it is due.
         let changed = 0;
         for (const { node, inside, by } of due.values()) {
             if (inside.some((id) => due.has(id))) continue;
-            if (!stands()) return done;
+            if (!stands()) return finish();
             if (changed++ === KEY_CHANGES) {
                 done.more = true;
                 done.next = options.from;
@@ -295,11 +375,12 @@ export function createKeptPass(does: {
                 if (by !== undefined) restored(node, by, inside);
                 continue;
             }
-            left.add(node.id);
+            left.set(node.id, null);
+            if (outcome === 'refused') continue;
             // One that runs, or can't finish, holds every other up: for the next opening.
-            return { ...done, left: left.size + waiting.size, more: false };
+            done.more = false;
+            break;
         }
-        done.left = left.size + waiting.size;
-        return done;
+        return finish();
     }
 }

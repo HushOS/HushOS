@@ -211,7 +211,7 @@ test.each(Array.from({ length: 40 }, (_, seed) => seed))(
                         `${label.get(nodeId)} in ${label.get(parentId ?? '')}`,
                 )
                 .sort(),
-            above: above.map(({ node }) => label.get(node.id)).sort(),
+            above: above.map(({ node }) => label.get(node.id)!).sort(),
         });
         expect(shape(page)).toEqual(shape(modelled.page));
         const expected = await judged(modelled);
