@@ -34,6 +34,7 @@ import {
     KEY_ENVELOPE_BYTES,
     MAX_DEPTH,
     KEPT_CONFIRMS_PER_MINUTE,
+    KEPT_READS_PER_MINUTE,
     MAX_FOLDER_BATCH,
     MAX_KEPT_CONFIRM,
     MAX_TRASH_BATCH,
@@ -3416,6 +3417,12 @@ export async function changes(userId: string, workspaceId: string, since: number
  */
 const notKeptHolder = () => forbidden('Only someone who manages the family can check these items.');
 
+async function limitKept(what: 'read' | 'confirm', userId: string, most: number) {
+    const key = hashToken(`drive:kept-${what}:user:${userId}`);
+    if (!(await authRepository.consumeRateLimit(key, most, 60_000)))
+        throw new DriveError('conflict', 'Too many requests. Please try again shortly.', 429);
+}
+
 /* A page of what moves and renames replaced, for the owner's device to check (KeptPage in api.ts). */
 export async function kept(
     userId: string,
@@ -3423,6 +3430,7 @@ export async function kept(
     ask: { after?: string; item?: string } = {},
 ) {
     await requireMember(userId, workspaceId);
+    await limitKept('read', userId, KEPT_READS_PER_MINUTE);
     const page = await keptRepository.listKept({ workspaceId, userId, ...ask });
     if (page.status === 'not-holder') throw notKeptHolder();
     const itemView = (item: (typeof page.items)[number]) => ({
@@ -3476,14 +3484,7 @@ export async function confirmKept(userId: string, workspaceId: string, items: Ke
     if (items.some((item) => item.everyKeptKeyIsThePresentOne !== true))
         throw new DriveError('invalid', 'Check every kept key first.');
     await requireMember(userId, workspaceId);
-    if (
-        !(await authRepository.consumeRateLimit(
-            hashToken(`drive:kept-confirm:user:${userId}`),
-            KEPT_CONFIRMS_PER_MINUTE,
-            60_000,
-        ))
-    )
-        throw new DriveError('conflict', 'Too many requests. Please try again shortly.', 429);
+    await limitKept('confirm', userId, KEPT_CONFIRMS_PER_MINUTE);
     const done = await busyAsConflict(keptRepository.confirmKept({ workspaceId, userId, items }));
     if (done.status === 'not-holder') throw notKeptHolder();
     return { results: done.results };

@@ -73,6 +73,8 @@ export const TRASH_BATCHES_PER_MINUTE = 60;
 /* The most items one kept/confirm request names, for the same reason, and how many an account makes a minute. */
 export const MAX_KEPT_CONFIRM = 200;
 export const KEPT_CONFIRMS_PER_MINUTE = 60;
+/* Pages of kept items one account reads a minute: 24,000 items. One page may weigh megabytes, so a device that asks in a loop is stopped. */
+export const KEPT_READS_PER_MINUTE = 120;
 /*
  * The most a rotation request's body may weigh as a client sends it. A work page is sent in parts
  * up to this size, each node whole: a page of widely shared files runs to megabytes (a hybrid share

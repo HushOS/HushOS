@@ -751,7 +751,7 @@ describe('reading', () => {
         }
         expect(pages).toEqual([items.slice(0, 2), items.slice(2)]);
 
-        const most = 10 * keptRepair.KEPT_PAGE_AROUND;
+        const most = keptRepair.KEPT_ALONE_AROUND;
         await stepsFor(folders[0]!, 1 + keptRepair.KEPT_PAGE_AROUND * 0.4, most);
         const alone = [];
         for (const id of items) alone.push(await page({ item: id }));

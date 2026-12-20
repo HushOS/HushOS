@@ -209,7 +209,7 @@ export type SeenChange = number;
  *   the workspace key's version. `previous` says a step was copied from the folder's previous
  *   envelope during a key change: a family's top folder seals that one as openPreviousRootKey reads.
  *   Folders named by steps may be deleted since.
- * - `cut`: an item asked for alone, or alone on its page, had more than 100,000 rows around it, and the
+ * - `cut`: an item asked for alone, or alone on its page, had more than 20,000 rows around it, and the
  *   farthest were left out. Nothing is confirmed from such a page.
  * - In a family whose own key changed since, a step of the top folder under the old one opens for
  *   nobody who has only the new. While that key change runs, the top folder's own previous envelope

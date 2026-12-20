@@ -6,7 +6,7 @@ import { metadataStatement } from '../../db/src/signatures';
 import { closeDatabase, createTestFamily, resetDatabase, signerFor } from '../../db/test/helpers';
 import { file, folder, keysOf, link, member, root, share, type Account } from '../test/fixtures';
 import type { KeptConfirmation } from './api';
-import { KEPT_CONFIRMS_PER_MINUTE } from './protocol';
+import { KEPT_CONFIRMS_PER_MINUTE, KEPT_READS_PER_MINUTE } from './protocol';
 import * as server from './server';
 
 /*
@@ -161,6 +161,14 @@ test('a grantee past the limit is told who can clear it, and the owner isn’t h
     await expect(move(carol, doc.id, shared)).rejects.toMatchObject(refused);
     await expect(rename(carol, { ...doc, kind: 'folder' })).rejects.toMatchObject(refused);
     await move(owner, doc.id, shared);
+});
+
+test('one account reads only so many pages a minute', async () => {
+    for (let sent = 0; sent < KEPT_READS_PER_MINUTE; sent++)
+        await server.kept(owner.userId, owner.workspaceId);
+    await expect(server.kept(owner.userId, owner.workspaceId)).rejects.toMatchObject({
+        status: 429,
+    });
 });
 
 test('one account confirms only so many times a minute', async () => {

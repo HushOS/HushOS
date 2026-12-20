@@ -18,15 +18,16 @@ export const KEPT_PAGE = 200;
 export const KEPT_PAGE_ROWS = 1000;
 /*
  * The most rows a page has beside its items: the folders above them, what is kept for those, and the
- * steps. A page of several items that would have more is made of fewer. One item alone may have ten
- * times as many, and past that it is cut, the nearest first (`cut`): its device then confirms nothing.
+ * steps. A page of several items that would have more is made of fewer. One item alone may have twice
+ * as many (6 MB as sent), and past that it is cut, the nearest first (`cut`): its device then
+ * confirms nothing.
  *
  * Every row came of a write. With at most MAX_KEPT_BY_OTHERS kept keys an item, 64 folders deep, the
  * path above one item is 6,500 wraps at the worst; more takes folders moved between many others, each
  * with as many. An honest drive has one or two for each folder above.
  */
 export const KEPT_PAGE_AROUND = 10_000;
-const KEPT_ALONE_AROUND = 10 * KEPT_PAGE_AROUND;
+export const KEPT_ALONE_AROUND = 2 * KEPT_PAGE_AROUND;
 
 /*
  * The next items with anything kept, by id. Those inside a folder deleted forever, which only wait
