@@ -1,0 +1,55 @@
+.github/workflows/fuzz.yml
+  s_4677cab5ae2f49::t_1b4ffefd3e100d 196
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_9e6e5352b44fc4 68,81-118,182-192,454,475
+crates/hushos-core/fuzz/Cargo.toml
+  s_4677cab5ae2f49::t_250acfef78ac76 184-190
+crates/hushos-core/fuzz/fuzz_targets/kept.rs
+  s_4677cab5ae2f49::t_168847864313aa 1-3
+crates/hushos-core/fuzz/src/lib.rs
+  s_4677cab5ae2f49::t_7c04cc1810e6b1 31-35
+crates/hushos-core/fuzz/src/targets.rs
+  s_4677cab5ae2f49::t_cc171ea8660eee 39,61,1633-1660,2544-2561
+crates/hushos-core/src/drive.rs
+  s_4677cab5ae2f49::t_c8b5edd7df122e 1,8
+crates/hushos-core/src/drive/kept.rs
+  s_4677cab5ae2f49::t_db668d440413a7 1-1179
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_41b48aa9724d03 55,64,345-346,927-928,1235-1237,1244-1245,1249-1267,1270-1292,1310-1313,1334-1336,1406,1854,1880-1901,1904-1975,1978,1981-1984,2374-2468,2486,2496,3832-3834,4351-4505
+crates/hushos-core/src/groups/roster_calls/removal.rs
+  s_4677cab5ae2f49::t_dc6ef74a4b5f98 35,367-374,378
+crates/hushos-core/src/groups/rotation_records.rs
+  s_4677cab5ae2f49::t_4a138af482befc 295,323,341-343,368-395,418,549,560-569,579-586
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_fb96db22d0f6ca 36
+crates/hushos-core/tests/common/kept.rs
+  s_4677cab5ae2f49::t_81bed21ca5e78c 1-78
+crates/hushos-core/tests/kept_cases.rs
+  s_4677cab5ae2f49::t_143f5d9e465018 1-30
+packages/crypto/fuzz/fixtures.ts
+  s_4677cab5ae2f49::t_4e2b7abdff89ff 52-53
+packages/crypto/fuzz/jazzer.ts
+  s_4677cab5ae2f49::t_09ae15ee3c6f51 36
+packages/crypto/fuzz/run.ts
+  s_4677cab5ae2f49::t_1089963cadff40 110-111
+packages/crypto/fuzz/seeds.ts
+  s_4677cab5ae2f49::t_c4241457f8d7f3 16,846-847
+packages/crypto/fuzz/verdicts.ts
+  s_4677cab5ae2f49::t_7c8158bed4d369 54,177,2140-2141,2165-2285
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "137fb3aff5f2f3304be6bd0e69e070259f8a22f4",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
