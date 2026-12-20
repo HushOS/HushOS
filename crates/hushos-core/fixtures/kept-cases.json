@@ -14837,6 +14837,140 @@
                     ]
                 }
             ]
+        },
+        {
+            "name": "in a family, kept only under the key the folder it is in had before its present one",
+            "workspaceId": "0a32bbe3-b969-4a15-8df3-08da27db1c61",
+            "workspaceKeys": [
+                {
+                    "version": 1,
+                    "key": "zHEg5J1DpND-ujXcYNMeurzhmU2lzTQ3QuKEpKXWdek"
+                }
+            ],
+            "family": {
+                "version": 1,
+                "topKey": "5FdejGqSBnv-HUjO9UuVmm2jk0GnsDM4kBjvhvCcHO4"
+            },
+            "page": {
+                "items": [
+                    {
+                        "node": {
+                            "id": "ee9547dc-3af2-4614-877e-9b8168b45126",
+                            "parentId": "1c45ce35-f056-499e-82a8-770fcf7443d5",
+                            "keyEpoch": 3,
+                            "parentKeyEpoch": 4,
+                            "keyEnvelope": "3EpZF2bZx56ZvPMTegNvZZaHi2Zpwu24cqMVlmvkaIH17VvWOr0Bvf85HE2B7-jGbcumdhn-lETOf56EbWSB294t-Oi9Xahf",
+                            "prevKeyEnvelope": null,
+                            "prevKeyEpoch": null,
+                            "prevParentKeyEpoch": null,
+                            "metadataVersion": 1,
+                            "metadataEnvelope": "1dciOZPo3I_fwRK7yeyeZ-fXHtW581VLpvhQVKpn2o5bgaf8p8aGnhaidJLSvMP8Zo0jAV3X72Czx6qmJhy9iA21VEVAscH2OwNWQYuJuXYNLPdstZzQb8rK1yMHXK2F1BFLozNpSKyKZl0JCVJ1xLK2cLBWyhI7yvKLMEBnVEeXEAaCn_gbvrdF2WpM3ma5_hC83U1s0kadaA3_EZEZaKICQI0C_2tFrpXUsgfc4yeWINxkNYC7W3m5ijS7S0I3yCvgrYx-BIHhD7IGX98yu9jFKb-9pBuv7akFLbN688UNaXYj0jx_j9ml6ihPDZgfLQgWZCOGDA3cFOILjskPr7Q5LfX_6xJfcMgLHecB2YHoW2lDDgQGR7VFemgvaLfJohAIHr34kpU",
+                            "metadataSigner": {
+                                "id": "c1c26e88-6ce1-4df7-8255-6541e9bc5bdc"
+                            },
+                            "trashedAt": null,
+                            "changeSeq": 6,
+                            "envelopeSuite": 1
+                        },
+                        "needsNewKeys": false,
+                        "keys": [
+                            {
+                                "keyEpoch": 3,
+                                "keyEnvelope": "Xba6-BjHl8gJUEnt-YTkNsUrbcIHccTrWvffCE09Y6wGmv6UT3_Ih0q-_iBC0dfZYK6fdo0-MOXw95Hh4KA1FojabaVop3Gg",
+                                "parentId": "1c45ce35-f056-499e-82a8-770fcf7443d5",
+                                "parentKeyEpoch": 2,
+                                "replacedBy": {
+                                    "id": "db3965a1-151b-4107-8d6e-69e93070d0a9"
+                                }
+                            }
+                        ],
+                        "names": []
+                    }
+                ],
+                "above": [
+                    {
+                        "node": {
+                            "id": "1c45ce35-f056-499e-82a8-770fcf7443d5",
+                            "parentId": "c0835668-734b-4043-8f6d-e03d576705be",
+                            "keyEpoch": 4,
+                            "parentKeyEpoch": 1,
+                            "keyEnvelope": "RPcabA0gnArwTARTWRSriig8JRozDoIzcnXUntBbS_q4ZJMz0PHb92NNi-NgxpMk5YGh6LowBan87QAwSPkPwOlDXKqdK9Is",
+                            "prevKeyEnvelope": null,
+                            "prevKeyEpoch": null,
+                            "prevParentKeyEpoch": null,
+                            "metadataVersion": 1,
+                            "metadataEnvelope": "cD20N6aCptCK1zprEbkBze8gbMCiiWqelJ1QkcRfaoYfcQqMAfUZzYVstWrQMNc-8BbEo5SGSVvB9laEzNI1QS79gfkIm_A17XCXjzMZGuKmu6eONPoNw7NcSzMWroDqu87qyU4tYkHFYTQVshOKQ3wLsDttan4A1ITRTbFXu9RxWUggo8loaHCjoRKbLx0zbDbLYtjzI0nFw2bu-5SttWJ-dhOAgFX9VclbPhuyBV0nCXkrDGbHnZIUjcXG59sgyZxzAFkGhZyHWt3spHgu_RHJ_uhkpFQeFk3XudAJDww-bLR9zHP59F2i2DBg1q5i_vJlWSQij4L1F726rsBgsg4KiwwCx1edkWvOTSOCNTuFHHlkQrrZ2EjZPI3w_4jknd-7xFfVYYo",
+                            "metadataSigner": {
+                                "id": "c1c26e88-6ce1-4df7-8255-6541e9bc5bdc"
+                            },
+                            "trashedAt": null,
+                            "changeSeq": 5,
+                            "envelopeSuite": 1
+                        },
+                        "needsNewKeys": false,
+                        "keys": [],
+                        "names": []
+                    },
+                    {
+                        "node": {
+                            "id": "c0835668-734b-4043-8f6d-e03d576705be",
+                            "parentId": null,
+                            "keyEpoch": 1,
+                            "parentKeyEpoch": 1,
+                            "keyEnvelope": "dIpEz9LPtvdyqKuDbsL7UGBTOHucckIDM9X0fkABbLHsXDxa0krruBIbTtmM9gNVcTCI-s_RmOAUJwXtGqXw-cpf6Ae_HolZ",
+                            "prevKeyEnvelope": null,
+                            "prevKeyEpoch": null,
+                            "prevParentKeyEpoch": null,
+                            "metadataVersion": 1,
+                            "metadataEnvelope": "CZJyGcSQfDjFaIGtki6COJpeyD6nns3GiI9ZDvfefT508WWPaCo2k-X9PJ2VkewasOlqnm2SR7UbcS9nef2whKO6QegLJrw4BY4jjIB4PaKcA31DnawB76oUm0UVAMY50ZIKpkKpTUR2AAdl2rCLOqhC9jrk3W-kpMKVK3T-_QQFKM3ZM4zkOk3dok1euggQJOLYKvjbL9bDJIi-86S_TGTnRTmYZMTzUVUzegyw404N-D7-SFMZtc4rkkpzj51eTE8q7PTkuV9qqyuelgKJIGwmDBqmY7QoJmLvqOamXI7z5xRmFFaOg-9ltEZMywFjzf_3DTja2v7auZggXPHo_o94geU1wEIIcbB4LfDgpYGugYr90RdEWjbocdmwwF8hQ045U6e0ecw",
+                            "metadataSigner": {
+                                "id": "c1c26e88-6ce1-4df7-8255-6541e9bc5bdc"
+                            },
+                            "trashedAt": null,
+                            "changeSeq": 1,
+                            "envelopeSuite": 1
+                        },
+                        "needsNewKeys": false,
+                        "keys": [],
+                        "names": []
+                    }
+                ],
+                "steps": [
+                    {
+                        "nodeId": "c0835668-734b-4043-8f6d-e03d576705be",
+                        "keyEpoch": 1,
+                        "keyEnvelope": "dIpEz9LPtvdyqKuDbsL7UGBTOHucckIDM9X0fkABbLHsXDxa0krruBIbTtmM9gNVcTCI-s_RmOAUJwXtGqXw-cpf6Ae_HolZ",
+                        "parentId": null,
+                        "parentKeyEpoch": 1,
+                        "previous": false
+                    },
+                    {
+                        "nodeId": "1c45ce35-f056-499e-82a8-770fcf7443d5",
+                        "keyEpoch": 2,
+                        "keyEnvelope": "9e-upe7NtNKfas3kK2q7MAPBtfEGtzrrxgmtFjHTgiz8muWCcBD1ugLKUwCjfmsCeOHw6peDisGkUvZyQWyW9d-Psn3V7Z-h",
+                        "parentId": "c0835668-734b-4043-8f6d-e03d576705be",
+                        "parentKeyEpoch": 1,
+                        "previous": false
+                    }
+                ],
+                "cut": false
+            },
+            "expected": [
+                {
+                    "id": "ee9547dc-3af2-4614-877e-9b8168b45126",
+                    "changeSeq": 6,
+                    "do": "repair",
+                    "key": {
+                        "back": false,
+                        "from": ["1c45ce35-f056-499e-82a8-770fcf7443d5"],
+                        "out": false
+                    },
+                    "name": null,
+                    "newKeys": true,
+                    "by": "db3965a1-151b-4107-8d6e-69e93070d0a9",
+                    "keys": ["Q5BuJpjXBIhN9TgL9d50IMUXOBj9vdJgfUq-EAMHYXQ"]
+                }
+            ]
         }
     ]
 }

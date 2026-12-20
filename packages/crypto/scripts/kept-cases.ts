@@ -809,6 +809,29 @@ await add('an oldest name of ten bytes says nothing of which key is right', asyn
     return [{ item, verdict: repair(changed(photos, root)), keys: [item.key, other] }];
 });
 
+await add(
+    'in a family, kept only under the key the folder it is in had before its present one',
+    async ({ root, make, move, change }) => {
+        const photos = await make('photos', root);
+        const item = await make('item', photos);
+        await move(item, root);
+        await change(photos);
+        await move(item, photos, { envelope: garbage('back in it') });
+        return {
+            // The folder is on the page, and vouches for nothing under a key it no longer has.
+            expected: [{ item, verdict: repair(changed(photos)), keys: [item.key] }],
+            change: (input) =>
+                onPage(input, {
+                    items: input.page.items.map((each) => ({
+                        ...each,
+                        keys: each.keys.filter((key) => key.parentId === photos.id),
+                    })),
+                }),
+        };
+    },
+    { family: true },
+);
+
 await writeFile(
     fixture,
     `${JSON.stringify(
