@@ -6,6 +6,7 @@ import {
     CAROL,
     DAVE,
     garbage,
+    idOf,
     keptDrive,
     keyOf,
     OWNER,
@@ -95,6 +96,39 @@ async function add(
         })),
     });
 }
+/* A page nothing is decided from: `change` makes it one no honest server sends. */
+async function addRefused(
+    name: string,
+    change: (
+        input: KeptInput,
+        drive: KeptDrive & { item: KeptDriveNode; photos: KeptDriveNode },
+    ) => KeptInput | Promise<KeptInput>,
+    options: { family?: boolean } = {},
+) {
+    let to = cases.length;
+    await add(
+        name,
+        async (drive) => {
+            const photos = await drive.make('photos', drive.root);
+            const item = await drive.make('item', photos);
+            await drive.move(item, photos);
+            await drive.rename(item, { by: DAVE });
+            const changed = await change(drive.read(), { ...drive, item, photos });
+            const expected = changed.page.items.map(() => ({ item, verdict: confirm, keys: [] }));
+            return { expected, change: () => changed };
+        },
+        options,
+    );
+    for (; to < cases.length; to++) (cases[to] as { expected: unknown }).expected = null;
+}
+const onPage = (input: KeptInput, page: Partial<KeptInput['page']>): KeptInput => ({
+    ...input,
+    page: { ...input.page, ...page },
+});
+const only = <T>(list: readonly T[]) => {
+    if (list.length !== 1) throw new Error(`${list.length} where one was expected`);
+    return list[0]!;
+};
 const confirm = { do: 'confirm' } as const;
 const repair = (parts: Partial<Extract<Verdict, { do: 'repair' }>>) =>
     ({ do: 'repair', key: null, name: null, newKeys: true, by: CAROL, ...parts }) as const;
@@ -512,6 +546,132 @@ await add(
         await move(item, root, { envelope: garbage('family') });
         return [{ item, verdict: repair(back(photos)), keys: [item.key] }];
     },
+    { family: true },
+);
+
+/* Folders above that lead nowhere: nothing in them opens, so what is in them waits. */
+for (const [name, to] of [
+    ['a folder above it that leads to itself', 'itself'],
+    ['folders above it that lead round to each other', 'inner'],
+] as const)
+    await add(name, async ({ root, make, move }) => {
+        const photos = await make('photos', root);
+        const inner = await make('inner', photos);
+        const item = await make('item', inner);
+        await move(item, inner);
+        return {
+            expected: [{ item, verdict: { do: 'wait', for: 'folder' }, keys: [] }],
+            change: (input) =>
+                onPage(input, {
+                    steps: [],
+                    above: input.page.above.map((each) =>
+                        each.node.id === photos.id
+                            ? {
+                                  ...each,
+                                  node: {
+                                      ...each.node,
+                                      parentId: to === 'itself' ? photos.id : inner.id,
+                                  },
+                              }
+                            : each,
+                    ),
+                }),
+        };
+    });
+await add('an item said to be in itself', async ({ root, make, move }) => {
+    const item = await make('item', root);
+    await move(item, root);
+    return {
+        expected: [{ item, verdict: { do: 'wait', for: 'folder' }, keys: [item.key] }],
+        change: (input) => {
+            const { node, ...rest } = only(input.page.items);
+            return onPage(input, { items: [{ ...rest, node: { ...node, parentId: node.id } }] });
+        },
+    };
+});
+await add('a folder above it left out', async ({ root, make, move }) => {
+    const photos = await make('photos', root);
+    const item = await make('item', photos);
+    await move(item, photos);
+    return {
+        expected: [{ item, verdict: { do: 'wait', for: 'folder' }, keys: [item.key] }],
+        change: (input) =>
+            onPage(input, { above: input.page.above.filter(({ node }) => node.id !== photos.id) }),
+    };
+});
+await add('a step for a folder named nowhere else', async ({ root, make, move }) => {
+    const item = await make('item', root);
+    await move(item, root);
+    return {
+        expected: [{ item, verdict: confirm, keys: [item.key] }],
+        change: (input) => {
+            const nodeId = idOf('nowhere');
+            const parentId = idOf('nowhere else');
+            const step = { ...input.page.steps[0]!, nodeId, parentId };
+            return onPage(input, { steps: [...input.page.steps, step] });
+        },
+    };
+});
+
+await addRefused('the same item twice', (input, { item }) => {
+    const row = only(input.page.items);
+    const other = { ...row, keys: [], node: { ...row.node, changeSeq: item.changeSeq + 1 } };
+    return onPage(input, { items: [row, other] });
+});
+await addRefused('the same item twice, once in a later format', (input) => {
+    const row = only(input.page.items);
+    return onPage(input, { items: [row, { ...row, node: { ...row.node, envelopeSuite: 2 } }] });
+});
+await addRefused('an item among the folders above as well', (input) =>
+    onPage(input, { above: [...input.page.above, only(input.page.items)] }),
+);
+await addRefused('the same folder above twice', (input, { photos }) =>
+    onPage(input, {
+        above: [...input.page.above, input.page.above.find(({ node }) => node.id === photos.id)!],
+    }),
+);
+await addRefused('an id in capitals', (input) => {
+    const { node, ...rest } = only(input.page.items);
+    return onPage(input, { items: [{ ...rest, node: { ...node, id: node.id.toUpperCase() } }] });
+});
+await addRefused('two top folders', (input, { root }) => {
+    const top = input.page.above.find(({ node }) => node.id === root.id)!;
+    const node = { ...top.node, id: idOf('another top folder') };
+    return onPage(input, { above: [...input.page.above, { ...top, node }] });
+});
+await addRefused('a step for the drive itself', (input, { photos }) => {
+    const step = {
+        ...input.page.steps[0]!,
+        nodeId: input.workspaceId,
+        parentId: photos.id,
+        parentKeyEpoch: photos.keyEpoch,
+    };
+    return onPage(input, { steps: [...input.page.steps, step] });
+});
+await addRefused('a kept key of an epoch the item hasn’t reached', (input) => {
+    const { keys, ...rest } = only(input.page.items);
+    return onPage(input, {
+        items: [{ ...rest, keys: keys.map((key) => ({ ...key, keyEpoch: key.keyEpoch + 9 })) }],
+    });
+});
+await addRefused('a kept name of the version the item has now', (input) => {
+    const { names, node, ...rest } = only(input.page.items);
+    const { metadataVersion } = node;
+    const items = [{ ...rest, node, names: names.map((name) => ({ ...name, metadataVersion })) }];
+    return onPage(input, { items });
+});
+await addRefused('a kept name of a version the item hasn’t reached', (input) => {
+    const { names, ...rest } = only(input.page.items);
+    const later = names.map((name) => ({ ...name, metadataVersion: 9 }));
+    return onPage(input, { items: [{ ...rest, names: later }] });
+});
+await addRefused('an item with no change number', (input) => {
+    const { node, ...rest } = only(input.page.items);
+    return onPage(input, { items: [{ ...rest, node: { ...node, changeSeq: null } }] });
+});
+await addRefused(
+    'a family’s top folder with another key than its member list names',
+    (input) => ({ ...input, family: { version: 1, topKey: keyOf('not the top folder’s') } }),
     { family: true },
 );
 

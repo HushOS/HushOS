@@ -105,6 +105,8 @@ export type KeptOpened = {
     names: Map<string, NodeMetadata>;
     /* Every key any of the items and folders above them has had, by `keptRef`: a key change tries each. */
     keys: Map<string, KeptKey[]>;
+    /* Each one's present key, where it opens through the drive as it is now. */
+    present: Map<string, KeptKey>;
 };
 
 /*
@@ -114,6 +116,7 @@ export type KeptOpened = {
 export const KEPT_TRIES = 20_000;
 export const KEPT_TRIES_ALONE = 200_000;
 const SUITE = 1;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export const keptRef = (nodeId: string, keyEpoch: number) => `${nodeId}:${keyEpoch}`;
 
@@ -133,7 +136,54 @@ type Wrap = {
 const same = (a: Uint8Array, b: Uint8Array) =>
     a.length === b.length && a.every((byte, at) => byte === b[at]);
 
+/* A page refused whole: nothing is decided from it. */
+const refusePage = () => new CryptoError('This folder’s keys changed. Reload to continue.');
+
+/*
+ * What no honest server sends, and what nothing may be decided from: two rows for one item would have
+ * the key of one confirmed at the change number of the other. Ids are compared as they are written,
+ * so each has to be the lower-case UUID its envelopes are bound to.
+ */
+function checkPage({ workspaceId, page }: KeptInput) {
+    const refuse = (when: boolean) => {
+        if (when) throw refusePage();
+    };
+    const ids = (...values: (string | null)[]) =>
+        refuse(values.some((value) => value !== null && !UUID.test(value)));
+    const numbers = (...values: (number | null)[]) =>
+        refuse(values.some((value) => !Number.isSafeInteger(value) || value! < 1));
+    ids(workspaceId);
+    const seen = new Set([workspaceId]);
+    let tops = 0;
+    for (const { node, keys, names } of [...page.items, ...page.above]) {
+        ids(node.id, node.parentId);
+        numbers(node.keyEpoch, node.parentKeyEpoch, node.metadataVersion, node.changeSeq);
+        refuse(seen.has(node.id));
+        seen.add(node.id);
+        if (node.parentId === null) refuse(++tops > 1);
+        for (const key of keys) {
+            ids(key.parentId);
+            numbers(key.keyEpoch, key.parentKeyEpoch);
+            refuse(key.keyEpoch > node.keyEpoch);
+        }
+        const versions = new Set([node.metadataVersion]);
+        for (const name of names) {
+            numbers(name.keyEpoch, name.metadataVersion);
+            refuse(name.metadataVersion > node.metadataVersion);
+            refuse(versions.has(name.metadataVersion));
+            versions.add(name.metadataVersion);
+        }
+    }
+    for (const step of page.steps) {
+        ids(step.nodeId, step.parentId);
+        numbers(step.keyEpoch, step.parentKeyEpoch);
+        refuse(step.nodeId === workspaceId);
+    }
+}
+
+/* Throws a CryptoError for a page nothing may be decided from (`checkPage`, or another top folder's key). */
 export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
+    checkPage(input);
     const { workspaceId, family, page } = input;
     const keys = new Map<string, KeptKey[]>();
     const wraps: Wrap[] = [];
@@ -285,7 +335,7 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
                 each.parentId === workspaceId &&
                 !same(key.key, family.topKey)
             )
-                throw new CryptoError('This folder’s keys changed. Reload to continue.');
+                throw refusePage();
             own.set(each.keyEpoch, key);
         }
         return own;
@@ -514,5 +564,16 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
                   }
                 : await judge(item),
         );
-    return { verdicts, right, names, keys };
+    return {
+        verdicts,
+        right,
+        names,
+        keys,
+        present: new Map(
+            [...nodes.values()].flatMap(({ node }) => {
+                const key = live.get(node.id)?.get(node.keyEpoch);
+                return key ? [[node.id, key] as const] : [];
+            }),
+        ),
+    };
 }

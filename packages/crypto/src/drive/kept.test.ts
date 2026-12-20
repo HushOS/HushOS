@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import fc from 'fast-check';
 import { expect, test } from 'vitest';
+import { CryptoError } from '../primitives/errors';
 import { decode, encode } from '../primitives/keys';
 import { judgeKept, keptRef, type KeptInput, type KeptVerdict } from './kept';
 import { CAROL, DAVE, garbage, keptDrive, keyOf, OWNER, type KeptDriveNode } from './kept-testkit';
@@ -12,7 +13,8 @@ type Case = {
     family: { version: number; topKey: string } | null;
     tries?: number;
     page: KeptInput['page'];
-    expected: (KeptVerdict & { keys: string[] })[];
+    /* Null: refused whole. */
+    expected: (KeptVerdict & { keys: string[] })[] | null;
 };
 /* The same cases the core's twin reads; what each expects is stated by hand in scripts/kept-cases.ts. */
 const { cases } = JSON.parse(
@@ -23,7 +25,7 @@ const { cases } = JSON.parse(
 ) as { cases: Case[] };
 
 test.each(cases)('$name', async ({ expected, ...input }) => {
-    const { verdicts, keys } = await judgeKept({
+    const judged = judgeKept({
         ...input,
         workspaceKeys: input.workspaceKeys.map(({ version, key }) => ({
             version,
@@ -34,6 +36,8 @@ test.each(cases)('$name', async ({ expected, ...input }) => {
             topKey: decode(input.family.topKey),
         },
     });
+    if (!expected) return void (await expect(judged).rejects.toBeInstanceOf(CryptoError));
+    const { verdicts, keys } = await judged;
     const epochs = new Map(input.page.items.map(({ node }) => [node.id, node.keyEpoch]));
     const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : 1);
     expect(

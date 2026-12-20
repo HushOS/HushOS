@@ -24,9 +24,20 @@ Keys and envelopes are base64url without padding. In `page`:
 
 Nothing in a page has an order.
 
+Some pages are refused whole, with the error a family's top folder with another key than `topKey` gives, and nothing is decided from them. No honest server sends one:
+
+- an id that isn't a lower-case UUID (ids are compared as written, never folded);
+- an id named twice across `items` and `above` together, or two folders with no parent;
+- the drive's own id as a node, or as a step's `nodeId`;
+- an epoch, a version or a `changeSeq` that isn't a whole number from 1 up;
+- a kept key of a later epoch than its item's;
+- a kept name of the item's present version or a later one, or two of one version.
+
+Folders above that lead round to each other, or to themselves, and one that is missing, refuse nothing: what is in them is `wait`, `folder`. Steps for a folder named nowhere else lead nowhere.
+
 ## Verdicts
 
-`expected` has one for each of `page.items`, with the item's `id`, its `changeSeq`, and `keys`: every key it has had at its present epoch that could be opened, each once, sorted.
+`expected` is null for a page refused whole. Else it has one for each of `page.items`, with the item's `id`, its `changeSeq`, and `keys`: every key it has had at its present epoch that could be opened, each once, sorted.
 
 | `do`      | Meaning                                                                                                                                                                                            |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -59,7 +70,7 @@ A `repair`, in this order:
 7. **A folder above the item decides first,** from the top: the first one whose format is newer, whose present key isn't its right one (`wait`, `folder`), which never opens (no key of it opened at its present epoch, and the page isn't cut: the item goes `out`), or which is in the Trash. A top folder that doesn't open is `folder`: there is nowhere to go.
 8. **In a family folder a key may be put back** only when it leads up to `topKey` at `version`, through no `previous` step and no key of a folder on the page from before that folder's present epoch. Someone removed could plant anything under those.
 9. **A name goes back** when the present one opens under none of the item's keys, or under another than the one put back: the newest that opens under any of them. A present name under another key is otherwise left to the key change, which keeps who wrote it. Text this client can't read as metadata doesn't open.
-10. A family's top folder may have its previous key sealed under the label of `openPreviousRootKey`. Try that first, then the ordinary one. If its present key isn't `topKey`, refuse the whole page.
+10. A family's top folder may have its previous key sealed under the label of `openPreviousRootKey`. Try that first, then the ordinary one. If its present key isn't `topKey`, the whole page is refused.
 11. **A page that is cut decides nothing.** The tries running out is the same as cut.
     - With more than one item on it, every item is `wait`, `alone`.
     - With one item, it is never confirmed. If its key and name are known, they go back and new keys settle it: the key change doesn't finish while anything inside doesn't open, so nothing kept is lost. If none of its keys opened, it is `stuck`, and what is kept stays for a later app.
