@@ -1,0 +1,241 @@
+import { CryptoError } from '../primitives/errors';
+import { decode } from '../primitives/keys';
+import {
+    KEY_ENVELOPE_BYTES,
+    LEGACY_CONTENT_SUITE,
+    READABLE_CONTENT_SUITES,
+    VERSION_ENVELOPE_BYTES,
+    contentKeyContext,
+    openEnvelopeBytes,
+} from './drive';
+import {
+    judgeKept,
+    keptRef,
+    readName,
+    type KeptInput,
+    type KeptItem,
+    type KeptNode,
+    type KeptOpened,
+} from './kept';
+
+/*
+ * What a key change does with items that failed in it (docs/drive-design.md, "Items that don't open in
+ * a key change"). Pure, as judgeKept, whose opening it is: the server's look at those items and the
+ * drive's key in, a verdict for each out.
+ *
+ * An item whose key opens gets new keys, each of its parts sealed again from the first of its keys that
+ * opens it, else the newest kept name in its name's place, else the part carried as it is. One whose
+ * key opens under nothing is frozen. The rules the twin is held to are beside the cases:
+ * crates/hushos-core/fixtures/look-cases.md.
+ */
+type Envelope = string;
+export type LookVersion = {
+    id: string;
+    objectId: string;
+    contentSuite: number;
+    contentKeyEnvelope: Envelope;
+    /* A key change carried it: no key is tried. */
+    unopened?: boolean;
+    /* The writer's own envelope, where an earlier key change kept it. */
+    origin?: Envelope | null;
+};
+export type LookItem = Omit<KeptItem, 'node'> & {
+    node: KeptNode & { origin?: Envelope | null };
+    versions: readonly LookVersion[];
+};
+export type LookInput = Omit<KeptInput, 'page' | 'known'> & {
+    page: Omit<KeptInput['page'], 'items'> & { items: readonly LookItem[] };
+    /* Folders' keys from an earlier look in the same walk, and whether nothing was left out of it. */
+    known?: readonly {
+        nodeId: string;
+        keyEpoch: number;
+        keys: readonly Uint8Array[];
+        whole: boolean;
+    }[];
+};
+export type LookVerdict = { id: string; changeSeq: number } & (
+    | {
+          do: 'rekey';
+          /*
+           * Its present envelope opens for nobody and the one before it, kept while a key change runs,
+           * does: it was given a dead key by that change, and gets another from its previous one.
+           */
+          again: boolean;
+          /* `own`: sealed again. A number: the kept name of that version goes in its place. */
+          name: 'own' | 'carried' | number;
+          /* The versions that go along as they are. */
+          carried: string[];
+          /* One of those may open with a key that was left out: what is kept for the item stays. */
+          partial: boolean;
+      }
+    /* `sure` unless something was left out that might have opened it. */
+    | { do: 'freeze'; sure: boolean }
+    /*
+     * Not decided here: a later format, a version of the drive's key this device doesn't have, or no
+     * key of its folder at the epoch it names.
+     */
+    | { do: 'wait'; for: 'format' | 'key' | 'folder' }
+);
+export type Looked = KeptOpened & {
+    looks: LookVerdict[];
+    /* The keys of each folder the items are or were wrapped under: for the next look (`known`). */
+    folders: { nodeId: string; keyEpoch: number; keys: Uint8Array[]; whole: boolean }[];
+};
+const SUITE = 1;
+
+/* Whether a version's record opens under a key. */
+async function versionOpens(
+    at: { workspaceId: string; nodeId: string },
+    version: LookVersion,
+    envelope: Envelope,
+    key: Uint8Array,
+) {
+    try {
+        const bytes = decode(
+            envelope,
+            version.contentSuite === LEGACY_CONTENT_SUITE
+                ? KEY_ENVELOPE_BYTES
+                : VERSION_ENVELOPE_BYTES,
+        );
+        const context = contentKeyContext({
+            ...at,
+            versionId: version.id,
+            objectId: version.objectId,
+            suite: version.contentSuite,
+        });
+        (await openEnvelopeBytes(bytes, key, context)).fill(0);
+        return true;
+    } catch (error) {
+        if (error instanceof CryptoError) return false;
+        throw error;
+    }
+}
+
+/* Throws as judgeKept does for a page nothing may be decided from. */
+export async function judgeLook(input: LookInput): Promise<Looked> {
+    const { workspaceId, page, known = [] } = input;
+    const opened = await judgeKept({ ...input, known });
+    const nodes = new Map([...page.above, ...page.items].map((item) => [item.node.id, item.node]));
+    const versions = new Set(input.workspaceKeys.map(({ version }) => version));
+    /* A wrap on the page under a version of the drive's key that isn't here: an older one, of a family's. */
+    const missing = [
+        ...[...page.above, ...page.items].flatMap(({ node, keys }) => [
+            { parentId: node.parentId, at: node.parentKeyEpoch },
+            ...(node.prevParentKeyEpoch
+                ? [{ parentId: node.parentId, at: node.prevParentKeyEpoch }]
+                : []),
+            ...keys.map((key) => ({ parentId: key.parentId, at: key.parentKeyEpoch })),
+        ]),
+        ...page.steps.map((step) => ({ parentId: step.parentId, at: step.parentKeyEpoch })),
+    ].some(({ parentId, at }) => parentId === null && !versions.has(at));
+    const keysOf = (nodeId: string, keyEpoch: number) =>
+        (opened.keys.get(keptRef(nodeId, keyEpoch)) ?? []).map(({ key }) => key);
+    /* Whether nothing was left out of what leads to a folder's keys, here or on the earlier look it came from. */
+    const before = new Map(known.map((each) => [keptRef(each.nodeId, each.keyEpoch), each.whole]));
+    const wholeAt = (nodeId: string, keyEpoch: number) =>
+        before.get(keptRef(nodeId, keyEpoch)) ?? opened.whole;
+    const wrapsOf = ({ node, keys }: LookItem) => [
+        { nodeId: node.parentId, keyEpoch: node.parentKeyEpoch },
+        ...(node.prevParentKeyEpoch
+            ? [{ nodeId: node.parentId, keyEpoch: node.prevParentKeyEpoch }]
+            : []),
+        ...keys.map((key) => ({ nodeId: key.parentId, keyEpoch: key.parentKeyEpoch })),
+    ];
+    function newerAbove(node: KeptNode) {
+        const seen = new Set<string>();
+        for (let at: KeptNode | undefined = node; at && !seen.has(at.id);) {
+            if (at.envelopeSuite !== SUITE) return true;
+            seen.add(at.id);
+            at = at.parentId === null ? undefined : nodes.get(at.parentId);
+        }
+        return false;
+    }
+
+    async function look(item: LookItem): Promise<LookVerdict> {
+        const { node } = item;
+        const id = { id: node.id, changeSeq: node.changeSeq ?? 0 };
+        if (
+            newerAbove(node) ||
+            item.versions.some((each) => !READABLE_CONTENT_SUITES.includes(each.contentSuite))
+        )
+            return { ...id, do: 'wait', for: 'format' };
+        const whole =
+            opened.whole &&
+            wrapsOf(item).every(
+                ({ nodeId, keyEpoch }) => nodeId === null || wholeAt(nodeId, keyEpoch),
+            );
+        const present = keysOf(node.id, node.keyEpoch);
+        // Only a family has anyone but the owner send a batch.
+        const dead =
+            !present.length && node.prevKeyEpoch !== null ? keysOf(node.id, node.prevKeyEpoch) : [];
+        const again = dead.length > 0;
+        if (again && !input.family) return { ...id, do: 'wait', for: 'key' };
+        const keys = again ? dead : present;
+        if (!keys.length) {
+            if (missing) return { ...id, do: 'wait', for: 'key' };
+            // A folder of it with no key at that epoch says nothing of what is wrapped under it.
+            if (node.parentId === null || !keysOf(node.parentId, node.parentKeyEpoch).length)
+                return { ...id, do: 'wait', for: 'folder' };
+            return { ...id, do: 'freeze', sure: whole };
+        }
+
+        const at = { workspaceId, nodeId: node.id };
+        const named = async (envelope: Envelope, metadataVersion: number) => {
+            for (const key of keys)
+                if (await readName({ ...at, metadataVersion }, envelope, key)) return true;
+            return false;
+        };
+        let name: 'own' | 'carried' | number = 'carried';
+        if (
+            !node.metadataUnopened &&
+            ((await named(node.metadataEnvelope, node.metadataVersion)) ||
+                (again && node.origin && (await named(node.origin, node.metadataVersion))))
+        )
+            name = 'own';
+        else
+            for (const kept of [...item.names]
+                .filter((each) => each.keyEpoch === node.keyEpoch && !each.unopened)
+                .sort((a, b) => b.metadataVersion - a.metadataVersion))
+                if (await named(kept.metadataEnvelope, kept.metadataVersion)) {
+                    name = kept.metadataVersion;
+                    break;
+                }
+        const carried: string[] = [];
+        for (const version of item.versions) {
+            const envelopes = [
+                version.contentKeyEnvelope,
+                ...(again && version.origin ? [version.origin] : []),
+            ];
+            let opens = false;
+            if (!version.unopened)
+                for (const envelope of envelopes)
+                    for (const key of keys)
+                        opens ||= await versionOpens(at, version, envelope, key);
+            if (!opens) carried.push(version.id);
+        }
+        const partial = !whole && (name === 'carried' || carried.length > 0);
+        return { ...id, do: 'rekey', again, name, carried, partial };
+    }
+    const looks: LookVerdict[] = [];
+    for (const item of page.items) looks.push(await look(item));
+    const folders = new Map(
+        page.items.flatMap((item) =>
+            wrapsOf(item).flatMap(({ nodeId, keyEpoch }) =>
+                nodeId === null
+                    ? []
+                    : [
+                          [
+                              keptRef(nodeId, keyEpoch),
+                              {
+                                  nodeId,
+                                  keyEpoch,
+                                  keys: keysOf(nodeId, keyEpoch),
+                                  whole: wholeAt(nodeId, keyEpoch),
+                              },
+                          ] as const,
+                      ],
+            ),
+        ),
+    );
+    return { ...opened, looks, folders: [...folders.values()] };
+}

@@ -1144,6 +1144,37 @@ await add('no name that opens, on a page that is cut', async ({ root, make, move
     return { expected, change: cutShort };
 });
 
+/* A name a key change carried as it was is marked, and no key is tried on it from then on. */
+for (const then of ['', ', then garbage over that'])
+    await add(`a carried name that opens under a key swapped in since${then}`, async (drive) => {
+        const { root, make, move, rename, change } = drive;
+        const photos = await make('photos', root);
+        const item = await make('item', photos);
+        const other = keyOf(`planted before a key change${then}`);
+        await rename(item, { key: other, name: 'Looks fine' });
+        const { metadataEnvelope } = item;
+        await change(item);
+        Object.assign(item, { metadataEnvelope, unopened: true });
+        await move(item, photos, { key: other });
+        if (then) await move(item, photos, { envelope: garbage('over the planted key') });
+        // Asked, it would say that the planted key is the right one.
+        const verdict = repair(then ? changed(photos) : {});
+        return [{ item, verdict, keys: [item.key, other] }];
+    });
+await add('a carried name, every key the same', async ({ root, make, move }) => {
+    const item = await make('item', root);
+    Object.assign(item, { metadataEnvelope: garbage('carried'), unopened: true });
+    await move(item, root);
+    return [{ item, verdict: confirm, keys: [item.key] }];
+});
+await add('garbage over a carried name that would open', async ({ root, make, rename }) => {
+    const item = await make('item', root);
+    item.unopened = true;
+    await rename(item, { envelope: garbage('after the carried one') });
+    // Nothing goes back: no key is tried on the one kept either.
+    return [{ item, verdict: repair({}), keys: [item.key] }];
+});
+
 await writeFile(
     fixture,
     `${JSON.stringify(

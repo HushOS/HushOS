@@ -1,0 +1,43 @@
+# look-cases.json
+
+What a key change does with items that failed in it, from one look at them. The rules come from `docs/drive-design.md`, "Items that don't open in a key change". The web's half is `packages/crypto/src/drive/look.ts` (`judgeLook`), held to these cases by `look.test.ts` beside it. A Rust half reads the same file and must give the same answers.
+
+- `bun run --cwd packages/crypto fixtures:look` writes the file. Nothing in it is random.
+- Every expected verdict is stated by hand in `packages/crypto/scripts/look-cases.ts`, never taken from the code under test.
+
+## Input
+
+As `kept-cases.md` has it, pages that are refused whole included, with these differences:
+
+- `page.items`: the items asked for, whether or not anything is kept for them. Each has its `versions` too: `{ id, objectId, contentSuite, contentKeyEnvelope, unopened?, origin? }`. `steps` has the wrapped keys above the items' own envelopes as well, where a folder of theirs no longer has the key one names.
+- `origin`, on a node and on a version: the writer's own envelope, where an earlier key change kept it beside the record.
+- `known`: folders' keys from an earlier look in the same walk, `{ nodeId, keyEpoch, keys, whole }`. The server leaves out of the page what leads to them.
+- `whole` false, or `page.cut`: something was left out, because there was too much. The tries running out is the same.
+
+## Verdicts
+
+One for each of `page.items`, in their order, with its `id` and `changeSeq`.
+
+| `do`     | Meaning                                                                                                                                                        |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rekey`  | It gets new keys. `name`: `own` (sealed again), a metadata version (that kept name in its place), or `carried`. `carried`: the versions that go as they are    |
+| `freeze` | Nothing opens it. `sure` is false when something was left out that might have                                                                                  |
+| `wait`   | Not decided. `for`: `format` (later than this app), `key` (a key of the drive this device doesn't have), `folder` (no key of its folder at the epoch it names) |
+
+On a `rekey`, `again` says that its present envelope opens for nobody and its previous one does: a member's batch gave it a dead key in the change that runs. `partial` says that something is carried and something was left out: what is kept for the item stays.
+
+## Rules
+
+1. **Open everything** as rules 1 and 2 of `kept-cases.md` do, with the `known` keys as if the page had led to them. They come after the drive's own, in the order listed.
+2. **`wait`, `format`** first: a later `envelopeSuite` on the item or any folder above it, or a version in a content suite this app doesn't read.
+3. **Its keys** are all that were found at its present epoch. If none was, those at its previous epoch, with `again`. In a personal drive that is `wait`, `key`: only the owner's devices send a batch there.
+4. **With no key:**
+    - `wait`, `key`, when any wrap on the page is under a version of the drive's key that isn't in `workspaceKeys`;
+    - `wait`, `folder`, when no key was found for its folder at the very epoch its envelope names;
+    - else `freeze`. It doesn't matter what else opens under the folder's key, nor that a kept envelope is under a folder that opens for nobody. An editor can plant either.
+5. **Its name** is `own` when the present one opens under any of its keys. Opens is as in rule 9 of `kept-cases.md`: a valid name, or one refused for nothing but a later app's attributes. **Bytes that decrypt and are no name don't open.** Whoever may edit has the key to seal them with, and the name they replaced is kept.
+    - Else the newest kept name of its present epoch that opens. Else `carried`.
+    - A marked name never opens, present or kept.
+6. **A version** opens when it decrypts under any of its keys and has its suite's length. One that is marked never does. Nothing is kept of a version, so one that doesn't open is carried.
+7. **With `again`,** an `origin` that opens counts as the record. Otherwise it is never asked: it is under the key before.
+8. **Something was left out** for an item when the tries ran out, the page is cut, or a `known` folder one of its wraps is under isn't `whole`.
