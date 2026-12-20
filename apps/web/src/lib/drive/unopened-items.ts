@@ -36,9 +36,12 @@ export async function unopenedWords(
     const earlier = items.filter((item) => item.what === 'earlier-version');
     // One kind at a time, what loses least first: never a word that would have a good file deleted.
     const group = named.length ? named : earlier.length ? earlier : items;
-    const finish = change.family
-        ? 'so HushOS can finish.'
-        : 'so HushOS can finish stopping access.';
+    // Whether the keys change because someone was stopped, or because HushOS put right what someone's
+    // move broke (kept-items.ts), nothing here says: the words are true of both.
+    const secured = change.family ? null : await nameOf(client, change.within);
+    const finish = secured
+        ? `so HushOS can finish securing “${secured}”.`
+        : 'so HushOS can finish.';
     const first = group.length < items.length ? ' first,' : '';
     const [item] = group as [UnopenedItem];
     const one = group.length === 1;

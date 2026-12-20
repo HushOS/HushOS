@@ -75,6 +75,8 @@ type KeyChange = {
     account: string | null;
     generation: number;
     work: () => Promise<{ rotated: number } | null>;
+    /* Started here because someone was stopped. One resumed may be for another reason (kept-items.ts). */
+    stopping: boolean;
     /* Whether the server said it holds it. */
     held: () => boolean;
     /* Whether the session of its last try is still the one here. */
@@ -120,9 +122,9 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
         if (attempt === 0 || last) {
             toast.add({
                 type: 'error',
-                title: name
-                    ? `Stopping access to “${name}” didn’t finish`
-                    : 'Stopping access didn’t finish',
+                title: change.stopping
+                    ? `Stopping access${name ? ` to “${name}”` : ''} didn’t finish`
+                    : `Securing ${name ? `“${name}”` : 'a folder'} didn’t finish`,
                 description: `${driveError(error)} ${
                     last
                         ? 'HushOS tries again the next time you open your files.'
@@ -150,12 +152,14 @@ const keyChange = (
     nodeId: string,
     work: KeyChange['work'],
     held: KeyChange['held'],
+    stopping: boolean,
 ): KeyChange => ({
     nodeId,
     account: here(),
     generation: deviceSession.generation(),
     work,
     held,
+    stopping,
     stands: sessionNow(),
 });
 
@@ -166,7 +170,7 @@ export function rotateAfterRevoke(queryClient: QueryClient, node: DriveNode) {
     const { id, workspaceId, kind, parentId } = node;
     const work = () =>
         driveClient.rotate({ id, workspaceId, kind, parentId }, undefined, () => (started = true));
-    const change = keyChange(id, work, () => started);
+    const change = keyChange(id, work, () => started, true);
     return enqueue(() => quietly(queryClient, change));
 }
 
@@ -216,6 +220,7 @@ export function resumePendingRotation(queryClient: QueryClient) {
             resumed,
             () => driveClient.resumeRotation(),
             () => true,
+            false,
         );
         void enqueue(() => quietly(queryClient, change));
     }
