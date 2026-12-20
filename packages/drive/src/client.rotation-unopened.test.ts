@@ -1,0 +1,437 @@
+import { randomBytes } from 'node:crypto';
+import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import { createCryptoSession, type CryptoRequests, type CryptoResults } from '@hushos/crypto';
+import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
+import { createIdentity } from '@hushos/crypto/identity';
+import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
+import { metadataStatement } from '../../db/src/signatures';
+import {
+    closeDatabase,
+    createTestAccount,
+    createTestIdentity,
+    holdOwnWorkspace,
+    resetDatabase,
+    signerFor,
+} from '../../db/test/helpers';
+import { minted, share, type Account } from '../test/fixtures';
+import type { DriveApi, NodeView } from './api';
+import { DriveApiError } from './api';
+import { createDriveClient, RotationUnopenedError, type Rpc } from './client';
+import { MAX_FOLDER_BATCH } from './protocol';
+import * as server from './server';
+
+/*
+ * A key change among items that don't open. An editor can leave any number of them in a shared
+ * folder, under keys that are noise; the server can't tell. Stopping that editor's share must
+ * still give new keys to everything the owner can open, however deep below those items it is, or
+ * the editor's old keys go on opening it. The owner's client, worker and the server's own
+ * functions are the real ones, on Postgres: the work is paged 200 items at a time, as it is live.
+ */
+
+vi.mock('./storage', () => ({ objectKey: () => '', primaryStore: () => ({}) }));
+
+type Call = <K extends keyof CryptoRequests>(
+    operation: K,
+    input: CryptoRequests[K],
+) => Promise<CryptoResults[K]>;
+type Placed = { id: string; keyEpoch: number };
+
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+const bytes = (text: string) => Buffer.from(text, 'base64url');
+
+let owner: Account;
+let editor: Account;
+let root: Uint8Array<ArrayBuffer>;
+let identity: Awaited<ReturnType<typeof createIdentity>>;
+let grant: Awaited<ReturnType<typeof createWorkspaceGrant>>;
+/* The owner's worker, which made the tree. */
+let mine: Call;
+/* My files, and the folder shared with the editor, whose keys change. */
+let top: NodeView;
+let shared: NodeView;
+
+beforeEach(async () => {
+    await resetDatabase();
+    owner = await createTestAccount();
+    root = crypto.getRandomValues(new Uint8Array(32));
+    identity = await createIdentity(root, owner.userId);
+    await createTestIdentity(owner.userId, {
+        signingPublicKey: bytes(identity.signingPublicKey),
+    });
+    await holdOwnWorkspace(owner);
+    grant = await createWorkspaceGrant(root, owner.userId, owner.workspaceId, 1);
+    editor = await createTestAccount();
+    await createTestIdentity(editor.userId);
+    mine = await unlocked();
+    const { id, seed } = minted('node', owner.workspaceId);
+    const sealed = await seal(id, 'My files', { id: owner.workspaceId, keyEpoch: 1 });
+    top = (await server.createRoot(owner.userId, owner.workspaceId, { ...sealed, idSeed: seed }))
+        .root as NodeView;
+    shared = await folder(top, 'Project');
+    await share(owner, shared, editor, 'editor');
+});
+afterAll(closeDatabase);
+
+/* A device of the owner's, unlocked: a worker of its own that holds no key of the tree yet. */
+async function unlocked(): Promise<Call> {
+    const deviceKey = await createDeviceKey();
+    const bundle = await rememberAccountKey(root, deviceKey, {
+        userId: owner.userId,
+        keyVersion: 1,
+        credentialVersion: 1,
+        deviceKeyId: crypto.randomUUID(),
+    });
+    const session = createCryptoSession();
+    let id = 0;
+    const call = ((operation: string, input: unknown) =>
+        session.handle({ id: ++id, operation, input } as Parameters<
+            typeof session.handle
+        >[0])) as unknown as Call;
+    await call('restore', { deviceKey, bundle });
+    await call('identityOpen', { userId: owner.userId, identity });
+    await call('driveOpenWorkspace', {
+        userId: owner.userId,
+        workspaceId: owner.workspaceId,
+        grant,
+    });
+    return call;
+}
+async function seal(id: string, name: string, parent: Placed) {
+    const { nodes } = await mine('driveCreateNodes', {
+        workspaceId: owner.workspaceId,
+        nodes: [
+            {
+                id,
+                kind: 'folder',
+                parentId: parent.id,
+                parentKeyEpoch: parent.keyEpoch,
+                keyEpoch: 1,
+                metadata: { name, mime: null, size: null, modified: null },
+            },
+        ],
+    });
+    const { keyEnvelope, metadataEnvelope, metadataSignature } = nodes[0]!;
+    const parentKeyEpoch = parent.keyEpoch;
+    return {
+        id,
+        keyEpoch: 1,
+        parentKeyEpoch,
+        keyEnvelope,
+        metadataEnvelope,
+        metadataSignature: metadataSignature!,
+    };
+}
+/* A folder of the owner's that opens. */
+async function folder(parent: Placed, name: string) {
+    const { id, seed } = minted('node', owner.workspaceId);
+    const sealed = await seal(id, name, parent);
+    const { nodes } = await server.createFolders(owner.userId, owner.workspaceId, [
+        { ...sealed, idSeed: seed, parentId: parent.id },
+    ]);
+    return nodes[0] as NodeView;
+}
+/* Noise for a name, signed by the editor as the server asks. */
+function garbageName(nodeId: string, metadataVersion: number) {
+    const metadataEnvelope = randomBytes(24 + 256 + 16);
+    return {
+        metadataEnvelope: b64(metadataEnvelope),
+        metadataSignature: b64(
+            signerFor(editor.userId).sign(
+                metadataStatement({
+                    workspaceId: owner.workspaceId,
+                    nodeId,
+                    kind: 'folder',
+                    metadataVersion,
+                    metadataEnvelope,
+                }),
+            ),
+        ),
+    };
+}
+/* `count` folders the editor leaves in `parent` that open for nobody. */
+async function plant(parent: Placed, count: number) {
+    const ids: string[] = [];
+    while (ids.length < count) {
+        const batch = Array.from({ length: Math.min(MAX_FOLDER_BATCH, count - ids.length) }, () => {
+            const { id, seed } = minted('node', owner.workspaceId);
+            ids.push(id);
+            return {
+                id,
+                idSeed: seed,
+                parentId: parent.id,
+                keyEpoch: 1,
+                parentKeyEpoch: parent.keyEpoch,
+                keyEnvelope: b64(randomBytes(72)),
+                ...garbageName(id, 1),
+            };
+        });
+        await server.createFolders(editor.userId, owner.workspaceId, batch);
+    }
+    return ids;
+}
+
+/* The owner's browser: the real client over the server's functions, each request and operation noted. */
+async function browser(call: Call = mine) {
+    const ws = owner.workspaceId;
+    const requests: { what: string; of: string }[] = [];
+    const tried: string[] = [];
+    /* Run as each batch goes out, before the server takes it. */
+    const hooks = { beforeBatch: async (_ids: string[]): Promise<void> => {} };
+    const asked = <T>(what: string, of: string, answer: Promise<unknown>) => {
+        requests.push({ what, of });
+        return answer.catch((error: unknown) => {
+            if (error instanceof server.DriveError)
+                throw new DriveApiError(error.message, error.code, error.status);
+            throw error;
+        }) as Promise<T>;
+    };
+    const api = {
+        workspace: async () => ({ ...(await server.getWorkspace(owner.userId)), grant }),
+        children: (_ws: string, id: string, after?: string) =>
+            asked('children', id, server.listChildren(owner.userId, ws, id, after)),
+        startRotation: (_ws: string, id: string) =>
+            asked('start', id, server.startRotation(owner.userId, ws, id)),
+        rotationWork: (_ws: string, id: string, after?: string | null) =>
+            asked('work', after ?? 'top', server.rotationWork(owner.userId, ws, id, after)),
+        rotateNodes: async (_ws: string, id: string, nodes: server.RotatedNodeWire[]) => {
+            await hooks.beforeBatch(nodes.map((node) => node.id));
+            return asked('rotate', id, server.rotateNodes(owner.userId, ws, id, nodes));
+        },
+    } as unknown as DriveApi;
+    const worker = { answer: call as (operation: string, input: unknown) => Promise<unknown> };
+    const rpc = (async (operation: string, input: unknown) => {
+        if (operation === 'driveRotateNodes')
+            tried.push(...(input as { nodes: { id: string }[] }).nodes.map((node) => node.id));
+        return worker.answer(operation, input);
+    }) as Rpc;
+    const client = createDriveClient(rpc, api, { signers: async () => ({}) });
+    await client.open(owner.userId);
+    return { client, api, requests, tried, hooks, worker };
+}
+
+const changeKeys = (client: Awaited<ReturnType<typeof browser>>['client']) =>
+    client.rotate(shared as never).catch((error: unknown) => error);
+
+/* Which of `nodes` have the running change's keys, and open with them on a device that never saw any of it. */
+async function rekeyed(...nodes: NodeView[]) {
+    const { rotation } = await server.getWorkspace(owner.userId);
+    const fresh = createDriveClient((await unlocked()) as Rpc, (await browser()).api, {
+        signers: async () => ({}),
+    });
+    await fresh.open(owner.userId);
+    const names: string[] = [];
+    for (const node of nodes) {
+        const { folder: row } = await fresh.listFolder(node.id);
+        if (row.keyEpoch === rotation!.targetEpoch && !row.openError) names.push(row.name);
+    }
+    return names;
+}
+
+describe('a key change among items that don’t open', () => {
+    test('re-keys everything that opens below a page and more of them, then says how many don’t', async () => {
+        await plant(shared, 250);
+        const plans = await folder(shared, 'Plans');
+        const drafts = await folder(plans, 'Drafts');
+        const old = await folder(drafts, 'Old');
+
+        const { client, requests } = await browser();
+        const stopped = await changeKeys(client);
+
+        // The editor held every one of these keys.
+        expect(await rekeyed(shared, plans, drafts, old)).toEqual([
+            'Project',
+            'Plans',
+            'Drafts',
+            'Old',
+        ]);
+        expect(stopped).toBeInstanceOf(RotationUnopenedError);
+        expect(stopped).toMatchObject({ items: 250, whole: false });
+        // Still the server's to finish: another device, or a later one, takes it up.
+        expect((await server.getWorkspace(owner.userId)).rotation?.nodeId).toBe(shared.id);
+        // Passed on the way down and once more at the end, never started over at each folder.
+        expect(requests.filter(({ what }) => what === 'work').length).toBeLessThanOrEqual(12);
+    });
+
+    test('asks nothing for what is inside one, page after page', async () => {
+        const [broken] = await plant(shared, 1);
+        const inside = await plant({ id: broken!, keyEpoch: 1 }, 650);
+        const deep = await folder(await folder(shared, 'Plans'), 'Drafts');
+
+        const { client, requests, tried } = await browser();
+        const stopped = await changeKeys(client);
+
+        expect(await rekeyed(deep)).toEqual(['Drafts']);
+        // One item doesn't open; the 650 in it are part of it.
+        expect(stopped).toMatchObject({ name: 'RotationUnopenedError', items: 1 });
+        expect(tried.filter((id) => inside.includes(id))).toEqual([]);
+        expect(requests.filter(({ of }) => of === broken)).toEqual([]);
+        // Each page of them read once while there was something to do, and once more at the end.
+        const pages = requests.filter(({ what, of }) => what === 'work' && of !== 'top');
+        expect(pages.length).toBeLessThanOrEqual(8);
+    });
+
+    test('goes past an item renamed to noise, and what is in it, without counting what is only late', async () => {
+        await plant(shared, 210);
+        const renamed = await folder(shared, 'Renamed');
+        await server.renameNode(editor.userId, owner.workspaceId, renamed.id, {
+            metadataVersion: 1,
+            keyEpoch: 1,
+            ...garbageName(renamed.id, 2),
+        });
+        const inRenamed = await folder(renamed, 'In it');
+        const moving = await folder(shared, 'Moving');
+        const inMoving = await folder(moving, 'In that');
+
+        const { client, hooks } = await browser();
+        // Another device changes it just before its turn, twice: refused as stale both times.
+        let refusals = 0;
+        hooks.beforeBatch = async (ids) => {
+            if (!ids.includes(moving.id) || refusals === 2) return;
+            refusals++;
+            await server.trashNode(owner.userId, owner.workspaceId, moving.id);
+            await server.restoreNode(owner.userId, owner.workspaceId, moving.id);
+        };
+        const stopped = await changeKeys(client);
+
+        expect(refusals).toBe(2);
+        expect(await rekeyed(moving, inMoving)).toEqual(['Moving', 'In that']);
+        expect(stopped).toMatchObject({ name: 'RotationUnopenedError', items: 211 });
+        expect(await rekeyed(inRenamed)).toEqual([]);
+    });
+
+    test('tries again what failed for any other reason, and never counts it', async () => {
+        await plant(shared, 210);
+        const plans = await folder(shared, 'Plans');
+        const drafts = await folder(plans, 'Drafts');
+
+        const { client, worker } = await browser();
+        const answer = worker.answer;
+        let failures = 0;
+        worker.answer = async (operation, input) => {
+            const result = (await answer(operation, input)) as {
+                nodes: { id: string; error?: string }[];
+            };
+            if (operation !== 'driveRotateNodes' || failures === 2) return result;
+            return {
+                ...result,
+                nodes: result.nodes.map((node) => {
+                    if (node.id !== plans.id) return node;
+                    failures++;
+                    // As the worker answers what isn't the envelope's doing.
+                    return { id: node.id, error: 'This item could not be rotated.' };
+                }),
+            };
+        };
+        const stopped = await changeKeys(client);
+
+        expect(failures).toBe(2);
+        expect(await rekeyed(plans, drafts)).toEqual(['Plans', 'Drafts']);
+        expect(stopped).toMatchObject({ name: 'RotationUnopenedError', items: 210 });
+    });
+
+    test('never takes an item in a newer format for one that doesn’t open', async () => {
+        await plant(shared, 1);
+        const newer = await folder(shared, 'Newer');
+        const { client, api, tried } = await browser();
+        const work = api.rotationWork.bind(api);
+        api.rotationWork = async (...args) => {
+            const page = await work(...args);
+            return {
+                ...page,
+                nodes: page.nodes.map((n) => (n.id === newer.id ? { ...n, envelopeSuite: 2 } : n)),
+            };
+        };
+        const stopped = await changeKeys(client);
+        // Another version of the app opens it: worth trying again, so never said to be beyond it.
+        expect(stopped).toBeInstanceOf(Error);
+        expect(stopped).not.toBeInstanceOf(RotationUnopenedError);
+        expect(tried).not.toContain(newer.id);
+    });
+
+    test('says so at once when the item itself doesn’t open', async () => {
+        const inside = await folder(shared, 'Plans');
+        const elsewhere = await folder(shared, 'Elsewhere');
+        await server.moveNode(editor.userId, owner.workspaceId, inside.id, {
+            parentId: elsewhere.id,
+            parentKeyEpoch: 1,
+            keyEnvelope: b64(randomBytes(72)),
+        });
+        await plant({ id: inside.id, keyEpoch: 1 }, 450);
+        const { client, requests } = await browser(await unlocked());
+        const stopped = await client.rotate(inside as never).catch((error: unknown) => error);
+        expect(stopped).toMatchObject({ name: 'RotationUnopenedError', whole: true });
+        expect(requests.filter(({ what }) => what === 'work')).toHaveLength(1);
+    });
+});
+
+describe('a key change resumed among items that don’t open', () => {
+    /* Broken off once `until` has its new keys: the next batch is lost on its way. */
+    async function brokenOffAfter(until: NodeView) {
+        const { client, hooks } = await browser();
+        let reached = false;
+        hooks.beforeBatch = async (ids) => {
+            if (reached) throw new TypeError('Failed to fetch');
+            reached = ids.includes(until.id);
+        };
+        // Out of reach: not a word on what opens.
+        expect(await changeKeys(client)).toMatchObject({ message: 'Failed to fetch' });
+    }
+
+    test('by another device ends as the first would have, and is still there to resume', async () => {
+        await plant(shared, 250);
+        const plans = await folder(shared, 'Plans');
+        const drafts = await folder(plans, 'Drafts');
+        await brokenOffAfter(plans);
+        expect(await rekeyed(drafts)).toEqual([]);
+
+        const { client } = await browser(await unlocked());
+        expect(client.pendingRotation()).toMatchObject({ nodeId: shared.id });
+        const stopped = await client.resumeRotation().catch((error: unknown) => error);
+        expect(stopped).toMatchObject({ name: 'RotationUnopenedError', items: 250 });
+        expect(await rekeyed(plans, drafts)).toEqual(['Plans', 'Drafts']);
+        expect(client.pendingRotation()).toMatchObject({ nodeId: shared.id });
+        // Nothing left to do: once through the work, and no more.
+        const { client: later, requests } = await browser(await unlocked());
+        await expect(later.resumeRotation()).rejects.toBeInstanceOf(RotationUnopenedError);
+        expect(requests.filter(({ what }) => what === 'work')).toHaveLength(2);
+    });
+
+    /* Neither folder is work itself, so only its own row says what became of it. */
+    test.each([
+        ['made since that doesn’t open', { name: 'RotationUnopenedError', items: 1 }],
+        ['in the Trash', { name: 'Error' }],
+    ])('goes past what is in a folder %s, and re-keys the rest', async (what, stops) => {
+        const ws = owner.workspaceId;
+        const plans = await folder(shared, 'Plans');
+        const inPlans = await folder(plans, 'In Plans');
+        const other = await folder(shared, 'Other');
+        const deep = await folder(await folder(other, 'In Other'), 'Deep');
+        await brokenOffAfter(plans);
+        if (what === 'in the Trash') await server.trashNode(owner.userId, ws, plans.id);
+        else {
+            // Made under a folder the change has reached, at an epoch past its target, and an old item moved in.
+            const { children } = await server.listChildren(owner.userId, ws, shared.id);
+            const parentKeyEpoch = children.find((node) => node.id === other.id)!.keyEpoch;
+            const { id, seed } = minted('node', ws);
+            const made = {
+                ...(await seal(id, 'Noise', { id: other.id, keyEpoch: 1 })),
+                idSeed: seed,
+            };
+            const keyEpoch = parentKeyEpoch + 1;
+            const noise = { keyEpoch, parentKeyEpoch, keyEnvelope: b64(randomBytes(72)) };
+            await server.createFolders(owner.userId, ws, [
+                { ...made, ...noise, parentId: other.id },
+            ]);
+            await server.moveNode(owner.userId, ws, inPlans.id, {
+                parentId: id,
+                parentKeyEpoch: keyEpoch,
+                keyEnvelope: b64(randomBytes(72)),
+            });
+        }
+
+        const { client, tried } = await browser(await unlocked());
+        expect(await client.resumeRotation().catch((error: unknown) => error)).toMatchObject(stops);
+        expect(await rekeyed(deep)).toEqual(['Deep']);
+        if (what !== 'in the Trash') expect(tried).not.toContain(inPlans.id);
+    });
+});

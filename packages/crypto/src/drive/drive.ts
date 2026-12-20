@@ -1,5 +1,5 @@
 import sodium from 'libsodium-wrappers';
-import { CryptoError } from '../primitives/errors';
+import { CryptoError, UnopenedError } from '../primitives/errors';
 import { paddedLength } from '../primitives/padding';
 import { encryptKey, decryptKey } from '../primitives/aead';
 import { encode } from '../primitives/keys';
@@ -478,7 +478,7 @@ export async function openMetadata(
     } catch (error) {
         // A bad context is reported as such; only a failed decrypt reads as damage.
         if (error instanceof CryptoError) throw error;
-        throw new CryptoError('This item could not be opened. It may be damaged.');
+        throw new UnopenedError('This item could not be opened. It may be damaged.');
     }
     let parsed: unknown;
     try {

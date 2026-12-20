@@ -73,6 +73,7 @@ import {
 import { MAX_FOLDER_BATCH, ROOT_NAME } from './protocol';
 import { rotationParts } from './rotation-parts';
 import { holdFolder, takeFolders } from './walk-holds';
+import { createWalkPages } from './walk-pages';
 import {
     isBehind,
     isUnsent,
@@ -626,6 +627,29 @@ export class RotationRefusedError extends Error {
 }
 
 /*
+ * A key change that gave new keys to everything it could open, and stopped at what it can't: an
+ * item whose envelopes fail their authentication, and whatever is inside it. The change stays open
+ * on the server, and trying again finds the same.
+ */
+export class RotationUnopenedError extends Error {
+    override name = 'RotationUnopenedError';
+    constructor(
+        /* How many items don't open, those inside them not counted. */
+        readonly items: number,
+        /* The item the change is of doesn't open, so nothing in it has new keys. */
+        readonly whole: boolean,
+    ) {
+        super(
+            whole
+                ? 'This item doesn’t open, so its keys couldn’t be changed.'
+                : items === 1
+                  ? 'One item inside doesn’t open, so its keys couldn’t be changed.'
+                  : `${items} items inside don’t open, so their keys couldn’t be changed.`,
+        );
+    }
+}
+
+/*
  * A share or link the server made whose note in the owner's sharing ledger then failed: it opens
  * now, but a later rotation won't seal it again, so it closes then. Carries what was made, which a
  * caller must treat as granted (a cleaned copy shared this way is never deleted again).
@@ -832,6 +856,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * than the one an operation needs (`holdsKey`).
      */
     const openedNodes = new Map<string, { epoch: number; previous: number | null }>();
+    /* Rows whose own key failed its authentication as they were opened (`Unopened`): a key change tries nothing under one. */
+    const unopenedKeys = new WeakSet<DriveNode>();
     function holdsKey(nodeId: string, epoch: number) {
         const held = openedNodes.get(nodeId);
         return held !== undefined && (held.epoch === epoch || held.previous === epoch);
@@ -977,7 +1003,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     previous: node.prevKeyEnvelope ? (node.prevKeyEpoch ?? null) : null,
                 });
             const metadata = 'metadata' in result ? (result.metadata ?? null) : null;
-            return {
+            const row: DriveNode = {
                 ...node,
                 metadata,
                 content: 'content' in result ? (result.content ?? null) : null,
@@ -985,6 +1011,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 openError: result.error ?? null,
                 integrity: pending && !result.error ? PENDING : (checked.get(node.id) ?? null),
             };
+            if ('unopened' in result && result.unopened === 'key') unopenedKeys.add(row);
+            return row;
         });
     }
 
@@ -4520,8 +4548,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // Whether this walk already put back the empty list a batch made for an unreadable one.
         let listPutBack = false;
         let done = 0;
-        let cursor: string | null = null;
-        let idle = 0;
+        // Which page of the work is next, and what doesn't open and is passed (walk-pages.ts).
+        const pages = createWalkPages(rootId);
+        // The round each parent was last listed in: one that stays shut isn't listed again for every page.
+        const listed = new Map<string, number>();
         // A node the worker would not carry into the new tree (design 2.10): only a manager clears it.
         let notCarried = false;
         // A family-folder node with shares or links, which family folders do not take (design 3.4).
@@ -4531,21 +4561,23 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // stopped for it would leave someone removed with the old keys for longer.
             await admitQueued(ws);
             const work: RotationWork | null = await api
-                .rotationWork(ws, rootId, cursor)
+                .rotationWork(ws, rootId, pages.cursor())
                 .catch((error: unknown) => {
                     if (isBehind(error)) return null;
                     throw error;
                 });
             if (!work) continue;
             if (work.done) break;
-            if (!work.nodes.length) {
-                cursor = null;
-                if (++idle > 3) throw new Error('The rotation could not finish. Try again.');
-                continue;
-            }
             remember(work.nodes);
-            if (group && options.familyShares) family = await familyCarryInput(ws, mark);
-            const open = deferChildren(work.nodes);
+            // Never sent in a format this client doesn't read, which would look like one that doesn't open.
+            const tried = new Set(
+                pages
+                    .worthTrying(work.nodes)
+                    .filter(
+                        (n) => (n.envelopeSuite ?? DRIVE_ENVELOPE_SUITE) === DRIVE_ENVELOPE_SUITE,
+                    ),
+            );
+            let open = deferChildren(work.nodes).filter((n) => tried.has(n));
             // Parents not opened on this device at the epochs their children need (a resumed
             // rotation, a deep subtree, one another device re-keyed first, one opened from the
             // device's older copy): listing a parent opens it under the key the server holds and,
@@ -4553,12 +4585,35 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // under and is wrapped again under the target.
             const parents = new Set<string>();
             for (const n of open) {
-                if (n.parentId === null) continue;
+                if (n.parentId === null || listed.get(n.parentId) === pages.round()) continue;
                 const needs =
                     n.id === rootId ? [n.parentKeyEpoch] : [n.parentKeyEpoch, targetEpoch];
                 if (!needs.every((epoch) => holdsKey(n.parentId!, epoch))) parents.add(n.parentId);
             }
-            for (const parentId of parents) await listFolder(parentId);
+            for (const parentId of parents) {
+                listed.set(parentId, pages.round());
+                const chain = await listFolder(parentId).then(
+                    ({ ancestors, folder }) => [...ancestors, folder],
+                    (error: unknown) => {
+                        // In the Trash, or gone: what is in it waits, and the rest goes on.
+                        if (error instanceof DriveApiError && [404, 409].includes(error.status))
+                            return [];
+                        throw error;
+                    },
+                );
+                // The highest one that doesn't open, if its own key is why: nothing below it opens either.
+                const at = chain.findIndex((folder) => folder.openError);
+                if (at >= 0 && unopenedKeys.has(chain[at]!))
+                    pages.shut(chain[at]!, chain.slice(at + 1));
+            }
+            if (parents.size) open = pages.worthTrying(open);
+            // Nothing here can take a new key: on to the next page, with nothing more asked for it.
+            if (!open.length) {
+                pages.walked(work, new Set());
+                if (pages.end()) break;
+                continue;
+            }
+            if (group && options.familyShares) family = await familyCarryInput(ws, mark);
             // A family folder's walk refuses any share or link the server lists on a node, the
             // walker's own included (design 3.4): none is made there, so none is sealed again or
             // filtered down to the ledger's and the rest left to close. The worker and the core
@@ -4702,6 +4757,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     if (result.error !== undefined) {
                         if (result.error === NOT_CARRIED) notCarried = true;
                         if (result.error === SHARED_IN_FAMILY) shared = true;
+                        if (result.unopened) pages.shut(source);
                         continue;
                     }
                     if (!result.rewrap && !result.metadataSignature && !result.metadataRekey)
@@ -4807,7 +4863,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 }
                 // What the server refused may be another device's now, under a key this worker
                 // never held: opened again from the server before anything is wrapped under it.
-                for (const n of sending) if (!kept.has(n.id)) openedNodes.delete(n.id);
+                for (const n of sending)
+                    if (!kept.has(n.id)) {
+                        openedNodes.delete(n.id);
+                        listed.delete(n.id);
+                    }
                 for (const n of work.nodes)
                     if (kept.has(n.id))
                         openedNodes.set(n.id, {
@@ -4822,25 +4882,24 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 listPutBack = (await keepListAfter(ws, listAfter, listPutBack)) || listPutBack;
             done += applied;
             onProgress?.(done);
-            idle = applied ? 0 : idle + 1;
-            if (idle > 3)
-                throw new Error(
-                    shared
-                        ? 'An item in this family folder has a share or link this device couldn’t check, so its keys weren’t changed. End it in Shared outside the family, then the key change finishes.'
-                        : notCarried
-                          ? 'One item in this folder can’t take the new keys. A manager can move it to Trash and delete it forever, then the key change finishes.'
-                          : 'The rotation could not finish. Try again.',
-                );
-            // Everything applied: continue past the batch; otherwise (a refusal, or children held
-            // back for a later batch) start over so parents come first.
-            cursor = applied === work.nodes.length ? work.nextCursor : null;
+            pages.walked(work, kept);
+            if (pages.end()) break;
         }
+        if (pages.end() === 'late')
+            throw new Error(
+                shared
+                    ? 'An item in this family folder has a share or link this device couldn’t check, so its keys weren’t changed. End it in Shared outside the family, then the key change finishes.'
+                    : notCarried
+                      ? 'One item in this folder can’t take the new keys. A manager can move it to Trash and delete it forever, then the key change finishes.'
+                      : 'Some items couldn’t get new keys yet.',
+            );
         // Envelopes changed under every folder: what this client listed is stale.
         openedNodes.clear();
         // Never more from removed people than were carried, whatever a partial batch counted twice.
         carriedReport.fromRemoved = Math.min(carriedReport.fromRemoved, carriedReport.carried);
         if (family && (carriedReport.carried || carriedReport.ended))
             options.familyShares?.onCarried?.(carriedReport);
+        if (pages.end()) throw new RotationUnopenedError(pages.unopened(), pages.isShut(rootId));
         return { rotated: done };
     }
     /*

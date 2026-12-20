@@ -1434,6 +1434,18 @@ The distinction matters because the tree moves while a rotation runs:
 - Judged by their own epoch both would be skipped, and clearing the parent's old key would strand them.
 - Judged by the parent-key epoch both are visited and rewrapped, keys unchanged.
 
+### What doesn't open
+
+An editor can leave items in a shared folder that open for nobody, and the server can't tell. They can't take a new key, so they stay in the work for good. Every client goes past them, so what comes after them still gets its new keys.
+
+On the web (`packages/drive/src/walk-pages.ts`):
+
+- **Passed for the rest of the walk:** an item whose key, name or a version fails its authentication, and everything inside it. Nothing more is asked for what is inside.
+- **Tried again:** anything else, such as a parent not re-keyed yet, an item changed meanwhile, a folder in the Trash or a newer format. Only those pages are read again, four rounds in a row with nothing re-keyed at most.
+- **A failed request** ends the walk and says nothing of any item.
+
+When only items that don't open are left, the walk stops. The rotation stays open on the server, the person is told how many there are, and the tab doesn't try again until their files are next opened.
+
 ### Moves while a rotation runs
 
 - A node cannot leave the subtree while the rotation runs.

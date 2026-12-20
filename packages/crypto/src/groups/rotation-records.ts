@@ -179,6 +179,12 @@ export type RotatedRecord = {
     rekey: RekeyOut | null;
     dropOrigin?: true;
 };
+/*
+ * What of an item fails its authentication (UnopenedError), so that no later try opens it either:
+ * its key under its parent's, or its key opens and its name or a version doesn't. Absent for any
+ * other failure (a key not held, a format not read), which says nothing of the item.
+ */
+export type Unopened = 'key' | 'contents';
 export type RotatedNode =
     | {
           id: string;
@@ -199,7 +205,7 @@ export type RotatedNode =
           rewrap?: true;
           error?: undefined;
       }
-    | { id: string; error: string };
+    | { id: string; error: string; unopened?: Unopened };
 
 /*
  * The open identity a rotation signs with, as the session holds it at each

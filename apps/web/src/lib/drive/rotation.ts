@@ -1,4 +1,9 @@
-import { RotationRefusedError, sameAsShown, type DriveNode } from '@hushos/drive/client';
+import {
+    RotationRefusedError,
+    RotationUnopenedError,
+    sameAsShown,
+    type DriveNode,
+} from '@hushos/drive/client';
 import type { QueryClient } from '@tanstack/react-query';
 import { toast } from '@/components/ui/toast';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
@@ -83,9 +88,26 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
             void rotationSettled().then(() => resumePendingRotation(queryClient));
             return;
         }
+        const item = change.nodeId ? driveClient.catalogued(change.nodeId) : null;
+        const name = item && !item.openError ? item.name : null;
+        // What doesn't open won't the next time either: everything else has its new keys, so nothing
+        // is tried again from here, and nothing is said to be.
+        if (error instanceof RotationUnopenedError) {
+            toast.add({
+                type: 'error',
+                title: name
+                    ? `Some keys in “${name}” weren’t changed`
+                    : 'Some keys weren’t changed',
+                description: error.whole
+                    ? error.message
+                    : `${error.message} Everything else has new keys.`,
+                // Said once, so there is time to read it.
+                timeout: 8_000,
+            });
+            return;
+        }
         const last = attempt >= RETRY_DELAYS_MS.length;
         if (attempt === 0 || last) {
-            const name = change.nodeId && driveClient.catalogued(change.nodeId)?.name;
             toast.add({
                 type: 'error',
                 title: name
@@ -93,7 +115,7 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
                     : 'Stopping access didn’t finish',
                 description: `${driveError(error)} ${
                     last
-                        ? 'HushOS finishes it the next time you open your files.'
+                        ? 'HushOS tries again the next time you open your files.'
                         : 'HushOS tries again shortly.'
                 }`,
             });

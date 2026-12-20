@@ -965,4 +965,101 @@ describe('rotation', () => {
         // "Saved" by someone the owner never checked: that is an unknown signer, so re-sealed.
         expect(await verdictAfter(STRANGER, savedByStranger, 8)).toBe('resealed');
     }, 60_000);
+
+    /*
+     * A key change passes what doesn't open for good, and tries anything else again. Told apart
+     * wrongly, an item someone can still open keeps the keys of the person who was stopped.
+     */
+    test('says what of a node fails its authentication, and nothing of one it couldn’t try', async () => {
+        const root = crypto.getRandomValues(new Uint8Array(32));
+        const grant = await createWorkspaceGrant(root, USER, WS, 1);
+        const identity = await createIdentity(root, USER);
+        const unlocked = async (name: string) => {
+            const call = await device(USER, root, name);
+            await call('driveOpenWorkspace', { userId: USER, workspaceId: WS, grant });
+            await call('identityOpen', { userId: USER, identity });
+            return call;
+        };
+        const { nodes: made } = (await (
+            await unlocked('maker')
+        )('driveCreateNodes', {
+            workspaceId: WS,
+            nodes: [
+                { id: A, parentId: WS, parentKeyEpoch: 1, keyEpoch: 1 },
+                { id: B, parentId: A, parentKeyEpoch: 1, keyEpoch: 2 },
+            ].map((node) => ({ ...node, kind: 'folder' as const, metadata: meta('a name') })),
+        })) as { nodes: { keyEnvelope: string; metadataEnvelope: string }[] };
+        const [a, b] = made as [(typeof made)[number], (typeof made)[number]];
+        const noise = (length: number) => encode(crypto.getRandomValues(new Uint8Array(length)));
+        const version = (contentSuite: number) => ({
+            id: VERSION,
+            objectId: OBJECT,
+            contentKeyEnvelope: noise(84),
+            contentSuite,
+            plaintextSize: 5,
+            signer: null,
+            signature: null,
+        });
+        const rowA = {
+            id: A,
+            parentId: WS,
+            parentKeyEpoch: 1,
+            keyEpoch: 1,
+            metadataVersion: 1,
+            ...a,
+        };
+        const rowB = {
+            id: B,
+            parentId: A,
+            parentKeyEpoch: 1,
+            keyEpoch: 2,
+            metadataVersion: 1,
+            ...b,
+        };
+        const told = async (changed: object, parentOpen = true) => {
+            // A device of its own each time: a key held from before would hide a bad envelope.
+            const call = await unlocked(crypto.randomUUID());
+            if (parentOpen) await call('driveOpenNodes', { workspaceId: WS, nodes: [rowA] });
+            const { nodes } = (await call('driveRotateNodes', {
+                workspaceId: WS,
+                targetEpoch: 9,
+                granterUserId: USER,
+                signers: {},
+                nodes: [
+                    {
+                        ...rowB,
+                        kind: 'folder',
+                        wrappedParentKeyEpoch: 1,
+                        metadataSigner: null,
+                        metadataSignature: null,
+                        versions: [],
+                        shares: [],
+                        links: [],
+                        ...changed,
+                    },
+                ],
+            })) as { nodes: { error?: string; unopened?: string }[] };
+            return nodes[0]!.error === undefined ? 're-keyed' : (nodes[0]!.unopened ?? 'not said');
+        };
+        expect(await told({})).toBe('re-keyed');
+        expect(await told({ keyEnvelope: noise(72) })).toBe('key');
+        expect(await told({ metadataEnvelope: noise(24 + 256 + 16) })).toBe('contents');
+        expect(await told({ versions: [version(3)] })).toBe('contents');
+        // The folder above not opened here yet, and a file stored in a later format.
+        expect(await told({}, false)).toBe('not said');
+        expect(await told({ versions: [version(99)] })).toBe('not said');
+
+        // A listing says it too: what is under a folder whose own key doesn't open isn't tried.
+        const reader = await unlocked('reader');
+        const listed = async (row: object) => {
+            const { nodes } = (await reader('driveOpenNodes', {
+                workspaceId: WS,
+                nodes: [rowA, { ...rowB, ...row }],
+            })) as { nodes: { unopened?: string }[] };
+            return nodes[1]!.unopened;
+        };
+        expect(await listed({ keyEnvelope: noise(72) })).toBe('key');
+        expect(await listed({ metadataEnvelope: noise(24 + 256 + 16) })).toBe('contents');
+        expect(await listed({})).toBeUndefined();
+    });
 });

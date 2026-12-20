@@ -1,5 +1,5 @@
 import { guardRowId, openGuardRow, sealGuardRow, type GuardRowKind } from './trust/contact-guard';
-import { CryptoError, RefusedError } from './primitives/errors';
+import { CryptoError, RefusedError, UnopenedError } from './primitives/errors';
 import { sameBytes } from './primitives/canonical';
 import { recoveryStepKey, signTwoStepPhrase } from './account/two-step';
 import { checkPassword, normalizePassword } from './primitives/password';
@@ -74,6 +74,7 @@ import {
     type RotateNodeInput,
     type RotatedNode,
     type ServedRekey,
+    type Unopened,
 } from './groups/rotation-records';
 import { FAMILY_FOLDER, createAreaLedger } from './groups/area-ledger';
 import {
@@ -920,10 +921,17 @@ export type {
     RotatedNode,
     RotatedRecord,
     ServedRekey,
+    Unopened,
 } from './groups/rotation-records';
 export type DriveOpenedNode =
     | { id: string; metadata: NodeMetadata; content?: DriveContentInfo | null; error?: undefined }
-    | { id: string; metadata?: undefined; content?: undefined; error: string };
+    | {
+          id: string;
+          metadata?: undefined;
+          content?: undefined;
+          error: string;
+          unopened?: Unopened;
+      };
 export type DriveOpenedVersion =
     | ({ id: string; error?: undefined } & DriveContentInfo)
     | { id: string; error: string };
@@ -1810,12 +1818,18 @@ export function createCryptoSession() {
         if (!identityKey) throw new CryptoError('Open your identity first.');
         return { userId: identityKey.userId, signingKey: identityKey.signingKey, hybridKeys };
     }
+    /* What of an item failed its authentication, if that is what went wrong (`Unopened`). */
+    function unopenedOf(error: unknown, keyOpened: boolean): { unopened?: Unopened } {
+        if (!(error instanceof UnopenedError)) return {};
+        return { unopened: keyOpened ? 'contents' : 'key' };
+    }
     async function rotateOne(
         workspaceId: string,
         targetEpoch: number,
         granterUserId: string | null,
         node: RotateNodeInput,
         judge: RecordJudge,
+        keyed: { opened: boolean },
         carried?: ReadonlySet<string>,
     ): Promise<RotatedNode> {
         const nodeId = node.id;
@@ -1823,8 +1837,9 @@ export function createCryptoSession() {
             workspaceId,
             node,
             targetEpoch,
-            ({ old, fresh, parentKey }) =>
-                rekeyNode({
+            ({ old, fresh, parentKey }) => {
+                keyed.opened = true;
+                return rekeyNode({
                     workspaceId,
                     targetEpoch,
                     granterUserId,
@@ -1834,7 +1849,8 @@ export function createCryptoSession() {
                     fresh,
                     parentKey,
                     ...(carried ? { carried } : {}),
-                }),
+                });
+            },
         );
         if (!rotated.rewrap) return rotated.result;
         // Already at the target, only wrapped under an unrotated parent: the same key, rewrapped.
@@ -2819,6 +2835,8 @@ export function createCryptoSession() {
                 }
                 const out: RotatedNode[] = [];
                 for (const node of message.input.nodes) {
+                    // Whether its own key opened: what fails its authentication after it is under it.
+                    const keyed = { opened: false };
                     try {
                         let sent = node;
                         let carried: ReadonlySet<string> | undefined;
@@ -2841,6 +2859,7 @@ export function createCryptoSession() {
                                 granterUserId,
                                 sent,
                                 judge,
+                                keyed,
                                 carried,
                             ),
                         );
@@ -2851,6 +2870,7 @@ export function createCryptoSession() {
                                 error instanceof CryptoError
                                     ? error.message
                                     : 'This item could not be rotated.',
+                            ...unopenedOf(error, keyed.opened),
                         });
                     }
                 }
@@ -3073,10 +3093,12 @@ export function createCryptoSession() {
                 const { workspaceId } = message.input;
                 const nodes: DriveOpenedNode[] = [];
                 for (const node of message.input.nodes) {
+                    let keyOpened = false;
                     try {
                         // The key, held rooted as its path is, and the area made writable
                         // only by a root its member list committed to (area-ledger.ts).
                         const key = await ledger.openListedNode(workspaceId, node);
+                        keyOpened = true;
                         const metadata = await openMetadata(decode(node.metadataEnvelope), key, {
                             workspaceId,
                             nodeId: node.id,
@@ -3109,6 +3131,7 @@ export function createCryptoSession() {
                                 error instanceof CryptoError
                                     ? error.message
                                     : 'This item could not be opened.',
+                            ...unopenedOf(error, keyOpened),
                         });
                     }
                 }
