@@ -193,6 +193,46 @@ export async function dragOnto(page: Page, source: Locator, target: Locator, say
     await expect(card).toHaveCount(0);
 }
 
+/*
+ * What someone with edit access can send who writes their own request: `name`, in the folder `page` is
+ * at, moved into `into` beside it, with noise for its key. The server can't tell.
+ */
+export async function moveWithNoise(page: Page, name: string, into: string) {
+    const idOf = async (each: string) =>
+        (await page
+            .locator('[data-node-id]')
+            .filter({ has: page.getByText(each, { exact: true }) })
+            .getAttribute('data-node-id'))!;
+    const [item, folder] = [await idOf(name), await idOf(into)];
+    type Listing = {
+        folder: { workspaceId: string };
+        children: { id: string; keyEpoch: number }[];
+    };
+    let listing: Listing | undefined;
+    const listed = page.waitForResponse(async (response) => {
+        if (!response.ok() || !response.url().includes('/children')) return false;
+        const body = (await response.json()) as Listing;
+        if (!body.children.some((child) => child.id === item)) return false;
+        listing = body;
+        return true;
+    });
+    await page.reload();
+    await listed;
+    const epochOf = (id: string) => listing!.children.find((child) => child.id === id)!.keyEpoch;
+    const moved = await page.request.post(`/api/drive/nodes/${item}/parent`, {
+        headers: { origin: new URL(page.url()).origin, 'hushos-client': 'web/1' },
+        data: {
+            workspaceId: listing!.folder.workspaceId,
+            parentId: folder,
+            parentKeyEpoch: epochOf(folder),
+            keyEpoch: epochOf(item),
+            keyEnvelope: randomBytes(72).toString('base64url'),
+        },
+    });
+    expect(moved.status(), await moved.text()).toBe(200);
+    return { workspaceId: listing!.folder.workspaceId };
+}
+
 /* Opens the New folder dialog from the folder's Add menu. */
 export async function newFolder(page: Page) {
     await page.getByRole('button', { name: 'Add', exact: true }).click();

@@ -1,8 +1,8 @@
-import { randomBytes } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import {
     addContact,
     grip,
+    moveWithNoise,
     newContext,
     newFolder,
     openFolder,
@@ -66,41 +66,11 @@ test.afterAll(async () => {
     await carol.context().close();
 });
 
-/* Carol's own request for moving `name` into Trips, its key 72 bytes of noise. */
-async function garbageMove(name: string) {
-    const origin = new URL(carol.url()).origin;
-    const [album, trips] = await Promise.all(
-        [name, 'Trips'].map((each) => row(carol, each).getAttribute('data-node-id')),
-    );
-    const listed = carol.waitForResponse(
-        // Asked of her own drive first, which has no such folder.
-        (response) => response.ok() && response.url().includes('/children'),
-    );
-    await carol.reload();
-    const { folder, children } = (await (await listed).json()) as {
-        folder: { workspaceId: string };
-        children: { id: string; keyEpoch: number }[];
-    };
-    const epochOf = (id: string | null | undefined) =>
-        children.find((child) => child.id === id)!.keyEpoch;
-    const moved = await carol.request.post(`/api/drive/nodes/${album}/parent`, {
-        headers: { origin, 'hushos-client': 'web/1' },
-        data: {
-            workspaceId: folder.workspaceId,
-            parentId: trips,
-            parentKeyEpoch: epochOf(trips),
-            keyEpoch: epochOf(album),
-            keyEnvelope: randomBytes(72).toString('base64url'),
-        },
-    });
-    expect(moved.status(), await moved.text()).toBe(200);
-}
-
 test('a folder an editor broke opens again for its owner, with new keys, and says whose change it was', async () => {
     test.setTimeout(240_000);
     // The owner isn't looking: their browser finds it the next time it is open.
     await owner.goto('/');
-    await garbageMove('Album');
+    await moveWithNoise(carol, 'Album', 'Trips');
 
     await owner.goto(project);
     await openFolder(owner, 'Trips');

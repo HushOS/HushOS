@@ -303,7 +303,7 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
             `${LIB}/drive/restored`,
             `${LIB}/drive/rotation`,
         ],
-        specs: ['kept-items', 'sharing'],
+        specs: ['families', 'kept-items', 'sharing'],
     },
     { paths: [`${LIB}/api/groups`], specs: FAMILIES },
     { paths: [`${LIB}/api/admin`], specs: ['admin-storage', 'reports'] },

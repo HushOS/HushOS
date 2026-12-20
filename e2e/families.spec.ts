@@ -18,7 +18,9 @@ import {
     familyIdFromSidebar,
     familyItem,
     hydrated,
+    moveWithNoise,
     newContext,
+    newFolder,
     PASSWORD,
     registerAccount,
     rotationsDone,
@@ -59,7 +61,9 @@ import {
  * 4. Deleting a family folder: a manager deletes a second folder from its
  *    row's menu, it is gone for the other member too, and the removal that
  *    follows rotates only the folder that is left.
- * 5. Families off: no family row in the sidebar, no Family section in
+ * 5. A member's moves: a manager's browser confirms an honest one, puts right one sent
+ *    with noise for its key, and does so before Replace keys.
+ * 6. Families off: no family row in the sidebar, no Family section in
  *    Account, and the old families address says so.
  *
  * Whether families are on is this run's GROUPS_ENABLED (from the environment
@@ -1295,6 +1299,147 @@ test.describe.serial('removal, leaving and key changes', () => {
  * replaced in the same change. And the family-change floor (7.3): a tab from an older release
  * is refused family changes and served everything else.
  */
+/*
+ * What a member's moves replace in a family folder (docs/drive-design.md, "Envelopes kept after a move
+ * or a rename"): a manager's browser confirms the honest ones without a word, and puts right one whose
+ * key is noise.
+ */
+test.describe.serial('a member’s moves in a family folder', () => {
+    test.skip(!familiesOn, 'Families are off (GROUPS_ENABLED).');
+    let maya: Person;
+    let sam: Person;
+    let groupPath = '';
+    let workspaceId = '';
+    const family = 'Aune family';
+
+    /* What waits for a manager to check, as the server has it; a member isn't told. */
+    async function waiting(who: Person) {
+        const answer = await who.page.request.get(`/api/drive/workspaces/${workspaceId}/kept`, {
+            headers: { 'hushos-client': 'web/1' },
+        });
+        if (!answer.ok()) return answer.status();
+        return ((await answer.json()) as { items: unknown[] }).items.length;
+    }
+    async function makeFolder(who: Person, name: string) {
+        await newFolder(who.page);
+        await who.page.getByPlaceholder('Reports/2026').fill(name);
+        await who.page.keyboard.press('Enter');
+        await expect(fileRow(who.page, name)).toBeVisible({ timeout: 60_000 });
+    }
+    async function opensPhoto(who: Person) {
+        await openSubfolder(who, 'Album');
+        await fileRow(who.page, 'photo.txt').getByRole('link', { name: 'photo.txt' }).click();
+        await expect(who.page.locator('[data-slot=dialog-content]')).toContainText('Lofoten', {
+            timeout: 60_000,
+        });
+        await who.page.keyboard.press('Escape');
+    }
+
+    test.beforeAll(async ({ browser }) => {
+        test.setTimeout(400_000);
+        maya = await person(browser, 'Maya Aune');
+        sam = await person(browser, 'Sam Aune');
+        await createFamily(maya, family);
+        groupPath = new URL(maya.page.url()).pathname;
+        await invite(maya, sam.email);
+        await accept(sam, family);
+        await letThemIn(maya, sam, family);
+        await openFamilyFolder(maya, family, 'Family');
+        await makeFolder(maya, 'Album');
+        await makeFolder(maya, 'Trips');
+        await openSubfolder(maya, 'Album');
+        await upload(maya, 'photo.txt', 'Lofoten\n');
+    });
+    test.afterAll(async () => {
+        for (const who of [maya, sam]) await who?.page.context().close();
+    });
+
+    test('an honest one is confirmed by a manager’s browser, and nobody is told anything', async () => {
+        test.setTimeout(240_000);
+        // No manager's browser is in the app meanwhile.
+        await maya.page.goto('/');
+        await openFamilyFolder(sam, family, 'Family');
+        await upload(sam, 'from-sam.txt', 'Written by Sam\n');
+        const moved = sam.page.waitForResponse((response) =>
+            /\/nodes\/[0-9a-f-]+\/parent$/.test(new URL(response.url()).pathname),
+        );
+        await sam.page.getByRole('button', { name: 'More for from-sam.txt' }).click();
+        await sam.page.getByRole('menuitem', { name: /^Move(?: \S+)?$/ }).click();
+        const dialog = sam.page.locator('[data-slot=dialog-content]');
+        await dialog.getByRole('button', { name: 'Trips', exact: true }).click();
+        await dialog.getByRole('button', { name: 'Move here' }).click();
+        const { node } = (await (await moved).json()) as { node: { workspaceId: string } };
+        workspaceId = node.workspaceId;
+        expect([await waiting(sam), await waiting(maya)]).toEqual([403, 1]);
+
+        await openFamilyFolder(maya, family, 'Family');
+        await expect.poll(() => waiting(maya), { timeout: 120_000 }).toBe(0);
+        await openSubfolder(maya, 'Trips');
+        await expect(fileRow(maya.page, 'from-sam.txt')).toBeVisible({ timeout: 60_000 });
+        await expect(maya.page.locator('[data-restored]')).toHaveCount(0);
+    });
+
+    test('one whose key is noise is put right by a manager’s browser, which says whose change it was', async () => {
+        test.setTimeout(240_000);
+        await maya.page.goto('/');
+        await openFamilyFolder(sam, family, 'Family');
+        await moveWithNoise(sam.page, 'Album', 'Trips');
+        await openFamilyFolder(maya, family, 'Family');
+        await openSubfolder(maya, 'Trips');
+        await expect(fileRow(maya.page, 'Album').locator('[data-restored]')).toHaveText(
+            'Restored after Sam’s change',
+            { timeout: 120_000 },
+        );
+        await expect.poll(() => waiting(maya), { timeout: 120_000 }).toBe(0);
+        await opensPhoto(maya);
+        // For Sam too, under the folder's new key.
+        await openFamilyFolder(sam, family, 'Family');
+        await openSubfolder(sam, 'Trips');
+        await opensPhoto(sam);
+    });
+
+    test('Replace keys pressed while one waits goes after it, and everything opens', async () => {
+        test.setTimeout(300_000);
+        await openFamilyPage(maya, groupPath, family);
+        await openTechnical(maya.page);
+        const keys = maya.page.locator('[data-folder-keys="Family"]');
+        await expect(keys).toContainText('Key version 1', { timeout: 60_000 });
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => (release = resolve));
+        let asked = false;
+        await maya.page.route(/\/kept(\?|$)/, async (route) => {
+            asked = true;
+            await released;
+            await route.continue();
+        });
+        const sent: string[] = [];
+        maya.page.on('request', (request) => {
+            const what = /\/(parent|rotations)$/.exec(new URL(request.url()).pathname)?.[1];
+            if (what && request.method() === 'POST') sent.push(what);
+        });
+        await openFamilyFolder(sam, family, 'Family');
+        await openSubfolder(sam, 'Trips');
+        await makeFolder(sam, 'Later');
+        await moveWithNoise(sam.page, 'Album', 'Later');
+        // The family page hears of it from the folder's feed, and looks.
+        await expect.poll(() => asked, { timeout: 90_000 }).toBe(true);
+        await keys.getByRole('button', { name: 'Replace keys' }).click();
+        release();
+        await expect(maya.page.getByText('Replacing the keys of “Family”')).toBeVisible({
+            timeout: 120_000,
+        });
+        expect(sent.slice(0, 2)).toEqual(['parent', 'rotations']);
+        await expect(keys).toContainText('Key version 2', { timeout: 90_000 });
+        await expect.poll(() => waiting(maya), { timeout: 120_000 }).toBe(0);
+        for (const who of [maya, sam]) {
+            await openFamilyFolder(who, family, 'Family');
+            await openSubfolder(who, 'Trips');
+            await openSubfolder(who, 'Later');
+            await opensPhoto(who);
+        }
+    });
+});
+
 test.describe.serial('a member’s account changes', () => {
     test.skip(!familiesOn, 'Families are off (GROUPS_ENABLED).');
     let maya: Person;
