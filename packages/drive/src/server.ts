@@ -11,7 +11,7 @@ import {
     type UploadRow,
     type VersionRow,
 } from '@hushos/db';
-import { familySharesRepository } from '@hushos/db';
+import { familySharesRepository, keptRepository } from '@hushos/db';
 import {
     documentPadStep,
     METADATA_PAD_STEP,
@@ -19,7 +19,7 @@ import {
     partLength,
     validObjectSize,
 } from '@hushos/crypto/drive';
-import type { MadeNode, MoveOf, ShareRecordView } from './api';
+import type { KeptConfirmation, KeptPage, MadeNode, MoveOf, ShareRecordView } from './api';
 import { objectKey, primaryStore } from './storage';
 import { groupsEnv } from '@hushos/env/groups';
 import { storageEnv } from '@hushos/env/storage';
@@ -33,7 +33,9 @@ import {
     DRIVE_PROTOCOL_VERSION,
     KEY_ENVELOPE_BYTES,
     MAX_DEPTH,
+    KEPT_CONFIRMS_PER_MINUTE,
     MAX_FOLDER_BATCH,
+    MAX_KEPT_CONFIRM,
     MAX_TRASH_BATCH,
     MAX_PART_URLS_PER_REQUEST,
     RETIRED_SHARE_ENVELOPE_BYTES,
@@ -465,6 +467,15 @@ async function readableVersions(userId: string, workspaceId: string, ids: string
 const viewFor = (access: { shareId: string | null }) =>
     access.shareId ? (row: NodeRow) => granteeView(nodeView(row)) : nodeView;
 
+/*
+ * Nobody but a member is told an item's change number, which counts the owner's changes elsewhere,
+ * so nobody else may name one either: refusals would tell them where it stands.
+ */
+function requireOwnNumber(access: { shareId: string | null }, changeSeq: number | undefined) {
+    if (changeSeq !== undefined && access.shareId !== null)
+        throw new DriveError('invalid', 'Only the owner can name a change number here.');
+}
+
 const notFound = () => new DriveError('not-found', 'This item no longer exists.', 404);
 const rotating = () =>
     new DriveError(
@@ -507,6 +518,17 @@ function recordView(
           }
         : null;
 }
+/*
+ * A move or rename by someone else, of an item with KEPT_MAX keys or names waiting for its owner's
+ * device (packages/db/src/kept.ts). `forbidden`, as every released app shows this message for it and
+ * tries no more by itself.
+ */
+const keptFull = () =>
+    new DriveError(
+        'forbidden',
+        'This can’t be moved or renamed again until its owner or a family manager opens the latest HushOS.',
+        403,
+    );
 const trashed = () =>
     new DriveError('trashed', 'This item is in the trash. Restore it first.', 409);
 const topFolderPurge = () => new DriveError('invalid', 'The top folder cannot be deleted.', 409);
@@ -746,9 +768,13 @@ export async function renameNode(
         metadataEnvelope: string;
         /* Over the version the envelope will have: `metadataVersion + 1`. */
         metadataSignature: string;
+        /* The item's change number, from a member's device (see api.ts, SeenChange). */
+        changeSeq?: number;
     },
 ) {
-    const view = viewFor(await requireAccess(userId, workspaceId, nodeId, 'editor'));
+    const access = await requireAccess(userId, workspaceId, nodeId, 'editor');
+    requireOwnNumber(access, input.changeSeq);
+    const view = viewFor(access);
     const result = await driveRepository.renameNode({
         workspaceId,
         nodeId,
@@ -757,11 +783,13 @@ export async function renameNode(
         keyEpoch: input.keyEpoch,
         metadataEnvelope: metadataEnvelope(input.metadataEnvelope),
         metadataSignature: signature(input.metadataSignature),
+        changeSeq: input.changeSeq,
     });
     if (result.status === 'not-found') throw notFound();
     if (result.status === 'trashed') throw trashed();
     if (result.status === 'not-manager') throw notManagerToName();
     if (result.status === 'bad-signature') throw badSignature();
+    if (result.status === 'kept-full') throw keptFull();
     if (result.status === 'stale') throw stale({ node: view(result.node) });
     return { node: view(result.node) };
 }
@@ -770,7 +798,15 @@ export async function moveNode(
     userId: string,
     workspaceId: string,
     nodeId: string,
-    input: { parentId: string; parentKeyEpoch: number; keyEnvelope: string; keyEpoch?: number },
+    input: {
+        parentId: string;
+        parentKeyEpoch: number;
+        keyEnvelope: string;
+        keyEpoch?: number;
+        /* The item's change number, from a member's device (see api.ts, SeenChange). */
+        changeSeq?: number;
+        sameKey?: boolean;
+    },
 ) {
     const [source, destination] = await Promise.all([
         requireAccess(userId, workspaceId, nodeId, 'editor'),
@@ -779,6 +815,7 @@ export async function moveNode(
     // An editor holds no key outside the share: both ends must lie inside the same one.
     if (source.shareId !== destination.shareId)
         throw forbidden('Move it within the shared folder, or ask its owner to move it out.');
+    requireOwnNumber(source, input.changeSeq);
     const view = viewFor(source);
     const result = await driveRepository.moveNode({
         workspaceId,
@@ -788,10 +825,14 @@ export async function moveNode(
         parentKeyEpoch: input.parentKeyEpoch,
         keyEnvelope: keyEnvelope(input.keyEnvelope),
         keyEpoch: input.keyEpoch,
+        changeSeq: input.changeSeq,
+        sameKey: input.sameKey,
     });
     switch (result.status) {
         case 'ok':
             return { node: view(result.node) };
+        case 'kept-full':
+            throw keptFull();
         case 'not-found':
             throw notFound();
         case 'root':
@@ -991,7 +1032,13 @@ export async function restoreNode(
     userId: string,
     workspaceId: string,
     nodeId: string,
-    toRoot?: { parentKeyEpoch: number; keyEnvelope: string; keyEpoch?: number },
+    toRoot?: {
+        parentKeyEpoch: number;
+        keyEnvelope: string;
+        keyEpoch?: number;
+        changeSeq?: number;
+        sameKey?: boolean;
+    },
 ) {
     await requireMember(userId, workspaceId);
     const result = await driveRepository.restoreNode({
@@ -1003,12 +1050,16 @@ export async function restoreNode(
                   parentKeyEpoch: toRoot.parentKeyEpoch,
                   keyEnvelope: keyEnvelope(toRoot.keyEnvelope),
                   keyEpoch: toRoot.keyEpoch,
+                  changeSeq: toRoot.changeSeq,
+                  sameKey: toRoot.sameKey,
               }
             : undefined,
     });
     switch (result.status) {
         case 'ok':
             return { node: nodeView(result.node) };
+        case 'kept-full':
+            throw keptFull();
         case 'not-found':
             throw notFound();
         case 'not-trashed':
@@ -3354,7 +3405,85 @@ export async function changes(userId: string, workspaceId: string, since: number
         hasMore: page.hasMore,
         head: page.head,
         droppedThrough: page.droppedThrough,
+        // Read after the page: whatever a change on it left kept is in this answer.
+        kept: await keptRepository.anyKept(workspaceId, userId),
     };
+}
+
+/* ------------------------------------------------------------------------- */
+/* Envelopes kept after a move or a rename                                    */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * What is kept is for the owner of a personal drive, or whoever manages the family: another member
+ * is refused, and anyone else is told, as everywhere, that the workspace does not exist.
+ */
+const notKeptHolder = () => forbidden('Only someone who manages the family can check these items.');
+
+/* A page of what moves and renames replaced, for the owner's device to check (KeptPage in api.ts). */
+export async function kept(userId: string, workspaceId: string, after?: string) {
+    await requireMember(userId, workspaceId);
+    const page = await keptRepository.listKept({ workspaceId, userId, after });
+    if (page.status === 'not-holder') throw notKeptHolder();
+    return {
+        items: page.items.map((item) => ({
+            node: nodeView(item.node),
+            needsNewKeys: item.needsNewKeys,
+            keys: item.keys.map((key) => ({
+                keyEpoch: key.key_epoch,
+                keyEnvelope: b64(key.key_envelope),
+                parentId: key.parent_id,
+                parentKeyEpoch: key.parent_key_epoch,
+                replacedBy: signerOf(key.replaced_by),
+            })),
+            names: item.names.map((name) => ({
+                keyEpoch: name.key_epoch,
+                metadataVersion: name.metadata_version,
+                metadataEnvelope: b64(name.metadata_envelope),
+                metadataSigner: signerOf(name.metadata_signer),
+                metadataSignature: name.metadata_signature ? b64(name.metadata_signature) : null,
+                metadataRekey: rekeyView({
+                    envelope: name.metadata_origin_envelope,
+                    keyEnvelope: name.metadata_origin_key_envelope,
+                    signerId: name.metadata_origin_signer,
+                    signature: name.metadata_origin_signature,
+                    rekeySignature: name.metadata_rekey_signature,
+                }),
+            })),
+        })),
+        steps: page.steps.map((step) => ({
+            nodeId: step.node_id,
+            keyEpoch: step.key_epoch,
+            keyEnvelope: b64(step.key_envelope),
+            parentId: step.parent_id,
+            parentKeyEpoch: step.parent_key_epoch,
+            previous: step.previous,
+        })),
+        nextCursor: page.nextCursor,
+    } satisfies KeptPage;
+}
+
+/* The owner's device checked these items and nothing is lost: what was kept for them goes. */
+export async function confirmKept(userId: string, workspaceId: string, items: KeptConfirmation[]) {
+    if (items.length < 1 || items.length > MAX_KEPT_CONFIRM)
+        throw new DriveError('invalid', `Send between 1 and ${MAX_KEPT_CONFIRM} items at a time.`);
+    if (new Set(items.map((item) => item.id)).size !== items.length)
+        throw new DriveError('invalid', 'An item is named twice.');
+    // Said by the device, as nothing here can tell: see KeptConfirmation.
+    if (items.some((item) => item.everyKeptKeyIsThePresentOne !== true))
+        throw new DriveError('invalid', 'Check every kept key first.');
+    await requireMember(userId, workspaceId);
+    if (
+        !(await authRepository.consumeRateLimit(
+            hashToken(`drive:kept-confirm:user:${userId}`),
+            KEPT_CONFIRMS_PER_MINUTE,
+            60_000,
+        ))
+    )
+        throw new DriveError('conflict', 'Too many requests. Please try again shortly.', 429);
+    const done = await busyAsConflict(keptRepository.confirmKept({ workspaceId, userId, items }));
+    if (done.status === 'not-holder') throw notKeptHolder();
+    return { results: done.results };
 }
 
 /*

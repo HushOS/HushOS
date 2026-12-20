@@ -596,6 +596,23 @@ drive_share_events                membership changes the ancestry filter cannot 
   kind            'entered' | 'left'
   primary key (share_id, change_seq)
 
+drive_kept_keys                   wrapped keys a move or a restore replaced, for the owner to check
+  node_id, replaced_seq    PK       replaced_seq: the change number of the write that replaced it
+  workspace_id    uuid FK
+  key_envelope, key_epoch, parent_id, parent_key_epoch   as they were on drive_nodes
+  replaced_by     uuid null         whose write that was
+
+drive_kept_steps                  the wrapped keys above them, shared, up to the top folder
+  workspace_id, node_id, key_epoch, key_envelope    PK
+  parent_id       uuid null         null for the top folder
+  parent_key_epoch integer
+  previous        boolean           copied from prev_key_envelope
+
+drive_kept_names                  metadata envelopes a rename replaced
+  node_id, metadata_version    PK
+  workspace_id    uuid FK
+  key_epoch, metadata_envelope, its signer, signature and origin   as they were on drive_nodes
+
 drive_rotations                   a subtree key rotation in progress; at most one per workspace
   node_id         uuid PK           the root of the rotation
   workspace_id    uuid              unique while finished_at is null
@@ -693,17 +710,18 @@ Rename replaces the metadata envelope with `metadata_version + 1`, and states th
 
 - The server refuses a stale version or a stale epoch with 409.
 - The epoch matters because a rotation re-encrypts metadata without renaming. A rename prepared under the old key and sent after would otherwise commit an envelope nobody can open.
+- The name it replaces is kept for the owner, unless it's the owner's device that says it has seen the item as it is ([below](#envelopes-kept-after-a-move-or-a-rename)).
 - Nothing else changes.
 
 ### Preconditions on every write
 
 Every write carries the state the client last saw:
 
-| Write  | Precondition                                      |
-| ------ | ------------------------------------------------- |
-| Rename | `metadata_version` and `key_epoch`                |
-| Move   | the destination and the destination's `key_epoch` |
-| Upload | `current_version_id` and `key_epoch`              |
+| Write  | Precondition                                    |
+| ------ | ----------------------------------------------- |
+| Rename | `metadata_version` and `key_epoch`              |
+| Move   | the destination, its `key_epoch` and the node's |
+| Upload | `current_version_id` and `key_epoch`            |
 
 - Every envelope a client sends names the epoch of the key it used, and the server refuses it if that key has been rotated away.
 - That one rule is what keeps every stored envelope openable.
@@ -712,7 +730,7 @@ Every write carries the state the client last saw:
 
 ### Move
 
-Move takes `{ nodeId, parentId, parentKeyEpoch, keyEnvelope }`. The envelope is the same node key rewrapped under the destination's key at that epoch, with the new `parentId` and `parentKeyEpoch` in its context.
+Move takes `{ nodeId, parentId, parentKeyEpoch, keyEnvelope, keyEpoch }`. The envelope is the same node key rewrapped under the destination's key at that epoch, with the new `parentId` and `parentKeyEpoch` in its context.
 
 In one transaction, under the workspace lock, the server:
 
@@ -725,13 +743,44 @@ In one transaction, under the workspace lock, the server:
 
     Both rotation conditions are explained in the sharing section.
 
-3. refuses if `parentKeyEpoch` is not the destination's current `key_epoch`, then updates `parent_id`, `parent_key_epoch` and the envelope on the node and assigns it the workspace's next `change_seq`.
+3. refuses if `keyEpoch` is named and is not the node's own, or if `parentKeyEpoch` is not the destination's current `key_epoch`;
+4. keeps the envelope it is about to replace, unless the owner's device says it has seen the item as it is ([below](#envelopes-kept-after-a-move-or-a-rename)), then updates `parent_id`, `parent_key_epoch` and the envelope on the node and assigns it the workspace's next `change_seq`.
 
 Cost is one small AEAD on the client and, on the server, two bounded walks and one row update, whatever the size of the subtree.
 
 Descendants are untouched: their parent ids and envelopes are still correct. A sync client learns of the move from the one changed row.
 
 The height check is what keeps depth a hard ceiling. Without it, three 63-deep chains and two moves would put leaves at 189, past anything the walk reads, and those nodes could not even be moved back out.
+
+### Envelopes kept after a move or a rename
+
+An editor of a shared folder can send a move or a rename whose envelope opens for nobody, or wrap a different key that does open. The server can't tell. So in the same transaction, before a move, a restore to the top folder or a rename overwrites a wrapped key or a name, it keeps what was there (`packages/db/src/kept.ts`), until the owner's device has checked the item.
+
+**What is kept:**
+
+- **A key**: every one that someone other than the owner replaces. Nothing is asked of what was written under it: a swapped key opens, and a device that saw it can go on writing under it long after it was replaced.
+- **The path above a key**: the wrapped keys of the folders above, copied up to the top folder, so the workspace's key alone opens it even once those folders are re-keyed, moved or deleted forever. For each folder the path has its present envelope at that epoch, its previous one while a key change runs, and every key kept for it at that epoch. A swapped key has the same epoch as the one it replaced, so a device finds the right one by trying each; their order means nothing. Items moved out of one folder share its steps.
+- **A name**: the first replaced at the item's epoch, and any later one the owner wrote.
+- **Nothing**, when the owner's device names the item's change number and the item has no kept key. The server checks the number under its lock (409 `stale` if it moved on), so the device knows what it replaces. The key's epoch alone exempts nobody: a swapped key and the one put back over it have the same.
+- **Whatever the owner replaces** on an item that has a kept key already: the owner may be putting a kept key back.
+- So a released app of the owner's, which names no number, leaves a row for each item it moves or renames, until a newer device confirms it. No rule lets the server drop a row sooner by itself: it can't tell that what replaced it opens.
+
+In a family folder, anyone who manages the family counts as the owner here, in that family's folders only.
+
+**At most 100 keys or names that other people's writes left wait on one item.** Past that only the owner moves or renames it (403 `forbidden`, for anyone else). None is dropped to make room.
+
+**The owner's device** reads them page by page at `workspaces/:id/kept`; the change feed's `kept` says when there are any. Nobody else is served them: not a family member who doesn't manage it, and never through a share, a link or their feeds.
+
+- **Nothing to repair:** the present key and the name open, and every kept key that opens is the present key. The device says so at `workspaces/:id/kept/confirm`, with the item's change number (`stale` once it has another), and all that is kept for the item goes.
+- **Anything else** ends with new keys for the item, by an ordinary key change, whose finish drops the kept keys. If the present key is garbage or not the right one, the device first puts the right one back by the ordinary move, naming the key's epoch and the item's change number (409 `stale` if either moved on). A key from before a key change is therefore never put back. A name goes back by a rename.
+- A move by the owner says `sameKey` when it only wraps the present key again. One that doesn't, on an item with a kept key, is taken for a repair: the item can't be confirmed (`needs-new-keys`) before a key change has moved the epoch, since until then the server can't refuse a device that still holds the other key. If the device stops halfway, the kept rows tell the next one to carry on.
+- Before a device calls anything in an item broken it tries every kept key. What a stale device wrote under a swapped key opens only with the kept copy, and the key change doesn't finish while any of it is left.
+
+**Why a confirm loses nothing.** Nobody but the owner replaces a key without its being kept. So if the item ever had another key at this epoch, that key is among the kept ones, and the device finds it different from the present one and doesn't confirm. A kept envelope that opens for nobody doesn't stand in the way: no device ever got a key from it, so nothing can be sealed under one. Garbage over a key that a phone remembers doesn't hide that key either, since the garbage replaced it and it was kept then. So whatever anyone sealed under the item's key, before the confirm or after it, opens with the present one. An envelope is garbage only once it was tried under every key its folder has in the path: if the folder's key itself can't be opened, the device doesn't know, and doesn't confirm.
+
+A confirm is also refused `rotating` while a key change has re-keyed the item and isn't finished.
+
+**A key change** that re-keys an item drops its kept names at once and its kept keys as it finishes, with the previous envelopes. An item it only wraps again keeps its rows. Deleting an item forever drops its rows.
 
 ### Copy within a workspace
 
@@ -1585,7 +1634,8 @@ Under `/api/drive/`:
 - Workspaces:
     - `workspaces/:id/root`, `workspaces/:id/changes`, `workspaces/:id/trash` (empty);
     - `workspaces/:id/trash-batch`, `workspaces/:id/restore-batch`, `workspaces/:id/purge-batch`;
-    - `workspaces/:id/documents/:kind`.
+    - `workspaces/:id/documents/:kind`;
+    - `workspaces/:id/kept` (cursor-paginated), `workspaces/:id/kept/confirm`.
 - Nodes:
     - `nodes/:id/children` (cursor-paginated), `nodes` (create);
     - `nodes/:id/metadata`, `nodes/:id/parent`, `nodes/:id/copy`;

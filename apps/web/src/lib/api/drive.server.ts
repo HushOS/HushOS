@@ -17,6 +17,7 @@ import {
     epochSchema,
     guards,
     idSeedSchema,
+    keptConfirmationsSchema,
     keyEnvelopeSchema,
     linkHeadersSchema,
     linkSaltSchema,
@@ -55,6 +56,8 @@ import {
     workspaceGrantsResponse,
     fileReportResponse,
     foldersResponse,
+    keptConfirmedResponse,
+    keptResponse,
     linkDownloadUrlResponse,
     linkListingResponse,
     linkResponse,
@@ -130,8 +133,9 @@ async function noticeShare(
 }
 
 /*
- * The item's change number as the person sharing it saw it. Required once the released phone apps
- * send it: up to 1.15.0 they send none.
+ * The item's change number as the person sharing it saw it, or moving, renaming or restoring it.
+ * Shares and links will require it once the released phone apps send it: up to 1.15.0 they send
+ * none. The others never do: what a write without it replaces is kept (packages/db/src/kept.ts).
  */
 const seenSchema = t.Optional(t.Integer({ minimum: 1 }));
 const shareBody = {
@@ -381,6 +385,7 @@ export const driveApi = new Elysia()
                         keyEpoch: epochSchema,
                         metadataEnvelope: metadataEnvelopeSchema,
                         metadataSignature: signatureSchema,
+                        changeSeq: seenSchema,
                     }),
                     response: { 200: nodeResponse },
                 },
@@ -399,6 +404,9 @@ export const driveApi = new Elysia()
                         // The node key epoch the envelope wraps. Required once the released phone
                         // apps send it: up to 1.15.0 they send none.
                         keyEpoch: t.Optional(epochSchema),
+                        // Refused from anyone who is not a member, here and in a rename.
+                        changeSeq: seenSchema,
+                        sameKey: t.Optional(t.Boolean()),
                     }),
                     response: { 200: nodeResponse },
                 },
@@ -427,6 +435,8 @@ export const driveApi = new Elysia()
                                 keyEnvelope: keyEnvelopeSchema,
                                 // As the move's, and required when the move's is.
                                 keyEpoch: t.Optional(epochSchema),
+                                changeSeq: seenSchema,
+                                sameKey: t.Optional(t.Boolean()),
                             }),
                         ),
                     }),
@@ -897,6 +907,29 @@ export const driveApi = new Elysia()
                 },
                 async ({ user, params, body }) =>
                     drive.putWorkspaceDocument(user.id, params.id, params.kind, body),
+            )
+            /*
+             * What moves and renames replaced, until the owner's device (a manager's, in a family
+             * folder) confirms the item. Its own routes, never a field of a node: nothing a share
+             * or a link is served says that anything is kept.
+             */
+            .get(
+                '/drive/workspaces/:id/kept',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    query: t.Object({ after: cursorSchema }),
+                    response: { 200: keptResponse },
+                },
+                async ({ user, params, query }) => drive.kept(user.id, params.id, query.after),
+            )
+            .post(
+                '/drive/workspaces/:id/kept/confirm',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({ items: keptConfirmationsSchema }),
+                    response: { 200: keptConfirmedResponse },
+                },
+                async ({ user, params, body }) => drive.confirmKept(user.id, params.id, body.items),
             )
             // Change feeds: a range over the workspace's sequence; a share's is filtered to its subtree.
             .get(

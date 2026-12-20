@@ -2572,6 +2572,13 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### Envelopes kept after a move or a rename (`20261220070736_kept_envelopes`)
+
+- Adds three empty tables: `drive_kept_keys`, `drive_kept_steps` and `drive_kept_names`. They hold what a move, a restore or a rename replaced, until the owner's device has checked the item (docs/drive-design.md, "Envelopes kept after a move or a rename"). Nothing existing is rewritten; their foreign keys take a brief lock on `drive_nodes` and `workspaces`.
+- A kept key is under half a kilobyte on disk with its indexes (10,000 items moved: 3 MB); a kept name adds its own size. An owner who only uses apps from before this release gets one for each move, and one for an item's first rename and each later rename of their own. They go once the owner's device confirms the item, with a key change that re-keys it, or when it is deleted forever.
+- A container of the previous release beside the new ones keeps nothing: a key its move overwrites is lost as before. A key change it finishes leaves the kept keys of what it re-keyed, which no device can put back; confirming the item clears them. Roll quickly.
+- To roll back, the tables and their rows can stay: the previous release never reads them, and after upgrading again they still hold what was replaced before it.
+
 #### Family items due for new keys (`20261201204048_family_rekeys_due`)
 
 - Adds the table `family_rekeys_due` (a folder, an item, since when): an item whose family share or link ended and that still needs new keys. Nothing existing is rewritten. The previous release never reads it; rolling back leaves the rows, and their items keep their keys until a key change reaches them.

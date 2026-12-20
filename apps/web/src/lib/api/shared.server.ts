@@ -15,6 +15,7 @@ import { driveRepository } from '@hushos/db';
 import {
     CLIENT_HEADER,
     LINK_TOKEN_HEADER,
+    MAX_KEPT_CONFIRM,
     MAX_TRASH_BATCH,
     checkClient,
     legacyMinimums,
@@ -338,6 +339,15 @@ export const madeBatchSchema = t.Array(
         digest: t.String({ pattern: '^[0-9a-f]{64}$' }),
     }),
     { minItems: 1, maxItems: MAX_TRASH_BATCH },
+);
+/* Items the owner's device checked against every key kept for them, each at its change number. */
+export const keptConfirmationsSchema = t.Array(
+    t.Object({
+        id: uuidSchema,
+        changeSeq: t.Integer({ minimum: 1 }),
+        everyKeptKeyIsThePresentOne: t.Literal(true),
+    }),
+    { minItems: 1, maxItems: MAX_KEPT_CONFIRM },
 );
 /*
  * The seed a client-made id was derived from. Optional and loose here on

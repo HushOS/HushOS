@@ -604,6 +604,121 @@ export const familyRekeysDue = pgTable(
 );
 
 /*
+ * Wrapped keys that a move or a restore to the top folder replaced (kept.ts), until the owner's
+ * device (in a family folder, a manager's) has seen that the item's present key opens it and
+ * everything in it. Anyone who may edit an item can send an envelope that opens for nobody, or a
+ * different key that does open, and the server can't tell: without these rows the only wrap of a key
+ * would be gone, and with it everything sealed under that key. Served to the owner or a manager only.
+ */
+export const driveKeptKeys = pgTable(
+    'drive_kept_keys',
+    {
+        nodeId: uuid('node_id')
+            .notNull()
+            .references(() => driveNodes.id, { onDelete: 'cascade' }),
+        // The change number of the write that replaced it.
+        replacedSeq: bigint('replaced_seq', { mode: 'number' }).notNull(),
+        workspaceId: uuid('workspace_id')
+            .notNull()
+            .references(() => workspaces.id, { onDelete: 'cascade' }),
+        keyEnvelope: bytea('key_envelope').notNull(),
+        keyEpoch: integer('key_epoch').notNull(),
+        // The folder it is wrapped under, perhaps deleted forever since, so no reference:
+        // drive_kept_steps leads up from there.
+        parentId: uuid('parent_id').notNull(),
+        parentKeyEpoch: integer('parent_key_epoch').notNull(),
+        // Whose write that was. A plain id, as an origin's signer is: the row outlives the account.
+        replacedBy: uuid('replaced_by'),
+        // Kept for a write of someone other than the owner (or a manager): counts towards KEPT_MAX.
+        byOther: boolean('by_other').notNull(),
+        // Replaced by the owner's device putting another kept key back. A device that still has
+        // this one passes every check of the epoch, so only new keys settle the item.
+        repaired: boolean().notNull(),
+    },
+    (table) => [
+        primaryKey({ columns: [table.nodeId, table.replacedSeq] }),
+        index('drive_kept_keys_workspace_idx').on(table.workspaceId, table.nodeId),
+        // Whether a step is still needed (kept.ts, dropSteps).
+        index('drive_kept_keys_parent_idx').on(table.parentId, table.parentKeyEpoch),
+        check(
+            'drive_kept_keys_valid',
+            sql`octet_length(${table.keyEnvelope}) = 72 and ${table.keyEpoch} >= 1 and ${table.parentKeyEpoch} >= 1`,
+        ),
+    ],
+);
+
+/*
+ * The wrapped keys above a kept key, copied as they stood: a folder's key at one epoch, under its
+ * parent's at another, up to the top folder, whose parent is null and whose `parent_key_epoch` is the
+ * workspace key's version. The workspace's key alone opens the path, whatever becomes of those
+ * folders later, so nothing here references them. A folder has several rows for one epoch when its
+ * key was swapped or it was moved: a reader tries each. Shared by every item moved out of a folder,
+ * and gone when no kept key leads through it.
+ */
+export const driveKeptSteps = pgTable(
+    'drive_kept_steps',
+    {
+        workspaceId: uuid('workspace_id')
+            .notNull()
+            .references(() => workspaces.id, { onDelete: 'cascade' }),
+        nodeId: uuid('node_id').notNull(),
+        keyEpoch: integer('key_epoch').notNull(),
+        keyEnvelope: bytea('key_envelope').notNull(),
+        parentId: uuid('parent_id'),
+        parentKeyEpoch: integer('parent_key_epoch').notNull(),
+        // Copied from the folder's previous envelope, while a key change ran. A family's top folder
+        // seals that one under a label of its own (previousRootKeyContext): readers must know.
+        previous: boolean().notNull(),
+    },
+    (table) => [
+        primaryKey({
+            columns: [table.workspaceId, table.nodeId, table.keyEpoch, table.keyEnvelope],
+        }),
+        index('drive_kept_steps_parent_idx').on(table.parentId, table.parentKeyEpoch),
+        check(
+            'drive_kept_steps_valid',
+            sql`octet_length(${table.keyEnvelope}) = 72 and ${table.keyEpoch} >= 1 and ${table.parentKeyEpoch} >= 1`,
+        ),
+    ],
+);
+
+/*
+ * Names (the whole metadata envelope) that a rename replaced, kept for as long and served to the
+ * same people: under the item's key at `key_epoch`, with all that says who wrote them, as on
+ * drive_nodes.
+ */
+export const driveKeptNames = pgTable(
+    'drive_kept_names',
+    {
+        nodeId: uuid('node_id')
+            .notNull()
+            .references(() => driveNodes.id, { onDelete: 'cascade' }),
+        metadataVersion: integer('metadata_version').notNull(),
+        workspaceId: uuid('workspace_id')
+            .notNull()
+            .references(() => workspaces.id, { onDelete: 'cascade' }),
+        keyEpoch: integer('key_epoch').notNull(),
+        metadataEnvelope: bytea('metadata_envelope').notNull(),
+        metadataSignerId: uuid('metadata_signer'),
+        metadataSignature: bytea('metadata_signature'),
+        metadataOriginEnvelope: bytea('metadata_origin_envelope'),
+        metadataOriginKeyEnvelope: bytea('metadata_origin_key_envelope'),
+        metadataOriginSignerId: uuid('metadata_origin_signer'),
+        metadataOriginSignature: bytea('metadata_origin_signature'),
+        metadataRekeySignature: bytea('metadata_rekey_signature'),
+        byOther: boolean('by_other').notNull(),
+    },
+    (table) => [
+        primaryKey({ columns: [table.nodeId, table.metadataVersion] }),
+        index('drive_kept_names_workspace_idx').on(table.workspaceId, table.nodeId),
+        check(
+            'drive_kept_names_valid',
+            sql`octet_length(${table.metadataEnvelope}) between 42 and 4136 and ${table.keyEpoch} >= 1 and ${table.metadataVersion} >= 1`,
+        ),
+    ],
+);
+
+/*
  * Reports. Anyone who can see content through a share or a link can report it;
  * their device seals the node key to every operator's identity key, so the
  * server, holding only sealed bodies, still reads nothing. The row keeps what

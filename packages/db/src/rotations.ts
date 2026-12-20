@@ -18,6 +18,7 @@ import {
     type VersionRow,
 } from './drive';
 import { rekeyedFor } from '@hushos/crypto/rekeyed-scope';
+import { dropKeptNames, dropReplacedKeys } from './kept';
 import { grantedByMember } from './membership';
 import {
     metadataRekeyedStatement,
@@ -885,6 +886,7 @@ export async function rotateNodeIn(
                 eq(familyRekeysDue.nodeId, item.id),
             ),
         );
+    await dropKeptNames(tx, item.id);
     const changeSeq = await nextChangeSeq(tx, input.workspaceId);
     await tx
         .update(driveNodes)
@@ -1134,6 +1136,7 @@ export async function finishRotation(input: {
                 .update(driveShares)
                 .set({ prevShareEnvelope: null, prevKeyEpoch: null })
                 .where(inArray(driveShares.nodeId, slice));
+            await dropReplacedKeys(tx, input.workspaceId, slice);
         }
         await tx
             .update(driveRotations)

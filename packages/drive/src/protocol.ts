@@ -70,6 +70,9 @@ export const MAX_FOLDER_BATCH = 64;
 export const MAX_TRASH_BATCH = 200;
 /* Batch trash and restore requests one account may make a minute, both together. */
 export const TRASH_BATCHES_PER_MINUTE = 60;
+/* The most items one kept/confirm request names, for the same reason, and how many an account makes a minute. */
+export const MAX_KEPT_CONFIRM = 200;
+export const KEPT_CONFIRMS_PER_MINUTE = 60;
 /*
  * The most a rotation request's body may weigh as a client sends it. A work page is sent in parts
  * up to this size, each node whole: a page of widely shared files runs to megabytes (a hybrid share

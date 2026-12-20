@@ -20,6 +20,8 @@ import {
     workspaceGrantsResponse,
     fileReportResponse,
     foldersResponse,
+    keptConfirmedResponse,
+    keptResponse,
     linkDownloadUrlResponse,
     linkListingResponse,
     linkResponse,
@@ -741,6 +743,7 @@ const cases: Record<string, Case> = {
                 hasMore: true,
                 head: 45,
                 droppedThrough: 0,
+                kept: true,
             } satisfies Reply<typeof drive.changes>,
             'start again': {
                 changes: [],
@@ -749,10 +752,70 @@ const cases: Record<string, Case> = {
                 hasMore: false,
                 head: 3,
                 droppedThrough: 3,
+                kept: false,
             } satisfies Reply<typeof drive.changes>,
         },
         stray: (v) => v.changes.flatMap((c: any) => [c, c.node].filter(Boolean)),
         required: ['changes', (v) => delete v.resync],
+    },
+    'GET /drive/workspaces/:id/kept': {
+        schema: keptResponse,
+        samples: {
+            page: {
+                items: [
+                    {
+                        node: nodes.file,
+                        needsNewKeys: true,
+                        keys: [
+                            {
+                                keyEpoch: 2,
+                                keyEnvelope: b64(72),
+                                parentId: folderId,
+                                parentKeyEpoch: 3,
+                                replacedBy: { id: editor },
+                            },
+                        ],
+                        names: [
+                            {
+                                keyEpoch: 2,
+                                metadataVersion: 4,
+                                metadataEnvelope: b64(296),
+                                metadataSigner: { id: owner },
+                                metadataSignature: null,
+                                metadataRekey: nodes.rekeyed.metadataRekey,
+                            },
+                        ],
+                    },
+                ],
+                steps: [
+                    {
+                        nodeId: rootId,
+                        keyEpoch: 3,
+                        keyEnvelope: b64(72),
+                        parentId: null,
+                        parentKeyEpoch: 1,
+                        previous: true,
+                    },
+                ],
+                nextCursor: fileId,
+            } satisfies Reply<typeof drive.kept>,
+            none: { items: [], steps: [], nextCursor: null } satisfies Reply<typeof drive.kept>,
+        },
+        stray: (v) => [...v.steps, ...v.items.flatMap((i: any) => [i, ...i.keys, ...i.names])],
+        required: ['page', (v) => delete v.steps[0].previous],
+    },
+    'POST /drive/workspaces/:id/kept/confirm': {
+        schema: keptConfirmedResponse,
+        samples: {
+            results: {
+                results: [
+                    { id: fileId, status: 'confirmed' },
+                    { id: folderId, status: 'refused', reason: 'needs-new-keys' },
+                ],
+            } satisfies Reply<typeof drive.confirmKept>,
+        },
+        stray: (v) => v.results,
+        required: ['results', (v) => delete v.results[1].reason],
     },
     'GET /drive/shares/:id/changes': {
         schema: shareChangesResponse,
@@ -1372,6 +1435,8 @@ const expectedSchemas: Record<string, AnySchema> = {
     'GET /api/drive/nodes/:id/links': nodeLinksResponse,
     'GET /api/drive/workspaces/:id/documents/:kind': documentResponse,
     'GET /api/drive/workspaces/:id/changes': changesResponse,
+    'GET /api/drive/workspaces/:id/kept': keptResponse,
+    'POST /api/drive/workspaces/:id/kept/confirm': keptConfirmedResponse,
     'GET /api/drive/shares/:id/changes': shareChangesResponse,
     'GET /api/drive/nodes/:id/rotation/work': rotationWorkResponse,
     'GET /api/drive/links/open': openLinkResponse,
