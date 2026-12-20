@@ -16,12 +16,23 @@ import { dropKept, isHolder, NO_JIT } from './kept';
  */
 export const KEPT_PAGE = 200;
 export const KEPT_PAGE_ROWS = 1000;
+/*
+ * The most rows a page has beside its items: the folders above them, what is kept for those, and the
+ * steps. A page of several items that would have more is made of fewer. One item alone may have ten
+ * times as many, and past that it is cut, the nearest first (`cut`): its device then confirms nothing.
+ *
+ * Every row came of a write. With at most MAX_KEPT_BY_OTHERS kept keys an item, 64 folders deep, the
+ * path above one item is 6,500 wraps at the worst; more takes folders moved between many others, each
+ * with as many. An honest drive has one or two for each folder above.
+ */
+export const KEPT_PAGE_AROUND = 10_000;
+const KEPT_ALONE_AROUND = 10 * KEPT_PAGE_AROUND;
 
 /*
  * The next items with anything kept, by id. Those inside a folder deleted forever, which only wait
  * for the worker, are passed over: nothing can be done with them.
  */
-async function keptPage(tx: Tx, workspaceId: string, after: string | undefined) {
+async function keptPage(tx: Tx, workspaceId: string, after: string | undefined): Promise<Page> {
     const from = after ? sql`and node_id > ${after}::uuid` : sql``;
     const side = (table: string) => sql`
         (select node_id, count(*)::int as n from ${sql.raw(table)}
@@ -40,10 +51,23 @@ async function keptPage(tx: Tx, workspaceId: string, after: string | undefined) 
         total += row.n;
     }
     const walks = await walkAll(tx, page);
-    return {
-        there: page.filter((id) => walks.get(id)?.purged === false),
-        nextCursor: rows.length > page.length ? page.at(-1)! : null,
-    };
+    return { ids: page, walks, nextCursor: rows.length > page.length ? page.at(-1)! : null };
+}
+type Page = {
+    ids: string[];
+    walks: Awaited<ReturnType<typeof walkAll>>;
+    nextCursor: string | null;
+};
+const thereOf = ({ ids, walks }: Page) => ids.filter((id) => walks.get(id)?.purged === false);
+
+/* One item by itself, if anything is kept for it: the only one on its page. */
+async function keptItem(tx: Tx, workspaceId: string, nodeId: string): Promise<Page> {
+    const { rows } = await tx.execute<{ node_id: string }>(sql`
+        select node_id from drive_kept_keys where workspace_id = ${workspaceId} and node_id = ${nodeId}
+        union select node_id from drive_kept_names
+        where workspace_id = ${workspaceId} and node_id = ${nodeId}`);
+    const ids = rows.length ? [nodeId] : [];
+    return { ids, walks: await walkAll(tx, ids), nextCursor: null };
 }
 
 /* Whether listKept has anything, for someone who may read it; false for anyone else. */
@@ -56,7 +80,7 @@ export async function anyKept(workspaceId: string, userId: string) {
     return db.transaction(async (tx) => {
         for (let after: string | undefined; ;) {
             const page = await keptPage(tx, workspaceId, after);
-            if (page.there.length) return true;
+            if (thereOf(page).length) return true;
             if (!page.nextCursor) return false;
             after = page.nextCursor;
         }
@@ -95,73 +119,135 @@ export type KeptNameRow = {
 };
 
 /*
- * A page of the items with anything kept, by id, each as it is now with its kept keys and names, and
- * every step above the page's kept keys, once. All of one moment, so an item's change number is that
- * of the envelopes beside it. Items in the Trash are in it.
+ * A page of the items with anything kept, by id, or one `item` alone: each as it is now with its kept
+ * keys and names, every folder above them likewise, and every step above any of those keys, once.
+ * All of one moment, so an item's change number is that of the envelopes beside it. Items in the Trash
+ * are in it.
  */
-export async function listKept(input: { workspaceId: string; userId: string; after?: string }) {
+export async function listKept(input: {
+    workspaceId: string;
+    userId: string;
+    after?: string;
+    item?: string;
+}) {
     const { workspaceId, userId } = input;
     return db.transaction(
         async (tx) => {
             if (!(await isHolder(tx, workspaceId, userId)))
                 return { status: 'not-holder' as const };
-            const { there, nextCursor } = await keptPage(tx, workspaceId, input.after);
-            if (!there.length) return { status: 'ok' as const, items: [], steps: [], nextCursor };
-            const nodes = new Map((await selectNodes(tx, there)).map((node) => [node.id, node]));
-            const among = sql`string_to_array(${there.join(',')}, ',')::uuid[]`;
-            const keys = (
-                await tx.execute<KeptKeyRow>(sql`
-                    select node_id, key_envelope, key_epoch, parent_id, parent_key_epoch, replaced_by,
-                           repaired
-                    from drive_kept_keys where node_id = any(${among})
-                `)
-            ).rows;
-            const names = (
-                await tx.execute<KeptNameRow>(
-                    sql`select * from drive_kept_names where node_id = any(${among})`,
-                )
-            ).rows;
+            let page = input.item
+                ? await keptItem(tx, workspaceId, input.item)
+                : await keptPage(tx, workspaceId, input.after);
             await tx.execute(NO_JIT);
-            const steps = (
-                await tx.execute<KeptStepRow>(sql`
-                    with recursive up as (
-                        select parent_id as node_id, parent_key_epoch as key_epoch
-                        from drive_kept_keys where node_id = any(${among})
-                        union
-                        select s.parent_id, s.parent_key_epoch
-                        from up join drive_kept_steps s
-                            on s.workspace_id = ${workspaceId} and s.node_id = up.node_id
-                           and s.key_epoch = up.key_epoch
-                        where s.parent_id is not null
-                    )
-                    select s.node_id, s.key_epoch, s.key_envelope, s.parent_id, s.parent_key_epoch,
-                           s.previous
-                    from up join drive_kept_steps s
-                        on s.workspace_id = ${workspaceId} and s.node_id = up.node_id
-                       and s.key_epoch = up.key_epoch
-                `)
-            ).rows;
-            return {
-                status: 'ok' as const,
-                items: there.map((id) => {
-                    const node = nodes.get(id)!;
-                    const own = keys.filter((key) => key.node_id === id);
-                    return {
-                        node,
-                        // A key was put back and the item has had no new keys since.
-                        needsNewKeys: own.some(
-                            (key) => key.repaired && key.key_epoch === node.keyEpoch,
-                        ),
-                        keys: own,
-                        names: names.filter((name) => name.node_id === id),
-                    };
-                }),
-                steps,
-                nextCursor,
-            };
+            for (;;) {
+                const there = thereOf(page);
+                const several = there.length > 1;
+                const around = await aroundItems(
+                    tx,
+                    workspaceId,
+                    page,
+                    several ? KEPT_PAGE_AROUND : KEPT_ALONE_AROUND,
+                );
+                if (!around.cut || !several)
+                    return { status: 'ok' as const, ...around, nextCursor: page.nextCursor };
+                // Too much around them: the first half, and the rest from there.
+                const ids = there.slice(0, Math.floor(there.length / 2));
+                page = { ...page, ids, nextCursor: ids.at(-1)! };
+            }
         },
         { isolationLevel: 'repeatable read', accessMode: 'read only' },
     );
+}
+
+function byNode<Row extends { node_id: string }>(rows: readonly Row[]) {
+    const found = new Map<string, Row[]>();
+    for (const row of rows) {
+        const there = found.get(row.node_id);
+        if (there) there.push(row);
+        else found.set(row.node_id, [row]);
+    }
+    return found;
+}
+async function aroundItems(tx: Tx, workspaceId: string, page: Page, most: number) {
+    const there = thereOf(page);
+    if (!there.length) return { items: [], above: [], steps: [], cut: false };
+    const items = new Set(there);
+    const above = [
+        ...new Set(there.flatMap((id) => page.walks.get(id)!.ancestors.map((each) => each.id))),
+    ].filter((id) => !items.has(id));
+    if (above.length > most && there.length > 1)
+        return { items: [], above: [], steps: [], cut: true };
+    const nodes = new Map(
+        (await selectNodes(tx, [...there, ...above])).map((node) => [node.id, node]),
+    );
+    // The items' own whole; the folders', the first kept first, as far as there is room.
+    const own = sql`string_to_array(${there.join(',')}, ',')::uuid[]`;
+    const folders = sql`string_to_array(${above.join(',')}, ',')::uuid[]`;
+    const keys = (
+        await tx.execute<KeptKeyRow>(sql`
+            select node_id, key_envelope, key_epoch, parent_id, parent_key_epoch, replaced_by, repaired
+            from drive_kept_keys where node_id = any(${own})
+            union all
+            (select node_id, key_envelope, key_epoch, parent_id, parent_key_epoch, replaced_by, repaired
+             from drive_kept_keys where node_id = any(${folders})
+             order by replaced_seq limit ${most + 1})
+        `)
+    ).rows;
+    const names = (
+        await tx.execute<KeptNameRow>(sql`
+            select * from drive_kept_names where node_id = any(${own})
+            union all
+            (select * from drive_kept_names where node_id = any(${folders})
+             order by metadata_version limit ${most + 1})
+        `)
+    ).rows;
+    const refs = [
+        ...new Map(
+            keys.map((key) => [`${key.parent_id}:${key.parent_key_epoch}`, key] as const),
+        ).values(),
+    ];
+    // Limited inside as well, where the rows come one by one, the nearest first.
+    const steps = refs.length
+        ? (
+              await tx.execute<KeptStepRow>(sql`
+                  with recursive up as (
+                      select * from unnest(
+                          string_to_array(${refs.map((ref) => ref.parent_id).join(',')}, ',')::uuid[],
+                          string_to_array(${refs.map((ref) => ref.parent_key_epoch).join(',')}, ',')::int[]
+                      ) as r(node_id, key_epoch)
+                      union
+                      select s.parent_id, s.parent_key_epoch
+                      from up join drive_kept_steps s
+                          on s.workspace_id = ${workspaceId} and s.node_id = up.node_id
+                         and s.key_epoch = up.key_epoch
+                      where s.parent_id is not null
+                  ),
+                  near as (select * from up limit ${most + 1})
+                  select s.node_id, s.key_epoch, s.key_envelope, s.parent_id, s.parent_key_epoch,
+                         s.previous
+                  from near join drive_kept_steps s
+                      on s.workspace_id = ${workspaceId} and s.node_id = near.node_id
+                     and s.key_epoch = near.key_epoch
+                  limit ${most + 1}
+              `)
+          ).rows
+        : [];
+    const around = keys.filter((key) => !items.has(key.node_id)).length;
+    const cut = above.length + around + names.length + steps.length > most;
+    const keysOf = byNode(keys);
+    const namesOf = byNode(names);
+    const itemOf = (id: string) => {
+        const node = nodes.get(id)!;
+        const kept = keysOf.get(id) ?? [];
+        return {
+            node,
+            // A key was put back and the item has had no new keys since.
+            needsNewKeys: kept.some((key) => key.repaired && key.key_epoch === node.keyEpoch),
+            keys: kept,
+            names: namesOf.get(id) ?? [],
+        };
+    };
+    return { items: there.map(itemOf), above: above.map(itemOf), steps, cut };
 }
 
 export type ConfirmRefusal = 'not-found' | 'stale' | 'needs-new-keys' | 'rotating';

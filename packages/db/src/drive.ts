@@ -27,6 +27,7 @@ import {
 } from './family-shares';
 import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { dropKept, keepKey, keepName } from './kept';
+export { MAX_KEPT_BY_OTHERS } from './kept';
 import { heldObjectCondition } from './reports';
 import { settlingPool, storageFigures, type StorageFigures } from './pool';
 import { openShareCursor, sealShareCursor } from './share-cursor';
@@ -1151,7 +1152,15 @@ export async function renameNode(input: {
             return { status: 'stale' as const, node: current! };
         }
         const { workspaceId, nodeId, userId: writer } = input;
-        await keepName(tx, { workspaceId, nodeId, writer, seen: input.changeSeq !== undefined });
+        if (
+            !(await keepName(tx, {
+                workspaceId,
+                nodeId,
+                writer,
+                seen: input.changeSeq !== undefined,
+            }))
+        )
+            return { status: 'too-many-kept' as const };
         const [updated] = await tx
             .update(driveNodes)
             .set({
@@ -1244,7 +1253,7 @@ export async function moveNode(input: {
             const [current] = await selectNodes(tx, [input.parentId]);
             return { status: 'stale' as const, node: current! };
         }
-        await keepKey(tx, {
+        const keeps = await keepKey(tx, {
             workspaceId: input.workspaceId,
             nodeId: input.nodeId,
             writer: input.writer,
@@ -1253,6 +1262,7 @@ export async function moveNode(input: {
             sameKey: input.sameKey,
             changeSeq,
         });
+        if (!keeps) return { status: 'too-many-kept' as const };
         const [moved] = await tx
             .update(driveNodes)
             .set({
@@ -1612,7 +1622,7 @@ export async function restoreNode(input: {
                 return { status: 'stale' as const, node: current! };
             }
             if (1 + chain.node.height_bound > MAX_DEPTH) return { status: 'too-deep' as const };
-            await keepKey(tx, {
+            const keeps = await keepKey(tx, {
                 workspaceId: input.workspaceId,
                 nodeId: input.nodeId,
                 writer: input.writer,
@@ -1621,6 +1631,7 @@ export async function restoreNode(input: {
                 sameKey: input.toRoot.sameKey,
                 changeSeq,
             });
+            if (!keeps) return { status: 'too-many-kept' as const };
             set.parentId = chain.rootId;
             set.parentKeyEpoch = input.toRoot.parentKeyEpoch;
             set.keyEnvelope = input.toRoot.keyEnvelope;

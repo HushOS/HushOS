@@ -761,18 +761,22 @@ An editor of a shared folder can send a move or a rename whose envelope opens fo
 - **A key**: every one that someone other than the owner replaces. Nothing is asked of what was written under it: a swapped key opens, and a device that saw it can go on writing under it long after it was replaced.
 - **The path above a key**: the wrapped keys of the folders above, copied up to the top folder, so the workspace's key alone opens it even once those folders are re-keyed, moved or deleted forever. For each folder the path has its present envelope at that epoch, its previous one while a key change runs, and every key kept for it at that epoch. A swapped key has the same epoch as the one it replaced, so a device finds the right one by trying each; their order means nothing. Items moved out of one folder share its steps.
 - **A name**, with its colour and attributes: the first replaced at the item's epoch, and any later one that someone other than the writer gave.
-- **Nothing**, when the owner's device names the item's change number and the item has no kept key. The server checks the number under its lock (409 `stale` if it moved on), so the device knows what it replaces. The key's epoch alone exempts nobody: a swapped key and the one put back over it have the same.
+- **Nothing**, when the owner's device names the item's change number and the item has no kept key, for a name as for a key. The server checks the number under its lock (409 `stale` if it moved on), so the device knows what it replaces. The key's epoch alone exempts nobody: a swapped key and the one put back over it have the same.
 - **Whatever the owner replaces** on an item that has a kept key already: the owner may be putting a kept key back.
 - So a released app of the owner's, which names no number, leaves a row for each item it moves or renames, until a newer device confirms it. No rule lets the server drop a row sooner by itself: it can't tell that what replaced it opens.
 
 In a family folder, anyone who manages the family counts as the owner here, in that family's folders only.
 
-**No limit is enforced yet.** A row says whether someone else's write made it, for a limit per item. It has to wait for apps that can settle an item: until then the limit would let one editor lock everyone else out of moving it. An editor can add rows as fast as the server takes moves, as they can add folders today.
+**At 100 keys and names** left on one item by other people's writes, only the owner may move, rename or restore it to the top folder, until it is settled. Anyone else gets 409 `owner-first`: “This can’t be moved or renamed again until its owner or a family manager opens the latest HushOS.” The owner's own writes never count. It bounds what one item can make the owner's device do.
 
 **The owner's device** reads them page by page at `workspaces/:id/kept`; the change feed's `kept` says when there are any. Nobody else is served them: not a family member who doesn't manage it, and never through a share, a link or their feeds.
 
+- **A page is bounded:** 200 items, about 1,000 rows, and 10,000 rows around them (the folders above, what is kept for those, the steps). A page with more around it is made of fewer items. One item alone may have 100,000 around it. Past that the page says `cut`, and nothing is confirmed from it.
+- **What to make of a page** is one pure function on every client, `judgeKept`, held to `crates/hushos-core/fixtures/kept-cases.json`. The rules are in `kept-cases.md` beside it. The page has every folder above its items as it is now, so it and the drive's key decide everything.
+- **Which key is right** is the one the item's oldest name at its epoch is under. Nobody but the owner can make that name open under a key of their choosing, since the first one replaced is always kept. If it doesn't open, no key is called right: nothing is put back, and the key change opens what is inside with each.
 - **Nothing to repair:** the present key and the name open, and every kept key that opens is the present key. The device says so at `workspaces/:id/kept/confirm`, with the item's change number (`stale` once it has another), and all that is kept for the item goes.
-- **Anything else** ends with new keys for the item, by an ordinary key change, whose finish drops the kept keys. If the present key is garbage or not the right one, the device first puts the right one back by the ordinary move, naming the key's epoch and the item's change number (409 `stale` if either moved on). A key from before a key change is therefore never put back. A name goes back by a rename.
+- **Only the name is lost,** every key being the same: the newest name that opens goes back by a rename, and the item is confirmed. No key is at risk, so none is changed.
+- **Anything else** ends with new keys for the item, by an ordinary key change, whose finish drops the kept keys. If the present key is garbage or not the right one, the device first puts the right one back by the ordinary move, naming the key's epoch and the item's change number (409 `stale` if either moved on). A key from before a key change is therefore never put back. In a family folder, neither is a key that only leads up through one a key change took away: the key change opens with it instead.
 - A move by the owner says `sameKey` when it only wraps the present key again. One that doesn't, on an item with a kept key, is taken for a repair: the item can't be confirmed (`needs-new-keys`) before a key change has moved the epoch, since until then the server can't refuse a device that still holds the other key. If the device stops halfway, the kept rows tell the next one to carry on.
 - Before a device calls anything in an item broken it tries every kept key. What a stale device wrote under a swapped key opens only with the kept copy, and the key change doesn't finish while any of it is left.
 
@@ -1637,7 +1641,7 @@ Under `/api/drive/`:
     - `workspaces/:id/root`, `workspaces/:id/changes`, `workspaces/:id/trash` (empty);
     - `workspaces/:id/trash-batch`, `workspaces/:id/restore-batch`, `workspaces/:id/purge-batch`;
     - `workspaces/:id/documents/:kind`;
-    - `workspaces/:id/kept` (cursor-paginated), `workspaces/:id/kept/confirm`.
+    - `workspaces/:id/kept` (cursor-paginated, or `?item=` for one alone), `workspaces/:id/kept/confirm`.
 - Nodes:
     - `nodes/:id/children` (cursor-paginated), `nodes` (create);
     - `nodes/:id/metadata`, `nodes/:id/parent`, `nodes/:id/copy`;

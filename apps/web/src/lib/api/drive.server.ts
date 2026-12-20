@@ -917,10 +917,11 @@ export const driveApi = new Elysia()
                 '/drive/workspaces/:id/kept',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    query: t.Object({ after: cursorSchema }),
+                    // `item`: that one alone, when a page it was on came cut.
+                    query: t.Object({ after: cursorSchema, item: t.Optional(uuidSchema) }),
                     response: { 200: keptResponse },
                 },
-                async ({ user, params, query }) => drive.kept(user.id, params.id, query.after),
+                async ({ user, params, query }) => drive.kept(user.id, params.id, query),
             )
             .post(
                 '/drive/workspaces/:id/kept/confirm',

@@ -144,6 +144,25 @@ test('a grantee can’t find the owner’s change number out by naming it', asyn
     expect(done.node.parentId).toBe(top.id);
 });
 
+test('a grantee past the limit is told who can clear it, and the owner isn’t held to it', async () => {
+    const doc = await folder(owner, shared);
+    await move(carol, doc.id, shared, { keyEpoch: doc.keyEpoch });
+    await db.$client.query(
+        `insert into drive_kept_keys
+         select node_id, -n, workspace_id, key_envelope, key_epoch, parent_id, parent_key_epoch,
+                replaced_by, by_other, repaired
+         from drive_kept_keys, generate_series(1, 99) n`,
+    );
+    const refused = {
+        code: 'owner-first',
+        status: 409,
+        message: expect.stringContaining('until its owner or a family manager opens'),
+    };
+    await expect(move(carol, doc.id, shared)).rejects.toMatchObject(refused);
+    await expect(rename(carol, { ...doc, kind: 'folder' })).rejects.toMatchObject(refused);
+    await move(owner, doc.id, shared);
+});
+
 test('one account confirms only so many times a minute', async () => {
     const doc = await folder(owner, shared);
     const confirm = () =>

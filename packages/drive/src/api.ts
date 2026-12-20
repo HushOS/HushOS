@@ -190,23 +190,27 @@ export type SeenChange = number;
  */
 /*
  * What moves, restores to the top folder and renames replaced (GET /drive/workspaces/:id/kept, by
- * page), until the owner's device, or a family manager's, settles each item. The server can't tell
- * an envelope that opens from one that doesn't, nor the right key from another: the device opens
- * things to find out.
+ * page; `?item=` for one alone), until the owner's device, or a family manager's, settles each item.
+ * The server can't tell an envelope that opens from one that doesn't, nor the right key from another:
+ * the device opens things to find out.
  *
- * A page ends at 200 items, or sooner once it has about 1,000 rows. An item is always whole.
+ * A page ends at 200 items, or sooner once it has about 1,000 rows or 10,000 around them. An item is
+ * always whole.
  *
  * - `keys`: an item's former wrapped keys: every one that someone other than the owner replaced since
  *   the item was last confirmed or given new keys. Their order means nothing: a swapped key has the
  *   epoch of the one it replaced, so a device tries each by opening what it needs.
+ * - `above`: every folder above the items as it is now, with what is kept for it, so the page and the
+ *   workspace's key decide everything with nothing else asked for. One that is an item itself is only
+ *   among the items.
  * - A key opens under its folder's key (`parentId` at `parentKeyEpoch`), and `steps` lead up from
  *   there to the workspace's key: every row with that `nodeId` and `keyEpoch` is tried, again in no
  *   order, and one of them opens. The top folder's has a null `parentId`, and its `parentKeyEpoch` is
  *   the workspace key's version. `previous` says a step was copied from the folder's previous
  *   envelope during a key change: a family's top folder seals that one as openPreviousRootKey reads.
- *   Folders named by steps may be deleted since. Open them from the workspace's key down, again and
- *   again until nothing more opens: where two folders were moved into each other at different
- *   times the steps lead round in a circle, which a climb from the item would not get out of.
+ *   Folders named by steps may be deleted since.
+ * - `cut`: an item asked for alone, or alone on its page, had more than 100,000 rows around it, and the
+ *   farthest were left out. Nothing is confirmed from such a page.
  * - In a family whose own key changed since, a step of the top folder under the old one opens for
  *   nobody who has only the new. While that key change runs, the top folder's own previous envelope
  *   holds the same key.
@@ -214,21 +218,24 @@ export type SeenChange = number;
  * - `replacedBy`: whose write replaced that key. The keys of one item may name several people, and
  *   then nobody is to be named for a repair. The id stays when that account is deleted.
  *
- * How an item is settled. First every kept key is opened, each under every key its folder has in
- * `steps`, and compared with the item's present key:
+ * What a device makes of a page is judgeKept's (packages/crypto/src/drive/kept.ts, and its twin in the
+ * core), by the rules in crates/hushos-core/fixtures/kept-cases.md. In short, every kept key is opened
+ * under each key its folder has had, and compared with the item's present key as opened:
  *
  * 1. The present key and the name open, and EVERY kept key that opens is the present key: confirm.
  *    Not only the first, and not only the newest: someone can swap a key and put the right one back,
  *    and a device that saw the other may still write under it. A kept key that opens under none of
  *    its folder's keys is garbage and stands in nobody's way. One whose folder's key could not be
  *    opened at all is not known to be garbage, and the item is not confirmed.
- * 2. Anything else: the item gets new keys by an ordinary key change, whose finish drops the kept
- *    keys. If its present key is not the right one, or opens for nobody, the kept key that opens
- *    what is inside goes back first, by the ordinary move, naming `keyEpoch` (the kept key's) and
- *    `changeSeq` (SeenChange) and no `sameKey`. 409 `stale` when the item changed, or was given new
- *    keys: a key from before a key change is never put back. A name goes back by the ordinary
- *    rename. From then until the key change the item can't be confirmed, and `needsNewKeys` says so.
- *    A device that stops halfway leaves the kept rows, which tell the next one the same.
+ * 2. Only the name is lost, every key being the same: the newest name that opens goes back by the
+ *    ordinary rename, and the item is confirmed. No key is at risk, so none is changed.
+ * 3. Anything else: the item gets new keys by an ordinary key change, whose finish drops the kept
+ *    keys. If its present key is not the right one, or opens for nobody, the right one (the one its
+ *    oldest name at this epoch is under) goes back first, by the ordinary move, naming `keyEpoch`
+ *    (the kept key's) and `changeSeq` (SeenChange) and no `sameKey`. 409 `stale` when the item
+ *    changed, or was given new keys: a key from before a key change is never put back. From then until
+ *    the key change the item can't be confirmed, and `needsNewKeys` says so. A device that stops
+ *    halfway leaves the kept rows, which tell the next one the same.
  *
  * Whatever is in an item is opened with every kept key before it is called broken. Up to the key
  * change, a device that still has a swapped key writes under it with the right epoch: such a child or
@@ -240,38 +247,40 @@ export type SeenChange = number;
  * for its next look. Waiting loses nothing: the kept rows stay, and more come only with more moves.
  * An upload into a folder isn't a change of the folder and refuses nothing.
  *
+ * At 100 keys and names left by other people's writes, only the owner (or a manager) may move or
+ * rename the item, until it is settled: anyone else gets 409 `owner-first`.
+ *
  * What the clients' tests must prove:
  *
  * - `changeSeq` is that of the row whose key envelope was opened, not of a row read later;
- * - every kept key is tried under every key its folder has in `steps`, and keys are compared as
- *   opened, never by their envelopes: the same bytes under another folder are another wrap;
- * - a folder in `steps` that doesn't open blocks the confirm, rather than making what is under it
- *   garbage;
+ * - the cases of kept-cases.json;
  * - `sameKey` is never said when a kept key is put back;
- * - a key change tries the kept keys of an item before it calls anything inside broken;
- * - steps open from the top down, through folders that lead round in a circle.
+ * - a key change tries the kept keys of an item before it calls anything inside broken.
  */
-export type KeptPage = {
-    items: {
-        /* The item as it is now. */
-        node: NodeView;
-        needsNewKeys: boolean;
-        keys: {
-            keyEpoch: number;
-            keyEnvelope: string;
-            parentId: string;
-            parentKeyEpoch: number;
-            replacedBy: Signer | null;
-        }[];
-        names: {
-            keyEpoch: number;
-            metadataVersion: number;
-            metadataEnvelope: string;
-            metadataSigner: Signer | null;
-            metadataSignature: string | null;
-            metadataRekey: RekeyView | null;
-        }[];
+export type KeptItemView = {
+    /* The item, or the folder, as it is now. */
+    node: NodeView;
+    needsNewKeys: boolean;
+    keys: {
+        keyEpoch: number;
+        keyEnvelope: string;
+        parentId: string;
+        parentKeyEpoch: number;
+        replacedBy: Signer | null;
     }[];
+    names: {
+        keyEpoch: number;
+        metadataVersion: number;
+        metadataEnvelope: string;
+        metadataSigner: Signer | null;
+        metadataSignature: string | null;
+        metadataRekey: RekeyView | null;
+    }[];
+};
+export type KeptPage = {
+    items: KeptItemView[];
+    above: KeptItemView[];
+    cut: boolean;
     steps: {
         nodeId: string;
         keyEpoch: number;
@@ -286,7 +295,7 @@ export type KeptPage = {
  * POST /drive/workspaces/:id/kept/confirm: the item's present key and name open, and every kept key
  * that opens is that same key (1 above), which the device says in so many words: the server can't
  * tell, and what it drops is gone. `changeSeq` is the item's change number on the page that was
- * checked (`stale` once it has another). `needs-new-keys`: a key was put back (2 above). `rotating`: a
+ * checked (`stale` once it has another). `needs-new-keys`: a key was put back (3 above). `rotating`: a
  * key change re-keyed it and hasn't finished, which drops the kept keys itself.
  */
 export type KeptConfirmation = {

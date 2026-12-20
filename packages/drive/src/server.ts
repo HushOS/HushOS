@@ -476,6 +476,13 @@ function requireOwnNumber(access: { shareId: string | null }, changeSeq: number 
         throw new DriveError('invalid', 'Only the owner can name a change number here.');
 }
 
+/* Other people's moves and renames have left as much for the owner's device to check as they may (MAX_KEPT_BY_OTHERS). */
+const ownerFirst = () =>
+    new DriveError(
+        'owner-first',
+        'This can’t be moved or renamed again until its owner or a family manager opens the latest HushOS.',
+        409,
+    );
 const notFound = () => new DriveError('not-found', 'This item no longer exists.', 404);
 const rotating = () =>
     new DriveError(
@@ -774,6 +781,7 @@ export async function renameNode(
         metadataSignature: signature(input.metadataSignature),
         changeSeq: input.changeSeq,
     });
+    if (result.status === 'too-many-kept') throw ownerFirst();
     if (result.status === 'not-found') throw notFound();
     if (result.status === 'trashed') throw trashed();
     if (result.status === 'not-manager') throw notManagerToName();
@@ -829,6 +837,8 @@ export async function moveNode(
             throw parentTrashed();
         case 'cycle':
             throw new DriveError('cycle', 'A folder cannot be moved into itself.', 409);
+        case 'too-many-kept':
+            throw ownerFirst();
         case 'too-deep':
             throw tooDeep();
         case 'rotating':
@@ -1057,6 +1067,8 @@ export async function restoreNode(
             throw tooDeep();
         case 'stale':
             throw stale({ node: nodeView(result.node) });
+        case 'too-many-kept':
+            throw ownerFirst();
         case 'removed':
             throw removedByOperator();
     }
@@ -3405,36 +3417,43 @@ export async function changes(userId: string, workspaceId: string, since: number
 const notKeptHolder = () => forbidden('Only someone who manages the family can check these items.');
 
 /* A page of what moves and renames replaced, for the owner's device to check (KeptPage in api.ts). */
-export async function kept(userId: string, workspaceId: string, after?: string) {
+export async function kept(
+    userId: string,
+    workspaceId: string,
+    ask: { after?: string; item?: string } = {},
+) {
     await requireMember(userId, workspaceId);
-    const page = await keptRepository.listKept({ workspaceId, userId, after });
+    const page = await keptRepository.listKept({ workspaceId, userId, ...ask });
     if (page.status === 'not-holder') throw notKeptHolder();
-    return {
-        items: page.items.map((item) => ({
-            node: nodeView(item.node),
-            needsNewKeys: item.needsNewKeys,
-            keys: item.keys.map((key) => ({
-                keyEpoch: key.key_epoch,
-                keyEnvelope: b64(key.key_envelope),
-                parentId: key.parent_id,
-                parentKeyEpoch: key.parent_key_epoch,
-                replacedBy: signerOf(key.replaced_by),
-            })),
-            names: item.names.map((name) => ({
-                keyEpoch: name.key_epoch,
-                metadataVersion: name.metadata_version,
-                metadataEnvelope: b64(name.metadata_envelope),
-                metadataSigner: signerOf(name.metadata_signer),
-                metadataSignature: name.metadata_signature ? b64(name.metadata_signature) : null,
-                metadataRekey: rekeyView({
-                    envelope: name.metadata_origin_envelope,
-                    keyEnvelope: name.metadata_origin_key_envelope,
-                    signerId: name.metadata_origin_signer,
-                    signature: name.metadata_origin_signature,
-                    rekeySignature: name.metadata_rekey_signature,
-                }),
-            })),
+    const itemView = (item: (typeof page.items)[number]) => ({
+        node: nodeView(item.node),
+        needsNewKeys: item.needsNewKeys,
+        keys: item.keys.map((key) => ({
+            keyEpoch: key.key_epoch,
+            keyEnvelope: b64(key.key_envelope),
+            parentId: key.parent_id,
+            parentKeyEpoch: key.parent_key_epoch,
+            replacedBy: signerOf(key.replaced_by),
         })),
+        names: item.names.map((name) => ({
+            keyEpoch: name.key_epoch,
+            metadataVersion: name.metadata_version,
+            metadataEnvelope: b64(name.metadata_envelope),
+            metadataSigner: signerOf(name.metadata_signer),
+            metadataSignature: name.metadata_signature ? b64(name.metadata_signature) : null,
+            metadataRekey: rekeyView({
+                envelope: name.metadata_origin_envelope,
+                keyEnvelope: name.metadata_origin_key_envelope,
+                signerId: name.metadata_origin_signer,
+                signature: name.metadata_origin_signature,
+                rekeySignature: name.metadata_rekey_signature,
+            }),
+        })),
+    });
+    return {
+        items: page.items.map(itemView),
+        above: page.above.map(itemView),
+        cut: page.cut,
         steps: page.steps.map((step) => ({
             nodeId: step.node_id,
             keyEpoch: step.key_epoch,

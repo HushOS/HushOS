@@ -138,6 +138,11 @@ export type DriveErrorCode =
     | 'invalid'
     | 'expired'
     | 'rotating'
+    /*
+     * A move, restore to the top folder or rename by someone other than the owner (or a family's
+     * manager), of an item with as many of other people's waiting as may (KeptPage in api.ts).
+     */
+    | 'owner-first'
     | 'forbidden'
     /*
      * A family manager paused this person's changes for now (a hold): writes are refused until it

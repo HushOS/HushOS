@@ -29,7 +29,7 @@ function holder(workspaceId: string, userId: string | null) {
                or (w.owner_kind = 'group' and gm.state = 'active' and 'members' = any(gm.roles)))
     )`;
 }
-export async function isHolder(tx: Tx | typeof db, workspaceId: string, userId: string) {
+export async function isHolder(tx: Tx | typeof db, workspaceId: string, userId: string | null) {
     const found = await tx.execute<{ holder: boolean }>(
         sql`select ${holder(workspaceId, userId)} as holder`,
     );
@@ -60,6 +60,22 @@ type Replacing = {
  * (`repaired`): the key put back has the epoch of the one it replaces, so only new keys refuse the
  * devices that still have the other, and confirmKept waits for them.
  */
+/*
+ * The most keys and names of one item that other people's writes may leave waiting. Past it only the
+ * owner (or a manager) moves or renames the item, until their device has settled it: it bounds what
+ * that device is made to read and try, and someone who reaches it has nothing honest to lose.
+ */
+export const MAX_KEPT_BY_OTHERS = 100;
+async function full(tx: Tx, nodeId: string) {
+    const found = await tx.execute<{ full: boolean }>(sql`
+        select (select count(*) from drive_kept_keys where node_id = ${nodeId} and by_other)
+             + (select count(*) from drive_kept_names where node_id = ${nodeId} and by_other)
+             >= ${MAX_KEPT_BY_OTHERS} as full
+    `);
+    return found.rows[0]!.full;
+}
+
+/* False, with nothing kept, when the writer may not: the caller refuses the write (MAX_KEPT_BY_OTHERS). */
 export async function keepKey(
     tx: Tx,
     input: Replacing & {
@@ -68,7 +84,7 @@ export async function keepKey(
         sameKey?: boolean;
         changeSeq: number;
     },
-): Promise<void> {
+): Promise<boolean> {
     const { workspaceId, nodeId, changeSeq } = input;
     const writer = input.writer ?? null;
     const state = await tx.execute<{ holder: boolean; any: boolean }>(sql`
@@ -78,7 +94,8 @@ export async function keepKey(
         from drive_nodes n where n.id = ${nodeId}
     `);
     const { holder: theirs, any } = state.rows[0]!;
-    if (theirs && input.seen && !any) return;
+    if (theirs && input.seen && !any) return true;
+    if (!theirs && (await full(tx, nodeId))) return false;
     await keepSteps(tx, workspaceId, nodeId, input.above);
     // A released app's write names no number: it only moved the item, and put nothing back.
     const repaired = theirs && input.seen && !input.sameKey;
@@ -90,6 +107,7 @@ export async function keepKey(
                parent_key_epoch, ${writer}::uuid, ${!theirs}, ${repaired}
         from drive_nodes where id = ${nodeId}
     `);
+    return true;
 }
 
 /*
@@ -170,12 +188,15 @@ async function keepSteps(
  * Before a rename replaces an item's name (the whole metadata envelope, its colour and attributes
  * with it). Keeps the first at the item's epoch, and any later one that someone other than the
  * writer gave: only what a person writes over a name of their own goes. A rename by the owner or a
- * manager who has seen the item as it is keeps nothing.
+ * manager who has seen the item as it is keeps nothing, unless the item has a kept key: the oldest
+ * name at its epoch is what says which of its keys is the right one (kept-cases.md), so nobody
+ * replaces that one without a trace while there is more than one to choose from. False as keepKey's.
  */
-export async function keepName(tx: Tx, input: Replacing) {
+export async function keepName(tx: Tx, input: Replacing): Promise<boolean> {
     const { workspaceId, nodeId } = input;
     const writer = input.writer ?? null;
-    const theirs = holder(workspaceId, writer);
+    const theirs = await isHolder(tx, workspaceId, writer);
+    if (!theirs && (await full(tx, nodeId))) return false;
     await tx.execute(sql`
         insert into drive_kept_names
             (node_id, metadata_version, workspace_id, key_epoch, metadata_envelope,
@@ -185,14 +206,18 @@ export async function keepName(tx: Tx, input: Replacing) {
         select n.id, n.metadata_version, n.workspace_id, n.key_epoch, n.metadata_envelope,
                n.metadata_signer, n.metadata_signature, n.metadata_origin_envelope,
                n.metadata_origin_key_envelope, n.metadata_origin_signer, n.metadata_origin_signature,
-               n.metadata_rekey_signature, not ${theirs}
+               n.metadata_rekey_signature, ${!theirs}
         from drive_nodes n
-        where n.id = ${nodeId} and not (${input.seen} and ${theirs})
+        where n.id = ${nodeId}
+          and not (${input.seen && theirs}
+                   and not exists (select 1 from drive_kept_keys k
+                                   where k.node_id = n.id and k.key_epoch = n.key_epoch))
           and (n.metadata_signer is distinct from ${writer}::uuid
                or not exists (select 1 from drive_kept_names k
                               where k.node_id = n.id and k.key_epoch = n.key_epoch))
         on conflict do nothing
     `);
+    return true;
 }
 
 /* An id list as one parameter. */
