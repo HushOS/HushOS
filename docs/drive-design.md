@@ -1542,137 +1542,116 @@ The owner (a manager, in a family) is told what to do, once for each set of item
 - **An earlier version doesn't open:** delete that version.
 - **Its key or its current version doesn't open:** delete it forever. In the Trash it is still work.
 
-### Carried and parked items
+### Items that don't open in a key change
 
-Draft, 2026-12-20. Nothing here is built; "What doesn't open" above is what runs today. It is section 4 of [owed-key-changes-design.md](owed-key-changes-design.md) worked out, with two changes to it, marked **differs**.
+Draft, 2026-12-20, revised after review. Nothing here is built; "What doesn't open" above is what runs today. It replaces section 4 of [owed-key-changes-design.md](owed-key-changes-design.md).
 
-One item that doesn't open keeps its key change open for good: the next change in the drive is refused, and so are moves out of the folder. Two ways end that, so that no item an editor planted can hold up a change:
+One item that doesn't open keeps its key change open for good: the next change in the drive is refused, and so are moves out of the folder. An editor can plant one on purpose. One rule ends that.
 
-- **Carry:** its key opens, and its name or one of its versions doesn't. It gets a new key like any other, so everything in it does too. The broken part goes along.
-- **Park:** nothing opens its key. It is set aside with what is in it, its old keys unchanged, and the change closes without it.
+**The rule.** From one look at an item:
 
-#### Who decides, and from what
+- **A key of it opens:** it gets new keys, so everything in it does too. Each of its parts (its name, each version) is
+    1. sealed again from the first of its keys that opens it;
+    2. else replaced by the newest kept one that opens;
+    3. else carried as it stands, and marked.
+- **Nothing opens its key:** it is frozen, by one marked kept row. Only new keys or deletion end that.
 
-- **Only a holder** parks an item or carries a part nothing opens: the owner of a personal drive, or in a family folder an active manager. Both need every kept key, which nobody else is served. Another member's walk goes past such an item as today, and a manager's device finishes. The server checks this under its lock (`isHolder`).
-- **A part that decrypts and can't be read** is anyone's to carry who may run the change. No kept key is needed for it.
-- **The device asks the server for a look** at the items of a page that failed, up to 200 at once: the page `workspaces/:id/kept` gives, for named items whether or not anything is kept for them. It has each item and every folder above it as they are, previous envelopes included, with all that is kept for them and the steps above that, all of one moment.
-- **The verdict is one pure function** over that page and the drive's key, with cases both twins run (`park-cases.json`, beside `kept-cases.json`). It opens everything from the drive's key down, and uses nothing the session had cached. What opens through a kept key gets its new key in the same walk, so a look replaces today's second walk with every kept key.
+#### The look
 
-| Verdict  | When                                                                                                               | What the device does                     |
-| -------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
-| `opens`  | A key of the item opens, and all its parts with one of its keys                                                    | Re-keys it                               |
-| `carry`  | A key of the item opens. These parts (named one by one) fail under every key it has at its epoch                   | Re-keys it, those parts as they stand    |
-| `shut`   | No wrap of the item, present, previous or kept, opens under any key of the folder it names                         | Parks it                                 |
-| `unread` | The page is cut: one item alone has more kept above it than can be sent or tried, and something of it doesn't open | Parks it                                 |
-| `inside` | A folder above it is `shut`, `unread` or parked                                                                    | Nothing: it goes with that folder        |
-| `wait`   | A newer format on the item or above it, or a key of the drive this device doesn't have (a family's older one)      | Nothing: the change stays open, as today |
+- **What it is:** for up to 200 items that failed on a page, or whose folder couldn't be listed (in the Trash, say), the server sends each with all that is kept for it, and every folder above with the same, previous envelopes included. It is the page of `workspaces/:id/kept`, for named items whether or not anything is kept, all of one moment.
+- **Only a holder gets one:** the owner of a personal drive, or an active manager of the family.
+- **The verdict is one pure function** over that page and the drive's key, with cases both twins run. What either it or the worker's session opens counts as opened.
+- **It is decided per folder and epoch.** The keys a folder had at one epoch are fetched and tried once in a walk, whole or cut, and remembered. The next look names the ones the device has, and the server leaves them out. So thousands of garbage children under one buried path cost one path.
+- **A key is said not to open** only when the item's folder is itself at or above the target (or is the one outside the change), at least one key of that folder at the very epoch the item names was found, and every one found was tried on every wrap the item has: present, previous, kept. An envelope is bound to its folder and epoch, and a key swapped at the same epoch leaves the one it replaced among the kept. Nothing else need open with it: an editor can see to it that nothing does.
+- **`wait` is neither:** a newer format on the item or above it, or a key of the drive this device lacks (a family's older one). The change stays open. So it does after a failed request, a lock, or trust that didn't load.
 
-- **Nothing else gives a verdict.** A failed request, a lock, people this device trusts not loaded, a page it refuses: the walk ends and is tried again. An item whose folder isn't re-keyed yet is never looked at. One that changed since the look is refused by its change number and read again.
-- **Differs:** section 4 parks an item only when its key fails. `unread` parks one with too much kept above it as well, whatever its key does. The alternatives are worse: waiting lets an editor hold up the drive with some 20,000 rows, and going on would have the finish drop a key that was only out of reach. Parking loses nothing, and naming the item again or deleting the version settles it.
-- **An envelope is garbage** only once every wrap above it was tried down from the drive's key. A folder known only by garbage, with its whole path on the page, counts as tried: nobody who goes by the drive's key ever had a key from it. (A confirm is stricter and stays so.) Else an editor could move an item out of a garbage folder and leave it undecided for ever.
+#### Its key opens
 
-#### Proof of the folder's key
+- **Sealed again** raw, never parsed, so a later app's fields and bytes that are no name at all go along. A name from before names were padded gets its padding. In a family folder this is what every record gets already, with its origin.
+    - In a personal drive it is signed in the form its check gives (`resealForm`) only when the raw bytes are what this app parsed and would write itself. Otherwise ordinary only where the owner's own signature on it verified, else re-sealed.
+- **A kept name in its place:** the newest at the item's epoch that opens. Sent in the same batch, sealed at the next metadata version and signed as a put-back rename is. The server checks under its lock that the kept row is there. Without this, Carol renames everything to garbage before she is stopped, and the change drops the good names (`dropKeptNames`) as it re-keys.
+- **A version has no kept one.** Only a key change ever replaces the record of a published version. The version before the broken one is a part of its own: sealed again, and there to restore for its 30 days, as today.
+- **Carried:** the envelope stays byte for byte with its writer, signature and origin. The owner signs nothing. The batch names it `carried`, and the server marks it (`metadata_unopened`, `file_versions.unopened`). A holder alone may do that to an unmarked part. Once marked, any member's walk carries it again.
+- **The mark is for every reader,** grantees and link visitors too: the part doesn't open, and no key is tried. Else a name Carol sealed under a key only she has would open once someone swapped that key in, and, as the oldest name at its epoch, say that hers is the right one. `judgeKept` never asks a marked name. A new name or version clears the mark.
+    - Run against `judgeKept` without the mark: after one swap her key counts as the right one, with nothing put back yet (`repair`, `key` null, `newKeys`). After a second swap the owner's device puts her key back.
+- **When the look was cut** (one path with over 20,000 rows), the part may open with a key out of reach. The item is re-keyed and the part carried all the same, but the finish and a confirm leave the item's kept rows while that part is marked, for an app that can read further.
+- **A folder already at the target** whose envelope opens for nobody, but whose previous one does, gets a new key again from that, at the same epoch, with its records from what still opens. A holder only, and only while this change runs and the previous envelope is held. Otherwise one garbage batch by a member about to leave a family holds the change: the folder is no work any more, and its children can't be wrapped.
 
-A device that tried only a folder's new key would park honest items. So `shut` needs, for the epoch the item names:
+`judgeKept` changes with this (rule 9 in `kept-cases.md`): where no name opens, the item gets new keys and the name is carried, instead of `newKeys` false or `stuck`, `name`. Where the present name is marked, every key is the same and no kept name opens, it is confirmed.
 
-1. the item's folder is itself good now: its present key opens, at the target, or it is the folder outside the change;
-2. at least one key of the folder **at that very epoch** was found, from the folder's own present or previous envelope or a kept one, and every one found was tried.
+#### Nothing opens its key
 
-**Differs:** section 4 asks for something else opened with the same key. That can't be required. An editor makes a folder named with noise and one garbage item in it: its key opens nothing else, and the item would hold the change up for good. Rule 2 covers what the proof was for. An envelope is bound to its folder's id and epoch, so a key of another epoch is never mistaken for this one; a key swapped at the same epoch leaves the one it replaced among the kept. Where something else does open under it (the folder's name, a sibling) the cases say so, but nothing depends on it. A wrong park loses nothing and can be tried again.
+The device sends the item and its change number (`nodes/:id/rotation/freeze`, up to 200). Under its lock the server checks: a holder, this change running, the item in its subtree, the change number (`stale`), its folder at or above the target (`parent-not-ready`), and not a family's top folder. It can't check that the item doesn't open. It keeps the item's envelope as a kept key, with the path above it, and marks that row `frozen`. The item gets a new change number.
 
-#### Carrying
+**An item is frozen while it has such a row at its key's epoch.** That follows the item, whatever envelope it is given and wherever it goes.
 
-- **Decrypts, can't be read** (not UTF-8, no valid name, attributes of a later app, an impossible size): the plaintext is sealed again raw under the new key, never parsed. In a family folder that is what every record gets already, with its origin. In a personal drive every record's plaintext now goes over raw, so a later app's fields aren't dropped. A name from before names were padded gets its padding, or the server would refuse the batch.
-    - **Signed** by the rules of [integrity-design.md](integrity-design.md), with one more: a part this device can't read is signed ordinary only when the owner's own signature on it verified. Anyone else's, even a checked contact's, is signed re-sealed.
-- **Opens under no key:** the envelope stays byte for byte, with its writer, signature and origin. The owner signs nothing. The request names the part `carried` and sends no envelope; the server moves the item to the new epoch, leaves that record's columns alone and marks it (`metadata_unopened`, `file_versions.unopened`).
-- **The mark is for every reader,** grantees and link visitors too: the record doesn't open, and no key is tried on it. It matters after the change. Carol names an item with an envelope only her own key opens; it is carried; then someone swaps that key in. Unmarked, the name opens, and as the oldest name at the new epoch it says which key is right: the owner's device would put Carol's key back (run against `judgeKept`: it does). So `judgeKept` never asks a marked name, present or kept.
-- A new name or version clears it; nothing else does. A later change carries a marked part again without trying.
-- **No old key is kept for it.** The finish drops the item's kept keys as for any other. So a carry can't be undone, and it needs two answers that agree: the look's, and the worker's own with every key it holds. Nothing is lost: whatever anyone sealed under a key this item had opens with the present or a kept one.
-- Shares and links on the item are sealed again as on any other.
+- **It and all in it are no work,** for any change and any app. So the change closes around it, with its path kept.
+- **Nothing in it, nor the item itself, is written, renamed, shared or moved, by anyone:** 409 `frozen` for a new folder, an upload, a copy or move into it, a new version, restoring an earlier one, a name or colour, a share or link and any change of one, and a key-change batch from an older page. What was sealed there would be under a key that is owed. Except:
+    - the Trash, restoring in place, deleting forever, and stopping a share or link;
+    - a move of the frozen item itself, by someone whose device opens it. It stays frozen;
+    - a move out, to a folder that isn't frozen, of an item inside that has a kept key, by a holder who names its change number and doesn't say `sameKey`: the repair. It can't be confirmed before it has new keys.
+- **An upload begun before** is refused at completion with the same 409. The server lets the upload go, deletes its bytes and gives the space back. The app's row says it failed, with the words below. The file on the person's device is untouched, and an editor keeps its draft.
+- **Sealed documents** aren't in it: tags and a family's share list are one row each per drive, under the drive's key, and the top folder can't be frozen. So a tag can still be put on something in a frozen folder: no key of the folder's seals it.
+- **Shares and links it has** stay as they are. A share that ends on something in it is still recorded as due in a family, but not listed, or older apps would start a change at every check.
 
-#### Parking
+**It gets new keys** once its key opens: after a move, or with an app that can read further. It isn't served by a change that covers it. The owner's kept pass finds it as it finds anything kept, and Try again asks at once. Either is a look first. Then a holder starts a change on the item itself, saying that it is frozen, which alone makes it work. Started any other way on it or in it, by an older app say, a change has nothing to do and finishes at once. The new key's epoch ends the freeze; the finish drops the row.
 
-Sent as `nodes/:id/rotation/park`, at most 200 items with the change number of each. In one transaction under the workspace's lock, for each, the server checks:
+#### What people see
 
-- the caller is a holder, and this change is running;
-- the item is in it, still has work in it, and has the change number named (`stale`);
-- its folder is at the target already (`parent-not-ready`), or the item is the change's root;
-- it isn't a family's top folder (`forbidden`).
+- **The owner, or a manager:** “Doesn’t open” in the item's row and in Info, with **Try again** and **Delete forever**. If it fails: “It still doesn’t open.” Nothing is said about keys.
+    - Delete forever is there only when a look by this very device, at this change number, tried everything and opened nothing. Never for `wait`, nor after a cut look.
+    - The mark comes with the owner's listing and change feed only. A share, a link and their feeds never have it.
+- **A member of the family:** the item reads as unreadable, as today. Where their walk had to stop: “This finishes once a family manager opens the latest HushOS.”
+- **Anyone refused:** “Nothing can be changed or added here until its owner or a family manager fixes a problem.”
+- **A carried name** reads as an unreadable one does today, and can be renamed. The notice of #667 goes.
 
-It can't check that the item doesn't open. Then it:
+#### A folder above the target
 
-- keeps the item's envelope as a kept key with the path above it, by the ordinary `keepSteps`, marked so that it can't be confirmed before it has new keys. From then on the path stays through every later change, move and purge above it;
-- writes the owed row: `family_rekeys_due`, personal drives too, with when it was parked, at which target, and with which kept key;
-- gives the item a new change number, so the owner's devices hear of it.
+Run on today's code, in a personal drive, with a folder made at epoch 50 during a change to 2:
 
-**A parked item and all in it are no work** while its key envelope and folder are the ones parked. So the finish closes the change and drops the previous keys around it, a resumed walk (an older app's too) isn't served it, and a change started on something inside it finishes at once. A rename or a trip to the Trash isn't a change to it; a move is.
+- what is made in it is left out as fresh, and the change closes with the folder's own key never changed;
+- an older item moved into it fails in the worker (“wrapped under an older folder key”) and never reaches the server. The change stays open.
 
-**It is tried again:**
+In a family the second takes no malice, by the same code: make a folder during a change, then move an older file into it.
 
-- when a move gave it another envelope: the kept page lists it again, and the next look of the owner's device takes it up;
-- when another change covers it and the walking client says it can park (a query field on the work; a holder's only). Older apps don't, so a parked item never stops their changes either;
-- when the person asks. That is a look first, and starts a key change only if it opens now.
+- **A personal drive draws targets above 10,000,** the highest epoch a client may name. No folder made during a change is above it, so each gets a new key. This cures released apps too.
+- **A walk wraps a child at its folder's real epoch.**
 
-Once it opens, it gets new keys by an ordinary change, which clears the row and the mark. Deleting it forever clears them too. Parked items aren't listed as due (`/rekeys`), nor is anything in one, or an older app would start changes it can't finish.
+#### Other ways to hold a change open
 
-**Nothing new goes into it:** 409 `parked` for a new folder, an upload, a copy, a move or a restore into it or anything in it, a new version, share or link. An upload begun before lands as `conflicted`. Renaming, moving out, the Trash and deleting stay allowed. Shares and links it has stay as they are.
-
-**What is kept inside one** comes out by the ordinary look once the change is over: its folder never opens, so it goes to the top folder with its kept key, then gets new keys. Not before, since nothing leaves a running change.
-
-#### What the owner sees
-
-In the item's row and in Info, quiet as the restored line:
-
-- **“Doesn’t open”**, with Try again and Delete forever, when the row doesn't open on this device either. Only then, so a server can't have a good file deleted by claiming it is parked.
-- **“Keys not changed”**, with Try again alone, when it opens but is `unread`.
-
-The mark is served with the owner's (a manager's) listing and change feed only, never to other members, a share, a link or their feeds. A carried name reads as an unreadable one does today, and can be renamed. The notice of #667 goes for a holder; another member of a family is told that a manager's HushOS finishes it.
-
-#### Two more ways a change stays open
-
-- **A folder above the target.** A walk wraps a child under the target even when its folder has a later epoch, and the server refuses it as `stale` every time. In a personal drive that takes a folder made during the change at a higher epoch (any up to 10,000 is accepted). In a family it takes nobody's malice: make a folder, then move an older file into it.
-    - The walk wraps a child at the epoch its folder really has.
-    - A personal drive's targets are drawn above 10,000, so no epoch a client names is above one. Released apps are cured too, and such a folder gets a new key itself, not only what is in it.
-- **A re-keyed folder that is then in the Trash.** A resumed walk lists a folder to open its keys, and the Trash refuses that. The work reply gains `above`: the folders above the page's items up to the top one, keys only, in the Trash or not. A page with over 5,000 of them has fewer items.
-
-#### Older apps
-
-- **An older app walking:** it passes a carried or planted item as today and can't finish; the next newer device of a holder resumes and closes the change. Parked items it isn't served.
-- **An older app reading:** the new fields are ignored. A carried part fails under the new key by itself. A parked item shows as unreadable.
-- **Both at once on one change:** every write names the change number, so whichever comes second reads again.
+- **`NOT_CARRIED`:** needs a node at the target under a folder not yet reached. The server refuses to make or move one there in a family, and a personal drive never checks. Not plantable.
+- **`SHARED_IN_FAMILY`:** only where the app has no family list at hand. The web always has, and ends what it can't carry. Not plantable.
+- **`unsupported`:** the client and the server read the same row under its change number and take the same branch. Not plantable.
+- **A family's share list: plantable, and not closed here.** Any member can sign a next version that doesn't follow the one others saw. Every device that saw that one then refuses the list before each batch (`UNLINKED_LIST`), and the key change stops for good. Read from the code and its tests of a refused list, not run as a whole. It needs its own fix, in both twins: treat such a list as one that can't be read, which ends the family's shares and writes a new list.
 
 #### Tried against it
 
-| Sequence                                                                                                                           | What happens                                                                                                                                                     |
-| ---------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Carol, about to be stopped, puts garbage over the key of a folder she knows, so that it is parked with her key alive               | Her garbage was kept beside the key it replaced. The look opens it, and the folder gets new keys                                                                 |
-| She does it across hundreds of folders, until one item has over 20,000 rows above it                                               | `unread`, parked. Her key goes on opening what it opened before, and nothing new goes in. The alternative is losing a key that is merely out of reach            |
-| She plants an item under a key of hers, for it to be carried on                                                                    | If it opens, it gets a new key she doesn't have. If not, it is parked or carried shut, and no reader tries her key                                               |
-| She plants a name under her key, waits for the carry, then another editor swaps the key in                                         | The mark: the name is no witness, and her key isn't put back                                                                                                     |
-| She plants garbage in a garbage-named folder, or an item moved out of a garbage folder                                             | Parked: neither needs a witness                                                                                                                                  |
-| Someone stopped still holds the folder's old key, and the server helps: it serves a parked item in an envelope made under that key | It opens, with a key of theirs, and gets a new one. They gain an item they wrote themselves, read as unverified. The same as planting one under an old key today |
-| A server withholds kept rows, or calls pages whole                                                                                 | A good item is parked, or a part carried that a withheld key opened. It could have deleted the rows                                                              |
-| A server says an item is parked that isn't, or done when it isn't                                                                  | “Doesn’t open” shows only where the row fails here. “Done” is the server's word today as well                                                                    |
-| A server drops the mark of a carried part                                                                                          | It fails under the new key. To make it open the key must be swapped, which takes the folder's present key                                                        |
-| The network fails between the look and the park, or between a park and the finish                                                  | Each stands by itself. The next device reads the work that is left                                                                                               |
-| The folder is re-keyed, then the device is lost; another finds only the garbage child                                              | The folder's previous envelope gives the key of the epoch the child names. Parked                                                                                |
-| Two new devices park or carry the same item                                                                                        | The second is `stale`                                                                                                                                            |
-| A garbage move lands between the look and the park                                                                                 | `stale`, looked at again; what it replaced is kept                                                                                                               |
-| An item is confirmed on another device between the look and the carry                                                              | Its keys were all the same one. The verdict stands                                                                                                               |
-| An item is trashed, restored or renamed over and over after it was parked                                                          | Still parked. A move each time brings it back as work, as new garbage would; someone with access can always add work                                             |
-| A kept item in a parked folder                                                                                                     | Comes out to the top folder after the change, then gets new keys                                                                                                 |
-| A parked item in a folder whose key was swapped later                                                                              | The folder is repaired and re-keyed. The parked item's own path still leads to the old key it names                                                              |
-| A family's walk after Sam is removed, with garbage of his, and only members online                                                 | All else gets new keys; the change closes once a manager's device comes                                                                                          |
-| A manager's new device, without the family's older key, retries an item parked two key changes ago                                 | `wait`: it stays parked                                                                                                                                          |
-| A share on a folder with a parked item in it                                                                                       | The grantee sees an item that doesn't open, as before, and no mark                                                                                               |
-| Dave has a share or link on the parked item itself                                                                                 | It stands, with the key it had. It can be stopped; a new one can't be made                                                                                       |
-| Carol's share is on the item itself, and it is parked as the change's root                                                         | The stop holds on the server, nothing was re-keyed, and the owed row stays                                                                                       |
+| Sequence                                                                                                      | What happens                                                                                              |
+| ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Carol, about to be stopped, puts garbage over a key or a name she knows, to keep it out of the change         | What it replaced is kept. The look opens it                                                               |
+| She buries a path under 20,000 rows                                                                           | Items that open are re-keyed; the rest are frozen. Nothing kept is dropped                                |
+| She drags a file out of a frozen folder, or renames one in it, with a key she has                             | 409. What the owner repairs out of it ends with new keys                                                  |
+| She moves the frozen item itself under a key of hers                                                          | Still frozen. It opens, so the owner's device gives it new keys                                           |
+| She plants a name under her own key, has it carried, then swaps the key in                                    | The mark: it is no witness                                                                                |
+| She plants a garbage folder with more in it, or 5,000 garbage items in a good one                             | The folder is frozen, alone; the 5,000 are, each, after one path was looked at                            |
+| Someone stopped has the old folder's key, and the server helps: an envelope of their making for a frozen item | It opens to their key and gets a new one. They gain an item they wrote, read as unverified, as today      |
+| A server withholds kept rows                                                                                  | A part is carried, or an item frozen, that would have opened. It could have deleted the rows              |
+| A server calls a good item frozen                                                                             | No Delete forever: this device's look opens it                                                            |
+| A device is lost after the folder was re-keyed, or between a freeze and the finish                            | The previous envelope gives the key the child names; the next device reads the work that is left          |
+| Two devices at once, or a move or a confirm between the look and the batch                                    | The change number: `stale`, looked at again. A confirm only ever drops copies of the same key             |
+| A kept item in a frozen folder                                                                                | Comes out to the top folder once the change is over, then gets new keys                                   |
+| A frozen item in a folder that is repaired or re-keyed later                                                  | Its own path still leads to the key it names                                                              |
+| Garbage left in a family by Sam, removed, with only members online                                            | All else gets new keys. The change closes once a manager's newer app comes                                |
+| Dave has a share on the frozen item                                                                           | It goes on opening for him, and he can only read                                                          |
+| Carol's share is on the item itself                                                                           | The stop holds on the server; its keys are the old ones until it opens or is deleted                      |
+| 1.15.1 or today's web walks a change with a new planted item in it                                            | It can't finish, as today, until a holder's newer app does                                                |
+| 1.15.1 meets one already frozen, or a marked part                                                             | The frozen one isn't served. The part fails under the new key by itself; the change waits for a newer app |
 
 #### What stays open
 
-- Until its keys change, a parked item opens for whoever has its old key, if a server serves it to them.
-- An item made during a change in a folder already re-keyed isn't its work, as today. In a family, one above the target is only wrapped again. The record of owed changes covers both.
-- Between a change by an older app that met a planted item and a newer device's next opening, the change stays open.
+- Until it has new keys, a frozen item opens for whoever has its old key, if a server serves it to them. So does what a stopped person made during the change in a folder already re-keyed. The record of owed changes is for the second.
+- A carry can't be undone, but where the look was cut.
+- A leaving member's garbage batch on a file, or on a folder's name, loses it as the change finishes. They could have deleted it forever.
 
 ### Moves while a rotation runs
 

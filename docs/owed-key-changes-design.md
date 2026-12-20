@@ -73,6 +73,8 @@ Deleting forever clears the row. An item in the Trash keeps it, unlisted until r
 
 ## 4. Items that still don't open
 
+Superseded by the draft in [drive-design.md](drive-design.md#items-that-dont-open-in-a-key-change), 2026-12-20: what is parked here is frozen there, with no owed row and no retry by a later change.
+
 One broken item keeps its change open and blocks every other change in the drive. An editor can plant one on purpose. On the web, 200 of them also hide everything after them.
 
 The owner's device (in a family, a manager's) may **park** an item only when its envelope fails authentication under its parent's key at the item's `parentKeyEpoch`, proved by opening something else with that same key. A resumed walk that tried only the parent's new key would park honest items. No other error parks: not the network, missing trust or a newer format.
