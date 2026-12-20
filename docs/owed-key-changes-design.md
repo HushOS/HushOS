@@ -28,28 +28,16 @@ PR 1 covers moves, restores and renames. The rest:
 
 ### The fix
 
-Before a move, restore or rename overwrites, the server keeps what was there in a new table, one row per item, unless the owner is writing and names the key's epoch.
+The server half is built; `docs/drive-design.md` states the rules in full and why a confirm loses nothing. In short:
 
-- **A key:** kept with its epoch and a path of the wrapped keys above it, up to the top folder. Each step is copied at the epoch the child's `parentKeyEpoch` names: the folder's own kept key if it has one at that epoch, else its current envelope, or its previous one during a change. The drive's key alone opens the path, even if the old folder is later re-keyed, moved or deleted forever.
-- **Steps are shared:** one row per folder and epoch, dropped when no kept key needs it. So 50,000 items moved out of one folder add 50,000 small rows and one path, not 50,000 paths.
-- **A name:** kept with its version, signer and signature.
-- **First one wins.** Later writes never replace a kept row, so garbage sent twice can't push out the good one.
-
-The owner's device, meeting an item with a kept row, opens both:
-
-- **Same key, and the name opens:** it confirms, naming the item's change number, and the server drops the row.
-- **Otherwise:** it puts the kept key back under the folder the item is in, through the ordinary move. If that folder doesn't open, the item returns to its old folder, or the top one. A name goes back through the ordinary rename. The item then says “Restored after Carol's change”.
-- **A different key that opens** is broken too, since what was inside wouldn't open. Anything added under it meanwhile is wrapped again under the kept key first.
-
-In families only a manager's device confirms or repairs, and does so before Replace keys.
-
-- **Kept** until confirmed, repaired or deleted forever, with no time limit.
-- **Served** only to the owner or a family's manager, never through a share or link.
-- **Key changes:** once `rotateNodeIn` re-keys the item (not a re-wrap), its kept name is dropped in that transaction and its kept key can never be put back: **no repair uses a key whose epoch is below the item's.** Otherwise a stopped Carol's key could return after a 1.15.1 device had replaced it.
-    - The kept key itself goes when the change finishes, as previous envelopes do. Dropping it sooner could lose data: if Carol swapped in a different key that opens, an old app re-keys the folder from that one, and only the kept key still opens what is inside.
-    - The item can't be moved again before the finish, so the row never shields garbage.
-- **Released clients** show the item as broken, as today, until one of the owner's newer devices repairs it. Items broken before this ships stay broken.
-- **The server** remembers an item's last place and who changed it until then.
+- **Kept:** every key that someone other than the owner replaces in a move or a restore, whatever was written under it, with its path: for each folder above, at the epoch the child names, the present envelope, the previous one during a change, and every kept key. Their order means nothing; a device tries each. A name is kept if it is the first replaced, or if its signer isn't the one replacing it.
+- **The owner is exempt** only when the write names the item's change number and nothing is kept for the item. An epoch exempts nobody, since a swapped key and the one put back over it share it. In a family an active manager counts as the owner, in that family's folders only.
+- **Confirm:** only when the present key and name open, and every kept key that opens is the present key. Garbage among the kept ones doesn't count once it was tried under every key of its folder. A folder that doesn't open blocks the confirm.
+- **Anything else ends with new keys.** If the present key is wrong, the right one goes back first. Until that key change the item can't be confirmed, and the kept rows tell the next device to carry on. The change opens what was written under a kept key and wraps it again.
+- **At 100** keys left by other people's writes, only the owner may move or rename the item. Counted by the server now, enforced with the clients' half: nothing released can clear them before.
+- **Served** only to the owner or a family's manager, never through a share or link. Kept until confirmed, given new keys or deleted forever, with no time limit.
+- The item then says “Restored after Carol's change”, or “Restored after a change by someone else” when the kept keys name more than one person.
+- **Released clients** show a broken item as broken until one of the owner's newer devices repairs it. Items broken before this shipped stay broken.
 
 ## 2. The record of an owed change
 
