@@ -73,7 +73,7 @@ import {
 import { MAX_FOLDER_BATCH, ROOT_NAME } from './protocol';
 import { rotationParts } from './rotation-parts';
 import { holdFolder, takeFolders } from './walk-holds';
-import { createWalkPages } from './walk-pages';
+import { createWalkPages, type UnopenedItem } from './walk-pages';
 import {
     isBehind,
     isUnsent,
@@ -96,6 +96,8 @@ import {
     type RekeyNote,
     type SignatureForm,
 } from './trust';
+
+export type { UnopenedItem } from './walk-pages';
 
 /*
  * Browser orchestration for Drive. Keys live in the crypto worker and are reached
@@ -627,25 +629,14 @@ export class RotationRefusedError extends Error {
 }
 
 /*
- * A key change that gave new keys to everything it could open, and stopped at what it can't: an
- * item whose envelopes fail their authentication, and whatever is inside it. The change stays open
- * on the server, and trying again finds the same.
+ * A key change that gave new keys to everything it could open, and stopped at `items`, which don't
+ * open. Nor does it reach what is inside them, which may be many good files. The change stays open
+ * on the server, and trying again finds the same until those items change or are deleted forever.
  */
 export class RotationUnopenedError extends Error {
     override name = 'RotationUnopenedError';
-    constructor(
-        /* How many items don't open, those inside them not counted. */
-        readonly items: number,
-        /* The item the change is of doesn't open, so nothing in it has new keys. */
-        readonly whole: boolean,
-    ) {
-        super(
-            whole
-                ? 'This item doesn’t open, so its keys couldn’t be changed.'
-                : items === 1
-                  ? 'One item inside doesn’t open, so its keys couldn’t be changed.'
-                  : `${items} items inside don’t open, so their keys couldn’t be changed.`,
-        );
+    constructor(readonly items: readonly UnopenedItem[]) {
+        super('Some items don’t open, so this can’t finish yet.');
     }
 }
 
@@ -4604,7 +4595,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 // The highest one that doesn't open, if its own key is why: nothing below it opens either.
                 const at = chain.findIndex((folder) => folder.openError);
                 if (at >= 0 && unopenedKeys.has(chain[at]!))
-                    pages.shut(chain[at]!, chain.slice(at + 1));
+                    pages.shut(chain[at]!, 'key', { below: chain.slice(at + 1) });
             }
             if (parents.size) open = pages.worthTrying(open);
             // Nothing here can take a new key: on to the next page, with nothing more asked for it.
@@ -4757,7 +4748,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     if (result.error !== undefined) {
                         if (result.error === NOT_CARRIED) notCarried = true;
                         if (result.error === SHARED_IN_FAMILY) shared = true;
-                        if (result.unopened) pages.shut(source);
+                        if (result.unopened) pages.shut(source, result.unopened, result);
                         continue;
                     }
                     if (!result.rewrap && !result.metadataSignature && !result.metadataRekey)
@@ -4899,7 +4890,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         carriedReport.fromRemoved = Math.min(carriedReport.fromRemoved, carriedReport.carried);
         if (family && (carriedReport.carried || carriedReport.ended))
             options.familyShares?.onCarried?.(carriedReport);
-        if (pages.end()) throw new RotationUnopenedError(pages.unopened(), pages.isShut(rootId));
+        if (pages.end()) throw new RotationUnopenedError(pages.unopened());
         return { rotated: done };
     }
     /*

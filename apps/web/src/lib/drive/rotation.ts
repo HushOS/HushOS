@@ -9,6 +9,7 @@ import { toast } from '@/components/ui/toast';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
 import { driveClient, driveError, driveKeys, folderQueryOptions } from '@/lib/drive/drive';
+import { newlyUnopened, unopenedWords } from '@/lib/drive/unopened-items';
 
 /*
  * Revocation stops the server; rotation shuts the door. After a share or link
@@ -54,8 +55,8 @@ const RETRY_DELAYS_MS = [30_000, 2 * 60_000, 10 * 60_000];
  * kept of the account; so does a refusal for good, the item being gone or no longer theirs.
  */
 type KeyChange = {
-    /* The item it began at; null for one resumed. */
-    nodeId: string | null;
+    /* The item whose keys change. */
+    nodeId: string;
     /* Whose it is, and the sign-in it belongs to (deviceSession). */
     account: string | null;
     generation: number;
@@ -88,24 +89,19 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
             void rotationSettled().then(() => resumePendingRotation(queryClient));
             return;
         }
-        const item = change.nodeId ? driveClient.catalogued(change.nodeId) : null;
-        const name = item && !item.openError ? item.name : null;
-        // What doesn't open won't the next time either: everything else has its new keys, so nothing
-        // is tried again from here, and nothing is said to be.
+        // What doesn't open won't by itself: it is said once, with the way out, and nothing is tried
+        // again from here until Drive next opens.
         if (error instanceof RotationUnopenedError) {
-            toast.add({
-                type: 'error',
-                title: name
-                    ? `Some keys in “${name}” weren’t changed`
-                    : 'Some keys weren’t changed',
-                description: error.whole
-                    ? error.message
-                    : `${error.message} Everything else has new keys.`,
-                // Said once, so there is time to read it.
-                timeout: 8_000,
-            });
+            const within = { within: change.nodeId, family: false };
+            const words = await unopenedWords(driveClient, error.items, within);
+            // Noted as said only as it is. It asks for something to be done, so it stays until it
+            // is closed (or a lock).
+            if (await newlyUnopened(change.account!, error.items, stands))
+                toast.add({ type: 'error', ...words, timeout: 0 });
             return;
         }
+        const item = driveClient.catalogued(change.nodeId);
+        const name = item && !item.openError ? item.name : null;
         const last = attempt >= RETRY_DELAYS_MS.length;
         if (attempt === 0 || last) {
             toast.add({
@@ -137,7 +133,7 @@ export function countFinishedRotation() {
 }
 
 const keyChange = (
-    nodeId: string | null,
+    nodeId: string,
     work: KeyChange['work'],
     held: KeyChange['held'],
 ): KeyChange => ({
@@ -203,7 +199,7 @@ export function resumePendingRotation(queryClient: QueryClient) {
     const resumed = pending && !running ? pending.nodeId : null;
     if (resumed) {
         const change = keyChange(
-            null,
+            resumed,
             () => driveClient.resumeRotation(),
             () => true,
         );

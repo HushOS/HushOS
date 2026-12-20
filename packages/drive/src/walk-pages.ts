@@ -1,3 +1,5 @@
+import type { Unopened } from '@hushos/crypto';
+
 /*
  * Which page of a key change's work is walked next, and what was passed over on the way.
  *
@@ -14,14 +16,25 @@
  * Once nothing is late the work is read from its top again, for what moved up meanwhile. The walk
  * ends when that round re-keys nothing.
  */
-type WorkNode = { id: string; parentId: string | null; changeSeq?: number | null };
+type WorkNode = {
+    id: string;
+    parentId: string | null;
+    changeSeq?: number | null;
+    currentVersion?: { id: string } | null;
+};
+/* An item that doesn't open, and what of it: its key, its name, or a version (the one it has now, or an earlier one). */
+export type UnopenedItem = {
+    id: string;
+    parentId: string | null;
+    what: 'key' | 'name' | 'version' | 'earlier-version';
+};
 type Cursor = string | null;
 
 const IDLE_ROUNDS = 3;
 
 export function createWalkPages(rootId: string) {
-    /* Each shut item: its change number when it failed, or null for one inside another shut one. */
-    const shut = new Map<string, number | null>();
+    /* Each shut item with its change number when it failed, or null for one inside another shut one. */
+    const shut = new Map<string, { changeSeq: number; item: UnopenedItem } | null>();
     let late = new Set<string>();
     /* This round's pages with a late item. */
     let again: Cursor[] = [];
@@ -58,24 +71,34 @@ export function createWalkPages(rootId: string) {
         round: () => round,
         /* Why the walk can go no further: only shut items are left, or late ones too. Null while it can. */
         end: () => (shut.has(rootId) ? 'shut' : end),
-        isShut: (id: string) => shut.has(id),
-        /* How many items don't open themselves, those inside them not counted. */
-        unopened: () => [...shut.values()].filter((changeSeq) => changeSeq !== null).length,
+        /* The items that don't open themselves, those inside them left out. */
+        unopened: () => [...shut.values()].flatMap((failed) => (failed ? [failed.item] : [])),
         /* An item whose envelope failed its authentication, and the folders below it on the way to another. */
-        shut(node: WorkNode, below: readonly WorkNode[] = []) {
-            shut.set(node.id, node.changeSeq ?? 0);
+        shut(
+            node: WorkNode,
+            unopened: Unopened,
+            { versionId, below = [] }: { versionId?: string; below?: readonly WorkNode[] } = {},
+        ) {
+            const earlier = unopened === 'version' && versionId !== node.currentVersion?.id;
+            shut.set(node.id, {
+                changeSeq: node.changeSeq ?? 0,
+                item: {
+                    id: node.id,
+                    parentId: node.parentId,
+                    what: earlier ? 'earlier-version' : unopened,
+                },
+            });
             for (const folder of below) shut.set(folder.id, null);
         },
         /* The nodes of a page worth trying now. */
         worthTrying<N extends WorkNode>(nodes: readonly N[]): N[] {
             return nodes.filter((node) => {
-                const failedAt = shut.get(node.id);
+                const failed = shut.get(node.id);
                 if (inside(node, shut)) {
-                    if (failedAt === undefined) shut.set(node.id, null);
+                    if (failed === undefined) shut.set(node.id, null);
                     return false;
                 }
-                if (typeof failedAt === 'number' && failedAt === (node.changeSeq ?? 0))
-                    return false;
+                if (failed && failed.changeSeq === (node.changeSeq ?? 0)) return false;
                 shut.delete(node.id);
                 return !inside(node, late);
             });

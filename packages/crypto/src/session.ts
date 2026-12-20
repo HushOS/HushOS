@@ -1819,9 +1819,13 @@ export function createCryptoSession() {
         return { userId: identityKey.userId, signingKey: identityKey.signingKey, hybridKeys };
     }
     /* What of an item failed its authentication, if that is what went wrong (`Unopened`). */
-    function unopenedOf(error: unknown, keyOpened: boolean): { unopened?: Unopened } {
+    function unopenedOf(
+        error: unknown,
+        keyOpened: boolean,
+    ): { unopened?: Unopened; versionId?: string } {
         if (!(error instanceof UnopenedError)) return {};
-        return { unopened: keyOpened ? 'contents' : 'key' };
+        if (error.versionId) return { unopened: 'version', versionId: error.versionId };
+        return { unopened: keyOpened ? 'name' : 'key' };
     }
     async function rotateOne(
         workspaceId: string,

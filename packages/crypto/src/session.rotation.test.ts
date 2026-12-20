@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'vitest';
 import { createDeviceKey, rememberAccountKey } from './account/device';
 import { createIdentity, openIdentitySigningKey } from './account/identity';
-import { generateKey, wrapContentKey } from './drive/drive';
+import { generateKey, metadataContext, openNodeKey, wrapContentKey } from './drive/drive';
 import { openLinkKey } from './drive/links';
 import { createCryptoSession } from './session';
-import { createWorkspaceGrant } from './drive/workspace';
+import { createWorkspaceGrant, openWorkspaceKey } from './drive/workspace';
+import { encryptKey } from './primitives/aead';
 import { decode, encode } from './primitives/keys';
 import {
     metadataSavedStatement,
@@ -111,8 +112,6 @@ describe('rotation', () => {
         const contentKey = generateKey();
         const bKey = await (async () => {
             // The test needs B's key to wrap a content key; take it the way a device would, from its envelope.
-            const { openNodeKey } = await import('./drive/drive');
-            const { openWorkspaceKey } = await import('./drive/workspace');
             const wsKey = await openWorkspaceKey(root, USER, grant);
             const aKey = await openNodeKey(decode(a.keyEnvelope, 72), wsKey, {
                 workspaceId: WS,
@@ -1016,6 +1015,26 @@ describe('rotation', () => {
             metadataVersion: 1,
             ...b,
         };
+        const aKey = await openNodeKey(
+            decode(a.keyEnvelope, 72),
+            await openWorkspaceKey(root, USER, grant),
+            { workspaceId: WS, nodeId: A, parentId: WS, parentKeyEpoch: 1, keyEpoch: 1 },
+        );
+        const bKey = await openNodeKey(decode(b.keyEnvelope, 72), aKey, {
+            workspaceId: WS,
+            nodeId: B,
+            parentId: A,
+            parentKeyEpoch: 1,
+            keyEpoch: 2,
+        });
+        /* `text`, a byte a character, sealed as B's name under B's own key. */
+        const sealedAs = async (text: string) => {
+            const nonce = crypto.getRandomValues(new Uint8Array(24));
+            const context = metadataContext({ workspaceId: WS, nodeId: B, metadataVersion: 1 });
+            const plain = Uint8Array.from(text, (character) => character.charCodeAt(0));
+            const sealed = await encryptKey(plain, bKey, nonce, context);
+            return encode(Uint8Array.from([...nonce, ...sealed]));
+        };
         const told = async (changed: object, parentOpen = true) => {
             // A device of its own each time: a key held from before would hide a bad envelope.
             const call = await unlocked(crypto.randomUUID());
@@ -1043,8 +1062,14 @@ describe('rotation', () => {
         };
         expect(await told({})).toBe('re-keyed');
         expect(await told({ keyEnvelope: noise(72) })).toBe('key');
-        expect(await told({ metadataEnvelope: noise(24 + 256 + 16) })).toBe('contents');
-        expect(await told({ versions: [version(3)] })).toBe('contents');
+        expect(await told({ metadataEnvelope: noise(24 + 256 + 16) })).toBe('name');
+        // Sealed with its own key, by an editor who holds it, and no name to anyone.
+        for (const text of ['\xff', 'not JSON', '[]', '{"name":""}', '{"name":"a","name":"b"}'])
+            expect(await told({ metadataEnvelope: await sealedAs(text) })).toBe('name');
+        // Attributes a later version may write aren't taken for damage.
+        const later = await sealedAs('{"name":"a","attributes":[]}');
+        expect(await told({ metadataEnvelope: later })).toBe('not said');
+        expect(await told({ versions: [version(3)] })).toBe('version');
         // The folder above not opened here yet, and a file stored in a later format.
         expect(await told({}, false)).toBe('not said');
         expect(await told({ versions: [version(99)] })).toBe('not said');
@@ -1059,7 +1084,7 @@ describe('rotation', () => {
             return nodes[1]!.unopened;
         };
         expect(await listed({ keyEnvelope: noise(72) })).toBe('key');
-        expect(await listed({ metadataEnvelope: noise(24 + 256 + 16) })).toBe('contents');
+        expect(await listed({ metadataEnvelope: noise(24 + 256 + 16) })).toBe('name');
         expect(await listed({})).toBeUndefined();
     });
 });

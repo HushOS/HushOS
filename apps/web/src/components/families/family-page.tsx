@@ -328,7 +328,12 @@ export function FamilyPage({
                         </Alert>
                     )}
                     {result?.status === 'accepted' && (
-                        <KeyChangeNotice groupId={groupId} family={family} areas={areas} />
+                        <KeyChangeNotice
+                            groupId={groupId}
+                            family={family}
+                            areas={areas}
+                            manager={manager}
+                        />
                     )}
                     {(sync.data || appNotices.length > 0) && (
                         <NoticeList

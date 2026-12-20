@@ -321,38 +321,56 @@ describe('a key change that stopped, with a lock and an unlock before it is trie
         }
     });
 
-    test('stopped by items that don’t open is said once and never tried again from here, with no promise to finish', async () => {
+    test('stopped by items that don’t open is said once, resumed or not, with the way out, and never tried again from here', async () => {
         vi.useFakeTimers();
         const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
         const server = stopping();
-        clients.personal.catalogued = () => ({ name: 'Project', openError: null });
+        const stored = new Map<string, string>();
+        vi.stubGlobal('localStorage', {
+            getItem: (key: string) => stored.get(key) ?? null,
+            setItem: (key: string, value: string) => void stored.set(key, value),
+        });
+        clients.personal.catalogued = (id) =>
+            id === stale.id ? { name: 'Project', openError: null } : null;
         let tries = 0;
-        for (const [stopped, words] of [
-            [
-                new RotationUnopenedError(3, false),
-                '3 items inside don’t open, so their keys couldn’t be changed. Everything else has new keys.',
-            ],
-            // Nothing has new keys then.
-            [
-                new RotationUnopenedError(1, true),
-                'This item doesn’t open, so its keys couldn’t be changed.',
-            ],
-        ] as const) {
-            said.length = described.length = tries = 0;
-            clients.personal.rotate = async (_node, _onProgress, onStarted) => {
-                tries++;
-                server.pending = true;
-                onStarted!();
-                throw stopped;
-            };
-            void rotateAfterRevoke(queryClient, stale);
+        let items = ['a', 'b'].map((id) => ({ id, parentId: id, what: 'key' as const }));
+        const stops = async () => {
+            tries++;
+            throw new RotationUnopenedError(items);
+        };
+        clients.personal.rotate = async (_node, _onProgress, onStarted) => {
+            server.pending = true;
+            onStarted!();
+            return stops();
+        };
+        clients.personal.resumeRotation = stops;
+        said.length = described.length = 0;
+        const opened = async () => {
+            account.session += 2;
+            resumePendingRotation(queryClient);
+            await rotationSettled();
+            await vi.advanceTimersByTimeAsync(20 * 60_000);
+        };
+        try {
+            await rotateAfterRevoke(queryClient, stale);
             await vi.advanceTimersByTimeAsync(20 * 60_000);
             expect(tries).toBe(1);
-            expect(said).toEqual(['Some keys in “Project” weren’t changed']);
-            expect(described).toEqual([words]);
+            expect(said).toEqual(['2 items in “Project” don’t open']);
+            expect(described).toEqual([
+                'Delete them forever so HushOS can finish stopping access.',
+            ]);
+            await opened();
+            expect([tries, said.length]).toEqual([2, 1]);
+            // One of them gone and another come: news, placed by the item the server names.
+            items = ['b', 'c'].map((id) => ({ id, parentId: id, what: 'key' as const }));
+            await opened();
+            expect(said.slice(1)).toEqual(['2 items in “Project” don’t open']);
+            expect(tries).toBe(3);
+        } finally {
+            clients.personal.catalogued = () => null;
+            vi.unstubAllGlobals();
+            vi.useRealTimers();
         }
-        clients.personal.catalogued = () => null;
-        vi.useRealTimers();
     });
 
     test('names the item as the catalogue has it now', async () => {

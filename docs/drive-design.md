@@ -1440,11 +1440,17 @@ An editor can leave items in a shared folder that open for nobody, and the serve
 
 On the web (`packages/drive/src/walk-pages.ts`):
 
-- **Passed for the rest of the walk:** an item whose key, name or a version fails its authentication, and everything inside it. Nothing more is asked for what is inside.
-- **Tried again:** anything else, such as a parent not re-keyed yet, an item changed meanwhile, a folder in the Trash or a newer format. Only those pages are read again, four rounds in a row with nothing re-keyed at most.
+- **Passed for the rest of the walk:** an item whose key, name or a version fails its authentication, or whose name opens to nonsense (an editor holds the key to seal it with), and everything inside it. Nothing more is asked for what is inside.
+- **Tried again:** anything else, such as a parent not re-keyed yet, an item changed meanwhile, a folder in the Trash, attributes this client refuses or a newer format. Only those pages are read again, four rounds in a row with nothing re-keyed at most.
 - **A failed request** ends the walk and says nothing of any item.
 
-When only items that don't open are left, the walk stops. The rotation stays open on the server, the person is told how many there are, and the tab doesn't try again until their files are next opened.
+When only items that don't open are left, the walk stops. The rotation stays open on the server, so no other can start in the drive, and the tab doesn't try again until the files are next opened.
+
+The owner (a manager, in a family) is told what to do, once for each set of items (`apps/web/src/lib/drive/unopened-items.ts`). Each way out takes the item out of the work, so the next walk finishes:
+
+- **Only its name doesn't open:** rename it. Not in a family folder, which takes no new name until the key change reaches it.
+- **An earlier version doesn't open:** delete that version.
+- **Its key or its current version doesn't open:** delete it forever. In the Trash it is still work.
 
 ### Moves while a rotation runs
 

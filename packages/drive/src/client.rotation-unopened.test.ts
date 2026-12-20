@@ -193,6 +193,8 @@ async function browser(call: Call = mine) {
             asked('start', id, server.startRotation(owner.userId, ws, id)),
         rotationWork: (_ws: string, id: string, after?: string | null) =>
             asked('work', after ?? 'top', server.rotationWork(owner.userId, ws, id, after)),
+        rename: (_ws: string, id: string, input: Parameters<typeof server.renameNode>[3]) =>
+            asked('rename', id, server.renameNode(owner.userId, ws, id, input)),
         rotateNodes: async (_ws: string, id: string, nodes: server.RotatedNodeWire[]) => {
             await hooks.beforeBatch(nodes.map((node) => node.id));
             return asked('rotate', id, server.rotateNodes(owner.userId, ws, id, nodes));
@@ -211,6 +213,15 @@ async function browser(call: Call = mine) {
 
 const changeKeys = (client: Awaited<ReturnType<typeof browser>>['client']) =>
     client.rotate(shared as never).catch((error: unknown) => error);
+
+/* How many items the walk stopped at, by what of them doesn't open. */
+function whatDoesNotOpen(stopped: unknown) {
+    expect(stopped).toBeInstanceOf(RotationUnopenedError);
+    const counts: Record<string, number> = {};
+    for (const { what } of (stopped as RotationUnopenedError).items)
+        counts[what] = (counts[what] ?? 0) + 1;
+    return counts;
+}
 
 /* Which of `nodes` have the running change's keys, and open with them on a device that never saw any of it. */
 async function rekeyed(...nodes: NodeView[]) {
@@ -245,7 +256,7 @@ describe('a key change among items that don’t open', () => {
             'Old',
         ]);
         expect(stopped).toBeInstanceOf(RotationUnopenedError);
-        expect(stopped).toMatchObject({ items: 250, whole: false });
+        expect(whatDoesNotOpen(stopped)).toEqual({ key: 250 });
         // Still the server's to finish: another device, or a later one, takes it up.
         expect((await server.getWorkspace(owner.userId)).rotation?.nodeId).toBe(shared.id);
         // Passed on the way down and once more at the end, never started over at each folder.
@@ -262,7 +273,7 @@ describe('a key change among items that don’t open', () => {
 
         expect(await rekeyed(deep)).toEqual(['Drafts']);
         // One item doesn't open; the 650 in it are part of it.
-        expect(stopped).toMatchObject({ name: 'RotationUnopenedError', items: 1 });
+        expect(whatDoesNotOpen(stopped)).toEqual({ key: 1 });
         expect(tried.filter((id) => inside.includes(id))).toEqual([]);
         expect(requests.filter(({ of }) => of === broken)).toEqual([]);
         // Each page of them read once while there was something to do, and once more at the end.
@@ -295,7 +306,7 @@ describe('a key change among items that don’t open', () => {
 
         expect(refusals).toBe(2);
         expect(await rekeyed(moving, inMoving)).toEqual(['Moving', 'In that']);
-        expect(stopped).toMatchObject({ name: 'RotationUnopenedError', items: 211 });
+        expect(whatDoesNotOpen(stopped)).toEqual({ key: 210, name: 1 });
         expect(await rekeyed(inRenamed)).toEqual([]);
     });
 
@@ -326,7 +337,7 @@ describe('a key change among items that don’t open', () => {
 
         expect(failures).toBe(2);
         expect(await rekeyed(plans, drafts)).toEqual(['Plans', 'Drafts']);
-        expect(stopped).toMatchObject({ name: 'RotationUnopenedError', items: 210 });
+        expect(whatDoesNotOpen(stopped)).toEqual({ key: 210 });
     });
 
     test('never takes an item in a newer format for one that doesn’t open', async () => {
@@ -359,8 +370,139 @@ describe('a key change among items that don’t open', () => {
         await plant({ id: inside.id, keyEpoch: 1 }, 450);
         const { client, requests } = await browser(await unlocked());
         const stopped = await client.rotate(inside as never).catch((error: unknown) => error);
-        expect(stopped).toMatchObject({ name: 'RotationUnopenedError', whole: true });
+        expect((stopped as RotationUnopenedError).items).toEqual([
+            { id: inside.id, parentId: elsewhere.id, what: 'key' },
+        ]);
         expect(requests.filter(({ what }) => what === 'work')).toHaveLength(1);
+    });
+});
+
+describe('an item that fails otherwise', () => {
+    test('for good is tried a few rounds and no more, and what it holds back is not said to be broken', async () => {
+        const plans = await folder(shared, 'Plans');
+        const other = await folder(shared, 'Other');
+        const { client, worker, tried, requests } = await browser();
+        const answer = worker.answer;
+        worker.answer = async (operation, input) => {
+            const result = (await answer(operation, input)) as { nodes: { id: string }[] };
+            if (operation !== 'driveRotateNodes') return result;
+            const failed = { id: plans.id, error: 'This item could not be rotated.' };
+            return {
+                ...result,
+                nodes: result.nodes.map((node) => (node.id === plans.id ? failed : node)),
+            };
+        };
+        const stopped = await changeKeys(client);
+        expect(stopped).toBeInstanceOf(Error);
+        expect(stopped).not.toBeInstanceOf(RotationUnopenedError);
+        expect(await rekeyed(other)).toEqual(['Other']);
+        // Once with Other, then four rounds in a row in which nothing else moved.
+        expect(tried.filter((id) => id === plans.id).length).toBeLessThanOrEqual(5);
+        expect(requests.filter(({ what }) => what === 'work').length).toBeLessThanOrEqual(8);
+    });
+
+    test('a file stops at the version that doesn’t open, said apart from the one it has now', async () => {
+        const report = await folder(shared, 'Report');
+        for (const [current, what] of [
+            [true, 'version'],
+            [false, 'earlier-version'],
+        ] as const) {
+            const { client, api } = await browser();
+            const work = api.rotationWork.bind(api);
+            const version = {
+                id: crypto.randomUUID(),
+                objectId: crypto.randomUUID(),
+                contentKeyEnvelope: b64(randomBytes(84)),
+                contentSuite: 3,
+                plaintextSize: '5',
+                signer: null,
+                signature: null,
+            };
+            // Served as a file with one version of noise beside a name that opens.
+            api.rotationWork = async (...args) => {
+                const page = await work(...args);
+                const served = { versions: [version], currentVersion: current ? version : null };
+                return {
+                    ...page,
+                    nodes: page.nodes.map((n) =>
+                        n.id === report.id ? ({ ...n, ...served } as typeof n) : n,
+                    ),
+                };
+            };
+            expect((await changeKeys(client)) as RotationUnopenedError).toMatchObject({
+                items: [{ id: report.id, parentId: shared.id, what }],
+            });
+        }
+    });
+});
+
+describe('the way out of an item that doesn’t open', () => {
+    const resumed = async () => {
+        const { client } = await browser(await unlocked());
+        return client.resumeRotation().catch((error: unknown) => error);
+    };
+    const running = async () => (await server.getWorkspace(owner.userId)).rotation;
+
+    test('a new name for one whose name is noise: the change finishes, with everything in it', async () => {
+        const named = await folder(shared, 'Named');
+        const inside = await folder(named, 'Inside');
+        const garbled = await server.renameNode(editor.userId, owner.workspaceId, named.id, {
+            metadataVersion: 1,
+            keyEpoch: 1,
+            ...garbageName(named.id, 2),
+        });
+        expect(garbled.node.metadataVersion).toBe(2);
+        const { client } = await browser();
+        expect(whatDoesNotOpen(await changeKeys(client))).toEqual({ name: 1 });
+        const target = (await running())!.targetEpoch;
+
+        // Given its name back from the folder it is listed in, as the Rename dialog does.
+        const row = (await client.listFolder(shared.id)).children.find((n) => n.id === named.id)!;
+        expect(row.openError).not.toBeNull();
+        await client.rename(row, 'Named again');
+        expect(await resumed()).toMatchObject({ rotated: 2 });
+        expect(await running()).toBeNull();
+        const { client: later } = await browser(await unlocked());
+        const { folder: again, children } = await later.listFolder(named.id);
+        expect([again.name, again.keyEpoch]).toEqual(['Named again', target]);
+        expect(children.map((n) => [n.id, n.name, n.keyEpoch])).toEqual([
+            [inside.id, 'Inside', target],
+        ]);
+    });
+
+    test('deleted forever, not only moved to the Trash, for one whose key is noise', async () => {
+        const [broken] = await plant(shared, 1);
+        await plant({ id: broken!, keyEpoch: 1 }, 3);
+        const { client } = await browser();
+        expect(whatDoesNotOpen(await changeKeys(client))).toEqual({ key: 1 });
+        await server.trashNode(owner.userId, owner.workspaceId, broken!);
+        expect(whatDoesNotOpen(await resumed())).toEqual({ key: 1 });
+        await server.purgeNode(owner.userId, owner.workspaceId, broken!);
+        expect(await resumed()).toMatchObject({ rotated: 0 });
+        expect(await running()).toBeNull();
+    });
+
+    test('an item put right while the walk runs gets its new keys from the same walk', async () => {
+        const named = await folder(shared, 'Named');
+        await server.renameNode(editor.userId, owner.workspaceId, named.id, {
+            metadataVersion: 1,
+            keyEpoch: 1,
+            ...garbageName(named.id, 2),
+        });
+        const deep = await folder(await folder(shared, 'Plans'), 'Drafts');
+        const { client, hooks } = await browser();
+        const { client: elsewhere } = await browser(await unlocked());
+        hooks.beforeBatch = async (ids) => {
+            // Passed over with Plans, in the batch before this one.
+            if (!ids.includes(deep.id)) return;
+            const { children } = await elsewhere.listFolder(shared.id);
+            await elsewhere.rename(
+                children.find((n) => n.id === named.id)!,
+                'Named again',
+            );
+        };
+        expect(await changeKeys(client)).toMatchObject({ rotated: 4 });
+        expect(await running()).toBeNull();
     });
 });
 
@@ -387,7 +529,7 @@ describe('a key change resumed among items that don’t open', () => {
         const { client } = await browser(await unlocked());
         expect(client.pendingRotation()).toMatchObject({ nodeId: shared.id });
         const stopped = await client.resumeRotation().catch((error: unknown) => error);
-        expect(stopped).toMatchObject({ name: 'RotationUnopenedError', items: 250 });
+        expect(whatDoesNotOpen(stopped)).toEqual({ key: 250 });
         expect(await rekeyed(plans, drafts)).toEqual(['Plans', 'Drafts']);
         expect(client.pendingRotation()).toMatchObject({ nodeId: shared.id });
         // Nothing left to do: once through the work, and no more.
@@ -398,7 +540,10 @@ describe('a key change resumed among items that don’t open', () => {
 
     /* Neither folder is work itself, so only its own row says what became of it. */
     test.each([
-        ['made since that doesn’t open', { name: 'RotationUnopenedError', items: 1 }],
+        [
+            'made since that doesn’t open',
+            { name: 'RotationUnopenedError', items: [{ what: 'key' }] },
+        ],
         ['in the Trash', { name: 'Error' }],
     ])('goes past what is in a folder %s, and re-keys the rest', async (what, stops) => {
         const ws = owner.workspaceId;

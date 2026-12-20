@@ -8,10 +8,14 @@ export class CryptoError extends Error {
 
 /*
  * An envelope that fails its authentication under the key it should open with: damaged, or sealed
- * with another key. Trying again changes nothing, unlike a key not held yet or a format not read.
+ * with another key, or bytes its key opens to nonsense. Trying again changes nothing, unlike a key not held yet or a format not read.
  */
 export class UnopenedError extends CryptoError {
-    constructor(message: string) {
+    constructor(
+        message: string,
+        /* The version of a file it is, where a file's versions are opened together. */
+        readonly versionId?: string,
+    ) {
         super(message);
         this.name = 'UnopenedError';
     }

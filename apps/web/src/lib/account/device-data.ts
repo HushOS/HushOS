@@ -45,6 +45,9 @@ export const ACCOUNT_DATA = {
             // Record digests of family shares and links this account ended whose removal from
             // the folder's list is still to be written (lib/families/family-sharing.ts): digests only.
             'hushos.family-shares-pending:',
+            // Which items that don't open this account was told of (lib/drive/unopened-items.ts): a
+            // digest of random ids. In the clear while locked.
+            'hushos.unopened-said:',
         ],
     },
     /* This tab's sessionStorage; other tabs clear theirs when they see the sign-out. */
@@ -176,6 +179,7 @@ export const STORAGE_OWNERS: Record<
     'apps/web/src/lib/families/family-sharing.ts': {
         local: ['hushos.family-shares-mark:', 'hushos.family-shares-pending:'],
     },
+    'apps/web/src/lib/drive/unopened-items.ts': { local: ['hushos.unopened-said:'] },
     'apps/web/src/routes/join/route.tsx': { session: ['hushos.invite'] },
     'apps/web/src/lib/auth/link-sent.ts': { session: ['hushos-link-sent'] },
     'apps/web/src/lib/groups/store.ts': { databases: ['hushos-groups', 'hushos-drive-mirror:'] },
