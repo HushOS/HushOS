@@ -177,17 +177,21 @@ Not measured: a walk on a phone, and the server's side. The iPhone opens about 1
 **A key change carries one small thing for each past key a file still needs, however many versions it has.** Earlier versions stay as they are, sealed under the key of their time and signed by who wrote them. Only the present version is sealed again, as today.
 
 ```
-file_versions.key_id         which of the file's keys its record is sealed under: 16 bytes hashed from that key
+file_versions.key_id         which of the file's keys its record is sealed under: the first 16 bytes of
+                             sha256("hushos/drive/key-id/v1" || 0x00 || key)
 file_versions.key_epoch      that key's epoch. A re-keyed family record's origin and signature name it, so the
                              record can't be checked without it once the file has moved on
 
 drive_history_keys           one row per file and past key that an earlier version still needs
   node_id, key_id       PK
-  key_envelope               24 || 48, the past key under the file's PRESENT key,
+  key_envelope               136 bytes: 24 || 112, sealed under the file's PRESENT key,
+                             past key || sha256(its list's statement) || sha256(the file's upgrade list's statement),
+                             zeros for a list there is none of,
                              aad ["hushos/drive/history-key", 1, workspaceId, nodeId, key_id, present epoch]
   prev_key_envelope          as before a key change that is running, as the file's own key has it
   listed                     one 32-byte digest per earlier version under this key when it was closed
-  signer, signature          over ["hushos/drive/sig/history", 1, workspaceId, nodeId, key_id, sha256(listed)]
+  signer, signature          over ["hushos/drive/sig/history", 2, "written", writer, workspaceId, nodeId,
+                             ["key", key_id], count, sha256(listed)]
 ```
 
 A digest covers a version's id, object, suite, record, signer and signature.
@@ -208,13 +212,23 @@ A version from an older app, or from before this, has no `key_id`. The key chang
 
 **Why the signed list.** Whoever was shut out still knows the old key, so with the server's help they could write a new "old version" and date it last March. The list closes each key, once, in the key change that ends it: a version sealed under a past key that isn't on its list reads "HushOS couldn't confirm this version". Later key changes seal the key again and leave the list and its signature alone, so nobody signs a list twice. The new envelope needs no signature: a device hashes the key it opens and compares it with the signed `key_id`. The walking device signs one digest that the server gives it, without fetching the versions. A server that lies at that moment could as well have planted the version the moment before. The digests of versions deleted since stay in `listed`, so the rest still check.
 
+**Why the ring holds the list as well.** Whoever left could also sign a second list for a key they still know, with a planted version on it. So each entry seals the digest of its list's statement beside the key. The rules are those of the identity upgrade note (#690, section 4, "A list for each past key"), and this note has no others:
+
+- **A key change copies both digests as it finds them,** zeros included, whatever lists the server shows. It works out new ones only for an entry it makes itself: the key it ends, or a past key that wasn't in the ring yet.
+- **The key that opened a version decides which list it must be on,** never the `key_id` the server sent. A version under a past key must be on the list its entry names. Zeros, no entry or another list: "HushOS couldn't confirm this version".
+- **Who may sign a key's list:** the owner, or in a family anybody who is or was a member, since any member may run a key change. **An `upgrade` list** (section 9): only the owner, or somebody who is or was a manager.
+- **The entry has its full size from the first day,** also if history ships before the identity upgrade. The third part is then zeros, and no format changes later.
+- **A device that has the present key never looks at `prev_key_envelope`.**
+
+**What that doesn't stop.** Until the key change reaches the file, whoever left knows its present key and could swap the entry and its list together. That is as long as the server likes, since it hands out the work and can hold one file back. Anyone else with the present key (a viewer, somebody with a link) could seal an entry again for them, with the server's help, and so could a member who runs the key change. What they gain is a wrong date on their own work, since each version still carries its writer's signature. There is one exception: once Ed25519 is broken, a forged `upgrade` list by a former manager could put a version under another name. It needs one of the two ways above as well.
+
 What it costs a key change: one signature per file, and one seal per past key. From the table I estimate 0.5 ms on the web, beside 1.1 ms for a file with one version. **10,000 files take about 16 s of processor time whether they have 2 versions or 200**, and a page of work is about 350 KB.
 
 Better besides: an old version keeps its writer's signature. Today a key change in a personal drive turns an editor's work into "Re-locked by you".
 
 ### In #679
 
-- **The work and the batch carry the present version only.** `versions` in both becomes that one, and the batch gains the ring: `historyKeys: [{ keyId, keyEnvelope }]`, and `closes: [{ keyId, signature }]` for each key whose versions have no list yet, nearly always only the one it ends. The check "exactly the ready versions" becomes "the present one, any that have no `key_id`, and exactly the keys the others name".
+- **The work and the batch carry the present version only.** `versions` in both becomes that one, and the batch gains the ring: `historyKeys: [{ keyId, keyEnvelope }]`, and `closes: [{ keyId, signature }]` for each key whose versions have no list yet, nearly always only the one it ends. Its digest goes into that key's entry. The check "exactly the ready versions" becomes "the present one, any that have no `key_id`, and exactly the keys the others name".
 - **An earlier version that doesn't open no longer matters to a key change.** It isn't touched, carried or marked. "Its parts" in the rule are its name and its present version. The list says "Doesn't open" beside it. This takes away one way to make work for a walk, and the note's "The version before the broken one … there to restore" still holds.
 - **A file given a key again** (`againAt`, after a member's batch gave it a dead one) gets its ring sealed under the fresh key, from `prev_key_envelope` where the dead one took its place.
 - **A frozen file** keeps its key, so its history stays as it is. Restoring in it is refused `frozen`, as #679 has it.
@@ -337,7 +351,7 @@ The upgrade makes file signatures hybrid, has them cover the stored bytes, and b
 
 - **Two kinds of list, and neither replaces the other.** A key change closes a key, once, with every version under it. The upgrade makes one list per file, of all its earlier versions, under whatever key. A version saved later under the present key isn't on that one, and needn't be: it carries the new signature, and its key's own list comes with the next key change.
 - **What each says.** A key's list says the version was there before that key ended, so somebody shut out can't plant one. The upgrade's says an old signature still counts, and is made once per drive. A version is checked against its key's list if the key is a past one, and against the upgrade's if its signature is the old kind.
-- **One thing to change there:** a key's list has `close` as `["key", underEpoch, sha256(keyEnvelope)]`. With a ring the envelope is made again at every key change, and the signature must outlive that. It should be `["key", keyId]`.
+- **The ring names both.** An entry seals the digest of its key's list and of the file's `upgrade` list (section 4). The device that makes an `upgrade` list writes its digest into the entries already there, in the same request.
 - **A restored version** is `resealed` with the `bytes` of the one it came from, as that note says. A suite 3 version restored after the switch stays suite 3.
 - **Old bytes stay unhashed**, and old versions keep the format they were stored in, for up to 10 years.
 
@@ -350,7 +364,7 @@ Each fails on something a person or an attacker would notice.
 - **Age:** the 30th and the 31st day; the last version of a month, with the worker run late, twice, and on the day the month's last turns 30 days old; months of UTC; a setting made shorter and longer.
 - **Not pushed out:** 1,000 saves today, and last week's version is there. Ten saves by a link over a person's file, then one by a person, and the person's versions are there, in a full drive too. The same with two members.
 - **Space:** a drive full of files and versions takes an upload; a rewrite of every file in a full drive leaves the version before each; a second and a tenth rewrite; a link's save clears nothing, at the file's space limit and at the drive's, and is refused at 1,000; one file over its tenth, and an owner's 12 GB version saved over twice by an editor, still there; uploads with the worker stopped, held at twice the allowance and let in once it has run; a restore that grows beside an upload under way; the replica's 3 days and 30; five uploads at once against one file in a nearly full drive, each ending as its own file; a big version restored into a drive that files fill, refused, and a smaller one let in; `history_bytes` against the rows after every kind of write; two uploads at once for the last bytes, own drive and pool.
-- **Keys, TypeScript and Rust on shared fixtures:** a version opens across 1, 2 and 50 key changes, with and without a save between them; two past keys of one epoch; a batch that leaves out a key a version names is refused; a `key_id` nobody has doesn't stop a walk; a version with none, from an older app; a past key sealed for another file, epoch or drive doesn't open, and one whose hash isn't its `key_id` isn't used; one made for a folder is refused; a version planted under a past key is not confirmed; a list with a version deleted since still holds for the others; a family record re-keyed at epoch 5 still checks at epoch 9.
+- **Keys, TypeScript and Rust on shared fixtures:** a version opens across 1, 2 and 50 key changes, with and without a save between them; two past keys of one epoch; a batch that leaves out a key a version names is refused; a `key_id` nobody has doesn't stop a walk; a version with none, from an older app; a past key sealed for another file, epoch or drive doesn't open, and one whose hash isn't its `key_id` isn't used; one made for a folder is refused; a version planted under a past key is not confirmed, nor is one on a second list signed for that key, whichever `key_id` the server names; a key change copies both digests though the server shows another list or none; a list with a version deleted since still holds for the others; a family record re-keyed at epoch 5 still checks at epoch 9.
 - **Key changes:** the work and batch of a file with 1,000 versions weigh what one with 1 does; two devices; interrupted; #679's dead key given again, frozen file and carried version, each with history.
 - **Restore:** the bytes are charged once; deleting either of two versions that share bytes keeps the bytes; a save between looking and restoring is refused, and so is a key change or a repaired key between the two; it survives a key change; the present version removed by an operator, before and after a key change, and the one before comes back; the removed one can't be restored by its id; a batch whose named version has gone leaves that file as it is, with an older version there.
 - **Rights:** each delete by an editor, member, manager, paused member, viewer and link; a folder of theirs with someone else's file deep inside; a version whose writer isn't known; a viewer asks for an old version by its id.
