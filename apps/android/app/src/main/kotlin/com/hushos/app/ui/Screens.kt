@@ -365,7 +365,11 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
             total = ids.size,
             onClear = { picked = emptySet() },
             onSelectAll = { picked = ids },
+            // A selection here is only its picked rows, so with none left it ends.
+            onDeselectAll = { picked = emptySet() },
+            // The rows being restored or deleted are never the ones picked now, so this selection can still be let go.
             enabled = shown.working.isEmpty(),
+            clearEnabled = true,
             actions = listOf(
                 com.hushos.app.ui.drive.SelectionAction("Restore", Icons.Outlined.Restore, enabled = chosen.isNotEmpty()) { model.restoreTrash(place, chosen); picked = emptySet() },
                 com.hushos.app.ui.drive.SelectionAction("Delete forever", Icons.Outlined.DeleteForever, enabled = chosen.isNotEmpty(), danger = true) { confirmMany = true },

@@ -384,6 +384,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                     total = items.size,
                     onClear = clearSelection,
                     onSelectAll = { picked = items.map { it.id }.toSet() },
+                    onDeselectAll = { picked = emptySet() },
                     enabled = !trashing,
                     actions = buildList {
                         if (can.share) add(SelectionAction("Share", Icons.Outlined.Share, enabled = one != null && picks.share) { sharing = one })
