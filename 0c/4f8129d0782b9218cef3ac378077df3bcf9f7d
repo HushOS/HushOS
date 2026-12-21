@@ -1,0 +1,25 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_12f39ba4e7693b 588-590
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Rotation.kt
+  s_4677cab5ae2f49::t_a56cdacc096657 217-229,265-272,277,294,300-301,340,345,362,364-371,380,440,466,468
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_31c8fe1b954610 108-109,839
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/WalkWritesTest.kt
+  s_4677cab5ae2f49::t_ca6166a65e04ef 1-171
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0c4f8129d0782b9218cef3ac378077df3bcf9f7d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
