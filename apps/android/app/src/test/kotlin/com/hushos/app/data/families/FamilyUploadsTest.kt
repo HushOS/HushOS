@@ -448,7 +448,7 @@ class FamilyUploadsTest {
     private fun <T> waitingOut(pauses: MutableList<Long>, attempt: () -> T): T {
         var since: Long? = null
         var clock = 0L
-        return FamilyUploads.waitingOutKeyChanges({ since }, { since = it }, { clock }, { ms -> pauses.add(ms); clock += ms }, {}, attempt)
+        return FamilyUploads.waitingOutKeyChanges({ since }, { since = it }, { clock }, { ms -> pauses.add(ms); clock += ms }, {}, attempt = attempt)
     }
 
     /*

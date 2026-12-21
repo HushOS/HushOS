@@ -22,6 +22,7 @@ import com.hushos.app.data.drive.FamilyKeeps
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Offline
+import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.families.FamilyFailure
@@ -513,8 +514,8 @@ object TransferQueue {
      * lost), the job ends as uploaded at once (Reservations.Landed), before its family, folder or file is looked at. Then
      * a family folder's upload, the family opened in this job's own vault first on every look (FamilyUploads), a key change
      * not reached yet waited out here, a look every half minute for half an hour from when the wait began (`waits`, kept
-     * across runs), the row saying so (`waiting`); or the account's own. This job's own records are settled again before it
-     * reserves (Vault.upload), or nothing new is reserved.
+     * across runs), the row saying so (`waiting`); or the account's own, which waits out a key change the same way. This
+     * job's own records are settled again before it reserves (Vault.upload), or nothing new is reserved.
      */
     internal fun runUpload(context: Context, vault: Vault, job: String, file: File, name: String, mime: String?, folder: String, replacingId: String?,
                            family: Family?, waits: KeyChangeWaits, pause: (Long) -> Unit, waiting: () -> Unit, progress: (Float) -> Unit,
@@ -528,11 +529,24 @@ object TransferQueue {
                 FamilyUploads.upload(vault, family.groupId, family.workspaceId, file, name, mime, folder, replacingId, job, onBegun = onBegun, progress = progress)
             }
         }
-        // A new version is found by its node, wherever it is now (another device may have moved it, its old folder gone).
-        if (replacingId == null && vault.item(folder) == null) vault.resolve(folder)
-        val replacing = replacingId?.let { vault.resolve(it) }
-        return vault.upload(file, name, mime, folder, replacing, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
+        // The account's own: a key change that hasn't reached the folder or the file yet (409 `rotating`, while another device or
+        // this one walks it) is waited out the same way, the row saying so, and each try after a pause looks the folder up
+        // afresh, so a new file is sealed under the key the change gave it. Nothing refused is sent again.
+        return FamilyUploads.waitingOutKeyChanges(since = { waits.since(waitKey) }, mark = { waits.mark(waitKey, it) }, now = now, pause = pause, waiting = waiting,
+            gaveUp = { Refused(KEY_CHANGE_TITLE, FamilyUploads.GAVE_UP_OWN) }) {
+            val waited = waits.since(waitKey) != null
+            if (replacingId == null && (waited || vault.item(folder) == null)) {
+                if (waited) vault.list(folder, fresh = true) else vault.resolve(folder)
+            }
+            // A new version is found by its node, wherever it is now (another device may have moved it, its old folder gone);
+            // one refused as stale (its key moved meanwhile) is looked up again by the upload itself.
+            val replacing = replacingId?.let { vault.resolve(it) }
+            vault.upload(file, name, mime, folder, replacing, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
+        }
     }
+
+    /* The title an upload that waited out a key change for too long fails under. */
+    const val KEY_CHANGE_TITLE = "Keys are being changed"
 
     /*
      * A job's end for good (a family's removal, the worker's own included): what it reserved is settled now where the

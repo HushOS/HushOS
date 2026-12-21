@@ -20,8 +20,9 @@ import java.io.File
 object FamilyUploads {
     /* What a waiting upload's row says (the web's FINISHING_KEY_CHANGE, iOS's KeyChangeWait.finishing). */
     const val FINISHING = "Finishing a key change…"
-    /* What one that waited half an hour says (iOS's KeyChangeWait.gaveUp). */
+    /* What one that waited half an hour says (iOS's KeyChangeWait.gaveUp); and one into this person's own drive. */
     const val GAVE_UP = "The family folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
+    const val GAVE_UP_OWN = "The folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
     const val GIVE_UP_MS = 30 * 60 * 1000L
 
     private const val KEY_CHANGE_PENDING = "This folder’s keys changed: the key change has not reached it yet."
@@ -134,9 +135,10 @@ object FamilyUploads {
     /*
      * `attempt` (the family opened and the file uploaded) until it lands, waiting out a key change in the job itself: a
      * look every PAUSE_MS, the family opened again each time, for GIVE_UP_MS from when the wait began (`since`, kept
-     * across runs and process deaths by the caller, `mark` to keep it), then GAVE_UP. Anything else is thrown as it is.
+     * across runs and process deaths by the caller, `mark` to keep it), then `gaveUp`. Anything else is thrown as it is.
      */
-    fun <T> waitingOutKeyChanges(since: () -> Long?, mark: (Long) -> Unit, now: () -> Long, pause: (Long) -> Unit, waiting: () -> Unit, attempt: () -> T): T {
+    fun <T> waitingOutKeyChanges(since: () -> Long?, mark: (Long) -> Unit, now: () -> Long, pause: (Long) -> Unit, waiting: () -> Unit,
+                                 gaveUp: () -> Exception = { FamilyFailure(GAVE_UP) }, attempt: () -> T): T {
         while (true) {
             try {
                 return attempt()
@@ -144,7 +146,7 @@ object FamilyUploads {
                 val began = since()
                 if (!waits(error, waited = began != null)) throw error
                 val start = began ?: now().also(mark)
-                if (now() - start >= GIVE_UP_MS) throw FamilyFailure(GAVE_UP)
+                if (now() - start >= GIVE_UP_MS) throw gaveUp()
                 waiting()
                 pause(PAUSE_MS)
             }

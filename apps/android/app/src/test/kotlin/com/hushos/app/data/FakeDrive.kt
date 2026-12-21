@@ -649,6 +649,18 @@ class FakeDrive : AutoCloseable {
         rotation.applied.add(id)
     }
 
+    /* Another device walks the run from `runRoot` to its end: what isn't at its target yet, parents first, then the run is over. */
+    fun finishedElsewhere(runRoot: String) = synchronized(lock) {
+        val rotation = rotations.getValue(runRoot)
+        val queue = ArrayDeque(listOf(node(runRoot)))
+        while (queue.isNotEmpty()) {
+            val next = queue.removeFirst()
+            if (next.keyEpoch < rotation.target) rekeyedElsewhere(runRoot, next.id)
+            queue.addAll(children(next.id))
+        }
+        rotation.finished = true
+    }
+
     /* The item's change number each share and link named, in order: null for one that named none; and the links made, as sent. */
     val grantsNamed: MutableList<Int?> = java.util.Collections.synchronizedList(ArrayList())
     val linksMade = ArrayList<JSONObject>()

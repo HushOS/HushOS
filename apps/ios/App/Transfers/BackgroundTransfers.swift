@@ -443,20 +443,35 @@ final class BackgroundTransfers {
         }
     }
 
+    /*
+     * Sealed from the plaintext copy. A key change that hasn't reached the folder or the file yet (409 `rotating`, while another
+     * device or this one walks it) leaves it waiting, its row saying so (`keyChangeSince`), and the next pass seals it afresh
+     * after looking the folder up again, as a family's upload waits; for half an hour from the first refusal, then it fails.
+     * Never inside the pass: the rest of the queue goes on meanwhile.
+     */
     private func seal(_ record: Record, _ vault: Vault) async throws {
         let directory = folder(record.id)
         let content = directory.appendingPathComponent("content")
         var replacing: Opened?
         if let replacingId = record.replacingId { replacing = try await vault.resolve(replacingId) }
-        let sealed = try await WriteMarks.$upload.withValue(uploadMarks[record.id]) {
-            try await vault.sealUpload(
-                fileURL: content, name: record.name, mime: record.mime, in: record.folderId!, replacing: replacing,
-                thumbnail: Thumbnails.make(for: content, mime: record.mime), into: directory
-            )
+        let began = KeyChangeBegan()
+        let sealed: Vault.SealedUpload
+        do {
+            sealed = try await WriteMarks.$upload.withValue(uploadMarks[record.id]) {
+                try await vault.sealUpload(
+                    fileURL: content, name: record.name, mime: record.mime, in: record.folderId!, replacing: replacing,
+                    thumbnail: Thumbnails.make(for: content, mime: record.mime), into: directory,
+                    waiting: KeyChangeWait.Policy(since: record.keyChangeSince, pause: { _ in throw KeyChangeWaitsForNextPass() },
+                                                  waiting: { began.set($0) })
+                )
+            }
+        } catch is KeyChangeWaitsForNextPass {
+            update(record.id) { $0.keyChangeSince = $0.keyChangeSince ?? began.value; $0.failures += 1 }
+            return
         }
         // The parts hold the file now, sealed; the plaintext copy goes.
         try? FileManager.default.removeItem(at: content)
-        update(record.id) { $0.sealed = sealed; $0.state = .sending }
+        update(record.id) { $0.sealed = sealed; $0.state = .sending; $0.keyChangeSince = nil }
         start(record.id, skipping: [])
     }
 
@@ -1104,4 +1119,15 @@ extension BackgroundTransfers.Record {
         keyChangeSince = upload.keyChangeSince
         published = upload.published
     }
+}
+
+/* An upload of the own drive that met a key change: it waits for the queue's next pass, never inside this one. */
+private struct KeyChangeWaitsForNextPass: Error {}
+
+/* When that upload began waiting, as the vault says it. */
+private final class KeyChangeBegan: @unchecked Sendable {
+    private let lock = NSLock()
+    private var at: Date?
+    func set(_ date: Date) { lock.withLock { at = date } }
+    var value: Date? { lock.withLock { at } }
 }

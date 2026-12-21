@@ -89,6 +89,78 @@ extension OnFakeDrive {
     }
 
     /*
+     * This phone's key change after a stop, whose first batch finds it already ended by another device (the web): refused as
+     * not running (404), or with no answer. It is ended here too: owed no more, nothing said, and no change at the next launch.
+     * Fails if the phone keeps it owed, and walks every key of the folder again.
+     */
+    @Test(arguments: [false, true]) func aKeyChangeEndedElsewhereIsOwedNoMore(unanswered: Bool) async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        _ = await vault.rotationsOwed.add(server.a, in: server.workspace)
+        let sent = Tally()
+        server.intercept = { method, parts, _ in
+            guard method == "POST", parts.suffix(2) == ["rotation", "nodes"], sent.count == 0 else { return nil }
+            sent.add()
+            try server.locked { try server.finishedElsewhere(server.a) }
+            if unanswered { throw URLError(.timedOut) }
+            return (404, ["code": "not-found", "message": "No key change is running."])
+        }
+        let root = try #require(await vault.keyChangesOwed().first)
+        let change = await vault.changeKeys(of: root)
+        if case .stopped(let error, _, _) = change { Issue.record("stopped: \(error)") }
+        #expect(await vault.keyChangesOwed().isEmpty)
+        let epoch = server.nodes[server.a]?.keyEpoch
+        for root in await vault.keyChangesOwed() { _ = await vault.changeKeys(of: root) }
+        #expect(server.nodes[server.a]?.keyEpoch == epoch, "a new change was started")
+    }
+
+    /*
+     * The change was running already when the share was stopped (another device began it, and may have read that share), and
+     * ends elsewhere as this phone's batch goes. It answers for nothing stopped before: a change of the phone's own follows.
+     * Fails if the end of a change begun before the stop is taken to answer for it.
+     */
+    @Test func aKeyChangeBegunBeforeTheStopAndEndedElsewhereIsFollowedByAnother() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        server.locked { server.startedElsewhere(server.a) }
+        _ = await vault.rotationsOwed.add(server.a, in: server.workspace)
+        let sent = Tally()
+        server.intercept = { method, parts, _ in
+            guard method == "POST", parts.suffix(2) == ["rotation", "nodes"], sent.count == 0 else { return nil }
+            sent.add()
+            try server.locked { try server.finishedElsewhere(server.a) }
+            return (404, ["code": "not-found", "message": "No key change is running."])
+        }
+        let change = await vault.changeKeys(of: try #require(await vault.keyChangesOwed().first))
+        if case .stopped(let error, _, _) = change { Issue.record("stopped: \(error)") }
+        // Ended elsewhere at 2; a change of the phone's own gives both a key nobody had then.
+        #expect(server.nodes[server.a]?.keyEpoch == 3 && server.nodes[server.f]?.keyEpoch == 3, "no change of its own followed")
+        #expect(await vault.keyChangesOwed().isEmpty)
+    }
+
+    /* The answer lost while the change still runs: it stays owed, for the next launch. Fails if no answer is taken for an end. */
+    @Test func aKeyChangeStillRunningAfterNoAnswerStaysOwed() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        _ = await vault.rotationsOwed.add(server.a, in: server.workspace)
+        let sent = Tally()
+        server.intercept = { method, parts, _ in
+            guard method == "POST", parts.suffix(2) == ["rotation", "nodes"], sent.count == 0 else { return nil }
+            sent.add()
+            throw URLError(.timedOut)
+        }
+        let change = await vault.changeKeys(of: try #require(await vault.keyChangesOwed().first))
+        guard case .stopped = change else { Issue.record("not stopped"); return }
+        #expect(await vault.keyChangesOwed().map(\.id) == [server.a])
+    }
+
+    /*
      * A second share of the folder is stopped while the keys change for the first: that person may hold the very keys being
      * given out, so another change is still owed. Fails if a change crosses off a stop it began before.
      */

@@ -6,6 +6,8 @@ import com.hushos.app.data.drive.ENVELOPE_SUITE
 import com.hushos.app.data.drive.LinkKdf
 import com.hushos.app.data.drive.NewerFormat
 import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.drive.NotFound
+import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.trust.AccountChanged
 import com.hushos.app.data.trust.Contact
 import com.hushos.app.data.trust.ContactProblem
@@ -315,211 +317,226 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
         catalogueState = CatalogueState.IDLE
     }
 
-    while (true) {
-        val work = api.rotationWork(ws, rootId, cursor.after)
-        if (work.done) break
-        if (work.nodes.isEmpty()) {
-            if (!cursor.next(work, applied = 0, settled = false)) throw if (newer) NewerFormat() else RotationStuck()
-            continue
-        }
-        // A node of another workspace is not this rotation's; one in a later format can't be re-sealed here.
-        if (work.nodes.any { it.node.workspaceId != ws }) throw ApiError(502, "HushOS answered with nodes of another drive.")
-        for (entry in work.nodes) if (entry.node.envelopeSuite != ENVELOPE_SUITE) { damaged.add(entry.node.id); newer = true }
-        // Parents come first in the work, so what is below a damaged one is marked with it, however deep.
-        for (entry in work.nodes) if (entry.node.id !in damaged && entry.node.parentId in damaged) damaged.add(entry.node.id)
-        val ready = deferChildren(work.nodes).filter { it.node.id !in damaged }
-        for (parentId in ready.mapNotNull { it.node.parentId }.toSet()) {
-            if (nodes.row(ws, parentId) == null && parentId !in epochs) {
-                runCatching { openChain(parentId, ws) }
-                nodes.row(ws, parentId)?.let { epochs[parentId] = it.node.keyEpoch }
+    try {
+        while (true) {
+            val work = api.rotationWork(ws, rootId, cursor.after)
+            if (work.done) break
+            if (work.nodes.isEmpty()) {
+                if (!cursor.next(work, applied = 0, settled = false)) throw if (newer) NewerFormat() else RotationStuck()
+                continue
             }
-        }
-        for (parentId in ready.filter { it.node.id != rootId }.mapNotNull { it.node.parentId }.toSet()) {
-            if (parentKey(parentId, target) == null) adoptServedKey(parentId)
-        }
-        val batch = JSONArray()
-        // What each node's re-sealed shares were sealed with, recorded once the server took that node.
-        val sealedIn = HashMap<String, Map<String, ShareSeals.Seal>>()
-        // What each node of this batch held before it was given a key here: a key becomes the node's own only once the
-        // server applied the batch. Whatever stops it (a grantee check that isn't a verdict, a failure while sealing, a
-        // dropped send) or refuses a node, those nodes get their old keys back, so the vault is as it was and a retry walks
-        // them again from the keys the server holds (the web drops a stopped batch's keys the same way).
-        val staged = HashMap<String, Triple<ByteArray?, ULong?, Pair<ULong, ByteArray>?>>()
-        fun stage(id: String) {
-            if (id !in staged) staged[id] = Triple(pending[id], epochs[id], previous[id])
-        }
-        fun unstage(ids: Collection<String>) {
-            for (id in ids) {
-                val (key, epoch, prior) = staged[id] ?: continue
-                if (key == null) pending.remove(id) else pending[id] = key
-                if (epoch == null) epochs.remove(id) else epochs[id] = epoch
-                if (prior == null) previous.remove(id) else previous[id] = prior
+            // A node of another workspace is not this rotation's; one in a later format can't be re-sealed here.
+            if (work.nodes.any { it.node.workspaceId != ws }) throw ApiError(502, "HushOS answered with nodes of another drive.")
+            for (entry in work.nodes) if (entry.node.envelopeSuite != ENVELOPE_SUITE) { damaged.add(entry.node.id); newer = true }
+            // Parents come first in the work, so what is below a damaged one is marked with it, however deep.
+            for (entry in work.nodes) if (entry.node.id !in damaged && entry.node.parentId in damaged) damaged.add(entry.node.id)
+            val ready = deferChildren(work.nodes).filter { it.node.id !in damaged }
+            for (parentId in ready.mapNotNull { it.node.parentId }.toSet()) {
+                if (nodes.row(ws, parentId) == null && parentId !in epochs) {
+                    runCatching { openChain(parentId, ws) }
+                    nodes.row(ws, parentId)?.let { epochs[parentId] = it.node.keyEpoch }
+                }
             }
-        }
-        var sending = false
-        var applied = 0
-        // What the server took of this batch.
-        val landed = HashSet<String>()
-        try {
-            for (entry in ready) {
-                val node = entry.node
-                val newParentEpoch = if (node.id == rootId) node.parentKeyEpoch else target
-                val wrappedUnder = parentKey(node.parentId, node.parentKeyEpoch) ?: continue
-                val wrapUnder = parentKey(node.parentId, newParentEpoch) ?: continue
-                // Opened whole before anything of it is made or staged: one that doesn't is passed over, never the batch's end.
-                var records = try {
-                    openRecords(entry, (if (epochs[node.id] == node.keyEpoch) keyOf(node.id) else null), wrappedUnder, target)
-                } catch (_: CoreException) {
-                    null
-                }
-                // Under an earlier label than the folder's present key, the present key is tried too; wrapped below under the label it
-                // truly has.
-                if (records == null && node.parentKeyEpoch < target && node.id != rootId) {
-                    val present = parentKey(node.parentId, target)
-                    if (present != null && !present.contentEquals(wrappedUnder)) records = recovered(entry, present, target)
-                }
-                if (records == null) {
-                    android.util.Log.w("HushOSRotation", "passed over a node that doesn't open")
-                    damaged.add(node.id)
-                    continue
-                }
-                val old = records.key
-                val wire = JSONObject().put("id", node.id).put("changeSeq", node.changeSeq ?: 0).put("parentKeyEpoch", newParentEpoch.toLong())
-                if (records.metadata == null) {
-                    // Already at the target, only wrapped under an unrotated parent: the same key, rewrapped.
-                    val envelope = nodeWrap(NodeKeyContext(ws, node.id, node.parentId ?: ws, newParentEpoch, node.keyEpoch), wrapUnder, old)
-                    wire.put("keyEnvelope", base64urlEncode(envelope)).put("rotated", JSONObject.NULL)
-                    stage(node.id)
-                    pending[node.id] = old
-                    epochs[node.id] = node.keyEpoch
-                    batch.put(wire)
-                    continue
-                }
-                val fresh = randomBytes(32u)
-                val envelope = nodeWrap(NodeKeyContext(ws, node.id, node.parentId ?: ws, newParentEpoch, target), wrapUnder, fresh)
-                val metaCtx = MetadataContext(ws, node.id, node.metadataVersion)
-                val metadataEnvelope = metadataSeal(metaCtx, fresh, records.metadata)
-                // Every re-sealed envelope is signed by the account running the rotation, at the node's unchanged metadata
-                // version, as the record checked before: ordinary only when it verified.
-                val metadataSignature = signMetadata(ws, node.id, if (node.isFolder) NodeKind.FOLDER else NodeKind.FILE, node.metadataVersion, metadataEnvelope,
-                    metadataVerdict(node, trust))
-                val versions = JSONArray()
-                for ((version, content) in records.versions) {
-                    val ctx = VersionContext(ws, node.id, version.getString("id"), version.getString("objectId"))
-                    val suite = version.getInt("contentSuite").toUInt()
-                    val envelope = version.getString("contentKeyEnvelope")
-                    val prior = versionVerdict(ws, node.id, ctx.versionId, ctx.objectId, suite, envelope,
-                        version.optJSONObject("signer")?.optString("id")?.ifEmpty { null }, version.optString("signature").takeIf { !version.isNull("signature") && it.isNotEmpty() }, trust)
-                    val resealed = versionReseal(ctx, suite, fresh, content)
-                    versions.put(JSONObject().put("id", version.getString("id")).put("contentKeyEnvelope", base64urlEncode(resealed))
-                        .put("signature", signVersion(ws, node.id, ctx.versionId, ctx.objectId, suite, resealed, prior)))
-                }
-                // A share or link made since the ledger was read (one made during this walk is): read again, or it would be left
-                // out, and the server ends what a key change doesn't carry.
-                fun unknown() = entry.shares.any { !ledger.hasShare(node.id, it.getString("granteeUserId")) } || entry.links.any { !ledger.hasLink(it.getString("id"), node.id) }
-                if (unknown()) {
-                    settings = loadSettings()
-                    ledger = settings.ledger
-                    sealTo = granteeSealer(settings)
-                    // Still not in it: its maker may not have saved it yet (the ledger goes after the grant). Left for a later page,
-                    // and past the walk's rounds the change waits, as for any node it can't send. Not for ever: a maker stopped between
-                    // the two never saves it, and nothing else records it, so ten minutes after this device first met it, it is left
-                    // out as any grant the ledger doesn't hold, and the server ends it.
-                    val strangers = entry.shares.filter { !ledger.hasShare(node.id, it.getString("granteeUserId")) }.map { it.getString("id") } +
-                        entry.links.map { it.getString("id") }.filter { !ledger.hasLink(it, node.id) }
-                    if (strangers.isNotEmpty() && !grantsLongUnknown(strangers)) continue
-                }
-                val plan = planReseal(node.id, entry.shares, entry.links, ledger, sealTo)
-                skipped.addAll(plan.skipped)
-                val shares = JSONArray()
-                val sealedHere = HashMap<String, ShareSeals.Seal>()
-                for (share in plan.shares) {
-                    val ctx = ShareContext(ws, node.id, target, share.granteeUserId, api.session.userId)
-                    shares.put(JSONObject().put("id", share.id).put("shareEnvelope", base64urlEncode(shareSeal(ctx, fresh, keys, share.publicKey, share.kemPublicKey))))
-                    val served = entry.shares.firstOrNull { it.optString("id") == share.id }?.optJSONObject("grantee")?.let { ServedIdentity.from(it) }
-                    sealedHere[share.id] = ShareSeals.Seal(keys.keyVersion, served?.keyVersion)
-                }
-                sealedIn[node.id] = sealedHere
-                val links = JSONArray()
-                val unsealable = JSONArray()
-                for (link in plan.links) {
-                    val id = link.getString("id")
-                    // No sealed secret, a row naming an older derivation, or a secret that no longer opens: a link to end, not a rotation to fail.
-                    if (link.isNull("secretEnvelope") || (!link.isNull("kdfVersion") && !LinkKdf.current(link.optInt("kdfVersion")))) { unsealable.put(id); continue }
-                    val owned = runCatching {
-                        linkSecretOpen(LinkContext(ws, node.id, node.keyEpoch, id), old, base64urlDecode(link.getString("secretEnvelope")))
-                    }.getOrNull()
-                    if (owned == null) { unsealable.put(id); continue }
-                    // A password link sealed before the password key was kept cannot be re-sealed without the password.
-                    if (link.getBoolean("hasPassword") && owned.fromPassword == null) { unsealable.put(id); continue }
-                    val stretched = owned.fromPassword ?: ByteArray(32)
-                    val newCtx = LinkContext(ws, node.id, target, id)
-                    links.put(JSONObject().put("id", id)
-                        .put("linkEnvelope", base64urlEncode(linkSeal(newCtx, fresh, owned.secret, stretched)))
-                        .put("secretEnvelope", base64urlEncode(linkSecretSeal(newCtx, fresh, owned.secret, owned.token, stretched))))
-                }
-                wire.put("keyEnvelope", base64urlEncode(envelope)).put("rotated", JSONObject()
-                    .put("metadataEnvelope", base64urlEncode(metadataEnvelope)).put("metadataSignature", metadataSignature)
-                    .put("versions", versions).put("shares", shares)
-                    .put("links", links).put("unsealableLinks", unsealable))
-                // From here the node's key is the fresh one; the old one stays reachable for its unrotated children.
-                stage(node.id)
-                previous[node.id] = node.keyEpoch to old
-                pending[node.id] = fresh
-                epochs[node.id] = target
-                batch.put(wire)
+            for (parentId in ready.filter { it.node.id != rootId }.mapNotNull { it.node.parentId }.toSet()) {
+                if (parentKey(parentId, target) == null) adoptServedKey(parentId)
             }
-            if (batch.length() > 0) {
-                sending = true
-                // Sent in parts by size, in order. Each part is settled as it lands, so a later part that stops undoes only
-                // its own nodes: the server applies each node on its own.
-                for (part in rotationParts(ws, batch, rotationPartBytes)) {
-                    val ids = (0 until part.length()).map { part.getJSONObject(it).getString("id") }
-                    val outcomes = api.rotateNodes(ws, rootId, part)
-                    // A signature the server could not verify is a bug here, not a race: trying again would loop until stuck.
-                    if (outcomes.any { it.second == "bad-signature" }) throw ApiError(400, "This change was not signed by your keys. Sign in again and retry.")
-                    val kept = outcomes.filter { it.second == "ok" || it.second == "already" }.map { it.first }.toSet()
-                    applied += kept.size
-                    landed.addAll(kept)
-                    // A node the server refused (or left out) keeps the key it holds there.
-                    unstage(ids.filter { it !in kept })
-                    // What the server applied is committed here at once, so a later batch that stops has only its own nodes
-                    // to undo: their rows (still at the old epoch) are read again, and a re-keyed node's previous key is kept
-                    // for the children the walk hasn't reached, past this run if it stops.
-                    for (id in ids) {
-                        if (id !in kept) continue
-                        val epoch = epochs[id]
-                        val prior = previous[id]
-                        if (epoch != null && prior != null && prior.first != epoch) rotatedKeys[ws to id] = RotatedKey(rootId, epoch, prior.first, prior.second)
-                        // Its row first, then its key: nothing reads the new key beside the row from before.
-                        nodes.forget(ws, id)
-                        pending.remove(id)?.let { nodes.putKey(ws, id, it) }
+            val batch = JSONArray()
+            // What each node's re-sealed shares were sealed with, recorded once the server took that node.
+            val sealedIn = HashMap<String, Map<String, ShareSeals.Seal>>()
+            // What each node of this batch held before it was given a key here: a key becomes the node's own only once the
+            // server applied the batch. Whatever stops it (a grantee check that isn't a verdict, a failure while sealing, a
+            // dropped send) or refuses a node, those nodes get their old keys back, so the vault is as it was and a retry walks
+            // them again from the keys the server holds (the web drops a stopped batch's keys the same way).
+            val staged = HashMap<String, Triple<ByteArray?, ULong?, Pair<ULong, ByteArray>?>>()
+            fun stage(id: String) {
+                if (id !in staged) staged[id] = Triple(pending[id], epochs[id], previous[id])
+            }
+            fun unstage(ids: Collection<String>) {
+                for (id in ids) {
+                    val (key, epoch, prior) = staged[id] ?: continue
+                    if (key == null) pending.remove(id) else pending[id] = key
+                    if (epoch == null) epochs.remove(id) else epochs[id] = epoch
+                    if (prior == null) previous.remove(id) else previous[id] = prior
+                }
+            }
+            var sending = false
+            var applied = 0
+            // What the server took of this batch.
+            val landed = HashSet<String>()
+            try {
+                for (entry in ready) {
+                    val node = entry.node
+                    val newParentEpoch = if (node.id == rootId) node.parentKeyEpoch else target
+                    val wrappedUnder = parentKey(node.parentId, node.parentKeyEpoch) ?: continue
+                    val wrapUnder = parentKey(node.parentId, newParentEpoch) ?: continue
+                    // Opened whole before anything of it is made or staged: one that doesn't is passed over, never the batch's end.
+                    var records = try {
+                        openRecords(entry, (if (epochs[node.id] == node.keyEpoch) keyOf(node.id) else null), wrappedUnder, target)
+                    } catch (_: CoreException) {
+                        null
                     }
-                    ids.forEach { staged.remove(it) }
-                    if (kept.isNotEmpty()) catalogueState = CatalogueState.IDLE
-                    for ((id, outcome) in outcomes) if (outcome == "ok") sealedIn[id]?.let { seals.record(it) }
+                    // Under an earlier label than the folder's present key, the present key is tried too; wrapped below under the label it
+                    // truly has.
+                    if (records == null && node.parentKeyEpoch < target && node.id != rootId) {
+                        val present = parentKey(node.parentId, target)
+                        if (present != null && !present.contentEquals(wrappedUnder)) records = recovered(entry, present, target)
+                    }
+                    if (records == null) {
+                        android.util.Log.w("HushOSRotation", "passed over a node that doesn't open")
+                        damaged.add(node.id)
+                        continue
+                    }
+                    val old = records.key
+                    val wire = JSONObject().put("id", node.id).put("changeSeq", node.changeSeq ?: 0).put("parentKeyEpoch", newParentEpoch.toLong())
+                    if (records.metadata == null) {
+                        // Already at the target, only wrapped under an unrotated parent: the same key, rewrapped.
+                        val envelope = nodeWrap(NodeKeyContext(ws, node.id, node.parentId ?: ws, newParentEpoch, node.keyEpoch), wrapUnder, old)
+                        wire.put("keyEnvelope", base64urlEncode(envelope)).put("rotated", JSONObject.NULL)
+                        stage(node.id)
+                        pending[node.id] = old
+                        epochs[node.id] = node.keyEpoch
+                        batch.put(wire)
+                        continue
+                    }
+                    val fresh = randomBytes(32u)
+                    val envelope = nodeWrap(NodeKeyContext(ws, node.id, node.parentId ?: ws, newParentEpoch, target), wrapUnder, fresh)
+                    val metaCtx = MetadataContext(ws, node.id, node.metadataVersion)
+                    val metadataEnvelope = metadataSeal(metaCtx, fresh, records.metadata)
+                    // Every re-sealed envelope is signed by the account running the rotation, at the node's unchanged metadata
+                    // version, as the record checked before: ordinary only when it verified.
+                    val metadataSignature = signMetadata(ws, node.id, if (node.isFolder) NodeKind.FOLDER else NodeKind.FILE, node.metadataVersion, metadataEnvelope,
+                        metadataVerdict(node, trust))
+                    val versions = JSONArray()
+                    for ((version, content) in records.versions) {
+                        val ctx = VersionContext(ws, node.id, version.getString("id"), version.getString("objectId"))
+                        val suite = version.getInt("contentSuite").toUInt()
+                        val envelope = version.getString("contentKeyEnvelope")
+                        val prior = versionVerdict(ws, node.id, ctx.versionId, ctx.objectId, suite, envelope,
+                            version.optJSONObject("signer")?.optString("id")?.ifEmpty { null }, version.optString("signature").takeIf { !version.isNull("signature") && it.isNotEmpty() }, trust)
+                        val resealed = versionReseal(ctx, suite, fresh, content)
+                        versions.put(JSONObject().put("id", version.getString("id")).put("contentKeyEnvelope", base64urlEncode(resealed))
+                            .put("signature", signVersion(ws, node.id, ctx.versionId, ctx.objectId, suite, resealed, prior)))
+                    }
+                    // A share or link made since the ledger was read (one made during this walk is): read again, or it would be left
+                    // out, and the server ends what a key change doesn't carry.
+                    fun unknown() = entry.shares.any { !ledger.hasShare(node.id, it.getString("granteeUserId")) } || entry.links.any { !ledger.hasLink(it.getString("id"), node.id) }
+                    if (unknown()) {
+                        settings = loadSettings()
+                        ledger = settings.ledger
+                        sealTo = granteeSealer(settings)
+                        // Still not in it: its maker may not have saved it yet (the ledger goes after the grant). Left for a later page,
+                        // and past the walk's rounds the change waits, as for any node it can't send. Not for ever: a maker stopped between
+                        // the two never saves it, and nothing else records it, so ten minutes after this device first met it, it is left
+                        // out as any grant the ledger doesn't hold, and the server ends it.
+                        val strangers = entry.shares.filter { !ledger.hasShare(node.id, it.getString("granteeUserId")) }.map { it.getString("id") } +
+                            entry.links.map { it.getString("id") }.filter { !ledger.hasLink(it, node.id) }
+                        if (strangers.isNotEmpty() && !grantsLongUnknown(strangers)) continue
+                    }
+                    val plan = planReseal(node.id, entry.shares, entry.links, ledger, sealTo)
+                    skipped.addAll(plan.skipped)
+                    val shares = JSONArray()
+                    val sealedHere = HashMap<String, ShareSeals.Seal>()
+                    for (share in plan.shares) {
+                        val ctx = ShareContext(ws, node.id, target, share.granteeUserId, api.session.userId)
+                        shares.put(JSONObject().put("id", share.id).put("shareEnvelope", base64urlEncode(shareSeal(ctx, fresh, keys, share.publicKey, share.kemPublicKey))))
+                        val served = entry.shares.firstOrNull { it.optString("id") == share.id }?.optJSONObject("grantee")?.let { ServedIdentity.from(it) }
+                        sealedHere[share.id] = ShareSeals.Seal(keys.keyVersion, served?.keyVersion)
+                    }
+                    sealedIn[node.id] = sealedHere
+                    val links = JSONArray()
+                    val unsealable = JSONArray()
+                    for (link in plan.links) {
+                        val id = link.getString("id")
+                        // No sealed secret, a row naming an older derivation, or a secret that no longer opens: a link to end, not a rotation to fail.
+                        if (link.isNull("secretEnvelope") || (!link.isNull("kdfVersion") && !LinkKdf.current(link.optInt("kdfVersion")))) { unsealable.put(id); continue }
+                        val owned = runCatching {
+                            linkSecretOpen(LinkContext(ws, node.id, node.keyEpoch, id), old, base64urlDecode(link.getString("secretEnvelope")))
+                        }.getOrNull()
+                        if (owned == null) { unsealable.put(id); continue }
+                        // A password link sealed before the password key was kept cannot be re-sealed without the password.
+                        if (link.getBoolean("hasPassword") && owned.fromPassword == null) { unsealable.put(id); continue }
+                        val stretched = owned.fromPassword ?: ByteArray(32)
+                        val newCtx = LinkContext(ws, node.id, target, id)
+                        links.put(JSONObject().put("id", id)
+                            .put("linkEnvelope", base64urlEncode(linkSeal(newCtx, fresh, owned.secret, stretched)))
+                            .put("secretEnvelope", base64urlEncode(linkSecretSeal(newCtx, fresh, owned.secret, owned.token, stretched))))
+                    }
+                    wire.put("keyEnvelope", base64urlEncode(envelope)).put("rotated", JSONObject()
+                        .put("metadataEnvelope", base64urlEncode(metadataEnvelope)).put("metadataSignature", metadataSignature)
+                        .put("versions", versions).put("shares", shares)
+                        .put("links", links).put("unsealableLinks", unsealable))
+                    // From here the node's key is the fresh one; the old one stays reachable for its unrotated children.
+                    stage(node.id)
+                    previous[node.id] = node.keyEpoch to old
+                    pending[node.id] = fresh
+                    epochs[node.id] = target
+                    batch.put(wire)
                 }
+                if (batch.length() > 0) {
+                    sending = true
+                    // Sent in parts by size, in order. Each part is settled as it lands, so a later part that stops undoes only
+                    // its own nodes: the server applies each node on its own.
+                    for (part in rotationParts(ws, batch, rotationPartBytes)) {
+                        val ids = (0 until part.length()).map { part.getJSONObject(it).getString("id") }
+                        val outcomes = api.rotateNodes(ws, rootId, part)
+                        // A signature the server could not verify is a bug here, not a race: trying again would loop until stuck.
+                        if (outcomes.any { it.second == "bad-signature" }) throw ApiError(400, "This change was not signed by your keys. Sign in again and retry.")
+                        val kept = outcomes.filter { it.second == "ok" || it.second == "already" }.map { it.first }.toSet()
+                        applied += kept.size
+                        landed.addAll(kept)
+                        // A node the server refused (or left out) keeps the key it holds there.
+                        unstage(ids.filter { it !in kept })
+                        // What the server applied is committed here at once, so a later batch that stops has only its own nodes
+                        // to undo: their rows (still at the old epoch) are read again, and a re-keyed node's previous key is kept
+                        // for the children the walk hasn't reached, past this run if it stops.
+                        for (id in ids) {
+                            if (id !in kept) continue
+                            val epoch = epochs[id]
+                            val prior = previous[id]
+                            if (epoch != null && prior != null && prior.first != epoch) rotatedKeys[ws to id] = RotatedKey(rootId, epoch, prior.first, prior.second)
+                            // Its row first, then its key: nothing reads the new key beside the row from before.
+                            nodes.forget(ws, id)
+                            pending.remove(id)?.let { nodes.putKey(ws, id, it) }
+                        }
+                        ids.forEach { staged.remove(it) }
+                        if (kept.isNotEmpty()) catalogueState = CatalogueState.IDLE
+                        for ((id, outcome) in outcomes) if (outcome == "ok") sealedIn[id]?.let { seals.record(it) }
+                    }
+                }
+            } catch (stopped: Exception) {
+                unstage(staged.keys.toList())
+                // A send whose answer never came may have landed: those nodes are read from the server again, under whichever
+                // keys it holds, rather than trusted from what this vault opened before.
+                if (sending) {
+                    staged.keys.forEach { nodes.forget(ws, it) }
+                    // The catalogue lists children through those rows: answered from it now, the folders would lose them.
+                    catalogueState = CatalogueState.IDLE
+                }
+                throw stopped
             }
-        } catch (stopped: Exception) {
-            unstage(staged.keys.toList())
-            // A send whose answer never came may have landed: those nodes are read from the server again, under whichever
-            // keys it holds, rather than trusted from what this vault opened before.
-            if (sending) {
-                staged.keys.forEach { nodes.forget(ws, it) }
-                // The catalogue lists children through those rows: answered from it now, the folders would lose them.
-                catalogueState = CatalogueState.IDLE
-            }
-            throw stopped
+            done += applied
+            progress(done)
+            if (!cursor.next(work, applied, settled = work.nodes.all { it.node.id in damaged || it.node.id in landed })) throw if (newer) NewerFormat() else RotationStuck()
         }
-        done += applied
-        progress(done)
-        if (!cursor.next(work, applied, settled = work.nodes.all { it.node.id in damaged || it.node.id in landed })) throw if (newer) NewerFormat() else RotationStuck()
+    } catch (error: Exception) {
+        // Refused as no key change running (404), or no answer at all: another device (the web, say) may have walked this one to
+        // its end meanwhile. Asked again; ended there, it is ended here too, and owed no more. Still running, it stops as before.
+        if ((error !is NotFound && error !is Unreachable) || !endedElsewhere(rootId, target)) throw error
     }
     // Envelopes changed under every folder: what this device listed is stale.
     nodes.forgetRows()
     // Every node is under the new keys now: no child is left wrapped under a previous one.
     rotatedKeys.entries.removeIf { (at, kept) -> at.first == ws && kept.root == rootId }
     return RotationResult(done, skipped.toList())
+}
+
+/*
+ * Whether the server no longer runs the change from `rootId` to `target`: it holds one change a drive at a time, and ends one
+ * only once every node under it has its key. Unanswered, it is taken as still running.
+ */
+private fun Vault.endedElsewhere(rootId: String, target: ULong): Boolean {
+    val running = try { api.runningRotation() } catch (_: Exception) { return false }
+    return running == null || !running.first.equals(rootId, ignoreCase = true) || running.second != target
 }
 
 /*

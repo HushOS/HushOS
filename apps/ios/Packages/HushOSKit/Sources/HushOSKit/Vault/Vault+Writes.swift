@@ -967,9 +967,10 @@ extension Vault {
         let workspace: Target
         if let replacing { workspace = Target(workspaceId: replacing.node.workspaceId) } else { workspace = Target(workspaceId: try await destination().node.workspaceId) }
         let family = try familyTarget(workspace.workspaceId)
-        if family {
+        if family || waited {
             // Looked up afresh before a node or a content key is made: the folder (and the file replaced) as the server serves
-            // them now, which a walk may have re-keyed since they were listed (the web's openNodes before every seal).
+            // them now, which a walk may have re-keyed since they were listed (the web's openNodes before every seal). In this
+            // person's own drive, after waiting out a key change, which re-keyed them.
             try await lookAgain(parentId, in: workspace.workspaceId)
             if let given {
                 guard let fresh = opened[given.ref] else { throw DriveAPIError.notFound("This item no longer exists.") }
@@ -1420,9 +1421,9 @@ extension Vault {
     }
 
     /*
-     * `waiting`: how an upload into a family folder waits out a key change (KeyChangeWait): the
-     * folder looked up again and the upload sealed afresh after each pause, the family checked
-     * again between, until it goes or half an hour from `since` has passed. Nothing refused is sent
+     * `waiting`: how an upload waits out a key change (KeyChangeWait), into a family folder or this
+     * person's own drive: the folder looked up again and the upload sealed afresh after each pause,
+     * a family checked again between, until it goes or half an hour from `since` has passed. Nothing refused is sent
      * again: its envelopes were under keys the change replaces. Without it, the wait is an error.
      */
     public func sealUpload(fileURL: URL, name: String, mime: String?, in parentId: String, replacing: Opened?,
@@ -1437,19 +1438,23 @@ extension Vault {
                     return try await sealUploadOnce(fileURL: fileURL, name: name, mime: mime, in: parentId, replacing: replacing,
                                                     thumbnail: thumbnail, into: directory, waited: since != nil)
                 } catch {
-                    guard let waiting, isFamilyWorkspace(target), KeyChangeWait.meets(error, waited: since != nil) else { throw error }
+                    // In a family folder, or this person's own drive while a key change (another device's walk, or this one's)
+                    // hasn't reached the folder or the file yet: the server's 409 `rotating`.
+                    let family = isFamilyWorkspace(target)
+                    guard let waiting, KeyChangeWait.meets(error, waited: since != nil) else { throw error }
+                    let gaveUp = family ? KeyChangeWait.gaveUp : KeyChangeWait.gaveUpOwn
                     let start = since ?? waiting.now()
                     since = start
                     waiting.waiting(start)
-                    if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, KeyChangeWait.gaveUp) }
+                    if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, gaveUp) }
                     attempt += 1
                     // The wait and the family's check without the write's turn: syncs, other writes and the walk that finishes
                     // the key change go on meanwhile. The next attempt takes it again, and looks the folder up afresh.
                     try await outsideWriteTurn {
                         try await waiting.pause(attempt)
-                        if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, KeyChangeWait.gaveUp) }
+                        if waiting.now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw DriveAPIError.server(409, gaveUp) }
                         // The family checked again: a walk's roster (the folder's next key) is accepted before the next look.
-                        await familyJudge?.recheck(target)
+                        if family { await familyJudge?.recheck(target) }
                     }
                 }
             }

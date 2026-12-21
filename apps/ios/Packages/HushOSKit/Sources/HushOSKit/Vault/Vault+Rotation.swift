@@ -394,10 +394,15 @@ extension Vault {
         // Every record is checked as it was before it is signed again: without whom to trust, nothing starts.
         let trusted: TrustedSigners
         do { trusted = try await signers() } catch { throw RotationError.untrusted }
+        // Whether a change of this item runs already: one started before a stop may have given its key to the person stopped.
+        let runningBefore = try? await api.workspace().rotation
         let started: RotationView?
         do { started = try await api.startRotation(workspaceId: root.workspaceId, nodeId: root.id) } catch DriveAPIError.notFound {
             throw RotationItemGone()
         } catch DriveAPIError.rotating { started = nil }
+        if let started, runningBefore.map({ $0.nodeId.lowercased() != root.id.lowercased() || $0.targetEpoch != started.targetEpoch }) ?? true {
+            startedAfresh[Self.change(root, started.targetEpoch)] = Set(owed(root).map(\.token))
+        }
         guard let started else {
             guard let other = try await api.workspace().rotation, other.nodeId.lowercased() != root.id, other.nodeId != finished else { throw RotationError.blocked }
             do {
@@ -411,7 +416,35 @@ extension Vault {
                 throw RotationError.blocked
             }
         }
-        return try await walk(root, started, trusted, sent: &sent, progress: progress)
+        do {
+            let walked = try await walk(root, started, trusted, sent: &sent, progress: progress)
+            if walked.done { startedAfresh[Self.change(root, started.targetEpoch)] = nil }
+            return walked
+        } catch let error where Self.mayHaveEnded(error) {
+            // Refused as no key change running (404), or no answer at all: another device (the web, say) may have walked this one
+            // to its end meanwhile. Asked again; ended there, it is ended here too. It answers for the stops before it only if it
+            // was started after them, with none of this item's running: else whoever began it may have read the share stopped.
+            guard let view = try? await api.workspace() else { throw error }
+            if let running = view.rotation, running.nodeId.lowercased() == root.id.lowercased(), running.targetEpoch == started.targetEpoch { throw error }
+            if let before = startedAfresh.removeValue(forKey: Self.change(root, started.targetEpoch)) { rotationsOwed.remove(before) }
+            // Envelopes changed under it elsewhere: its top is read again from the server, no key from before the change is kept
+            // for it, and the next sync brings the rest as the server has them now.
+            let ws = root.workspaceId.lowercased()
+            opened[NodeRef(workspaceId: ws, nodeId: root.id.lowercased())] = nil
+            for (id, kept) in rotatedKeys.values(in: ws) where kept.root.lowercased() == root.id.lowercased() { rotatedKeys[NodeRef(workspaceId: ws, nodeId: id)] = nil }
+            catalogueState = .idle
+            return (RotationOutcome(), done: true)
+        }
+    }
+
+    private static func change(_ root: RekeyRoot, _ target: UInt64) -> String { "\(root.workspaceId.lowercased())/\(root.id.lowercased())/\(target)" }
+
+    /* A batch or a look that says nothing of the change itself: the route's 404 (no change running), or no answer. */
+    static func mayHaveEnded(_ error: Error) -> Bool {
+        switch error {
+        case DriveAPIError.notFound, DriveAPIError.transport: true
+        default: error is URLError
+        }
     }
 
     private func walk(_ given: RekeyRoot, _ started: RotationView, _ trusted: TrustedSigners, sent: inout Bool,
