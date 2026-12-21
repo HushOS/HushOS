@@ -562,7 +562,7 @@ private struct TableRowView<Menu: View, Number: View>: View {
         .border(isChosen ? Alpine.primary : Alpine.rule, width: isChosen ? 1.5 : 0.5)
         .contentShape(Rectangle())
         .onTapGesture { open(at) }
-        .contextMenu { menu(at) }
+        .contextMenu { menu(at).menuItems() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(TableEditing.columnName(at.column))\(at.row + 1), \(cell?.value ?? "")")
         .accessibilityHint(cell?.formula == true ? TableEditing.formula : "")

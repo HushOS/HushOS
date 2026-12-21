@@ -293,13 +293,15 @@ struct ArchiveScreen: View {
                     .accessibilityAddTraits(.isButton)
                     // As a drive row: long-press for the menu, swipe from the leading edge for a copy out.
                     .contextMenu {
-                        if case .file(let entry) = row, entry.support == "ok", !entry.link {
-                            Button(ArchiveWords.download, systemImage: "arrow.down.circle") { start(entry) }
-                        }
+                        Group {
+                            if case .file(let entry) = row, entry.support == "ok", !entry.link {
+                                Button(ArchiveWords.download, systemImage: "arrow.down.circle") { start(entry) }
+                            }
+                        }.menuItems()
                     }
                     .swipeActions(edge: .leading) {
                         if case .file(let entry) = row, entry.support == "ok", !entry.link {
-                            Button(ArchiveWords.download, systemImage: "arrow.down.circle") { start(entry) }.tint(Alpine.primary)
+                            SwipeAction(ArchiveWords.download, symbol: "arrow.down.circle") { start(entry) }
                         }
                     }
                     .listRowBackground(Alpine.ground)
@@ -738,7 +740,7 @@ private struct ArchivePasswordCard: View {
                 }
             }
             Button(action: submit) {
-                if busy { ProgressView().tint(.white) } else { Text(ArchiveWords.open).frame(maxWidth: .infinity) }
+                if busy { ProgressView().tint(Alpine.onPrimary) } else { Text(ArchiveWords.open).frame(maxWidth: .infinity) }
             }
             .buttonStyle(PrimaryCapsuleStyle())
             .disabled(password.isEmpty || busy)

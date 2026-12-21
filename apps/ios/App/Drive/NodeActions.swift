@@ -48,24 +48,26 @@ enum NodeAction: Identifiable {
 }
 
 extension View {
-    /* Long-press for the menu; swipe for Move, Rename and Move to Trash at the edge (a full swipe trashes). */
+    /*
+     * Long-press for the menu; one swipe action at each edge, as Mail draws them: Send a copy from the
+     * leading edge for a file, Move to Trash from the trailing edge (a full swipe trashes). Move and Rename,
+     * which the trailing edge offered before (can.change, list.move), are in the long-press menu on the same terms.
+     */
     func nodeActions(_ item: Opened, action: Binding<NodeAction?>, store: DriveStore, select: (() -> Void)? = nil) -> some View {
         let list = store.listCapabilities(of: item), can = list.item
         return self
             .contextMenu {
-                NodeMenu(item: item, action: action, select: select)
+                NodeMenu(item: item, action: action, select: select).menuItems()
             }
             // From the leading edge, a file goes out as a plain copy through the system share sheet.
             .swipeActions(edge: .leading) {
                 if !item.isFolder && can.open {
-                    Button { action.wrappedValue = .sendCopy(item) } label: { Label("Send a copy", systemImage: "square.and.arrow.up") }.tint(Alpine.primary)
+                    SwipeAction("Send a copy", symbol: "square.and.arrow.up") { action.wrappedValue = .sendCopy(item) }
                 }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: list.trash) {
-                if can.change {
-                    if list.trash { Button(role: .destructive) { Task { await store.trash(item) } } label: { Label("Move to Trash", systemImage: "trash") }.tint(Alpine.danger) }
-                    Button { Rename.ask(item, store: store) } label: { Label("Rename", systemImage: "pencil") }.tint(Alpine.primary)
-                    if list.move { Button { action.wrappedValue = .move([item]) } label: { Label("Move", systemImage: "folder") }.tint(Alpine.ink) }
+                if can.change && list.trash {
+                    SwipeAction("Move to Trash", symbol: "trash", role: .destructive, fill: Alpine.dangerFill) { Task { await store.trash(item) } }
                 }
             }
     }

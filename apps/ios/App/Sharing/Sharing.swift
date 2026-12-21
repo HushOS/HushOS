@@ -318,7 +318,7 @@ struct ShareItemSheet: View {
     @ViewBuilder private func cleanSection(_ plan: ImageClean.Plan?) -> some View {
         Section {
             Toggle("Remove location and camera details", isOn: $clean)
-                .tint(Alpine.primary).foregroundStyle(Alpine.ink).disabled(busy)
+                .tint(Alpine.primaryFill).foregroundStyle(Alpine.ink).disabled(busy)
                 .frame(minHeight: Theme.control).alpineRow()
             if clean && mayReplace(plan) {
                 Picker("How to share it without them", selection: $cleanMode) {
@@ -778,11 +778,13 @@ private struct LinkCard: View {
                 }
                 Spacer(minLength: 0)
                 if ending { Underway("Turning off") } else { Menu {
-                    Button("Password and end date", systemImage: "key") { options = true }
-                    Button(qr ? "Hide QR code" : "Show as QR code", systemImage: "qrcode") { qr.toggle() }.disabled(url == nil)
-                    if let url { Button("Send the link", systemImage: "square.and.arrow.up") { LinkShare.present(url) } }
-                    Divider()
-                    Button("Turn off link", systemImage: "minus.circle", role: .destructive) { confirmOff = true }
+                    Group {
+                        Button("Password and end date", systemImage: "key") { options = true }
+                        Button(qr ? "Hide QR code" : "Show as QR code", systemImage: "qrcode") { qr.toggle() }.disabled(url == nil)
+                        if let url { Button("Send the link", systemImage: "square.and.arrow.up") { LinkShare.present(url) } }
+                        Divider()
+                        Button("Turn off link", systemImage: "minus.circle", role: .destructive) { confirmOff = true }
+                    }.menuItems()
                 } label: {
                     Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(Alpine.primary).frame(width: 36, height: 36)
                 }
@@ -874,7 +876,7 @@ struct LinkOptionsSheet: View {
                 Section {
                     RevealingSecureField(placeholder: link.hasPassword ? "Keep the current password" : "None", text: $password, content: nil)
                         .disabled(removePassword).alpineRow()
-                    if link.hasPassword { Toggle("Remove the password", isOn: $removePassword).alpineRow() }
+                    if link.hasPassword { Toggle("Remove the password", isOn: $removePassword).tint(Alpine.primaryFill).alpineRow() }
                 } header: {
                     FieldLabel("Password")
                 } footer: {
@@ -1270,14 +1272,16 @@ struct PeopleView: View {
         let changed = standing?.changed == true
         let change = AccountChange(contactId: pin.userId, name: pin.name, email: pin.email)
         return Menu {
-            if changed {
-                Button("Review", systemImage: "person.crop.circle.badge.exclamationmark") { step = .changed(change) }
-            }
-            Button(standing?.verified == true ? "Check again" : "Check it’s \(pin.firstName)", systemImage: "checkmark.shield") {
-                step = .check(email: pin.email, name: pin.name)
-            }
-            Divider()
-            Button("Remove", systemImage: "person.badge.minus", role: .destructive) { removing = pin }
+            Group {
+                if changed {
+                    Button("Review", systemImage: "person.crop.circle.badge.exclamationmark") { step = .changed(change) }
+                }
+                Button(standing?.verified == true ? "Check again" : "Check it’s \(pin.firstName)", systemImage: "checkmark.shield") {
+                    step = .check(email: pin.email, name: pin.name)
+                }
+                Divider()
+                Button("Remove", systemImage: "person.badge.minus", role: .destructive) { removing = pin }
+            }.menuItems()
         } label: {
             HStack(spacing: Alpine.Space.s3) {
                 PersonAvatar(name: pin.name, seed: pin.userId)

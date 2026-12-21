@@ -326,13 +326,15 @@ struct TransfersSheet: View {
                     ForEach(failuresFirst(rows)) { row in
                         TransferRow(row: row, offline: offline, retry: { retry(row) }, cancel: { confirming = [row] }, makeRoom: onlyRoom ? nil : makeRoom)
                             .contextMenu {
-                                // Out of room, retrying can't work until there is room.
-                                if row.canRetry, !row.noRoom { Button("Retry", systemImage: "arrow.clockwise") { retry(row) } }
-                                if row.cancellable {
-                                    Button("Cancel", systemImage: "xmark", role: .destructive) { confirming = [row] }
-                                } else if row.status == .done || row.status == .failed {
-                                    Button("Remove from list", systemImage: "xmark") { remove(row) }
-                                }
+                                Group {
+                                    // Out of room, retrying can't work until there is room.
+                                    if row.canRetry, !row.noRoom { Button("Retry", systemImage: "arrow.clockwise") { retry(row) } }
+                                    if row.cancellable {
+                                        Button("Cancel", systemImage: "xmark", role: .destructive) { confirming = [row] }
+                                    } else if row.status == .done || row.status == .failed {
+                                        Button("Remove from list", systemImage: "xmark") { remove(row) }
+                                    }
+                                }.menuItems()
                             }
                             .itemRow()
                     }

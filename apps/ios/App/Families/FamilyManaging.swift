@@ -888,7 +888,7 @@ struct InviteSheet: View {
                     }
                     VStack(alignment: .leading, spacing: Alpine.Space.s1) {
                         Toggle("Let them manage the family", isOn: Binding(get: { store.inviting?.manages ?? false }, set: { store.inviteManages($0) }))
-                            .font(Theme.Text.body).foregroundStyle(Alpine.ink).tint(Alpine.primary)
+                            .font(Theme.Text.body).foregroundStyle(Alpine.ink).tint(Alpine.primaryFill)
                             .disabled(busy)
                         if manages {
                             Text("They’ll manage the family once they’re in.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)

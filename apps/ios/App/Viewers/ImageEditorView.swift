@@ -314,15 +314,17 @@ struct ImageEditorScreen: View {
             Button { startCrop() } label: { HeaderIcon(symbol: "crop") }
                 .accessibilityLabel(ImageWords.crop)
             Menu {
-                Button(ImageWords.rotateLeft, systemImage: "rotate.left") { add(.rotate(turns: 3)) }
-                Button(ImageWords.rotateRight, systemImage: "rotate.right") { add(.rotate(turns: 1)) }
-                Button(ImageWords.flipHorizontally, systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
-                    add(.flip(horizontal: true))
-                }
-                Button(ImageWords.flipVertically, systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down") {
-                    add(.flip(horizontal: false))
-                }
-                Button(ImageWords.resize, systemImage: "arrow.down.right.and.arrow.up.left") { startResize() }
+                Group {
+                    Button(ImageWords.rotateLeft, systemImage: "rotate.left") { add(.rotate(turns: 3)) }
+                    Button(ImageWords.rotateRight, systemImage: "rotate.right") { add(.rotate(turns: 1)) }
+                    Button(ImageWords.flipHorizontally, systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
+                        add(.flip(horizontal: true))
+                    }
+                    Button(ImageWords.flipVertically, systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down") {
+                        add(.flip(horizontal: false))
+                    }
+                    Button(ImageWords.resize, systemImage: "arrow.down.right.and.arrow.up.left") { startResize() }
+                }.menuItems()
             } label: { HeaderIcon(symbol: "rotate.right") }
                 .accessibilityLabel(ImageWords.rotateAndFlip)
             Spacer()
@@ -918,11 +920,13 @@ private struct ImageMore: View {
 
     var body: some View {
         Menu {
-            Section {
-                Toggle(ImageEditing.removeDetails, systemImage: "location.slash", isOn: $removeDetails)
-            } header: {
-                if let note { Text(note) }
-            }
+            Group {
+                Section {
+                    Toggle(ImageEditing.removeDetails, systemImage: "location.slash", isOn: $removeDetails)
+                } header: {
+                    if let note { Text(note) }
+                }
+            }.menuItems()
         } label: { HeaderIcon(symbol: "ellipsis") }
             .accessibilityLabel(ImageWords.more)
     }

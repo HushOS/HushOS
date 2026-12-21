@@ -167,9 +167,11 @@ struct ImageCropBar: View {
     var body: some View {
         HStack(spacing: Alpine.Space.s2) {
             Menu {
-                Picker(ImageWords.ratio, selection: Binding(get: { crop.now.pick }, set: { crop.pick($0) })) {
-                    ForEach(Self.picks, id: \.0) { pick, name in Text(name).tag(pick) }
-                }
+                Group {
+                    Picker(ImageWords.ratio, selection: Binding(get: { crop.now.pick }, set: { crop.pick($0) })) {
+                        ForEach(Self.picks, id: \.0) { pick, name in Text(name).tag(pick) }
+                    }
+                }.menuItems()
             } label: { HeaderWord(text: Self.picks.first { $0.0 == crop.now.pick }?.1 ?? "") }
                 .accessibilityLabel(ImageWords.ratio)
             if crop.now.pick == .custom {

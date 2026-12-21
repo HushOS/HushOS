@@ -197,43 +197,45 @@ struct SharedView: View {
                 }
             }
             .contextMenu {
-                // What the table gives the top of a share, by the role it came with (ListCapabilities, `top`): a viewer's
-                // changes nothing; an editor's is renamed, coloured and has its versions, but is moved, copied or
-                // trashed only inside the shared folder.
-                // From the mount's own role, as checked when it was mounted: known on a cold start, before one's own drive is.
-                let can = ListCapabilities(.shared(editor: mount.share.role == "editor", toolsBeside: false), top: true)
-                if root.isFolder {
-                    NavigationLink(value: root) { Label("Open", systemImage: "folder") }
-                } else if can.item.open {
-                    Button("Open", systemImage: "eye") { Opener.open(root, store: store) { viewing = $0 } }
-                    Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(root) }
-                }
-                if root.isFolder && can.item.keepOffline {
-                    if Offline.isFolderKept(store.keptID(root)) {
-                        Button("Remove from this phone", systemImage: "iphone.slash") {
-                            store.removeKeptFolder(store.keptID(root), name: root.name)
+                Group {
+                    // What the table gives the top of a share, by the role it came with (ListCapabilities, `top`): a viewer's
+                    // changes nothing; an editor's is renamed, coloured and has its versions, but is moved, copied or
+                    // trashed only inside the shared folder.
+                    // From the mount's own role, as checked when it was mounted: known on a cold start, before one's own drive is.
+                    let can = ListCapabilities(.shared(editor: mount.share.role == "editor", toolsBeside: false), top: true)
+                    if root.isFolder {
+                        NavigationLink(value: root) { Label("Open", systemImage: "folder") }
+                    } else if can.item.open {
+                        Button("Open", systemImage: "eye") { Opener.open(root, store: store) { viewing = $0 } }
+                        Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(root) }
+                    }
+                    if root.isFolder && can.item.keepOffline {
+                        if Offline.isFolderKept(store.keptID(root)) {
+                            Button("Remove from this phone", systemImage: "iphone.slash") {
+                                store.removeKeptFolder(store.keptID(root), name: root.name)
+                            }
+                        } else {
+                            Button("Keep on this phone", systemImage: "arrow.down.circle") { Task { await store.keepFolder(root) } }
                         }
-                    } else {
-                        Button("Keep on this phone", systemImage: "arrow.down.circle") { Task { await store.keepFolder(root) } }
                     }
-                }
-                if can.item.saveCopy {
-                    Button("Save a copy to my files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(root) } }
-                }
-                if can.item.change {
+                    if can.item.saveCopy {
+                        Button("Save a copy to my files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(root) } }
+                    }
+                    if can.item.change {
+                        Section {
+                            Button("Rename", systemImage: "pencil") { Rename.ask(root, store: store) }
+                            if root.isFolder { Button("Colour", systemImage: "paintpalette") { action = .colour([root]) } }
+                        }
+                    }
                     Section {
-                        Button("Rename", systemImage: "pencil") { Rename.ask(root, store: store) }
-                        if root.isFolder { Button("Colour", systemImage: "paintpalette") { action = .colour([root]) } }
+                        if !root.isFolder && can.item.versions { Button("Versions", systemImage: "clock.arrow.circlepath") { action = .versions(root) } }
+                        if can.item.info { Button("Info", systemImage: "info.circle") { action = .info(root) } }
                     }
-                }
-                Section {
-                    if !root.isFolder && can.item.versions { Button("Versions", systemImage: "clock.arrow.circlepath") { action = .versions(root) } }
-                    if can.item.info { Button("Info", systemImage: "info.circle") { action = .info(root) } }
-                }
-                if can.item.report {
-                    Divider()
-                    Button("Report", systemImage: "flag") { action = .report(root) }
-                }
+                    if can.item.report {
+                        Divider()
+                        Button("Report", systemImage: "flag") { action = .report(root) }
+                    }
+                }.menuItems()
             }
             .itemRow(item: root)
         } else if let trust = mount.trust {
@@ -350,23 +352,25 @@ struct SharedView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            if let link = row.link, let item = row.item {
-                Button("Copy link", systemImage: "doc.on.doc") {
-                    Task {
-                        if let url = try? await store.vault.linkURL(link, for: item) {
-                            UIPasteboard.general.setItems([["public.url": url]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
-                            store.notify("Link copied")
-                        } else {
-                            store.notify("This link was made before links could be shown again. Turn it off and make a new one.")
+            Group {
+                if let link = row.link, let item = row.item {
+                    Button("Copy link", systemImage: "doc.on.doc") {
+                        Task {
+                            if let url = try? await store.vault.linkURL(link, for: item) {
+                                UIPasteboard.general.setItems([["public.url": url]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+                                store.notify("Link copied")
+                            } else {
+                                store.notify("This link was made before links could be shown again. Turn it off and make a new one.")
+                            }
                         }
                     }
                 }
-            }
-            if let item = row.item { Button("Who can open", systemImage: "person.2") { action = .share(item) } }
-            if let item = row.item, !item.isFolder { Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(item) } }
-            Divider()
-            Button(row.link != nil ? "Turn off link" : "Stop sharing", systemImage: row.link != nil ? "minus.circle" : "person.badge.minus", role: .destructive) { stopping = row }
-                .disabled(row.item == nil || ending)
+                if let item = row.item { Button("Who can open", systemImage: "person.2") { action = .share(item) } }
+                if let item = row.item, !item.isFolder { Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(item) } }
+                Divider()
+                Button(row.link != nil ? "Turn off link" : "Stop sharing", systemImage: row.link != nil ? "minus.circle" : "person.badge.minus", role: .destructive) { stopping = row }
+                    .disabled(row.item == nil || ending)
+            }.menuItems()
         }
         .itemRow()
     }
@@ -526,9 +530,11 @@ struct LinkBrowserView: View {
         .screenChrome(title: current?.name ?? "Shared link") {
             if current != nil {
                 Menu {
-                    Button("Save a copy to my files", systemImage: "plus.square.on.square") { save() }
-                    Divider()
-                    Button("Report", systemImage: "flag") { reporting = true }
+                    Group {
+                        Button("Save a copy to my files", systemImage: "plus.square.on.square") { save() }
+                        Divider()
+                        Button("Report", systemImage: "flag") { reporting = true }
+                    }.menuItems()
                 } label: { HeaderIcon(symbol: "ellipsis") }
                 .accessibilityLabel("More")
             }
@@ -626,15 +632,17 @@ struct LinkBrowserView: View {
         Button { Task { await openFile(item) } } label: { linkRow(item) }
             .buttonStyle(.plain)
             .contextMenu {
-                Button("Send a copy", systemImage: "square.and.arrow.up") {
-                    Task {
-                        guard let file = await linkFile(item) else { return }
-                        TextPrompt.topController()?.present(UIActivityViewController(activityItems: [file], applicationActivities: nil), animated: true)
+                Group {
+                    Button("Send a copy", systemImage: "square.and.arrow.up") {
+                        Task {
+                            guard let file = await linkFile(item) else { return }
+                            TextPrompt.topController()?.present(UIActivityViewController(activityItems: [file], applicationActivities: nil), animated: true)
+                        }
                     }
-                }
-                Button("Save a copy to my files", systemImage: "plus.square.on.square") {
-                    if let linkVault { Task { await store.saveCopy(item, from: linkVault) } }
-                }
+                    Button("Save a copy to my files", systemImage: "plus.square.on.square") {
+                        if let linkVault { Task { await store.saveCopy(item, from: linkVault) } }
+                    }
+                }.menuItems()
             }
             .itemRow()
     }

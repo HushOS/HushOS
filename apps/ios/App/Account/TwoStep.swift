@@ -54,9 +54,11 @@ private struct OtherWays: View {
     var body: some View {
         if !others.isEmpty {
             Menu("Use another way") {
-                ForEach(others, id: \.self) { other in
-                    Button(other.other) { choose(other) }
-                }
+                Group {
+                    ForEach(others, id: \.self) { other in
+                        Button(other.other) { choose(other) }
+                    }
+                }.menuItems()
             }
             .foregroundStyle(Alpine.ink)
         }
@@ -611,9 +613,11 @@ struct TwoStepView: View {
                     }
                     Spacer(minLength: 0)
                     Menu {
-                        Button("Rename") { open = .rename(key) }
-                        // The last method is not removed: turning it off is turning the step off.
-                        Button(status.removeWords, role: .destructive) { open = .remove(key, last: status.removesLast) }
+                        Group {
+                            Button("Rename") { open = .rename(key) }
+                            // The last method is not removed: turning it off is turning the step off.
+                            Button(status.removeWords, role: .destructive) { open = .remove(key, last: status.removesLast) }
+                        }.menuItems()
                     } label: {
                         Image(systemName: "ellipsis").foregroundStyle(Alpine.inkMuted).frame(width: 44, height: 44)
                     }
@@ -809,7 +813,7 @@ private struct RemoveOthersOffer: View {
 
     var body: some View {
         Section {
-            Toggle("Remove my other devices", isOn: $ticked).tint(Alpine.primary).disabled(disabled).alpineRow()
+            Toggle("Remove my other devices", isOn: $ticked).tint(Alpine.primaryFill).disabled(disabled).alpineRow()
         } footer: {
             Text(keepsApprover ? StepWords.othersButApprover : TotpEnrolment.othersLine(others))
         }
@@ -1155,8 +1159,8 @@ struct RemoveMethodSheet: View {
                 Section {
                     Button { submit() } label: {
                         Text(action).font(.body.weight(.semibold))
-                            .foregroundStyle(pending ? Alpine.inkMuted : Color.white).frame(maxWidth: .infinity, minHeight: Theme.control)
-                            .background(pending ? Alpine.ink.opacity(0.08) : Alpine.danger, in: Capsule())
+                            .foregroundStyle(pending ? Alpine.inkMuted : Alpine.onFill).frame(maxWidth: .infinity, minHeight: Theme.control)
+                            .background(pending ? Alpine.ink.opacity(0.08) : Alpine.dangerFill, in: Capsule())
                     }
                     .buttonStyle(.plain).disabled(pending)
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())

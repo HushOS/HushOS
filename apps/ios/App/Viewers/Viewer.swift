@@ -98,7 +98,7 @@ struct FileViewer: View {
                     Button { action = .share(current) } label: { HeaderIcon(symbol: "person.badge.plus") }
                         .accessibilityLabel("Share")
                 }
-                Menu { NodeMenu(item: current, action: $action) } label: { HeaderIcon(symbol: "ellipsis") }
+                Menu { NodeMenu(item: current, action: $action).menuItems() } label: { HeaderIcon(symbol: "ellipsis") }
                     .accessibilityLabel("More")
             }
             ToolbarItem(placement: .bottomBar) {

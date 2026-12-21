@@ -85,6 +85,40 @@ describe.each(schemes)('$scheme', ({ scheme, text: minText, edge: minEdge }) => 
 });
 
 /*
+ * The fills hold content the platform draws white, whatever onFill says: an iOS swipe
+ * action's icon, a switch's knob, a Mac prominent button's label. So they are measured
+ * against white itself, at the text bar of each scheme. A fill is also a control's shape
+ * beside a card, a list or a sheet, so it stands off the ground and the surface at 3:1, and
+ * in the dark off the surface an iOS sheet raises too. Dark high contrast cannot have both
+ * (7:1 with white leaves at most 2.8:1 with its surface); it keeps the white, and draws a
+ * solid edge round every raised surface instead.
+ */
+const fills = ['primaryFill', 'dangerFill'] as const satisfies readonly ColorRole[];
+
+describe.each(schemes)('fills, $scheme', ({ scheme, text: minText }) => {
+    test.each(fills)('white reads on %s', (fill) => {
+        expect(contrast('#FFFFFF', color[fill][scheme])).toBeGreaterThanOrEqual(minText);
+    });
+
+    test.each(fills)('onFill reads on %s', (fill) => {
+        expect(contrast(color.onFill[scheme], color[fill][scheme])).toBeGreaterThanOrEqual(minText);
+    });
+
+    if (scheme !== 'darkHigh') {
+        test.each(fills)('%s stands off the ground and the surface', (fill) => {
+            expect(contrast(color[fill][scheme], color.ground[scheme])).toBeGreaterThanOrEqual(3);
+            expect(contrast(color[fill][scheme], color.surface[scheme])).toBeGreaterThanOrEqual(3);
+        });
+    }
+
+    if (scheme === 'dark') {
+        test.each(fills)('%s stands off a sheet’s raised surface', (fill) => {
+            expect(contrast(color[fill].dark, elevated('surface'))).toBeGreaterThanOrEqual(3);
+        });
+    }
+});
+
+/*
  * Dark, inside an iOS sheet, popover or menu, where ground, surface and tint step up one
  * level (`darkElevated`) and every other role keeps its dark value. The rows of a sheet
  * are the raised surface, its picked rows the raised tint, and its file marks and
