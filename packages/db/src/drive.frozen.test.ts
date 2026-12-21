@@ -30,6 +30,7 @@ import {
     driveShares,
     driveUploads,
     fileVersions,
+    workspaces,
 } from './schema';
 
 /*
@@ -262,6 +263,34 @@ async function planted(on: Device, into: Item, by: string): Promise<Item> {
     });
     if (made.status !== 'created') throw new Error(made.status);
     return { id, key, epoch };
+}
+/*
+ * As many of those as `count`: one made as an editor makes it, and the rest that row again, each with its
+ * own id, epoch and place in the feed. One write each took most of a big test's time.
+ */
+async function plantedMany(on: Device, into: Item, by: string, count: number): Promise<Item[]> {
+    const first = await planted(on, into, by);
+    const { from } = (await drive.allocateKeyEpochs(on.workspaceId, count - 1))!;
+    const rest = Array.from({ length: count - 1 }, (_, n) => ({
+        id: randomUUID(),
+        key: generateKey(),
+        epoch: from + n,
+    }));
+    const seq = await seqOf(first.id);
+    await db.execute(sql`
+        insert into drive_nodes
+        select (jsonb_populate_record(n, jsonb_build_object(
+            'id', i.id, 'key_epoch', ${from}::int + i.at - 1, 'change_seq', ${seq}::bigint + i.at))).*
+        from drive_nodes n,
+             unnest(string_to_array(${rest.map(({ id }) => id).join(',')}, ',')::uuid[])
+                 with ordinality i(id, at)
+        where n.id = ${first.id}
+    `);
+    await db
+        .update(workspaces)
+        .set({ changeSeq: seq + rest.length })
+        .where(eq(workspaces.id, on.workspaceId));
+    return [first, ...rest];
 }
 /* The shared folder re-keyed, and what nothing opens in it frozen, to the end of that change. */
 async function frozenIn(on: Device, folder: Item, above: Item, item: Item) {
@@ -1243,8 +1272,7 @@ describe('a look', () => {
 
     test('200 garbage items under one buried path are one look, and say nothing is certain', async () => {
         const deep = await my.folder(shared, 'Deep');
-        const items: Item[] = [];
-        for (let n = 0; n < 200; n++) items.push(await planted(my, deep, carol.userId));
+        const items = await plantedMany(my, deep, carol.userId, 200);
         await db.insert(driveKeptKeys).values(
             Array.from({ length: 5_000 }, (_, n) => ({
                 nodeId: deep.id,
@@ -1273,8 +1301,7 @@ describe('a look', () => {
                     from drive_kept_keys where node_id = ${deep.id}::uuid`,
             );
         }
-        const buried: Item[] = [];
-        for (let n = 0; n < 200; n++) buried.push(await planted(my, above, carol.userId));
+        const buried = await plantedMany(my, above, carol.userId, 200);
         const cut = await look(my, buried);
         expect(cut.page.cut).toBe(true);
         expect(cut.page.left).toEqual([]);
