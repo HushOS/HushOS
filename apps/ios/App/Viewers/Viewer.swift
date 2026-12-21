@@ -3,12 +3,10 @@ import QuickLook
 import SwiftUI
 
 /*
- * Opening a file (DESIGN.md): Apple's QuickLook in the middle, which
- * previews more kinds than we could, with HushOS around it; Markdown is drawn by MarkdownView,
- * since QuickLook shows it as raw text. The header has Done, the
- * name and where you are in the folder, Share and More (the same item menu as a
- * long-press); the foot says who can open it, its size and when it changed, with Send
- * a copy. Swipe across, or tap the left or right edge, for the previous or next file. An earlier version
+ * Opening a file (DESIGN.md): images, PDFs, Markdown, text and tables are drawn by the app, and
+ * Apple's QuickLook, which previews more kinds than we could, shows the rest, with HushOS around
+ * it. The header has Done, the name, Edit where it applies, Share and More (the same item menu as a
+ * long-press); the foot says who can open it, with Send a copy. Swipe across, or tap the left or right edge, for the previous or next file. An earlier version
  * opens in the same viewer with a banner saying which it is, and Restore.
  */
 struct FileViewer: View {
@@ -69,7 +67,7 @@ struct FileViewer: View {
         .contactHost(.viewer, store: store)
     }
 
-    /* The system's bars: Done, the name and where you are, Share and More above; who can open it and Send a copy below. */
+    /* The system's bars: Done, the name, Edit, Share and More above; who can open it and Send a copy below. */
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) {
             Button {
@@ -107,8 +105,6 @@ struct FileViewer: View {
                         .task(id: "who-\(current.pageKey)-\(familyTries)-\(store.sessionKey.hashValue)") { familyWho = nil; familyWho = await store.familyWhoCanOpen(current) }
                     if familyWho == .incomplete { Button("Try again") { familyTries += 1 }.font(Theme.Text.footnote).foregroundStyle(Alpine.primary) }
                     Spacer(minLength: 0)
-                    Text([current.size.map { formatBytes(Int64($0)) }, changedLabel(current.modified)].compactMap { $0 }.joined(separator: " · "))
-                        .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1)
                 }
                 .padding(.horizontal, Alpine.Space.s2)
             }
@@ -261,6 +257,8 @@ struct FileViewer: View {
                 ZoomableImageView(url: url, name: current.name, failed: { unreadable = key })
             } else if let (key, kind) = drawnHere, kind == .pdf {
                 PDFPagesView(url: url, failed: { unreadable = key })
+            } else if let (key, kind) = drawnHere, kind == .text {
+                TextReader(url: url, name: current.name, mime: current.metadata.mime, failed: { unreadable = key })
             } else {
                 QuickLookView(url: url).ignoresSafeArea(edges: .horizontal)
             }
@@ -368,18 +366,16 @@ struct FileViewer: View {
         }
     }
 
-    /* The name, and under it where you are in the folder, or its size and date. */
+    /* The name, and under an earlier version's, which it is. */
     private var title: some View {
         VStack(spacing: 1) {
             Text(current.name).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink).lineLimit(1)
-            Text(subtitle).font(.caption).foregroundStyle(Alpine.inkMuted).lineLimit(1)
+            if let version {
+                Text(["Earlier version", changedLabel(parseDate(version.createdAt))].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(Alpine.inkMuted).lineLimit(1)
+            }
         }
         .padding(.horizontal, Alpine.Space.s2)
-    }
-
-    private var subtitle: String {
-        if let version { return "Earlier version · " + (changedLabel(parseDate(version.createdAt)) ?? "") }
-        return items.count > 1 ? "\(index + 1) of \(items.count)" : [current.size.map { formatBytes(Int64($0)) }, changedLabel(current.modified)].compactMap { $0 }.joined(separator: " · ")
     }
 
     /* Narrow strips at the sides: the previous and next file in the folder. Drawn above QuickLook, which keeps its own taps. */

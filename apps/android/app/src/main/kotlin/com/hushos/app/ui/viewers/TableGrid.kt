@@ -24,6 +24,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -136,6 +138,8 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, format: Text
     var chosen by remember(doc) { mutableStateOf<CellAt?>(null) }
     var menuAt by remember { mutableStateOf<CellAt?>(null) }
     var headerMenu by remember { mutableStateOf<Header?>(null) }
+    // Only to read: the cell whose whole value is shown, which its place in the grid cuts off.
+    var reading by remember(doc) { mutableStateOf<CellAt?>(null) }
 
     /* The cell of a row or column an edit made or moved is chosen: in the place beside it the person was in. */
     fun choose(axis: Axis, index: Int, beside: Int?) {
@@ -317,7 +321,7 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, format: Text
                                     .combinedClickable(
                                         onClick = {
                                             chosen = at
-                                            if (editable) onCellEdit(CellEdit(row, column, cell?.value.orEmpty()))
+                                            if (editable) onCellEdit(CellEdit(row, column, cell?.value.orEmpty())) else if (!cell?.value.isNullOrEmpty()) reading = at
                                         },
                                         onLongClick = { chosen = at; if (editable) menuAt = at },
                                     )
@@ -363,6 +367,14 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, format: Text
                 }
             }
         }
+    }
+    reading?.let { at ->
+        AlertDialog(
+            onDismissRequest = { reading = null },
+            title = { Text("${TableEditing.columnName(at.column)}${at.row + 1}") },
+            text = { SelectionContainer(Modifier.verticalScroll(rememberScrollState())) { Text(doc.row(at.row.toUInt()).getOrNull(at.column)?.value.orEmpty()) } },
+            confirmButton = { TextButton(onClick = { reading = null }) { Text(EditorWords.CLOSE) } },
+        )
     }
     cellEdit?.let { at ->
         val whole = TextEditing.writable(at.value)

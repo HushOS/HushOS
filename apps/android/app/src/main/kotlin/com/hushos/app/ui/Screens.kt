@@ -138,6 +138,11 @@ fun openWith(context: android.content.Context, uri: android.net.Uri, mime: Strin
         model.read(name, uri, type, node, workspace)
         return
     }
+    // Text, code and tables too (an earlier version, a file behind a link): few phones have an app for them.
+    if (model != null && name != null && sizeOf(context, uri)?.let { com.hushos.app.ui.viewers.Reader.takes(name, type, it) } == true) {
+        model.read(name, uri, type, node, workspace)
+        return
+    }
     openElsewhere(context, uri, type, model, name)
 }
 

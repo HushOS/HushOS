@@ -200,7 +200,7 @@ struct NodeMenu: View {
                 }
             } else {
                 if can.open {
-                    Button("Open in…", systemImage: "arrow.up.forward.app") { OpenIn.present(item, store: store) }
+                    Button("Open in another app", systemImage: "arrow.up.forward.app") { OpenIn.present(item, store: store) }
                     Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(item) }
                 }
                 if can.keepOffline { KeepItems(item: item, store: store) }
@@ -544,9 +544,9 @@ enum TagColour {
 }
 
 /*
- * Open in…: the decrypted copy handed to an app that opens its type (Excel, Numbers, Pages,
+ * Open in another app: the decrypted copy handed to an app that opens its type (Excel, Numbers, Pages,
  * a PDF reader), from the system's own list, so a file can be edited where it belongs.
- * QuickLook stays the tap; this is the way out when previewing isn't enough.
+ * The viewer stays the tap; this is the way out when previewing isn't enough.
  */
 @MainActor
 enum OpenIn {

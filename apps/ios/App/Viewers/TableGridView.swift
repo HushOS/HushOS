@@ -252,7 +252,8 @@ struct TableGridView: View {
     private func open(_ at: TableCellAt) {
         chosen = at
         value = doc.value(row: UInt32(at.row), column: UInt32(at.column))
-        if editable { editing = at }
+        // Only to read: the whole value, which its place in the grid cuts off.
+        if editable || !value.isEmpty { editing = at }
     }
 
     // MARK: Dragging a row or a column
@@ -581,7 +582,7 @@ private struct CellSheet: View {
         NavigationStack {
             VStack(alignment: .leading, spacing: Alpine.Space.s3) {
                 // The editor's own protected text view: what is typed or copied here is treated as in the Text tab.
-                CellTextView(text: $value)
+                CellTextView(text: $value, editable: editable)
                     .padding(Alpine.Space.s2)
                     .background(Alpine.surface, in: RoundedRectangle(cornerRadius: Alpine.Radius.control))
                     .frame(minHeight: 120)
@@ -596,8 +597,8 @@ private struct CellSheet: View {
             .navigationTitle("\(TableEditing.columnName(at.column))\(at.row + 1)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(EditorWords.cancel) { done(false) } }
-                ToolbarItem(placement: .confirmationAction) { Button(TableWords.done) { done(true) }.disabled(!editable) }
+                ToolbarItem(placement: .cancellationAction) { Button(editable ? EditorWords.cancel : EditorWords.close) { done(false) } }
+                if editable { ToolbarItem(placement: .confirmationAction) { Button(TableWords.done) { done(true) } } }
             }
         }
         .presentationDetents([.medium, .large])
@@ -610,6 +611,7 @@ private struct CellSheet: View {
  */
 private struct CellTextView: UIViewRepresentable {
     @Binding var text: String
+    let editable: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
 
@@ -619,7 +621,8 @@ private struct CellTextView: UIViewRepresentable {
         view.text = text
         view.delegate = context.coordinator
         view.accessibilityLabel = TableWords.value
-        view.focusOnWindow = true
+        view.isEditable = editable
+        view.focusOnWindow = editable
         return view
     }
 

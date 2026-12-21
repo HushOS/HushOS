@@ -3767,8 +3767,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun read(name: String, uri: Uri, mime: String?, node: String?, workspace: String?) = _state.update { it.copy(reading = Reading(name, uri, mime, node, workspace)) }
     fun closeReading() = _state.update { it.copy(reading = null) }
 
+    /* Open in another app, from a file's menu in a list: its copy, to whichever app Android picks. */
+    fun openInAnotherApp(item: Opened) {
+        viewModelScope.launch {
+            downloadOpened(item)?.let { (uri, opened) -> com.hushos.app.ui.openElsewhere(context, uri, mimeOf(opened), this@DriveViewModel, opened.name) }
+        }
+    }
+
     /*
-     * An image or a PDF opens in the app's own viewer (ImageViewer), paging through the files of `among` it can show, in
+     * An image, a PDF, text or a table opens in the app's own viewer (ImageViewer), paging through the files of `among` it can show, in
      * that order; false for anything else, which opens as before.
      */
     fun showViewer(tapped: Opened, among: List<Opened>): Boolean {
@@ -3860,7 +3867,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun sendKeptCopy(copy: com.hushos.app.ui.viewers.KeptCopy, workspace: String?, node: String?) = sendKept(copy.name, copy.file, workspace, node, copy.mime)
 
     /*
-     * A file kept on this phone, from On this phone: an image or a PDF opens in the viewer, paging through `among` (the
+     * A file kept on this phone, from On this phone: an image, a PDF, text or a table opens in the viewer, paging through `among` (the
      * kept files as that list shows them) from their kept copies, with or without a row of the tree yet. False for
      * anything else, which opens as before.
      */
