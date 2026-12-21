@@ -91,7 +91,9 @@ struct FamilySharingSections: View {
                     .pickerStyle(.menu).tint(Alpine.primary).labelsHidden()
                     .disabled(view.unknownPolicies || sending != nil || !checked)
                 }
-                .alpineRow()
+                // 56pt, as the rows under "Shared outside the family": the menu's own height plus the list's insets came to 65.
+                .frame(minHeight: Theme.row)
+                .itemRow()
                 .alert(FamilySharingWords.narrowTitle, isPresented: Binding(get: { narrowing != nil }, set: { if !$0 { narrowing = nil } })) {
                     narrowButtons
                 } message: {
@@ -137,7 +139,7 @@ struct FamilySharingSections: View {
                 .buttonStyle(.borderless).disabled(endingIds.contains(row.id))
         }
         .frame(minHeight: Theme.row)
-        .alpineRow()
+        .itemRow()
         .alert(FamilySharingWords.endTitle, isPresented: Binding(get: { ending == row }, set: { if !$0 { ending = nil } })) {
             Button("End", role: .destructive) { end(row) }
             Button("Cancel", role: .cancel) {}
