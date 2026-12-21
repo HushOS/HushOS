@@ -146,7 +146,12 @@ const systemClock: WalkClock = {
  * - `gone`: the account locked or signed out (or someone else unlocked), so the run is
  *   forgotten, nothing counted: the next unlocked sync walks it at once.
  */
-export type WalkFailure = 'counted' | 'progressed' | 'offline' | 'gone';
+export type WalkFailure = 'counted' | 'progressed' | 'offline' | 'gone' | 'waiting';
+/*
+ * How long a walk whose shared items wait for a family folder's list to be put right
+ * (RotationWaitsError in @hushos/drive/client) is left: nothing failed, so nothing is counted.
+ */
+const WAITING_MS = 2 * 60_000;
 
 const RETRY_CAP_MS = 10 * 60_000;
 
@@ -193,6 +198,25 @@ export function walkRetries(clock: WalkClock = systemClock, random: () => number
             return null;
         }
         const before = failure === 'progressed' ? 0 : (previous?.attempts ?? 0);
+        if (failure === 'waiting') {
+            const entry: Entry = {
+                attempts: before,
+                until: clock.now() + WAITING_MS,
+                timer: undefined,
+                retry: options.retry ?? null,
+                offline: false,
+            };
+            const retry = options.retry;
+            if (retry)
+                entry.timer = clock.schedule(() => {
+                    entry.timer = undefined;
+                    entry.retry = null;
+                    entry.until = -Infinity;
+                    retry();
+                }, WAITING_MS);
+            runs.set(key, entry);
+            return WAITING_MS;
+        }
         if (failure === 'offline') {
             runs.set(key, {
                 attempts: before,
@@ -313,7 +337,20 @@ export type WalkTarget = {
     rotationId: string | null;
     nodeId: string;
     targetEpoch: number;
+    /*
+     * A member list change waits for it: what the folder's list of shares can't vouch for ends,
+     * rather than waiting for the list to be put right (@hushos/drive/client WalkOptions).
+     */
+    endUnvouched?: boolean;
 };
+
+/*
+ * A walk that stopped only because items with a share or link wait for the family folder's list
+ * of shares to be put right (RotationWaitsError): no failure, said as what happens next.
+ */
+export function waitsForList(error: unknown) {
+    return error instanceof Error && error.name === 'RotationWaitsError';
+}
 
 /*
  * Who hears that a walk of one of a family's folders ended (walked to its end here, or ended
@@ -467,7 +504,10 @@ export function familyWalks(deps: {
                 },
                 {
                     retry,
-                    judge: () => failureOf(userId, (attempt?.done ?? 0) > 0),
+                    judge: (error) =>
+                        waitsForList(error)
+                            ? 'waiting'
+                            : failureOf(userId, (attempt?.done ?? 0) > 0),
                     failed: (failure, wait) => deps.scheduled?.(workspaceId, nextOf(failure, wait)),
                 },
             );

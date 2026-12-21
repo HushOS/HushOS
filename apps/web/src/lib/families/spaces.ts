@@ -48,7 +48,13 @@ import { provideRotations } from '@/lib/groups/client';
 import { errorCopy } from '@/lib/groups/copy';
 import { stageChange } from '@/lib/groups/outbox';
 import { createRotationSource } from '@/lib/groups/rotations';
-import { familyRosters, familySharing, readMark } from '@/lib/families/family-sharing';
+import {
+    endingWords,
+    familyRosters,
+    familySharing,
+    onSharesEnding,
+    readMark,
+} from '@/lib/families/family-sharing';
 import { seeSharesWith } from '@/lib/families/see-shares';
 import { AREA_MIRROR_PREFIX } from '@/lib/groups/store';
 import {
@@ -59,7 +65,13 @@ import {
     changeRefusal,
     type AreaState,
 } from '@/lib/groups/sync';
-import { familyWalks, stillRunning, walkToEnd, type WalkTarget } from '@/lib/groups/walks';
+import {
+    familyWalks,
+    stillRunning,
+    waitsForList,
+    walkToEnd,
+    type WalkTarget,
+} from '@/lib/groups/walks';
 import { followOnce } from '@/lib/families/area-follow';
 import { groupWriters } from '@/lib/groups/writers';
 
@@ -428,6 +440,8 @@ export type FamilyWalk = {
     error: string | null;
     /* What a manager can do about it, when only items that don't open are left (unopened-items.ts). */
     unopened: UnopenedWords | null;
+    /* `error` is no failure: items with a share or link wait for the folder's list of shares. */
+    waiting?: boolean;
     /*
      * When it is tried again, once it stopped: a time (ms since the epoch), once this device is
      * back online, or null when this tab has no try of its own lined up (the next sync walks it).
@@ -511,6 +525,7 @@ function walkFolder(
                             retry: null,
                         });
                     },
+                    { endUnvouched: rotation.endUnvouched === true },
                 ),
             running: async () => stillRunning((await groupsApi.spaces()).spaces, groupId, rotation),
         });
@@ -538,6 +553,7 @@ function walkFolder(
                 error: errorCopy(error),
                 unopened,
                 retry: null,
+                ...(waitsForList(error) ? { waiting: true } : {}),
             });
             throw error;
         },
@@ -612,6 +628,23 @@ onSpacesClosed(() => {
 });
 if (typeof window !== 'undefined') window.addEventListener('online', () => walks.online());
 
+/*
+ * Shares this device left off a folder's list as it put the list right, still live: said once, to
+ * the manager whose device did it, and kept on screen until closed. Never anything when none were.
+ */
+onSharesEnding(({ workspaceId, ending }) => {
+    const area = areas.get(workspaceId);
+    const names = ending.map(({ nodeId }) => {
+        const node = area?.client.catalogued(nodeId);
+        return node && !node.openError ? node.name : null;
+    });
+    const words = endingWords(area?.state.name ?? null, names);
+    if (!words) return;
+    void import('@/components/ui/toast').then(({ toast }) =>
+        toast.add({ type: 'warning', title: words, timeout: 0 }),
+    );
+});
+
 function unlockedUser() {
     const userId = authClient.store.getState().unlockedUserId;
     if (!userId) throw new Error('Unlock your account first.');
@@ -651,10 +684,25 @@ provideRotations({
         allocateEpochs: (workspaceId, count) => driveApi.allocateEpochs(workspaceId, count),
         document: (workspaceId, kind) => driveApi.document(workspaceId, kind),
         writers: (groupId) => writersFor(unlockedUser(), groupId),
-        walk: (groupId, rotation) => walkArea(unlockedUser(), groupId, rotation),
+        // A walk of the folder already under way here is joined as it is: one that stopped for the
+        // list goes again, ending what the list can't vouch for.
+        walk: async (groupId, rotation) => {
+            const userId = unlockedUser();
+            try {
+                await walkArea(userId, groupId, { ...rotation, endUnvouched: false });
+            } catch (error) {
+                if (!rotation.endUnvouched || !waitsForList(error)) throw error;
+                await walkArea(userId, groupId, rotation);
+            }
+        },
         familyShares: {
             rosters: (groupId) => familyRosters(groupId),
             readMark: (workspaceId) => readMark(unlockedUser(), workspaceId),
+            settle: async (workspaceId) => {
+                const area = areas.get(workspaceId);
+                if (area?.state.write === 'writable')
+                    await area.client.settleFamilyList(workspaceId);
+            },
         },
     }),
     seeShares: (groupId, view) => seeFamilyShares(unlockedUser(), groupId, view),

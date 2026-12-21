@@ -1,6 +1,6 @@
 import type { FamilySharesMark } from '@hushos/crypto';
-import { MAX_FAMILY_SHARES } from '@hushos/crypto/family-shares';
-import type { FamilyCarried, FamilyPair, FamilySharing } from '@hushos/drive/client';
+import { MAX_FAMILY_SHARES, rowsInReach } from '@hushos/crypto/family-shares';
+import type { FamilyCarried, FamilyLive, FamilyPair, FamilySharing } from '@hushos/drive/client';
 import { onSignedOutElsewhere } from '@/lib/account/device-data';
 import { deviceSession } from '@/lib/account/device-session';
 import { groupsApi } from '@/lib/groups/api';
@@ -82,7 +82,9 @@ export function readMark(userId: string, workspaceId: string): FamilySharesMark 
 function withWrites(stored: FamilySharesMark | null, { writes }: Held) {
     return writes.reduce((mark, write) => {
         const moved = mergeMarks(mark, movedMark(mark, write.mark));
-        return write.seen ? mergeMarks(moved, { seen: write.mark.seen.slice(-1) }) : moved;
+        return write.seen
+            ? mergeMarks(moved, { ...write.mark, seen: write.mark.seen.slice(-1) })
+            : moved;
     }, stored);
 }
 const newestList = ({ mark }: Write) => Math.max(0, ...mark.seen.map((row) => row[1]));
@@ -144,6 +146,7 @@ const MARK_ENTRIES = 64;
 function movedMark(from: FamilySharesMark | null, to: FamilySharesMark): FamilySharesMark {
     const held = from?.seen ?? [];
     return {
+        ...to,
         seen: to.seen.map((row): typeof row => {
             const same = held.find((at) => at[0] === row[0] && at[1] === row[1]);
             if (same) return same;
@@ -158,16 +161,23 @@ function movedMark(from: FamilySharesMark | null, to: FamilySharesMark): FamilyS
 /*
  * Two marks as one: each member list version's row from whichever saw the newer list version
  * there (the second's, the later, on a tie, unless only the first holds that row's record set), the
- * newest 64 rows, and, newest first, the record sets that fit in what the worker takes.
+ * newest 64 rows, and, newest first, the record sets that fit in what the worker takes. With them, in
+ * the same value, the higher document number of the two: a row no list could have (rowsInReach)
+ * goes, or it would stay the newest for good.
  */
 export function mergeMarks(
     a: FamilySharesMark | null | undefined,
     b: FamilySharesMark | null | undefined,
 ): FamilySharesMark | null {
     if (!a && !b) return null;
+    const number = Math.max(a?.documentVersion ?? 0, b?.documentVersion ?? 0) || undefined;
+    // Each mark's rows as the worker reads them (rowsInReach): one kept before the number was
+    // holds none above the other's number.
+    const known = (mark: FamilySharesMark | null | undefined) =>
+        rowsInReach(mark ?? null, mark?.documentVersion === undefined ? number : undefined);
     const rows = new Map<number, FamilySharesMark['seen'][number]>();
-    for (const row of a?.seen ?? []) rows.set(row[0], row);
-    for (const row of b?.seen ?? []) {
+    for (const row of known(a)) rows.set(row[0], row);
+    for (const row of known(b)) {
         const held = rows.get(row[0]);
         if (!held || row[1] > held[1] || (row[1] === held[1] && row[2] === held[2] && row[3]))
             rows.set(row[0], row);
@@ -183,7 +193,7 @@ export function mergeMarks(
         if (total + records.length > MAX_FAMILY_SHARES) seen[index]![3] = null;
         else total += records.length;
     }
-    return { seen };
+    return number === undefined ? { seen } : { seen, documentVersion: number };
 }
 
 /*
@@ -240,6 +250,32 @@ export function onFamilyCarried(listener: (groupId: string, report: FamilyCarrie
     };
 }
 
+/* The same, for what this device's repair of a folder's list left out (packages/drive client `onRepaired`). */
+type EndingShares = { groupId: string; workspaceId: string; ending: FamilyPair[] };
+const endingListeners = new Set<(shares: EndingShares) => void>();
+export function onSharesEnding(listener: (shares: EndingShares) => void) {
+    endingListeners.add(listener);
+    return () => {
+        endingListeners.delete(listener);
+    };
+}
+
+/*
+ * A folder's live shares and links as the family's managers see them, with the record each was made
+ * with. Anyone else is refused, and their device leaves a list that needs repair to a manager's.
+ */
+async function liveShares(groupId: string, workspaceId: string): Promise<FamilyLive[]> {
+    const { shares, links } = await groupsApi.familyShares(groupId);
+    return [
+        ...shares.map((share) => ({ ...share, to: share.grantee?.id ?? '' })),
+        ...links.map((link) => ({ ...link, to: `link:${link.id}` })),
+    ].flatMap((at) =>
+        at.workspaceId === workspaceId
+            ? [{ nodeId: at.nodeId, grantee: at.to, statement: at.record?.statement ?? null }]
+            : [],
+    );
+}
+
 /* A family folder's Drive client's sharing options. */
 export function familySharing(
     userId: string,
@@ -258,7 +294,33 @@ export function familySharing(
         onCarried: (report) => {
             for (const listener of carriedListeners) listener(groupId, report);
         },
+        live: (workspaceId) => liveShares(groupId, workspaceId),
+        onRepaired: (workspaceId, ending) => {
+            for (const listener of endingListeners) listener({ groupId, workspaceId, ending });
+        },
     };
+}
+
+/*
+ * What a manager is told when their device repaired a folder's list of shares and left out shares
+ * still live, which the next key change of their items ends (packages/drive client `onRepaired`):
+ * nothing when none were left out. The items by name where this device has them, up to three.
+ */
+export function endingWords(folder: string | null, names: readonly (string | null)[]) {
+    if (names.length === 0) return null;
+    const where = folder ? ` in “${folder}”` : '';
+    const known = [...new Set(names.filter((name): name is string => name !== null))];
+    const again = 'Share them again if you still need them.';
+    if (known.length === 0 || names.includes(null) || known.length > 3)
+        return `Some shares${where} will end. ${again}`;
+    const listed =
+        known.length === 1
+            ? `“${known[0]}”`
+            : `${known
+                  .slice(0, -1)
+                  .map((name) => `“${name}”`)
+                  .join(', ')} and “${known.at(-1)}”`;
+    return `The shares of ${listed}${where} will end. ${again}`;
 }
 
 /* The report's line when the folder's list of shares did not read or check (`list-unreadable`, `list-mismatch`). */

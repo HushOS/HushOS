@@ -255,6 +255,19 @@ describe('walkRetries', () => {
         expect(retries.ended('w:r', { failure: 'progressed' })).toBe(30_000);
     });
 
+    test('a walk whose shared items wait for the list counts no attempt, and is walked again in two minutes', () => {
+        const time = testClock();
+        const retries = walkRetries(time, even);
+        let retried = 0;
+        retries.ended('w:r');
+        expect(retries.ended('w:r', { failure: 'waiting', retry: () => retried++ })).toBe(120_000);
+        expect(retries.ended('w:r', { failure: 'waiting' })).toBe(120_000);
+        // Its count is where the last real failure left it: the next is twice that, not more.
+        expect(retries.ended('w:r')).toBe(60_000);
+        time.advance(120_000);
+        expect(retried).toBe(0);
+    });
+
     test('the retry walks when its timer fires, even if the wall clock stepped back meanwhile', async () => {
         const time = testClock();
         const retries = walkRetries(time, even);
