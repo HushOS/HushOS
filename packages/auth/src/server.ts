@@ -1009,8 +1009,16 @@ export async function getSettings(sessionToken: string | null) {
  * account root. A device that raced is told so, and uses the stored one.
  */
 export async function putSettingsKey(sessionToken: string | null, input: SettingsKeyEnvelope) {
-    const { user } = await requireSession(sessionToken, 'Sign in to save your settings.');
-    if (!(await authRepository.putSettingsKey({ ...decodeSettingsKey(input), userId: user.id })))
+    const signIn = 'Sign in to save your settings.';
+    const { user, token } = await requireSession(sessionToken, signIn);
+    const stored = await authRepository.putSettingsKey({
+        ...decodeSettingsKey(input),
+        userId: user.id,
+        credentialVersion: user.credentialVersion,
+        sessionTokenHash: hash(token),
+    });
+    if (stored === 'session') throw new AuthError(signIn, 401);
+    if (stored === 'exists')
         throw new AuthError(
             'Your settings key was already saved on another device. Reload and try again.',
             409,

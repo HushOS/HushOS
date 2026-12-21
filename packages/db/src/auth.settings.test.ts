@@ -4,7 +4,7 @@ import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { closeDatabase, createTestAccount, resetDatabase } from '../test/helpers';
 import * as auth from './auth';
 import { db } from './client';
-import { accountIdentities, userSettings, users } from './schema';
+import { accountIdentities, opaqueCredentials, sessions, userSettings, users } from './schema';
 
 /*
  * Settings are a compare-and-set document, identity lookup is by normalised
@@ -30,11 +30,30 @@ async function identityFor(userId: string) {
     return row;
 }
 
+/* What a signed-in device names itself by when it stores a settings key. */
+async function signedIn(userId: string) {
+    const sessionTokenHash = randomBytes(32);
+    await db.insert(opaqueCredentials).values({
+        userId,
+        registrationRecord: 'record',
+        profileVersion: 1,
+        serverSetupId: 'primary',
+    });
+    await db.insert(sessions).values({
+        userId,
+        tokenHash: sessionTokenHash,
+        credentialVersion: 1,
+        expiresAt: new Date(Date.now() + 3_600_000),
+    });
+    return { userId, credentialVersion: 1, sessionTokenHash };
+}
+const newKey = () => ({ nonce: randomBytes(24), ciphertext: randomBytes(48) });
+
 describe('settings', () => {
     test('the first save names version 0, every save bumps it, and a stale save is refused', async () => {
         const { userId } = await createTestAccount();
         expect(await auth.getSettings(userId)).toEqual({ document: null, settingsVersion: 0 });
-        await auth.putSettingsKey({ userId, nonce: randomBytes(24), ciphertext: randomBytes(48) });
+        await auth.putSettingsKey({ ...(await signedIn(userId)), ...newKey() });
         const first = await auth.putSettings({
             userId,
             expectedVersion: 0,
@@ -71,11 +90,7 @@ describe('settings', () => {
     test('settings are per person and go with the account', async () => {
         const a = await createTestAccount();
         const b = await createTestAccount();
-        await auth.putSettingsKey({
-            userId: a.userId,
-            nonce: randomBytes(24),
-            ciphertext: randomBytes(48),
-        });
+        await auth.putSettingsKey({ ...(await signedIn(a.userId)), ...newKey() });
         await auth.putSettings({
             userId: a.userId,
             expectedVersion: 0,
@@ -94,15 +109,10 @@ describe('the settings key', () => {
     test('is stored once: a second device’s key is refused and the first stands', async () => {
         const { userId } = await createTestAccount();
         expect(await auth.getSettingsKey(userId)).toBeNull();
-        const first = { nonce: randomBytes(24), ciphertext: randomBytes(48) };
-        expect(await auth.putSettingsKey({ userId, ...first })).toBe(true);
-        expect(
-            await auth.putSettingsKey({
-                userId,
-                nonce: randomBytes(24),
-                ciphertext: randomBytes(48),
-            }),
-        ).toBe(false);
+        const device = await signedIn(userId);
+        const first = newKey();
+        expect(await auth.putSettingsKey({ ...device, ...first })).toBe('stored');
+        expect(await auth.putSettingsKey({ ...device, ...newKey() })).toBe('exists');
         const stored = await auth.getSettingsKey(userId);
         expect(stored?.ciphertext.equals(first.ciphertext)).toBe(true);
         expect(stored?.nonce.equals(first.nonce)).toBe(true);
@@ -110,7 +120,7 @@ describe('the settings key', () => {
         const other = await createTestAccount();
         await expect(
             auth.putSettingsKey({
-                userId: other.userId,
+                ...(await signedIn(other.userId)),
                 nonce: randomBytes(24),
                 ciphertext: randomBytes(32),
             }),
@@ -129,7 +139,7 @@ describe('the settings key', () => {
             });
         // Sealed under a key the server never received: nobody could open it again.
         expect(await save(0, 2)).toEqual({ status: 'no-key', settingsVersion: 0 });
-        await auth.putSettingsKey({ userId, nonce: randomBytes(24), ciphertext: randomBytes(48) });
+        await auth.putSettingsKey({ ...(await signedIn(userId)), ...newKey() });
         // Version 1 no longer opens anywhere, so it is not stored, whatever it names.
         for (const version of [1, 3])
             expect(await save(0, version)).toEqual({
@@ -153,7 +163,7 @@ describe('the settings key', () => {
         });
         // No document a client could open, but the sequence it must build on.
         expect(await auth.getSettings(userId)).toEqual({ document: null, settingsVersion: 5 });
-        await auth.putSettingsKey({ userId, nonce: randomBytes(24), ciphertext: randomBytes(48) });
+        await auth.putSettingsKey({ ...(await signedIn(userId)), ...newKey() });
         const save = (expectedVersion: number, ciphertext = randomBytes(64)) =>
             auth.putSettings({
                 userId,

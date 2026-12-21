@@ -2176,15 +2176,33 @@ export async function getSettingsKey(userId: string, tx: Tx | typeof db = db) {
 /*
  * Stores the wrapped settings key once. A second device that minted its own
  * meanwhile is refused and must use the stored one, or the two would seal
- * settings the other cannot open.
+ * settings the other cannot open. The session is checked again under the account's
+ * row lock, as a master-key rotation takes it: one that ran since looked for a
+ * settings key to carry, found none and ended every session, so a key let in after
+ * it would be wrapped under a root that is gone, and stored for good.
  */
-export async function putSettingsKey(input: { userId: string } & SettingsKeyInput) {
-    const [row] = await db
-        .insert(accountSettingsKeys)
-        .values(input)
-        .onConflictDoNothing()
-        .returning({ userId: accountSettingsKeys.userId });
-    return row !== undefined;
+export async function putSettingsKey(
+    input: {
+        userId: string;
+        credentialVersion: number;
+        sessionTokenHash: Buffer;
+    } & SettingsKeyInput,
+): Promise<'stored' | 'exists' | 'session'> {
+    const { userId, nonce, ciphertext } = input;
+    return db.transaction(async (tx) => {
+        const [user] = await tx
+            .select({ id: users.id })
+            .from(users)
+            .where(eq(users.id, userId))
+            .for('update');
+        if (!user || !(await sessionIsCurrent(tx, input))) return 'session';
+        const [row] = await tx
+            .insert(accountSettingsKeys)
+            .values({ userId, nonce, ciphertext })
+            .onConflictDoNothing()
+            .returning({ userId: accountSettingsKeys.userId });
+        return row ? 'stored' : 'exists';
+    });
 }
 
 /* An operator's suspension on a report: sessions stop being served and sign-in is refused until cleared. */
