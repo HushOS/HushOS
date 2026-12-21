@@ -30,6 +30,7 @@ import {
     partSchema,
     reportEnvelopeSchema,
     requestAddress,
+    requestIp,
     requireClient,
     rotatedNodeSchema,
     shareEnvelopeSchema,
@@ -296,7 +297,11 @@ export const driveApi = new Elysia()
             requireClient(request);
             const user = await auth.getSessionUser(sessionToken);
             return drive.fileReport(
-                { userId: user?.id ?? null, address: requestAddress(request) },
+                {
+                    userId: user?.id ?? null,
+                    address: requestIp(request),
+                    network: requestAddress(request),
+                },
                 body,
             );
         },

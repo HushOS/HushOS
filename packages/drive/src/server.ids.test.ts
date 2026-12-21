@@ -314,7 +314,7 @@ describe('an id not made for the workspace of the request', () => {
         await share(theirs, project, mine, 'viewer');
         const report = (id: Minted, workspaceId = theirs.workspaceId, by = mine) =>
             server.fileReport(
-                { userId: by.userId, address: `198.51.100.${Math.floor(Math.random() * 200)}` },
+                { userId: by.userId, address: '198.51.100.1', network: randomUUID() },
                 {
                     id: id.id,
                     reportIdSeed: id.seed,

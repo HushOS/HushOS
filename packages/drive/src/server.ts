@@ -2732,7 +2732,8 @@ export async function reportOperators() {
 }
 
 export async function fileReport(
-    actor: { userId: string | null; address: string },
+    /* `network` is what the hourly limit counts; `address` is exactly where the report came from. */
+    actor: { userId: string | null; address: string; network: string },
     input: {
         id: string;
         reportIdSeed?: string;
@@ -2748,7 +2749,7 @@ export async function fileReport(
 ) {
     // Derived in the reported item's workspace, which the access checks below hold the request to.
     requireMadeFor(input.workspaceId, [{ kind: 'report', id: input.id, seed: input.reportIdSeed }]);
-    const limits = [hashToken(`report:address:${actor.address}`)];
+    const limits = [hashToken(`report:address:${actor.network}`)];
     if (actor.userId) limits.push(hashToken(`report:user:${actor.userId}`));
     for (const key of limits)
         if (!(await authRepository.consumeRateLimit(key, REPORTS_PER_HOUR, 3600_000)))

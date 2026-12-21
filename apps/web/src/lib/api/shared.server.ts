@@ -5,6 +5,7 @@ import { Elysia, t, NotFound, ValidationError, ParseError } from 'elysia';
 import * as auth from '@hushos/auth/server';
 import {
     clientAddress,
+    clientNetwork,
     guardAuthMutation,
     readEnrollmentToken,
     readSessionToken,
@@ -278,7 +279,18 @@ export function describeFailure(error: unknown) {
         : source.constructor.name;
     return sanitizeFailure({ name, code });
 }
+/*
+ * Who a request counts as, for every limit keyed on where it came from: its IPv4 address, or
+ * its whole IPv6 /64, since one host can take any address in one.
+ */
 export function requestAddress(request: Request) {
+    return clientNetwork(requestIp(request));
+}
+/*
+ * The exact address, for what needs it and no limit does: Polar works out tax and currency from
+ * it, and an anonymous report is told from another person's on the same network by it.
+ */
+export function requestIp(request: Request) {
     return clientAddress(request, useRequest().ip);
 }
 
