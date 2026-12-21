@@ -49,6 +49,16 @@ import {
 import { log as serverLog } from '@hushos/logging';
 import { boundAttemptHolds, type BoundPurpose } from './bound-attempt';
 import { hash, noticeWhen, randomToken, serverSetup, supportedEnvelope } from './internal';
+import {
+    codesOpen,
+    giveBack,
+    hashCode,
+    makeSignupCode,
+    readHandle,
+    SIGNUP_CODE_PATTERN,
+    takeTry,
+    triesLeft,
+} from './signup-code';
 
 import {
     ENVELOPE_VERSION,
@@ -228,13 +238,26 @@ export async function requestRegistrationEmail(
      * Asked for by the phone apps' own sign-up: its link carries ?app=1, the only sign-up link the
      * apps claim (app-links.server.ts). A web sign-up's link stays in the browser even on a phone
      * with an app installed that can't finish it there.
+     *
+     * `code`: asked for by a page that can take the code in the same tab. The email then has one
+     * beside the link, and the answer a handle for that tab (signup-code.ts). Without it, as the
+     * phone apps and older pages ask, the email has the link alone, and always will: they have
+     * nowhere to type a code.
      */
-    { app = false }: { app?: boolean } = {},
-) {
+    { app = false, code: wantsCode = false }: { app?: boolean; code?: boolean } = {},
+): Promise<{ message: string; handle?: string }> {
     const normalizedEmail = normalizeEmail(email);
     await limitEmailSend(address);
     await limitEmail(purpose === 'recover' ? 'recover-email' : 'register', normalizedEmail);
-    const sent = { message: 'Check your inbox for a verification link.' };
+    // Decided before anything is looked up, and answered alike whoever has an account.
+    const signup =
+        purpose === 'register' && wantsCode && !app && (await codesOpen(normalizedEmail, address))
+            ? makeSignupCode(normalizedEmail)
+            : null;
+    const sent = {
+        message: 'Check your inbox for a verification link.',
+        ...(signup ? { handle: signup.handle } : {}),
+    };
     const failed = (error: unknown) =>
         new AuthError('Could not send the verification email. Please try again shortly.', 503, {
             cause: error,
@@ -264,7 +287,8 @@ export async function requestRegistrationEmail(
         email: normalizedEmail,
         normalizedEmail,
         verificationTokenHash: hash(token),
-        expiresAt: new Date(Date.now() + ENROLLMENT_SECONDS * 1000),
+        ...signup?.stored,
+        expiresAt: signup?.expiresAt ?? new Date(Date.now() + ENROLLMENT_SECONDS * 1000),
         intent: purpose === 'register' ? normalizeIntent(intent) : undefined,
     });
     try {
@@ -273,6 +297,7 @@ export async function requestRegistrationEmail(
             normalizedEmail,
             `${config().origin}/${purpose === 'register' ? 'register' : 'recover'}/complete${purpose === 'register' && app ? '?app=1' : ''}#verify=${token}`,
             purpose,
+            signup?.code,
         );
     } catch (error) {
         await authRepository.removeEnrollment(hash(token));
@@ -293,6 +318,57 @@ export async function verifyEmail(token: string) {
     if (!enrollment)
         throw new AuthError('This verification link is invalid or has expired. Request a new one.');
     return { enrollment, enrollmentToken };
+}
+
+/*
+ * The code from a sign-up's email, typed in the tab that asked for it (signup-code.ts). Nothing
+ * is counted until the handle proves an email was sent for it, so nobody spends a budget with
+ * made-up ones. Every refusal reads the same for an address that has an account, for which no
+ * code exists.
+ */
+export async function verifySignupCode(
+    input: { email: string; handle: string; code: string },
+    address = 'unknown',
+) {
+    const email = normalizeEmail(input.email);
+    if (!SIGNUP_CODE_PATTERN.test(input.code))
+        throw new AuthError('Enter the six digits from the email.', 400);
+    const handle = readHandle(input.handle, email);
+    if (!handle)
+        throw new AuthError(
+            'Codes don’t work right now. Open the link in the email instead.',
+            409,
+            {
+                code: 'code-unavailable',
+            },
+        );
+    const over = () =>
+        new AuthError('This code no longer works. Send a new one, or open the link.', 409, {
+            code: 'code-over',
+        });
+    if (handle.expired) throw over();
+    const taken = await takeTry(handle.handleHash, email, address);
+    if (taken === 'over') throw over();
+    if (taken === 'limited')
+        throw new AuthError('Too many wrong codes. Open the link in the email instead.', 429, {
+            code: 'code-limited',
+        });
+    const enrollmentToken = randomToken();
+    const result = await authRepository.verifyEnrollmentCode({
+        codeHandleHash: handle.handleHash,
+        codeHash: hashCode(handle.handleHash, email, input.code),
+        enrollmentTokenHash: hash(enrollmentToken),
+        expiresAt: new Date(Date.now() + ENROLLMENT_SECONDS * 1000),
+    });
+    if (result.status === 'wrong')
+        throw (await triesLeft(handle.handleHash))
+            ? new AuthError('That isn’t the code. Check the newest email.', 400, {
+                  code: 'code-wrong',
+              })
+            : over();
+    await giveBack(email, address);
+    if (result.status === 'used') throw over();
+    return { enrollment: result.enrollment, enrollmentToken };
 }
 
 /* The verified enrollment behind a token, if it exists and serves the given purpose. */

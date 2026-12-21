@@ -150,11 +150,77 @@ Signup progresses through `/register`, `/register/check-email`, `/register/compl
 
 Email addresses must be a single bare mailbox, without display names, comments, or address lists. They are trimmed and lowercased consistently for lookup, rate limiting, and delivery, without provider-specific alias rules. Recovery email delivery and verified recovery attempts have separate rate-limit budgets. Display names use NFC and 1–100 Unicode code points. These are server-readable metadata, not encryption identifiers. The immutable account UUID is the OPAQUE identifier.
 
-Email enrollment lasts 30 minutes. A random 32-byte verification token is stored only as SHA-256 and sent in a URL fragment; it never enters an HTTP path. Verification atomically consumes it and issues a different random hashed enrollment token in an HttpOnly cookie. Registration inserts the user, credential, password/recovery/identity bundles, personal workspace, its workspace grant, and base quota in one transaction, then consumes enrollment. Existing users cannot be reinitialized by signup.
+Email enrollment lasts 30 minutes. A random 32-byte verification token is stored only as SHA-256 and sent in a URL fragment; it never enters an HTTP path. Verification atomically consumes it and issues a different random hashed enrollment token in an HttpOnly cookie. A web sign-up's email also carries a six-digit code, which verifies the tab that asked ("The sign-up code", below). Registration inserts the user, credential, password/recovery/identity bundles, personal workspace, its workspace grant, and base quota in one transaction, then consumes enrollment. Existing users cannot be reinitialized by signup.
 
 Login attempts last five minutes, use random 32-byte handles stored as hashes, and are consumed even for a bad finish. Unknown emails use OPAQUE decoy records. After OPAQUE verification, the server locks the user, checks the credential revision and matching envelope, and creates a session with a fresh independent 32-byte token. Sessions slide: the idle deadline moves to thirty days from the last request (updated at most every five minutes), and no session lives more than ninety days from sign-in; the cookie carries the ninety-day bound and the server enforces both. (Seven and thirty days until 2026-11-30: a week unused is short for a drive, and the phones, which share these sessions and cannot renew one, went back to the password every month however much they were used.) A public page's header reads the session without sliding it. Only its SHA-256 hash is stored in PostgreSQL. Reauthentication replaces the current browser session. Requests join the session to the current credential revision and to its device (`account_devices`, docs/devices-design.md): every session belongs to one device, at most one live session per device, and only a session on an approved, unrevoked device resolves. A device that holds its Ed25519 device key proves it in `login/finish` and comes back to its own row; anything else signs in as a new device. Signing out revokes the device; removing a device from another ends its sessions at once and records their token hashes for seven days, so `/api/auth/session` can answer `removed: true` and the device can clear what it kept. Revocation takes effect on subsequent requests.
 
 Cookies use HttpOnly, SameSite=Lax, Path=/, no Domain, and Secure plus the `__Host-` prefix under HTTPS. Auth mutations require the exact configured Origin and JSON content type, enforce a streaming 16 KiB body limit before parsing, and are rate-limited per client address (120 per minute, from `TRUSTED_PROXY_HEADER` behind a proxy; an IPv6 client counts as its whole /64, here and in every other limit keyed on where a request came from, since one host can take any address in it) with an instance-wide circuit breaker; verification emails are additionally limited to 20 per address and 600 per instance per hour. Responses use private/no-store and no-referrer. Expired rows are removed by the background worker in bounded batches every five minutes and at worker start, never inside a request.
+
+### The sign-up code
+
+Sign-up on the web can prove an email address in the tab that asked. The email carries a six-digit code beside its link, and either one is enough. Recovery has no code, and the phone apps ask for a link alone, as before.
+
+What passing this step gives is an account under that address. Someone who passed it for an address that isn't theirs would hold the account other people find there, and new shares to that address would be sealed to their keys. So a code is guarded as a way to take an address, not as a formality.
+
+**Making it.** `POST /api/auth/register/email` with `code: true` makes the ordinary enrollment (id, link token, 30 minutes) and:
+
+```text
+code   = crypto.randomInt(0, 1_000_000), six digits, leading zeros kept
+handle = Base64url(expiry(8 bytes) || random(16) || HMAC-SHA-256(K, JSON.stringify(
+             ["hushos/signup-code/handle", 1, expiry, Base64url(random), normalizedEmail])))
+row.code_handle_hash = SHA-256(handle)
+row.code_hash        = HMAC-SHA-256(K, JSON.stringify(
+             ["hushos/signup-code/code", 1, Base64url(code_handle_hash), normalizedEmail, code]))
+```
+
+`K` is the server hash key (`packages/db/src/hash-key.ts`): derived from `OPAQUE_SERVER_SETUP` when that is in the environment, otherwise random and kept in that process's memory. It is never in the database. The code goes only into the email; the handle goes only into the answer to the browser that asked, which keeps it in that tab's `sessionStorage` beside the address, never in a URL. A database check allows `code_*` only as a pair of 32-byte values on a `register` row.
+
+**A copy of the database.** A plain or salted hash of six digits is undone in a moment, so the hash is keyed with a key the database does not hold. Even the code itself would not be enough: the handle is needed too, and only the hash of its 128 random bits is stored.
+
+**Using it.** `POST /api/auth/register/code` takes `{ email, handle, code }`. The checks run in this order, and a call refused at one never reaches the next:
+
+1. The shapes; the handle's HMAC for this address; its expiry. Nothing is counted, so nobody spends a budget without first having an email sent.
+2. The four budgets below, each taken before the code is looked at, so parallel guesses can't slip past.
+3. One `UPDATE` that names the handle hash, the code hash, `purpose = 'register'` and an unexpired row, and in the same statement clears the code and the link, and stores a new enrollment token. Two servers, or two copies of one request, get one success. When it matches nothing, one lookup by the handle tells a code already used here from a wrong one.
+
+A right code gives back the three shared budgets it took, and answers like the link does: the enrollment, and its cookie. The handle is taken only as its one canonical Base64url spelling, so a respelled one has no tries of its own.
+
+**Tries.** Only wrong codes are spent.
+
+| Budget             | Wrong codes     | Then                                                                        |
+| ------------------ | --------------- | --------------------------------------------------------------------------- |
+| One emailed code   | 5               | That code is dead. Send a new one, or use the link.                         |
+| One client address | 20 in 24 hours  | No codes from there until then. So one client can't spend the server's 300. |
+| One email address  | 10 in 24 hours  | No codes for that address until then.                                       |
+| The whole server   | 300 in 24 hours | No codes for anyone until then; one warning in the log, with no address.    |
+
+The numbers are named constants in `packages/auth/src/signup-code.ts`. Honest typos count towards the server's 300. If one sign-up in ten types one wrong code, the budget runs out at about 3,000 sign-ups a day, and from there people use the link until the day is over. Raising it is a decision about the odds below: N wrong codes a day are N chances in a million a day. The log warning says both things to do: block whoever is guessing, or raise the number.
+
+There is no account yet, so the email address stands for it. A spent budget stops codes, never links: a link is 256 random bits, and it gains a guesser nothing. While a budget for the address, the client or the server is spent, `register/email` sends the email without a code and answers without a handle, and the page asks for the link. Whoever spends a budget to be a nuisance puts sign-up back to what it was before codes. The limits on sending stay: 3 emails in 15 minutes for an address, 20 an hour for a client, 600 an hour for the server.
+
+**What guessing is worth.** For one chosen address, ten guesses a day in a million: 1 in 100,000 a day, about 1 in 270 after a year of it, with at least two emails a day landing in that person's inbox. Across any number of sign-ups, client addresses and email addresses: 300 guesses a day in all, so one success in about nine years, for an address the guesser didn't get to pick from those tried. More client addresses change neither figure. Windows are fixed, not sliding, so a day's end can allow two budgets close together.
+
+**Sending a new code.** It makes a new enrollment with its own code, handle, link and five tries. The tab keeps only the newest handle, so an older email's code is a wrong code there. Every link still works until it is used or runs out, as before.
+
+**One handle in two tabs.** A duplicated tab copies `sessionStorage`, and a page brought back from the browser's back-forward cache still holds what it held, so two pages can have one handle. They share its five tries, which are counted by the handle. The right code works in one of them. The other hears `code-over`, asks which address this browser has verified, and goes on to the name and password with it; if both send that form, the second is told its registration session is over, as two tabs that opened one link always were.
+
+**The code and the link.**
+
+- The code works only with the handle: only in the tab that asked. The link works in any browser, and verifies only the browser that opens it. **The tab that asked never moves on because a link was opened somewhere else;** it may belong to someone who typed another person's address.
+- Using the code spends that email's link.
+- Opening the link does not spend the code. Mail scanners that run a page's scripts open links before the person does. The code, used later within its own 30 minutes, replaces the enrollment token the link gave out, so a browser that opened the link and has not finished is asked to verify again. Once the account exists the enrollment is gone, and with it both.
+
+**Who has an account.** A request for an address that has one sends the "You already have an account" email, with no code, and stores nothing, as before. It answers with a handle of the same form, made with the same steps. Codes tried against it pass the same checks and budgets, fail in the same words and do the same work at step 3, because the handle carries its own expiry and its tries are counted by its hash, not on a row. So neither the answers, the number of tries, nor the moment they run out tell the two apart. A tab whose address got an account by the link meanwhile hears `code-wrong`, not that an account was made.
+
+**Someone else's address.** Typing another person's address sends that person the code. The code is then one phone call away from the wrong hands, which a link was not: a link opened by its owner moves only the owner's browser. The email therefore says, above the button: "Type this code only on the HushOS page where you asked for it. Don't tell it to anyone, and we will never ask you for it. Whoever has it can create an account with your email address." The code is not in the subject or the preview line, which show on a locked screen. This is a warning, not a barrier, and nothing tells the address when an account is made under it.
+
+**Logs.** The action `register/code` and its outcome (success, rejected, unavailable). Never the code, the handle or the address. With `EMAIL_ADAPTER=log` the whole message is in the log, code and link, as the link is today.
+
+**Time.** The handle's expiry and the row's are written and read by the web servers' clocks. A clock set forward ends codes and budgets early; set back, both last longer, and the five tries still hold. A server without `OPAQUE_SERVER_SETUP` in its environment forgets its codes and counts when it restarts, and a second process doesn't know the first one's: a handle it didn't make fails at step 1, nothing is counted, and the page says to open the link.
+
+**Refusals a client acts on by code.** `code-wrong` (it can be tried again), `code-over` (used, out of time, or five wrong), `code-limited` (a shared budget is spent), `code-unavailable` (a handle this server did not make for this address). The last two point to the link.
+
+**Who asks for a link alone.** The phone apps (`app: true`) and any page that does not send `code: true` get the email with the link and no code, and an answer with no handle. That is not a step in a rollout: it stays.
 
 ## Remembered browser unlock and portability
 

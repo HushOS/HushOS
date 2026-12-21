@@ -39,6 +39,11 @@ export type TokenKind = 'session' | 'enrollment';
  * - `device-choice`: turning the method on did not say which device is to approve;
  * - `device-mismatch`: what the asking device revealed is not what it committed to;
  * - `device-code`: the code typed to turn the method on is not the one the approving device shows;
+ * - `code-wrong`: not the code that was emailed, and it can be tried again;
+ * - `code-over`: that emailed code is used, out of time, or out of tries: send a new one;
+ * - `code-limited`: too many wrong codes lately, here or on this server: use the link;
+ * - `code-unavailable`: this server did not make the handle that came with the code (it
+ *   restarted, or another one did, with no OPAQUE_SERVER_SETUP to share): use the link;
  * - `approval-over`, `approval-taken`, `approval-refused`: a request an approving device
  *   can no longer answer, one another device is answering, and a signature that did not verify.
  */
@@ -64,6 +69,10 @@ export type AuthErrorCode =
     | 'device-choice'
     | 'device-mismatch'
     | 'device-code'
+    | 'code-wrong'
+    | 'code-over'
+    | 'code-limited'
+    | 'code-unavailable'
     | 'approval-over'
     | 'approval-taken'
     | 'approval-refused';

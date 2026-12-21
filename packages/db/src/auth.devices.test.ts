@@ -817,6 +817,16 @@ describe('password proofs a signed-in session makes', () => {
         expect(await auth.consumeRateLimit(other, 1, HOUR)).toBe(false);
     });
 
+    test('uses given back at the same moment are all taken off', async () => {
+        const bucket = hash(`shared:${randomUUID()}`);
+        for (let n = 0; n < 8; n++) await auth.consumeRateLimit(bucket, 8, HOUR);
+        await Promise.all(Array.from({ length: 8 }, () => auth.releaseRateLimit(bucket)));
+        // All eight are free again: one left behind would refuse the last of these.
+        const again = [];
+        for (let n = 0; n < 8; n++) again.push(await auth.consumeRateLimit(bucket, 8, HOUR));
+        expect(again).toEqual(Array(8).fill(true));
+    });
+
     test('a session left on an earlier credential does not count as signed in', async () => {
         const user = await account();
         const laptop = await keyedDevice(user.id, 'laptop');

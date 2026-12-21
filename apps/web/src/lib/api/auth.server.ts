@@ -112,6 +112,8 @@ export const authApi = new Elysia()
                 intent: t.Optional(intentSchema),
                 // The phone apps' own sign-up: its link carries ?app=1, which only the apps open.
                 app: t.Optional(t.Boolean()),
+                // The web's: a page that can take the emailed code. Without it, the link alone.
+                code: t.Optional(t.Boolean()),
             }),
             response: { 200: emailSentResponse },
         },
@@ -121,8 +123,28 @@ export const authApi = new Elysia()
                 'register',
                 requestAddress(request),
                 body.intent,
-                { app: body.app },
+                { app: body.app, code: body.code },
             ),
+    )
+    // The code from that email, with the handle the asking tab was given: verifies as the link does.
+    .post(
+        '/auth/register/code',
+        {
+            body: t.Object({
+                email: emailSchema,
+                handle: t.String({ minLength: 75, maxLength: 75 }),
+                code: t.String({ pattern: '^[0-9]{6}$' }),
+            }),
+            response: { 200: verifiedEnrollmentResponse },
+        },
+        async ({ body, request, set }) => {
+            const { enrollment, enrollmentToken } = await auth.verifySignupCode(
+                body,
+                requestAddress(request),
+            );
+            set.headers['set-cookie'] = authCookie('enrollment', enrollmentToken);
+            return { enrollment };
+        },
     )
     .post(
         '/auth/register/verify',

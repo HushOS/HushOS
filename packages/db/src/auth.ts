@@ -9,7 +9,6 @@ import {
     inArray,
     isNotNull,
     isNull,
-    lte,
     ne,
     or,
     sql,
@@ -123,6 +122,53 @@ export async function verifyEnrollment(
             purpose: accountEnrollments.purpose,
         });
     return enrollment ?? null;
+}
+
+/*
+ * The code typed in the tab that asked. One statement, so of two that carry the right code one
+ * is taken. It spends the link too. An opened link does not stop it: a mail scanner may have
+ * opened that one, and the enrollment token it was given is replaced here. `used`: this
+ * handle's code was already taken, which only whoever took it can learn.
+ */
+export async function verifyEnrollmentCode(input: {
+    codeHandleHash: Buffer;
+    codeHash: Buffer;
+    enrollmentTokenHash: Buffer;
+    expiresAt: Date;
+}) {
+    const [enrollment] = await db
+        .update(accountEnrollments)
+        .set({
+            verificationTokenHash: null,
+            codeHash: null,
+            enrollmentTokenHash: input.enrollmentTokenHash,
+            verifiedAt: new Date(),
+            expiresAt: input.expiresAt,
+        })
+        .where(
+            and(
+                eq(accountEnrollments.codeHandleHash, input.codeHandleHash),
+                eq(accountEnrollments.codeHash, input.codeHash),
+                eq(accountEnrollments.purpose, 'register'),
+                gt(accountEnrollments.expiresAt, new Date()),
+            ),
+        )
+        .returning({
+            id: accountEnrollments.id,
+            email: accountEnrollments.email,
+            purpose: accountEnrollments.purpose,
+        });
+    if (enrollment) return { status: 'verified' as const, enrollment };
+    const [used] = await db
+        .select({ id: accountEnrollments.id })
+        .from(accountEnrollments)
+        .where(
+            and(
+                eq(accountEnrollments.codeHandleHash, input.codeHandleHash),
+                isNull(accountEnrollments.codeHash),
+            ),
+        );
+    return used ? { status: 'used' as const } : { status: 'wrong' as const };
 }
 
 export async function getEnrollment(enrollmentTokenHash: Buffer) {
@@ -829,18 +875,24 @@ export async function rateLimitHasRoom(bucket: Buffer, limit: number) {
 
 /*
  * Takes one use back off a bucket, for a count of things that should have finished and
- * did (a password proof started, then completed). The row goes at zero.
+ * did (a password proof started, then completed). The row goes at zero. It is locked first:
+ * two uses given back at the same moment are both taken off.
  */
 export async function releaseRateLimit(bucket: Buffer) {
-    const keyHash = keyedHash(bucket);
+    const bucketRow = eq(authRateLimits.keyHash, keyedHash(bucket));
     await db.transaction(async (tx) => {
-        await tx
-            .delete(authRateLimits)
-            .where(and(eq(authRateLimits.keyHash, keyHash), lte(authRateLimits.count, 1)));
-        await tx
-            .update(authRateLimits)
-            .set({ count: sql`${authRateLimits.count} - 1` })
-            .where(and(eq(authRateLimits.keyHash, keyHash), gt(authRateLimits.count, 1)));
+        const [row] = await tx
+            .select({ count: authRateLimits.count })
+            .from(authRateLimits)
+            .where(bucketRow)
+            .for('update');
+        if (!row) return;
+        if (row.count <= 1) await tx.delete(authRateLimits).where(bucketRow);
+        else
+            await tx
+                .update(authRateLimits)
+                .set({ count: row.count - 1 })
+                .where(bucketRow);
     });
 }
 
