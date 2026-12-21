@@ -14,6 +14,23 @@ vi.mock('@/lib/viewers/previews', async (original) => ({
         close: async () => {},
     }),
 }));
+/* pdf.js as far as the viewer asks: a document of no pages, from whatever bytes it is given. */
+vi.mock('pdfjs-dist', () => ({
+    GlobalWorkerOptions: {},
+    PDFDataRangeTransport: class {},
+    getDocument: () => ({
+        promise: Promise.resolve({
+            numPages: 0,
+            getPage: async () => ({ getViewport: () => ({ width: 100, height: 140 }) }),
+        }),
+        destroy: async () => {},
+    }),
+}));
+vi.mock('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ default: '' }));
+vi.mock('@/lib/viewers/pdf-assets', () => ({
+    pdfAssetsReady: async () => {},
+    pdfAssetOptions: () => ({}),
+}));
 const { PreviewBody } = await import('./preview');
 
 let nth = 0;
@@ -21,6 +38,11 @@ beforeEach(() => {
     nth++;
     URL.createObjectURL = () => 'blob:shown';
     URL.revokeObjectURL = () => {};
+    globalThis.ResizeObserver ??= class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    } as unknown as typeof ResizeObserver;
 });
 const row = (name: string, mime: string, keyEpoch: number) =>
     ({
@@ -43,6 +65,7 @@ test.each([
     ['a text file', 'notes.txt', 'text/plain', () => screen.findByText('Lofoten,1899')],
     ['a table', 'trip.csv', 'text/csv', () => screen.findByRole('cell', { name: 'Lofoten' })],
     ['a recording', 'sea.mp3', 'audio/mpeg', () => vi.waitFor(() => player())],
+    ['a PDF', 'trip.pdf', 'application/pdf', () => screen.findByText('0 pages')],
 ])('%s lets go of an old error once it opens', async (_, name, mime, shown) => {
     reads.byEpoch.set(1, () => Promise.reject(new Error('It could not be opened.')));
     reads.byEpoch.set(2, async () => new TextEncoder().encode('Lofoten,1899'));
@@ -54,13 +77,16 @@ test.each([
         return <PreviewBody node={row(name, mime, epoch)} onDownload={() => {}} />;
     }
     render(<Viewer />);
-    expect(await screen.findByText('This file can’t be shown')).toBeTruthy();
+    expect(await screen.findByText(broken(name))).toBeTruthy();
     // As a listing brings it, not inside `act`: the old reader goes and the new one comes in one draw.
     keyEpoch = 2;
     drawn();
     expect(await shown()).toBeTruthy();
-    expect(screen.queryByText('This file can’t be shown')).toBeNull();
+    expect(screen.queryByText(broken(name))).toBeNull();
 });
+/* What a file that couldn't be read says: a PDF in its own viewer's words. */
+const broken = (name: string) =>
+    name.endsWith('.pdf') ? 'This PDF can’t be shown' : 'This file can’t be shown';
 function player() {
     const audio = document.querySelector('audio');
     if (!audio) throw new Error('Nothing plays.');
