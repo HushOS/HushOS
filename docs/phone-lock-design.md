@@ -5,9 +5,9 @@ A design, with no code behind it yet. It covers four things on the iPhone and on
 - files kept on the phone stay encrypted by HushOS until they are shown;
 - an optional app lock, off by default, that guards the key to the account and not only the screen;
 - what happens to HushOS in the phone's Files app while that lock is on;
-- a check before the recovery phrase is shown, and the end of Android's retired storage library.
+- a check before the recovery phrase is shown, and what to do about Android's retired storage library.
 
-Asked for by the owner on 2026-12-22, who answered all but one of its questions the same day (section 12). Read against the code at `0e23a1387` and against Apple's and Google's documentation the same day (section 11). Paths under `HushOSKit/` are in `apps/ios/Packages/HushOSKit/Sources/`, `App/`, `Files/`, `FilesUI/`, `Share/` in `apps/ios/`, and `data/`, `files/`, `ui/` in `apps/android/app/src/main/kotlin/com/hushos/app/`.
+Asked for by the owner on 2026-12-22, who answered all but one of its questions the same day (section 12). Rewritten the same day after a review found ways the first version could lose a sign-in or a file (section 14). Read against the code at `0e23a1387` and against Apple's and Google's documentation the same day (section 11). Paths under `HushOSKit/` are in `apps/ios/Packages/HushOSKit/Sources/`, `App/`, `Files/`, `FilesUI/`, `Share/` in `apps/ios/`, and `data/`, `files/`, `ui/` in `apps/android/app/src/main/kotlin/com/hushos/app/`.
 
 ## 1. The short answers
 
@@ -18,13 +18,14 @@ Asked for by the owner on 2026-12-22, who answered all but one of its questions 
 
 ### What the lock stops, and what it doesn't
 
-| Someone who                                                             | Today                     | With App lock on                                                                       |
-| ----------------------------------------------------------------------- | ------------------------- | -------------------------------------------------------------------------------------- |
-| picks up the unlocked phone and doesn't know its passcode               | opens everything          | opens nothing once the lock has asked                                                  |
-| copies the app's storage off a phone that was unlocked since it started | gets kept files, readable | gets sealed files, and a key the phone's secure hardware won't give up without a check |
-| knows the phone's passcode                                              | opens everything          | **opens everything.** The passcode is the fallback, and it can add a fingerprint too   |
-| controls the phone's system, or HushOS itself, while HushOS is open     | gets everything           | **gets everything.** Nothing on the phone can stop that                                |
-| holds a file already sent to another app, or kept by the Files app      | has it                    | **still has it**, except what section 5 can take back                                  |
+| Someone who                                                             | Today                            | With App lock on                                                                                                                                            |
+| ----------------------------------------------------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| picks up the unlocked phone and doesn't know its passcode               | opens everything                 | opens nothing once the lock has asked                                                                                                                       |
+| copies the app's storage off a phone that was unlocked since it started | gets kept files, readable        | gets sealed files, and a key the phone won't give up without a check. On most phones secure hardware holds it; Android doesn't promise that for every model |
+| gets the session kept on the phone (it has to work while locked)        | can use the server as this phone | **the same.** They can't open a file or read a name, but they can delete: empty the Trash, or remove files and earlier versions for good                    |
+| knows the phone's passcode                                              | opens everything                 | **opens everything.** The passcode is the fallback, and it can add a fingerprint too                                                                        |
+| controls the phone's system, or HushOS itself, while HushOS is open     | gets everything                  | **gets everything.** Nothing on the phone can stop that                                                                                                     |
+| holds a file already sent to another app, or kept by the Files app      | has it                           | **still has it**, except what section 5 can take back                                                                                                       |
 
 The iPhone has had its own lock for any app since iOS 18 (Require Face ID), and it also keeps the app out of notification previews and search. Google is testing one in Android 17's betas. Both close the door of the app. Neither changes where HushOS keeps its key. Whether the iPhone's reaches the Files extension is not documented (E7).
 
@@ -39,57 +40,62 @@ The iPhone has had its own lock for any app since iOS 18 (Require Face ID), and 
 
 ### Readable files and names
 
-| What                                                     | iPhone                                                                                                   | Android                                                                                                       | Gone when                                    |
-| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| Kept files, whole                                        | `offline/…` (`HushOSKit/Drive/Offline.swift` 5-16, 399-402)                                              | `filesDir/offline/…` (`data/drive/Offline.kt` 14-22, 200-241)                                                 | the person stops keeping them, or signs out  |
-| Names of kept files and folders                          | JSON (`Offline.swift` 236-239)                                                                           | plain preferences (`Offline.kt` 70-75, 190-198)                                                               | the same                                     |
-| Files opened, or fetched from a link                     | `opened/`, `links/` (`HushOSKit/Drive/Unbacked.swift` 245-262)                                           | `cache/opened`, `links`, `share`, `edits` (`data/drive/DecryptedCopies.kt` 18-43)                             | **the first start after they are a day old** |
-| Files fetched for the Files app                          | the extension's `downloads/` (`Files/FileProviderExtension.swift` 241-259), then the system's own copy   | `cache/files` (`files/HushOSDocumentsProvider.kt` 431-500)                                                    | the same for ours; the system's: section 5   |
-| Uploads waiting                                          | the queue's `content` (`App/Transfers/BackgroundTransfers.swift` 186-208), deleted once sealed (446-461) | `filesDir/queue/<id>/content` (`data/TransferQueue.kt` 105-112), sealed as it is sent, so readable to the end | sealed, or landed                            |
-| Names in the transfer list, recent searches, last folder | `records.json`, `recent-searches.json` (`Unbacked.swift` 203-209)                                        | `job-names.json`, `search-*` and `Places` preferences (`data/account/AccountStore.kt` 107-136)                | sign-out, or as they are used                |
+| What                                                     | iPhone                                                                                                   | Android                                                                                                                                                             | Gone when                                    |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| Kept files, whole                                        | `offline/…` (`HushOSKit/Drive/Offline.swift` 5-16, 399-402)                                              | `filesDir/offline/…` (`data/drive/Offline.kt` 14-22, 200-241)                                                                                                       | the person stops keeping them, or signs out  |
+| Names of kept files and folders                          | JSON (`Offline.swift` 236-239)                                                                           | plain preferences (`Offline.kt` 70-75, 190-198)                                                                                                                     | the same                                     |
+| Files opened, or fetched from a link                     | `opened/`, `links/` (`HushOSKit/Drive/Unbacked.swift` 245-262)                                           | `cache/opened`, `links`, `share`, `edits` (`data/drive/DecryptedCopies.kt` 18-43)                                                                                   | **the first start after they are a day old** |
+| Files fetched for the Files app                          | the extension's `downloads/` (`Files/FileProviderExtension.swift` 241-259), then the system's own copy   | `cache/files` (`files/HushOSDocumentsProvider.kt` 431-500)                                                                                                          | the same for ours; the system's: section 5   |
+| Uploads waiting                                          | the queue's `content` (`App/Transfers/BackgroundTransfers.swift` 186-208), deleted once sealed (446-461) | `filesDir/queue/<id>/content` (`data/TransferQueue.kt` 105-112), sealed as it is sent, so readable to the end                                                       | sealed, or landed                            |
+| Names in the transfer list, recent searches, last folder | `records.json`, `recent-searches.json` (`Unbacked.swift` 203-209)                                        | `job-names.json`, `search-*` and `Places` preferences (`data/account/AccountStore.kt` 107-136); `folders.json`, with folder and family names (`Offline.kt` 117-133) | sign-out, or as they are used                |
+| Files being moved between drives                         | `move-<id>` (`HushOSKit/Vault/Vault+Writes.swift` 388-394)                                               | `move-<id>` (`data/vault/Vault.kt` 1632-1649)                                                                                                                       | the move ends. **No start sweeps them**      |
+| Files given to the share sheet's Save to HushOS          | `HushOSKit/Drive/ShareHandoff.swift` 67-100                                                              | none                                                                                                                                                                | the app has taken them                       |
+| The recovery kit, with the 24 words                      | `kit-<id>` (`App/Account/AccountView.swift` 836-845)                                                     | `cache/kit` (`ui/account/AccountScreen.kt` 706-722)                                                                                                                 | the share sheet closes; the page closes      |
+| Names of checked contacts, for notifications             | a keychain item, readable without a check (`HushOSKit/Platform/PushNotifications.swift` 64-90)           | none                                                                                                                                                                | sign-out                                     |
 
 Three things that already hold:
 
 - the tree on the phone (names, thumbnails, tags) is stored as the server's ciphertext, and unsaved text in the editor is sealed under a key made from the account key (`crates/hushos-core/src/account/drafts.rs` 5-23);
-- none of these files goes into a backup;
+- none of these files is meant to go into a backup. Android excludes all of it. The iPhone marks each folder, but a restored phone can lose the mark (`Unbacked.swift` 4-20);
 - on Android, our own viewers read images, archives and (from Android 11) PDFs into memory and write nothing out.
 
-**One gap found on the way.** The iPhone covers the app switcher's picture (`App/PrivacyCover.swift`). Android doesn't, except on the few screens that show secrets (`ui/Components.kt` 485-503), so its Recents picture shows file names. That is fixed whatever is decided about the lock (PR 4).
+**One gap found on the way.** The iPhone covers the app switcher's picture (`App/PrivacyCover.swift`). Android didn't, except on the few screens that show secrets, so its Recents picture showed file names. That is being fixed on its own, ahead of this plan.
 
 ## 3. Offline files, kept sealed
 
 ### What is stored
 
-For each kept file, two files in the folder the copy has today (own, share or family), so the rules that delete a family's copies keep working unchanged:
+For each kept file, two files in a **new** folder, `kept/<own, share or family>/<item id>/<version id>/`:
 
 - **`object`**: the server's own ciphertext, byte for byte, thumbnail and padding included. When the identity upgrade adds a signed hash of the stored bytes, the same hash checks this file.
 - **`card`**: what opening it needs. The content key and nonce, the suite, the sizes, the object id, and the name, type and date shown offline. The core seals it and binds it to the account, workspace, item and version, so a card moved to another item doesn't open.
 
-The cards are sealed under one new random key per account and phone, the **kept key**, itself sealed under the account key.
+The folder is new on purpose. Today's `offline/` keeps each file under its own name (`Offline.swift` 363-380, `Offline.kt` 219-235), and `object`, `card` and `anything.new` are names a person can give a file. Nothing the new code writes, looks for or cleans up is ever in `offline/`. The rules that delete a family's copies learn the second folder.
 
-- Replacing the account key seals the kept key again and touches no file. A key made directly from the account key, as the drafts use, would lose every kept file at that moment (`drafts.rs` 10-11).
-- Signing in again with the password brings the kept files back, because the account key does.
-- A share or a family's file opens offline from its card alone, as it opens today from the offline record. No family key leaves the core: the card holds one file's own key, which the apps already handle to download it.
+### The kept key
 
-**It also removes a need for the key.** Today a keep that finishes in the background decrypts what came down (`Offline.swift` 738-781). With the card made when the person taps Keep, finishing is moving a file into place, and works while HushOS is locked.
+The cards are sealed under one random key per account and phone, the **kept key**. What it is sealed under decides whether kept files survive the account key being replaced:
 
-"On this phone" then opens the cards to show names. With thousands kept that has to be measured (E6). If it is slow, one sealed list is added as a cache; the cards stay the truth.
+- **Not under the account key.** When another device replaces the account key, this phone gets the new one at its next sign-in. If it has lost the old one by then, everything sealed under the old one is gone. The drafts have that limit today (`drafts.rs` 9-11).
+- **Under the account's settings key.** It exists once per account, the server keeps it sealed, no request to save one replaces it (`packages/auth/src/server.ts` 1007-1019), and every rotation seals the same key again under the new account key (`HushOSKit/Account/Account.swift` 593-595, `data/account/Auth.kt` 1258-1260). So **whoever can open the account can open the kept key**, whichever device replaced what, and whenever.
+
+One small file, `kept-key`, holds the sealed kept key together with the settings key's envelope as last seen, so it opens without a connection. It is only ever replaced whole. An account that has no settings key yet gets one first, which needs a connection once; until then nothing is converted.
 
 ### Opening one
 
-| Shown with                                             | How                                                                                                                                                   | Readable copy on disk         |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| Our image, text, table and archive viewers; the editor | in memory, or by range through the core's reader. `ObjectSource` (`crates/hushos-core/src/tools/tools.rs` 74) gets a second source: the kept file     | none                          |
-| PDF                                                    | iPhone: `PDFDocument` from memory instead of the file (`App/Viewers/PagedContent.swift` 154). Android 11 and later: as today, from memory             | none, up to a size limit (E6) |
-| Video and sound, iPhone                                | the system player, fed 8 MB pieces decrypted as it asks (`AVAssetResourceLoader`). Today Quick Look plays them, from a whole decrypted file           | none, for formats it plays    |
-| Video and sound, Android                               | HushOS has no player. The other app gets a file handle that decrypts as it reads (`openProxyFileDescriptor`, which Google documents for exactly this) | none from us                  |
-| Quick Look (Office files, other formats), iPhone       | needs a real file (`App/Viewers/Viewer.swift` 483-500)                                                                                                | **yes**                       |
-| Share sheet, Open in, iPhone                           | needs a real file (`App/Drive/NodeActions.swift` 477-494, 545-567)                                                                                    | **yes**                       |
-| Open with, Send a copy, Android                        | the decrypting handle; a real file only for an app that can't read one (E5)                                                                           | rarely                        |
+| Shown with                                             | How                                                                                                                                                                                                                                                                                                                          | Readable copy on disk         |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| Our image, text, table and archive viewers; the editor | in memory, or by range through the core's reader. `ObjectSource` (`crates/hushos-core/src/tools/tools.rs` 74) gets a second source: the kept file. The reader stops after fetching four times the object's size (590-597); for a file on the phone that limit has to go, or a long video or another app's reading would fail | none                          |
+| PDF                                                    | iPhone: `PDFDocument` from memory instead of the file (`App/Viewers/PagedContent.swift` 154). Android 11 and later: as today, from memory                                                                                                                                                                                    | none, up to a size limit (E6) |
+| Video and sound, iPhone                                | the system player, fed 8 MB pieces decrypted as it asks (`AVAssetResourceLoader`). Today Quick Look plays them, from a whole decrypted file                                                                                                                                                                                  | none, for formats it plays    |
+| Video and sound, Android                               | HushOS has no player. The other app gets a file handle that decrypts as it reads (`openProxyFileDescriptor`, which Google documents for exactly this)                                                                                                                                                                        | none from us                  |
+| Quick Look (Office files, other formats), iPhone       | needs a real file (`App/Viewers/Viewer.swift` 483-500)                                                                                                                                                                                                                                                                       | **yes**                       |
+| Share sheet, Open in, iPhone                           | needs a real file (`App/Drive/NodeActions.swift` 477-494, 545-567)                                                                                                                                                                                                                                                           | **yes**                       |
+| Open with, Send a copy, Android                        | the decrypting handle; a real file only for an app that can't read one (E5)                                                                                                                                                                                                                                                  | rarely                        |
 
 ### The short-lived readable copy
 
-One folder per process for all of it, replacing `opened`, `links`, `downloads`, `copy-*` and the rest.
+One folder per process for all of it, replacing `opened`, `links`, `downloads`, `copy-*`, `move-*`, `kit-*` and the rest.
 
 - **iPhone:** in the app's temporary folder, with the class that makes it unreadable shortly after the phone locks (`NSFileProtectionComplete`), or `CompleteUnlessOpen` where a file is still being written.
 - **Android:** in `cacheDir`. Android has no such class per file.
@@ -97,7 +103,7 @@ One folder per process for all of it, replacing `opened`, `links`, `downloads`, 
 It is deleted:
 
 - when the viewer closes, or the share sheet says it has finished;
-- when HushOS locks, and at sign-out;
+- when HushOS locks (but see "Locking loses no work" in section 4), and at sign-out;
 - **at every start, everything**, not after a day. Reopening a file within the day then downloads it again unless it is kept. That is the price, and thumbnails and listings aren't affected.
 
 What can't be promised:
@@ -106,86 +112,162 @@ What can't be promised:
 - Deleting a file on flash storage doesn't prove the old blocks are gone. The phone's own encryption covers those.
 - A copy another app has taken is that app's.
 
-### Everything else at rest
+### Waiting uploads and other apps' saves
 
-- **Lists of names** (transfers, recent searches, last folder) are sealed under the kept key, or hold ids and read the name from the sealed tree. While locked, the transfer list and its notifications say "1 file", not a name.
-- **Waiting uploads.** The iPhone already seals them as soon as it can. Android seals each piece as it sends it; it will seal the file into the queue first, as the iPhone does, so a waiting upload isn't readable for hours and can go on while locked. While it seals, it needs the file's size free a second time. Family uploads keep a readable copy until they land (`BackgroundTransfers.swift` 27-31), because a key change can force them to be sealed again. That copy is sealed under the kept key instead.
-- **Files saved into HushOS by other Android apps** (`filesDir/edits`): the same.
+These can be the **only** copy there is, so the rules are stricter than for kept files.
+
+- **One sealed source, kept until the server has the file.** As a file is added, it is sealed into the same `object` and `card` form, under the kept key, in the job's folder. The parts the server wants are made from it. It goes only after the server's confirmation **and** the job's record saying so are both on disk. That includes ordinary uploads, not only a family's.
+- **What this repairs on the iPhone.** Today the readable copy is deleted as soon as the parts exist, before the record that knows how to finish them is saved (`App/Transfers/BackgroundTransfers.swift` 446-460, 948-967). Stopped in between, the parts are left with nothing that can use them. And a file added without a connection stays readable until there is one.
+- **The cost:** room for the file twice while it is being sent.
+- **A job's record stays readable, without names:** its id, the account and family, its state, sizes and parts. Names go into the card. A row whose card can't be opened yet says "1 file".
+- **Locked is not empty.** Today a record that can't be read counts as absent, and folders nobody claims are deleted (`data/TransferQueue.kt` 563-608, `data/transfers/WriteBacks.kt`). From here every reader answers one of three: there, not there, can't tell. **No cleanup runs on "can't tell"**, and none runs while HushOS is locked.
+- **Files other Android apps save into HushOS** go through the same source. The file's key and card are made when the other app opens it for writing, while HushOS is open, and that one key stays in memory until the other app closes it. So a save that arrives after the lock can still be sealed at once.
+
+Lists of names (recent searches, last folder, folder and family names) are sealed under the kept key. They are caches: one that can't be opened is hidden while locked and never rebuilt as empty.
 
 ### Moving the copies already kept
 
-Files kept today are readable, and may be the only thing a person has on a long flight. Each is converted on the phone, one at a time, with no download:
+Files kept today are readable, and may be the only copy left anywhere: the version may have been cleared on the server, or the share taken back. Each is converted on the phone, one at a time, with no download:
 
-1. Seal the readable file into `object.new` with a **fresh** key, nonce and object id, and its card, marked "sealed on this phone".
-2. Flush both to disk, read `object.new` back through the core and compare it with the original.
-3. Rename the object into place, then the card, and flush the folder. The card is what counts: without one, the object is thrown away.
-4. Only then delete the readable file and its old record.
+1. Seal the readable file into the new folder's `object.part` with a **fresh** key, nonce and object id. Write its card as `card.part`, marked "sealed on this phone". Flush both.
+2. Open them **as a later start would**: read `kept-key`, the card and the object back from disk, and compare every byte with the original.
+3. Rename the object, then the card, and flush the folder. **The card's own name is the commit.**
+4. Mark the entry as moved in the kept list.
+5. Delete the readable file.
 
-- **Stopped anywhere, nothing is lost.** Before step 3 the old copy is still the copy, and `*.new` is thrown away. After it, both exist and the sealed one wins.
 - **Why not rebuild the server's exact ciphertext?** Encryption here is deterministic, so the phone could. But if one byte of the local copy had changed, that would use the same key and nonce on two different contents, which is the one thing this cipher must never do. A fresh key can't go wrong that way. The cost: a file sealed on the phone can't be checked against the server's future hash. It is replaced by the real object when a new version comes.
-- **Not enough room** (a file needs its own size free): it waits and is tried at the next start. App lock can't be turned on until none is left, and says so.
+- **An old entry that doesn't say which drive it is from** (`Offline.swift` 27-34, `Offline.kt` 26-36) takes it from the tree on the phone. If the tree doesn't know the item, it waits for a connection. It is never guessed and never deleted.
+- **Not enough room** (a file needs its own size free): it waits and is tried at the next start.
+- App lock can't be turned on while one is left. It says which, with the choice to stop keeping that file.
 - It runs with HushOS open or in the background, only while the key is available, and skips a file that is open.
+
+### If HushOS dies in the middle
+
+| Step                                                                                | On disk                                                                      | The next start                                                                                                                                                                     |
+| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Making the kept key: before the rename                                              | `kept-key.part`, and nothing sealed under it                                 | throws it away and makes one                                                                                                                                                       |
+| Making it: after the rename, before the first card                                  | `kept-key`                                                                   | uses it. No card is written until `kept-key` has been read back and opened                                                                                                         |
+| The account key replaced, here or elsewhere, before `kept-key` has the new envelope | the old envelope, still good inside                                          | asks the server for the settings key's envelope, opens the kept key, writes the file again. Without a connection, kept files wait until there is one. Nothing is deleted meanwhile |
+| Converting, steps 1 and 2                                                           | the readable file, untouched, and `.part` files in the new folder            | throws the `.part` files away and starts that file again                                                                                                                           |
+| Converting, after the object's rename                                               | the readable file, and an object without a card                              | the same                                                                                                                                                                           |
+| After the card's rename, step 3                                                     | both copies, whole                                                           | opens the sealed one, carries on at 4                                                                                                                                              |
+| After 5                                                                             | the sealed copy                                                              | nothing to do                                                                                                                                                                      |
+| Adding an upload, source not yet committed                                          | the file where it came from (the picker's, the share sheet's), and a `.part` | the job never began; the person sees the file isn't in the list. A handed-over file is taken again                                                                                 |
+| Sending                                                                             | the sealed source and the record                                             | goes on, or makes the parts again from the source                                                                                                                                  |
+| The server has it, our record doesn't say so yet                                    | the source, and a job that looks unfinished                                  | asks the server, as it does today, and then clears it                                                                                                                              |
+| Another app's save, before the source is committed                                  | that app's edit in HushOS's private folder, as today                         | sealed at the next unlock. **Until then it is readable**, the one case left                                                                                                        |
 
 ## 4. App lock
 
 ### What is guarded
 
-The secrets are split, because uploads and notifications have to work while locked:
+| Stays readable after the phone's first unlock                                            | Guarded by the check                                                 |
+| ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| the session token, the device's signing key, the push registration                       | the **lock key**, and through it the pair that opens the account key |
+| sealed files, sealed cards, `kept-key`, the tree's ciphertext, job records without names | and through that: names, files, the kept key, the recovery phrase    |
 
-| Stays readable after the phone's first unlock                                 | Guarded by the check                                            |
-| ----------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| the session token, the device's signing key, the push registration            | the device key, which opens the account key                     |
-| sealed files, sealed cards, the tree's ciphertext, and the sealed account key | and through it: names, files, the kept key, the recovery phrase |
+What someone can do with the readable half is in section 1's table.
 
-So someone who gets the readable half can ask the server for what the server itself could hand out, and do what needs no key, such as moving things to the Trash. They can't open a file or read a name.
+### One item, two shapes
 
-**The core gets one new call**, sealing the account key again under a device key it is given. Then a changed password or a replaced account key rewrites only the sealed half, and never needs the guarded item to be written again.
+Today one stored item, `device`, holds the sealed account key **and** the key that opens it, and is replaced in one step on both phones (`HushOSKit/Account/Keychain.swift` 45-55, 119-140; `data/drive/Shared.kt` 111-122). The first version of this note split the two. That gave up the one-step replacement, and with it came pairs that don't match. **So the pair stays one item, and is never split:**
 
-- **iPhone:** a keychain item with `.userPresence` and `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly`. Face ID or Touch ID, or the passcode. Apple documents that adding or removing a finger, or setting up Face ID again, doesn't disturb it, and that **turning the passcode off deletes it**.
-- **Android 11 and later:** a Keystore AES key that needs a check for every use, by a strong biometric or the phone's PIN, pattern or password, together with `BiometricPrompt` and its `CryptoObject`. Because the PIN counts, new or removed fingerprints don't invalidate it. **Removing the screen lock does, for good.** Phones whose face unlock isn't class 3 ask for the fingerprint or the PIN. The system's own prompt class is enough, so no new library is needed.
-- **Android 10:** HushOS stops supporting it (section 13). There the Keystore can't accept "finger or PIN" for a single use, only a key that opens for some seconds after any unlock of the phone, a weaker promise under the same name.
+- **Lock off:** `device` holds the pair, exactly as today. Nobody's stored sign-in is touched by this plan unless they turn the lock on.
+- **Lock on:** `device` holds the same pair **sealed as a whole under the lock key**, and the lock key's id. The lock key is a new random key and the only thing behind the check.
 
-The lock's state is never a separate yes or no that could disagree with the keys. If the unguarded item is there, the lock is off. If only the guarded one is, it is on. Turning it on writes the guarded one first and deletes the other last; turning it off does the reverse, after a check.
+The item's own shape says whether the lock is on. There is nothing else to disagree with it.
+
+- **iPhone:** the lock key is a keychain item with `.userPresence` and `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly`. Face ID or Touch ID, or the passcode. Apple documents that adding or removing a finger, or setting up Face ID again, doesn't disturb it, and that **turning the passcode off deletes it**.
+- **Android:** the lock key is sealed by a Keystore AES key that needs a check for every use, by a strong biometric or the phone's PIN, pattern or password, together with `BiometricPrompt` and its `CryptoObject`. Because the PIN counts, new or removed fingerprints don't invalidate it. **Removing the screen lock does, for good.** Phones whose face unlock isn't class 3 ask for the fingerprint or the PIN. The system's own prompt class is enough, so no new library is needed. This needs Android 11, and HushOS stops supporting Android 10 (section 13).
+
+While HushOS is open the lock key is in memory, so a changed password or a replaced account key seals the new pair under it and replaces the item in one step.
+
+### Before it can be turned on
+
+1. **The way back is proven.** If the phone's passcode is ever turned off, the only way in is a new sign-in. The password alone may not be enough: with two-step on, someone whose other methods are gone has only the phrase to answer with, and may never have saved it. So turning the lock on asks for the password, **and for three words of the recovery phrase** when the server doesn't have the phrase marked as saved, or when two-step is on and the phrase is its only method. That is the check that exists after sign-up. The phrase alone gets back in every way: it answers the second step, and it replaces a forgotten password.
+2. Every kept file and list of names is sealed, and nothing readable is left in the folders of section 2.
+3. The phone has a passcode or screen lock.
+
+### Turning it on, off, and changing the pair
+
+| Step                                                                                                                                           | On disk if HushOS dies here                                                                                          | The next start                                                                        |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| **On, 1.** Make a lock key with a new id, store it guarded                                                                                     | the pair as today, and an unused lock key                                                                            | the lock is off. A lock key no item names is deleted                                  |
+| **On, 2.** Read the lock key back **through the check**, seal the pair, open the result and restore the account key from it (`device_restore`) | the same                                                                                                             | the same                                                                              |
+| **On, 3.** Replace `device` with the sealed shape. **The commit**                                                                              | either the old item or the new one, whole                                                                            | off or on, and it opens both ways                                                     |
+| **Off, 1.** Check, open the pair, restore the account key                                                                                      | the sealed item                                                                                                      | the lock is on                                                                        |
+| **Off, 2.** Replace `device` with the open shape. **The commit**                                                                               | either, whole                                                                                                        | on or off                                                                             |
+| **Off, 3.** Delete the lock key                                                                                                                | the pair as today, and an unused lock key                                                                            | deletes it                                                                            |
+| **The pair changes while the lock is on** (password, account key)                                                                              | either sealed item, whole. After a rotation the server has the new key, and the old pair no longer matches a session | as today: sign in again, and the new pair is written                                  |
+| **The lock key is gone** (passcode turned off, item lost)                                                                                      | the sealed item, which nothing opens; kept files, waiting uploads and drafts, untouched                              | sign-in. The new pair is written in the open shape. The lock is off, and says so once |
+
+If a step fails without dying (a full disk, a refused write), nothing before the commit is undone by hand: the lock stays as it was and the person is told.
+
+**Two rules for every sign-in, lock or not:**
+
+- **A sign-in repairs a pair that doesn't open.** Today both phones keep the stored pair when its account and credential version match, without trying it (`HushOSKit/Account/Auth.swift` 356-359, `data/account/Auth.kt` 755-756). A pair that decodes and doesn't open would survive every sign-in. From PR 2 it is kept only if it opens to the same account key, and replaced otherwise.
+- **A failed or unfinished sign-in deletes nothing.** Kept files, waiting uploads and drafts go only when the person signs out, removes the account from this phone, or another account signs in, as today.
 
 ### When it asks
 
 At once, or after 1, 5 or 15 minutes. It counts from when HushOS leaves the screen (`background` on the iPhone, not the moment Control Center or Face ID covers it).
 
-- **When it locks,** HushOS closes the viewers, drops the account key and everything opened with it, deletes the short-lived copies and shows the lock screen.
+- **When it locks,** HushOS shows the lock screen, puts unsaved work away sealed, then drops the account key and everything opened with it and deletes the short-lived copies.
 - **The 1, 5 and 15 minutes are ours to enforce.** The key stays in HushOS's memory meanwhile. A stopped app can't run a timer, so it checks the clock before showing anything when it comes back. The clock used is the one that keeps running in sleep and that changing the phone's time doesn't move.
 - **It can ask sooner than set,** never later: if the system ends HushOS, the key is gone with it.
 - **Memory.** Swift and Kotlin can't promise that every copy of a key in memory is overwritten. We drop them; someone who can read a running phone's memory is outside what this stops.
 - **Pickers, the camera and the share sheet** that HushOS itself opened don't count as leaving, for up to five minutes. Otherwise "at once" would ask after every photo.
 - **A file handed to another app** (a video in a player) stays readable to that app until it closes it. Only that file's key is held for it.
 
+### Locking loses no work
+
+Locking is not closing, signing out or losing a family, and must not run their code. Closing an editor deletes its draft (`App/Viewers/TextEditorView.swift` 642-652, `ui/viewers/TextEditor.kt` 953-958), and a closed vault throws away a family file another app has just saved (`files/ProviderFamilies.kt` 630-653). So it gets a path of its own, in this order:
+
+1. The lock screen goes up.
+2. Text in an editor is written to its draft now, typed a second ago or not. **Changes to a picture have no draft today**; they get one, sealed: the list of changes, not the picture.
+3. Only when those are on disk are the keys dropped. If one can't be written (no room), HushOS stays covered and asks for the check, but keeps that editor and its key until it can. The person's work comes before the lock.
+4. Coming back opens the editor where it was.
+
+If the system ends HushOS during 2, what is lost is what a stopped app loses today: a second or two of typing.
+
+### Every way in asks the same question
+
+A timer in the app's own screens is not enough. Each part of HushOS opens the drive for itself and keeps it open (`HushOSKit/Vault/Vault.swift` 89-108; `files/HushOSDocumentsProvider.kt` 68-89).
+
+- **One rule, one place:** the moment HushOS was last in front and a counter that every lock moves up, kept where all parts can read them. Whoever holds an opened drive holds it for one value of the counter. It is checked before each operation **and again before its result is given out**.
+- **Android** runs the app, the jobs and the file provider in one process, so locking takes the opened drive from all of them at once. The entry in the file pickers stops showing the account's address and family names while locked, which it shows today (`HushOSDocumentsProvider.kt` 162-180).
+- **iPhone, Files off** (the default): no part but the app and the share sheet opens a drive.
+- **iPhone, Ask first:** the Files part compares the counter on every request. That is part of what E2 has to show.
+
 ### What still works while it is locked
 
-| What                                                                                       | While locked                                                                                                                                                                                                                                                                                                         |
-| ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Uploads already sealed                                                                     | go on. A new file's finish needs only the session on the server's side, but the queue opens the drive first today (`BackgroundTransfers.swift` 372-375, 408-425) and has to learn to finish without it                                                                                                               |
-| Uploads being sealed right now                                                             | finish that file, then the key goes. The iPhone gives only a short time for it; what doesn't make it waits                                                                                                                                                                                                           |
-| Uploads not sealed yet; family uploads; new versions of a file, whose name is signed again | wait. The row says "Waiting until you unlock HushOS"                                                                                                                                                                                                                                                                 |
-| Keeping files on the phone                                                                 | goes on for files; a folder's new files and a family's wait                                                                                                                                                                                                                                                          |
-| Notifications                                                                              | arrive. They need only the session. They stop naming people and files: the iPhone reads checked names from the keychain, Android from the settings with the account key (`data/platform/PushNotifications.kt` 465-466). Locked, both say "Something was shared with you", as `docs/devices-design.md` 5 already says |
-| Background sync, families' due key changes                                                 | wait for the next unlock. Other members' devices do a family's                                                                                                                                                                                                                                                       |
-| Save to HushOS from another app                                                            | asks for the check in its own sheet. On the iPhone that needs an experiment (E3). If it can't: "Open HushOS and unlock it first."                                                                                                                                                                                    |
-| Live Activity                                                                              | shows counts only, as today. HushOS has no Home Screen widget                                                                                                                                                                                                                                                        |
-| App switcher                                                                               | covered on both phones, lock or not                                                                                                                                                                                                                                                                                  |
+| What                                                                                       | While locked                                                                                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Uploads already sealed                                                                     | go on. A new file's finish needs only the session on the server's side, but the queue opens the drive first today (`BackgroundTransfers.swift` 372-375, 408-425) and has to learn to finish without it                                                                                                |
+| Uploads being sealed right now                                                             | finish that file, then the key goes. The iPhone gives only a short time for it; what doesn't make it is sealed at the next unlock                                                                                                                                                                     |
+| Uploads not sealed yet; family uploads; new versions of a file, whose name is signed again | wait. The row says "Waiting until you unlock HushOS"                                                                                                                                                                                                                                                  |
+| Keeping files on the phone                                                                 | downloads already started go on, as ciphertext. **They are finished at the next unlock:** the address may have run out, the version may have changed, and the person may have stopped keeping it, and checking that needs the drive open (`HushOSKit/Drive/Offline.swift` 732-768)                    |
+| Notifications                                                                              | arrive. They need only the session. They stop naming people and files, and the iPhone's readable list of contact names is deleted when the lock is turned on. Both say "Something was shared with you", as `docs/devices-design.md` 5 already says                                                    |
+| Background sync, families' due key changes                                                 | wait for the next unlock. Other members' devices do a family's                                                                                                                                                                                                                                        |
+| Save to HushOS from another app                                                            | asks for the check in its own sheet. On the iPhone that needs an experiment (E3). If it can't, the sheet hands the file to HushOS and says "Open HushOS to finish." It waits there **readable** until then: unlocking the app doesn't give the sheet a key, as the first version of this note assumed |
+| Live Activity                                                                              | shows counts only, as today. HushOS has no Home Screen widget                                                                                                                                                                                                                                         |
+| App switcher                                                                               | covered on both phones, lock or not                                                                                                                                                                                                                                                                   |
 
 ### When the check can't be made
 
-The way back is always the password, and **files on the server are never at risk.** But read the last row.
+The way back is a sign-in, and what the phone holds is never deleted because a check or a sign-in failed. Files on the server stay as they are. But read the last two rows.
 
-| What happened                                                          | Then                                                                                                                                                                                          |
-| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A finger added or removed, Face ID set up again                        | nothing changes                                                                                                                                                                               |
-| Too many tries, a broken sensor                                        | the phone's passcode                                                                                                                                                                          |
-| The passcode or screen lock turned off                                 | the guarded key is gone. Sign in with the password (and the second step, if on). Kept files, waiting uploads and drafts are still there and open again. App lock is off until turned on again |
-| The Keystore or keychain lost the item                                 | the same                                                                                                                                                                                      |
-| The check can't be made **and there is no connection**                 | nothing opens until there is one: the password is checked by the server                                                                                                                       |
-| The person has also forgotten the password **and** the recovery phrase | **the account's files can't be opened by anyone.** Today a phone that remembers the account is a last way in. With App lock on, turning the passcode off closes it                            |
+| What happened                                                                                      | Then                                                                                                                                                                                                                                                                                                         |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A finger added or removed, Face ID set up again                                                    | nothing changes                                                                                                                                                                                                                                                                                              |
+| Too many tries, a broken sensor                                                                    | the phone's passcode                                                                                                                                                                                                                                                                                         |
+| The passcode or screen lock turned off                                                             | the lock key is gone. Sign in with the password (and the second step, if on). Kept files, waiting uploads and drafts are still there and open again, also if another device replaced the account key meanwhile, except drafts: those are lost then, as they are today. App lock is off until turned on again |
+| The Keystore or keychain lost the item                                                             | the same                                                                                                                                                                                                                                                                                                     |
+| The check can't be made **and there is no connection**                                             | nothing opens until there is one: the password is checked by the server                                                                                                                                                                                                                                      |
+| The phone is restored from a backup, or replaced                                                   | keys stay behind on both phones, as today. The person signs in, and the server's files are all there. **What was only on the old phone** (uploads that hadn't finished, drafts) **is not**                                                                                                                   |
+| The person has also lost the password **and** the recovery phrase, or can't answer the second step | **the account's files can't be opened by anyone.** Today a phone that remembers the account is a last way in. With App lock on, turning the passcode off closes it                                                                                                                                           |
 
-That last row is why **turning App lock on asks for the password once**. It is one step, only for people who choose the lock, and it proves the way back works before HushOS relies on it.
+That last row is why turning App lock on asks for the password, and for three words of the phrase where they aren't known to be saved.
 
 Ten wrong passcodes, or erasing the phone, are the phone's own matter. HushOS never deletes anything because a check failed.
 
@@ -201,7 +283,7 @@ Ten wrong passcodes, or erasing the phone, are the phone's own matter. HushOS ne
 - **We can:**
     - refuse to list or open anything (`notAuthenticated`), which makes Files show our sign-in sheet;
     - ask for a copy to be removed (`evictItem`, on the iPhone since iOS 16). The system refuses while a file is open or has changes not yet uploaded;
-    - remove HushOS from Files, and with it everything the system kept there (`HushOSKit/Platform/FilesDomain.swift` 202-245, as sign-out does).
+    - remove HushOS from Files, and with it everything the system kept there (`HushOSKit/Platform/FilesDomain.swift` 202-245, as sign-out does). **On the iPhone that also deletes what hasn't been uploaded yet:** the way to keep it exists only on the Mac (`NSFileProviderDomainRemovalModePreserveDirtyUserData`, `NSFileProviderManager.h` 26).
 - **We can't:**
     - stop the system from listing names it already has while we refuse (seen in our own testing, `apps/ios/AGENTS.md` 953). Whether it also opens a copy it already has is E4;
     - choose how that copy is protected on disk, or read whether it is really gone. Apple documents neither;
@@ -216,47 +298,55 @@ Ten wrong passcodes, or erasing the phone, are the phone's own matter. HushOS ne
 
 Two choices, on the App lock page, as "HushOS in Files":
 
-- **Off** (recommended as the default). HushOS leaves the Files app and the file pickers. On the iPhone the system deletes the copies it kept there. If something saved there hasn't uploaded yet, the lock waits for it, and never throws it away.
+- **Off** (recommended as the default). HushOS leaves the Files app and the file pickers. On the iPhone the system deletes the copies it kept there, so it leaves only when nothing is waiting:
+    1. The Files part takes no new writes, but finishes the ones it has.
+    2. HushOS looks at what the system still has to send: its list of waiting items **and** its count of uploads, since the list leaves out a file's first upload (`FilesDomain.swift` 236-242).
+    3. Only at zero is HushOS removed from Files, and only then does the lock turn on. Until then the page says "Waiting for 2 files to upload", and the lock is off.
+
+    A save could still arrive between 2 and 3. Whether 1 really prevents that is E9, and **the iPhone's lock doesn't ship before E9 has shown it**. If it can't be shown, HushOS stays in Files while the lock is on, refuses to open anything there, and removes only the copies the system says are clean. If it dies between 3 and turning the lock on, HushOS is out of Files and the lock is off: the next start puts it back.
+
 - **Ask first.** Files asks for the check before it lists or opens anything, and stays open for the time chosen in "Ask again". At the lock we ask the iPhone to remove its copies.
     - **On Android** this is as strong as the app itself.
     - **On the iPhone** it means: between the check and the lock, and for any copy the system hasn't removed, files opened there are readable outside HushOS's lock.
 
 **A third choice, leaving Files open without asking, is left out on purpose.** The extension would need the key without a check, and then so could anyone holding the phone, through Files. App lock would only hide HushOS's own screens while saying it guards the files. Someone who wants Files open all the time is better told the truth by leaving App lock off.
 
-**How "Ask first" works on the iPhone.** The part that serves files has no screen. The sheet Files shows for a sign-in does (`FilesUI/FileProviderUIController.swift` 26-44), and can make the check. It then hands the device key to the serving part in memory, over the private channel Apple provides between the two (`NSFileProviderServicing`). Nothing is written. When the system ends that part, Files asks again. Whether both halves of that work is E2. **Until it is shown to work, the iPhone ships with Off only**, and Android with it, so both say the same.
+**How "Ask first" works on the iPhone.** The part that serves files has no screen. The sheet Files shows for a sign-in does (`FilesUI/FileProviderUIController.swift` 26-44), and can make the check. It then hands the lock key to the serving part in memory, over the private channel Apple provides between the two (`NSFileProviderServicing`). Nothing is written. When the system ends that part, Files asks again. Whether both halves of that work is E2. **Until it is shown to work, the iPhone ships with Off only**, and Android with it, so both say the same.
 
 Families' folders in Files follow the same choice. The Mac is not part of this.
 
 ## 6. Before the recovery phrase is shown
 
-Today one tap shows the 24 words to anyone holding the unlocked phone (`App/Account/AccountView.swift` 862-914; `ui/account/AccountScreen.kt` 585-608). They open the account anywhere, for good.
+Today one tap shows the 24 words to anyone holding the unlocked phone (`App/Account/AccountView.swift` 862-914; `ui/account/AccountScreen.kt` 585-608). They open the account anywhere, until the phrase or the account key is replaced.
 
 - Opening Recovery phrase asks for Face ID, a fingerprint or the phone's passcode, every time, with App lock on or off, and whatever "Ask again" says.
 - A phone with no passcode asks for the account's password instead.
-- Right after sign-up, or after making a new phrase, it doesn't ask: the person has just proved who they are, and has to save the words.
+- The words go when HushOS leaves the screen, and coming back asks.
+- Right after sign-up, or after making a new phrase, it doesn't ask: the person has just proved who they are, and has to save the words. That holds only on that screen, while HushOS is in front. Words shown again because they were never checked, at a later start, ask like any others.
+- New words with no session behind them are only in the phone's memory. They are never withheld for want of a passcode: that would lose the account.
 - With App lock off this protects the screen, not the key. It stops the friend who borrowed the phone, not someone taking the phone's storage apart.
 - The web shows the phrase in an unlocked browser too. Asking for the password there is the same idea and should follow.
 
-## 7. Android: leaving security-crypto
+## 7. Android's retired storage library
 
-Google's advice in the deprecation is plain preferences and the Keystore directly. We do that:
+Android keeps the session and the `device` item in an `EncryptedSharedPreferences` file. Google deprecated that class. It still works, and nothing about its encryption is known to be broken.
 
-- One Keystore key (AES-256-GCM, no check of the person, not StrongBox, which Google calls slow and unnecessary for most apps). Not `setUnlockedDeviceRequired`: uploads need the session while the phone is locked, and Google lists bugs with it on Android 12 to 14.
-- One small file per item in `noBackupFilesDir`: version, nonce, ciphertext. The item's name is bound in, so two items can't be swapped. Written to a new file, flushed, then renamed.
-- `Shared` keeps its functions and its rules on sign-out and generations (`data/drive/Shared.kt` 82-91). Only what is under `read` and `write` changes.
+**The first version of this note moved everything to a new store. That is dropped.** It was a one-time move of the last way into some accounts, on every phone, with nobody watching. It needed two stores for a year, rules for which one counts, and a second copy of the key that App lock would have had to find. And a phone that skipped the year would have been locked out. There is nothing to gain from it: the lock doesn't need it, since it only changes the shape of one item.
 
-**Moving over, without signing anyone out:**
+**Instead we keep the file and take over the code that reads it.** The library is a thin layer over Tink, Google's maintained encryption library: one Keystore key, two sealed keysets in the same file, and a rule for turning a value into bytes. A class of our own does the same with the same names, in a few hundred lines. The file on disk doesn't change by one byte, no phone moves anything, and the old library leaves the build.
 
-1. At the first start, before anything reads the session: open the old store.
-2. Write each of the seven items to the new one, read it back, and compare.
-3. Write "moved" last. Until it is there, the old store is the truth, and a stopped move starts again.
-4. Delete the old file at the **next** start after a good read from the new store.
+- **Proven on an emulator, both ways:** what the library wrote, ours reads; what ours wrote, the library reads, for all seven items. Kept in the test build only.
+- **It stops swallowing errors.** Today a value that can't be read looks like a value that isn't there (`Shared.kt` 74-76, 126-128), so a phone whose store can't be opened looks signed out. Every reader answers: there, not there, can't be read. That includes the list of pushes waiting to be deleted, which isn't an object but a list.
+- **When it can't be read:** nothing is deleted and nothing is written over. A Keystore that is busy is tried again. If it stays unreadable (a file restored without its Keystore key can never be opened), HushOS shows sign-in. The new sign-in starts a fresh file, and the old one is set aside under another name, not deleted.
+- **Sign-out** clears the file and anything set aside.
 
-- Today a store that can't be opened reads as signed out (`Shared.kt` 70-76). During the move, failing to open the old store is **not** treated as empty: nothing is deleted, and it is tried again. Only a store that opens and holds nothing is empty.
-- A process that starts through the Files app, a notification or a job goes through the same lock and the same move.
-- The old reader, and so the library, stays for a year of releases for phones that update late.
+| Step                                                             | On disk if HushOS dies here                                                                     | The next start        |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | --------------------- |
+| The update itself                                                | the same file                                                                                   | reads it              |
+| The unreadable file set aside, before the new sign-in is written | the old file under its other name, no file in use                                               | sign-in again         |
+| A value written                                                  | the old file or the new one, whole (`SharedPreferences` keeps a backup until the write is done) | reads whichever it is |
 
-On the iPhone the matching change is small: the device item is split into its sealed half and its key. The Mac shares that code and moves with it.
+The iPhone and the Mac need nothing here. Their item isn't split any more, so this plan doesn't touch the Mac.
 
 ## 8. In Settings
 
@@ -276,7 +366,7 @@ The page:
 
 The last two show only while the switch is on. HushOS in Files shows only once there is more than one choice.
 
-- Turning it on asks for the password, then the check. If HushOS is in the iPhone's Files app, one dialog first: "**Turn on App lock?** HushOS leaves the Files app, and files you opened there are removed from it." Turn on, Cancel.
+- Turning it on asks for the password, then three words of the recovery phrase if they were never checked, then the phone's check. If HushOS is in the iPhone's Files app, one dialog first: "**Turn on App lock?** HushOS leaves the Files app, and files you opened there are removed from it." Turn on, Cancel.
 - Choosing Ask first on the iPhone is the one choice that can't be understood without a line. Under the row, only when chosen: "The Files app keeps a copy of what you open there."
 - The lock screen: the mark, **Unlock**, and "Use your password". It asks by itself once when it appears.
 - The system's prompt: "Unlock HushOS", "Show your recovery phrase".
@@ -299,18 +389,23 @@ Apple's and Google's documentation doesn't settle these. Each is a throwaway bui
 | E5  | Do common Android apps read the decrypting handle (a player, a PDF reader, an Office app, a mail app), and what do they do at the lock?                                                       | a list of which work                                                  | a short-lived real file for the rest                         |
 | E6  | Time to open 5,000 cards, and to seek in a 4 GB video, on the oldest phones we support; the largest PDF that is safe in memory                                                                | cards under 300 ms, a seek under a second                             | a sealed list as a cache; a short-lived file above the limit |
 | E7  | Does the iPhone's own Require Face ID also close HushOS in Files, and its notifications?                                                                                                      | tried both ways                                                       | nothing to build; it says what we may claim                  |
-| E8  | If the item allows it, does turning the passcode off and on again bring it back instead of deleting it (`WhenUnlockedThisDeviceOnly` with `.userPresence`)?                                   | tried on a phone                                                      | as designed: the password                                    |
+| E8  | If the item allows it, does turning the passcode off and on again bring it back instead of deleting it (`WhenUnlockedThisDeviceOnly` with `.userPresence`)?                                   | tried on a phone                                                      | as designed: a new sign-in                                   |
+| E9  | Can HushOS leave the iPhone's Files app without losing a save? A file edited there offline, one still uploading, one saved in the moment of leaving, and one another app still has open       | 20 of 20 tries with nothing lost, each kind                           | it stays in Files, refuses, and removes only clean copies    |
 
 ## 10. Tests that have to exist
 
-Each fails without its change.
+Each fails without its change. "Stopped after each step" means the tables in sections 3, 4 and 7, row by row.
 
-- **Core:** a card opens only for its own account, workspace, item and version; one changed byte in a card or an object is refused; the kept key survives a replaced account key; the reader over a kept file gives the same bytes as over the network, across pieces and padding.
-- **Moving kept files:** stopped after each step, then started again, the file opens with the same bytes and exactly one copy is left. A full disk loses nothing. A family removed in the middle leaves nothing.
-- **Android's store:** stopped after each item, the session, the device key and the push registration are still there at the next start. A store that fails to open is not taken for empty. Two items swapped on disk don't open.
-- **The lock:** the key's owner is asked for a key while locked and gives none, from the app, the Files app, a job and the share sheet; the clock moved back doesn't extend the wait; turning on stopped between the two writes leaves the lock off and working; the guarded item gone leads to the password and the kept files open after it.
-- **Short-lived copies:** none left after a viewer closes, after a lock, and after a start that follows a kill.
-- **Recovery phrase:** no words are asked of the core before the check says yes.
+- **Core:** a card opens only for its own account, workspace, item and version. One changed byte in a card, or in the part of an object that holds the file, is refused. (A changed byte in the padding is not noticed by the reader, and holds nothing.) The reader over a kept file gives the same bytes as over the network, across pieces and padding, and doesn't stop at a limit made for the network.
+- **The kept key:** the account key replaced **on another device**, then the lock key lost, then a sign-in: kept files and waiting uploads open. The same with the rotating phone stopped right after the server's answer.
+- **Moving kept files:** stopped after each step, the file opens with the same bytes. Files named `object`, `card`, `object.part` and `x.new` come through. An entry without a drive, a full disk, a family removed in the middle.
+- **Waiting uploads:** stopped after each step, the file arrives once. Added offline, locked, unlocked. A start while locked deletes nothing. Another app's save closed after the lock arrives.
+- **Android's store:** the library's file read by ours and back. One unreadable item is reported as unreadable, the others still read, and nothing is deleted. A file without its Keystore key leads to sign-in, once.
+- **Sign-in:** a pair that decodes but doesn't open is replaced. A sign-in that fails leaves everything on the phone.
+- **The lock:** stopped after each step of turning on and off, the account key still opens and the state is one of the two. It can't be turned on without a way back: the phrase never checked, or the phrase as the only second step. The key's owner gives no key while locked, from the app, the Files part, a job and the share sheet, and **a drive opened before the lock gives no result after it**. The clock moved back doesn't extend the wait.
+- **Locking:** text typed a moment before is in the draft; changes to a picture are too; no room for the draft keeps the editor.
+- **Short-lived copies:** none left after a viewer closes, after a lock, and after a start that follows a kill, in every folder section 2 lists.
+- **Recovery phrase:** no words are asked of the account before the check says yes, none are left after the app was away, and a later start asks.
 
 ## 11. Documentation read
 
@@ -323,14 +418,14 @@ Google's biometric guide contradicts itself on using a PIN with a crypto object:
 
 ## 12. The owner's decisions
 
-Answered on 2026-12-22: 1 to 11 as recommended, except 10. **12 is open**: no build goes on a real iPhone until it is answered.
+Answered on 2026-12-22: 1 to 11 as recommended, except 10. The review changes one of them, 5, and adds a condition to 6; both are marked. **12 is open**: no build goes on a real iPhone until it is answered.
 
 1. **Seal files kept on the phone, for everyone, with no setting?** Recommended: yes. Nothing stops working, in Files either. It adds little until the lock is on, and we say so.
 2. **Delete opened copies when the viewer closes and at every start, instead of after a day?** Recommended: yes. Reopening a file that isn't kept downloads it again.
 3. **App lock, off by default, with the phone's passcode as the fallback?** Recommended: yes. Someone who knows the passcode can open HushOS. Without the fallback, a broken sensor would mean signing in again.
 4. **When it asks, unless changed: after 1 minute?** Recommended: yes. "At once" asks after every glance at another app, and people turn such a lock off.
-5. **Ask for the password once when App lock is turned on?** Recommended: yes. If the phone's passcode is ever turned off, the password is the only way back. This makes sure the person has it.
-6. **HushOS in Files while the lock is on: Off, unless the person chooses Ask first?** Recommended: yes. On the iPhone, Files keeps readable copies, which is what the lock is meant to prevent.
+5. **Ask for the password once when App lock is turned on?** Recommended: yes. If the phone's passcode is ever turned off, the password is the only way back. This makes sure the person has it. **Changed by the review:** also three words of the recovery phrase, if it was never checked or is the only second step.
+6. **HushOS in Files while the lock is on: Off, unless the person chooses Ask first?** Recommended: yes. On the iPhone, Files keeps readable copies, which is what the lock is meant to prevent. **Condition added by the review:** on the iPhone it leaves Files only once nothing there is waiting to upload, and only if E9 shows that is safe.
 7. **Leave out "open without asking"?** Recommended: yes. It would make App lock a curtain. The choice is then: lock with Files off, lock with Files asking, or no lock.
 8. **If the iPhone can't do Ask first (E2), ship Off only on both phones?** Recommended: yes, and add it on Android alone only if you prefer the choice there over the two being the same.
 9. **Ask before showing the recovery phrase, always, lock or not?** Recommended: yes, and first, since it is small and stands alone. The web to ask for the password, after it.
@@ -342,24 +437,24 @@ Answered on 2026-12-22: 1 to 11 as recommended, except 10. **12 is open**: no bu
 
 Each PR covers the iPhone and Android together unless it says why not. Nothing in 2 to 5 waits for the experiments.
 
-| PR  | What                                                                                                                                                                                               | Notes                                                                                                             |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| 1   | Ask before the recovery phrase                                                                                                                                                                     | Small. Nothing on disk changes                                                                                    |
-| 2   | The stores: Android off security-crypto, the iPhone's and the Mac's device item split in two                                                                                                       | **The riskiest step**, below. Released on its own, ahead of the rest, with Android 10 dropped just before it      |
-| 3   | Core: the kept key, cards, sealing on the phone, the reader over a file, sealing the account key under a given device key                                                                          | Rust only: no app calls it yet, so there is nothing to ship together                                              |
-| 4   | Kept files sealed, and the ones already kept moved over; short-lived copies in one folder, gone at close and start; PDFs, video and Open with without a whole copy; Android's app switcher covered | Large. May be reviewed as two PRs, reading before moving, and must be in one release. E5 and E6 are answered here |
-| 5   | Names lists and waiting uploads sealed; Android seals an upload before sending it                                                                                                                  | Before the lock, or the lock would stand beside readable names                                                    |
-| 6   | App lock, with HushOS in Files Off                                                                                                                                                                 | After E1, E3, E7 and E8. The public roadmap and the security page with it                                         |
-| 7   | HushOS in Files: Ask first                                                                                                                                                                         | After E2 and E4                                                                                                   |
-| 8   | The web asks for the password before the phrase                                                                                                                                                    | Any time after 1                                                                                                  |
+| PR  | What                                                                                                                                                               | Notes                                                                                                             |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| 1   | Ask before the recovery phrase                                                                                                                                     | Small. Nothing on disk changes                                                                                    |
+| 2   | Android's stored sign-in read by our own code; readers that tell "not there" from "can't be read"; on both phones, a sign-in replaces a pair that doesn't open     | **Nothing is moved.** Android 10 is dropped just before it, below                                                 |
+| 3   | Core: the kept key, cards, sealing on the phone, the reader over a file, sealing the pair under the lock key                                                       | Rust only: no app calls it yet, so there is nothing to ship together                                              |
+| 4   | Kept files sealed, and the ones already kept moved over; short-lived copies in one folder, gone at close and start; PDFs, video and Open with without a whole copy | Large. May be reviewed as two PRs, reading before moving, and must be in one release. E5 and E6 are answered here |
+| 5   | Waiting uploads and other apps' saves kept sealed until the server has them; lists of names sealed; records that say "can't tell"                                  | **The riskiest step**, below. Before the lock, or the lock would stand beside readable names                      |
+| 6   | App lock, with HushOS in Files Off; the editors' drafts at the lock                                                                                                | After E1, E3, E7, E8 and **E9**. The public roadmap and the security page with it                                 |
+| 7   | HushOS in Files: Ask first                                                                                                                                         | After E2 and E4                                                                                                   |
+| 8   | The web asks for the password before the phrase                                                                                                                    | Any time after 1                                                                                                  |
 
-**The riskiest step is PR 2, moving Android's stored sign-in.** It runs once, by itself, on every Android phone that updates, with nobody watching. If it goes wrong, people are signed out. For someone who has forgotten the password and the phrase, the phone was the last way in, and their files are gone for good. So it ships alone, keeps the old store until the new one has been read back at a later start, treats every failure as "try again" and never as "empty", and goes to a small share of Play users first.
+**The riskiest step is now PR 5.** Moving Android's stored sign-in was, and is gone. PR 5 changes how the phone holds files that exist nowhere else yet: photos waiting for a connection, and documents another app has just saved. A mistake there loses them with no copy to fall back on. So a file already waiting when the update arrives is sent the old way and never converted, the new way is only for files added after it, and Play gets it for a small share of people first.
 
-Second is moving kept files in PR 4: those are on the server too, so the worst case is a download, except for someone without a connection. Third is App lock itself, which only reaches people who turn it on and have just typed their password.
+Second is moving kept files in PR 4: nearly all are on the server too, but not all, so the readable copy goes only after the sealed one has been read back from disk. Third is App lock itself, which only reaches people who turn it on and have just proven their way back.
 
 ### Dropping Android 10
 
-`minSdk` goes to 30 **with PR 2, as a small PR of its own merged just before it**, so both are in the same release. Not with PR 3, though that one is quieter: a phone on Android 10 keeps for good the last version it can install. If that version were PR 2's, those phones would make the riskiest move of all, and a fault found afterwards could never be fixed for them. This way they never make it, and keep the stored sign-in they have used all along.
+`minSdk` goes to 30 **with PR 2, as a small PR of its own merged just before it**, so both are in the same release. A phone on Android 10 keeps for good the last version it can install, and a fault found in it later can never be fixed there. So that version should be one that doesn't touch how the sign-in is read or how files are stored, which PRs 2, 4 and 5 do.
 
 **What a phone on Android 10 sees.**
 
@@ -392,3 +487,29 @@ Second is moving kept files in PR 4: those are on the server too, so the worst c
 The store listing (`docs/release/store-listing.md`), the comparison pages, the README and the self-hosting guide name no Android version. Play shows the minimum by itself. Listings on other sites were not checked.
 
 **At the release:** the bundle check stops on a changed `minSdk`, on purpose. Run it again with `-f accept-device-change=true` (`docs/release/google-play-ci.md` 30).
+
+## 14. What the review found, and what became of it
+
+Codex reviewed the first version on 2026-12-22 and would have blocked the parts that move keys. Every finding was checked against the code.
+
+| #   | Finding                                                                                                         | Now                                                                                                                                                                                                                 |
+| --- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Android's move could miss the stored account key                                                                | Right. There is no move (section 7), and unreadable is no longer read as absent                                                                                                                                     |
+| 2   | The old store would keep an unguarded copy; which store counts was undefined; the year's limit shuts people out | Right. One store, one item, no limit in time                                                                                                                                                                        |
+| 3   | Splitting the pair loses the one-step replacement; sign-in keeps a pair that doesn't open                       | Right, both. Never split (section 4); PR 2 repairs the pair at sign-in                                                                                                                                              |
+| 4   | An account key replaced elsewhere strands the kept key                                                          | Right. It is under the settings key now, which outlives rotations (section 3)                                                                                                                                       |
+| 5   | Converting could overwrite its own source                                                                       | Right. A new folder, and nothing of ours in the old one                                                                                                                                                             |
+| 6   | The password doesn't prove a way back                                                                           | Right. Three words of the phrase as well                                                                                                                                                                            |
+| 7   | Leaving the iPhone's Files app can delete unsent edits                                                          | Right, and worse than it said: the iPhone has no way to keep them. E9 decides, before the lock ships                                                                                                                |
+| 8   | Waiting uploads can stay readable or be lost                                                                    | Right for the iPhone. **Not for Android:** an upload whose reservation ran out starts again from its copy, which stays until the file has landed (`data/TransferQueue.kt` 109, 518-536). Both get the sealed source |
+| 9   | A start while locked could delete what is waiting                                                               | Right. "Can't tell" stops every cleanup                                                                                                                                                                             |
+| 10  | Another app's save can arrive after the lock                                                                    | Right. That file's key is made when it is opened and kept until it is closed                                                                                                                                        |
+| 11  | Closing the viewers throws unsaved work away                                                                    | Right. Locking has its own path                                                                                                                                                                                     |
+| 12  | A timer in the app doesn't lock its other parts                                                                 | Right. One counter, checked before and after                                                                                                                                                                        |
+| 13  | Finishing a keep needs more than moving a file                                                                  | Right. It is finished at the next unlock                                                                                                                                                                            |
+| 14  | Readable copies the list missed                                                                                 | Right. Added to section 2                                                                                                                                                                                           |
+| 15  | Restoring a backup                                                                                              | Right. A row of its own. The store that can't be opened leads to sign-in, not to trying for ever                                                                                                                    |
+| 16  | Old entries without a drive                                                                                     | Right. From the tree, or they wait                                                                                                                                                                                  |
+| 17  | The reader doesn't notice changed padding, and has a limit                                                      | The limit: right, it goes for files on the phone. The padding: **no whole-file check is added.** It holds nothing of the file, and every byte that does is checked as it is read. The test says so now              |
+| 18  | The words could be shown again at a later start without asking                                                  | Right. Part of PR 1                                                                                                                                                                                                 |
+| 19  | The session alone can do more harm than said                                                                    | Right. Section 1's table                                                                                                                                                                                            |
