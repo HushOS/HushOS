@@ -397,10 +397,18 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                 const opened = await fromRowNow(
                     node,
                     // A second look lists afresh: the key change may have gone on since the first.
-                    async (row, look) =>
-                        closed
-                            ? undefined
-                            : options.versionNow?.(row, look === 0 ? track?.listings : undefined),
+                    async (row, look) => {
+                        if (closed) return undefined;
+                        const shared = look === 0 ? track?.listings : undefined;
+                        const now = await options.versionNow?.(row, shared);
+                        const same =
+                            now?.currentVersion?.contentKeyEnvelope ===
+                            row.currentVersion?.contentKeyEnvelope;
+                        // Listed for another file before the change reached this one: listed again.
+                        if (!shared || !same || closed) return now;
+                        shared.delete(row.parentId ?? '');
+                        return options.versionNow?.(row, shared);
+                    },
                     ({ currentVersion }) => {
                         if (closed) throw new Error('Cancelled.');
                         return rpc('driveDownloadOpen', {

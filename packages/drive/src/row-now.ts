@@ -15,7 +15,7 @@ const LOOKS = 2;
 /*
  * How good a version's verdict is, worst first: a row read again is taken only with one at least as
  * good, so a server can't put other bytes under the mark the person saw. A clean verdict takes only
- * itself or better.
+ * itself or better, and a re-sealed one no record that couldn't be checked.
  */
 const STANDING: Record<RecordIntegrity, number> = {
     'key-conflict': 0,
@@ -24,8 +24,8 @@ const STANDING: Record<RecordIntegrity, number> = {
     'former-member': 3,
     'unknown-signer': 4,
     unsigned: 5,
-    resealed: 6,
-    unchecked: 7,
+    unchecked: 6,
+    resealed: 7,
     'saved-from-link': 8,
     seen: 9,
     verified: 10,
@@ -36,11 +36,28 @@ function standing(row: DriveNode) {
     // Not checked where it was drawn (a link's): as good as a record nobody could check.
     return STANDING[integrity?.version ?? 'unchecked'];
 }
+/* Who wrote a version: its writer, not whoever locked it again in a key change. */
+const writerOf = (row: DriveNode) => {
+    const version = row.currentVersion;
+    return version?.rekey?.origin.signer?.id ?? version?.signer?.id ?? null;
+};
+
+/*
+ * Whether `now`, the row read again, may stand for `shown`: its version's check is in and no worse,
+ * and its writer is the same, or it is this person (`self`), whose own key change re-signs in a
+ * personal drive what it re-keys (no server can sign as them).
+ */
+export function checkedAsShown(shown: DriveNode, now: DriveNode, self: string | null) {
+    const is = standing(now);
+    if (is === undefined || is < (standing(shown) ?? STANDING.unchecked)) return false;
+    const writer = writerOf(now);
+    return writer === writerOf(shown) || (self !== null && now.currentVersion?.signer?.id === self);
+}
 
 /*
  * `read` from the row, and from the row as the server has it now where its content key doesn't open:
- * only while that brings another envelope, written by the same person, whose check is in and no worse
- * than the row's. Otherwise what the row says is what is said.
+ * only while that brings another envelope of the same version. Otherwise what the row says is what is
+ * said. `rowNow` answers only a row that may stand for the one shown (`checkedAsShown`).
  */
 export async function fromRowNow<T>(
     node: DriveNode,
@@ -57,15 +74,10 @@ export async function fromRowNow<T>(
             const now = await rowNow(row, looks).catch(() => undefined);
             const sealed = now?.currentVersion;
             const tried = row.currentVersion;
-            const was = standing(node);
-            const is = now && standing(now);
             if (
                 !now ||
                 sealed?.id !== tried?.id ||
-                sealed?.contentKeyEnvelope === tried?.contentKeyEnvelope ||
-                (sealed?.signer?.id ?? null) !== (tried?.signer?.id ?? null) ||
-                is === undefined ||
-                is < (was ?? STANDING.unchecked)
+                sealed?.contentKeyEnvelope === tried?.contentKeyEnvelope
             )
                 throw error;
             row = now;

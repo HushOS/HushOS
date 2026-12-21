@@ -76,7 +76,7 @@ import {
 import { MAX_FOLDER_BATCH, ROOT_NAME } from './protocol';
 import { createKeptPass } from './kept';
 import { rotationParts } from './rotation-parts';
-import { fromRowNow } from './row-now';
+import { checkedAsShown, fromRowNow } from './row-now';
 import { holdFolder, takeFolders } from './walk-holds';
 import { createWalkPages, type UnopenedItem } from './walk-pages';
 import {
@@ -3396,7 +3396,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /*
      * The version of a file a row names as the server has it now, checked, for one whose content key
      * didn't open (row-now.ts): often the file's current one still, or an earlier one picked, or one
-     * replaced since. An earlier one only as Versions lists and checks it.
+     * replaced since. An earlier one only as Versions lists and checks it. Undefined when it isn't
+     * there, or may not stand for the row (checkedAsShown).
      */
     async function versionNow(
         node: DriveNode,
@@ -3410,11 +3411,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             if (!version) return undefined;
             const metadata = now.integrity === PENDING ? null : (now.integrity?.metadata ?? null);
             const integrity = metadata && { metadata, version: version.integrity };
-            return { ...now, currentVersion: version, content: node.content, integrity };
-        }
-        if (now.integrity === PENDING)
+            now = { ...now, currentVersion: version, content: node.content, integrity };
+        } else if (now.integrity === PENDING)
             now = { ...now, integrity: (await verify([now])).get(now.id) ?? null };
-        return now;
+        return checkedAsShown(node, now, currentUserId) ? now : undefined;
     }
 
     /*

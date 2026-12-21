@@ -27,7 +27,7 @@ import { DriveApiError, type DriveApi, type NodeView } from './api';
 import { createDriveClient, versionEnvelopeOf, type DriveNode, type Rpc } from './client';
 import { createDownloadManager } from './downloads';
 import { MAX_FOLDER_BATCH } from './protocol';
-import { fromRowNow } from './row-now';
+import { checkedAsShown, fromRowNow } from './row-now';
 import * as server from './server';
 
 /*
@@ -421,6 +421,39 @@ describe.each(['ended', 'under way'] as const)('with the key change %s', (how) =
         expect(await finish()).toEqual({ 'photo.txt': 'Lofoten' });
     });
 
+    /*
+     * Another person wrote it; this person's walk locks it again and, in a personal drive, signs it as
+     * theirs. The row read again names them, not the writer: it may stand for the row all the same.
+     */
+    test('a file someone else wrote opens from its old row after this person’s walk', async () => {
+        const photo = await file(photos, 'photo.txt', 'Lofoten');
+        const sam = await createTestAccount();
+        const signer = await createTestIdentity(sam.userId);
+        const current = signer.publicKey && Buffer.from(signer.publicKey).toString('base64url');
+        trusted = { [sam.userId]: { current, retired: [] } };
+        const version = photo.currentVersion!;
+        const statement = versionStatement({
+            workspaceId: owner.workspaceId,
+            nodeId: photo.id,
+            versionId: version.id,
+            objectId: version.objectId,
+            contentSuite: 3,
+            contentKeyEnvelope: raw(version.contentKeyEnvelope),
+        });
+        await rows('update file_versions set signer = $1, signature = $2 where id = $3', [
+            sam.userId,
+            signer.sign(statement),
+            version.id,
+        ]);
+        const { read, row, finish } = await behind(how, photo);
+        expect([row.integrity, row.currentVersion?.signer?.id]).toMatchObject([
+            { version: 'verified' },
+            sam.userId,
+        ]);
+        expect(await read(row)).toBe('Lofoten');
+        expect(await finish()).toEqual({ 'photo.txt': 'Lofoten' });
+    });
+
     test('an earlier version opens too, and one replaced since', async () => {
         const first = await file(photos, 'photo.txt', 'Lofoten');
         const second = await file(photos, 'photo.txt', 'Svolvær', first);
@@ -651,6 +684,24 @@ describe.each(['ended', 'under way'] as const)('with the key change %s', (how) =
         await expect(newVersion(mine, row)).rejects.toMatchObject({ code: 'stale' });
         expect(await finish()).toEqual({ 'photo.txt': 'Lofoten' });
     });
+});
+
+/* What a row read again may stand for: no worse a check, and the same writer or this person. */
+test('a re-sealed record isn’t stood for by one that couldn’t be checked, nor a writer by another', () => {
+    const row = (version: string, signer: string, origin?: string) =>
+        ({
+            currentVersion: {
+                signer: { id: signer },
+                rekey: origin ? { origin: { signer: { id: origin } } } : null,
+            },
+            integrity: { metadata: 'verified', version },
+        }) as unknown as NodeView & DriveNode;
+    expect(checkedAsShown(row('resealed', 'sam'), row('unchecked', 'sam'), null)).toBe(false);
+    expect(checkedAsShown(row('resealed', 'sam'), row('verified', 'sam'), null)).toBe(true);
+    // Locked again by Maya's walk in a family folder: still Sam's.
+    expect(checkedAsShown(row('verified', 'sam'), row('verified', 'maya', 'sam'), null)).toBe(true);
+    expect(checkedAsShown(row('verified', 'sam'), row('verified', 'maya'), null)).toBe(false);
+    expect(checkedAsShown(row('verified', 'sam'), row('verified', 'maya'), 'maya')).toBe(true);
 });
 
 /* A server that answers with another wrapped key each time, none of which opens. */

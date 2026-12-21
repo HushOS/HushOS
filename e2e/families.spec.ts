@@ -1441,6 +1441,12 @@ test.describe.serial('a member’s moves in a family folder', () => {
 
     test('a file opened as the key change passes it shows what it holds, and never says it can’t', async () => {
         test.setTimeout(300_000);
+        // Written by Sam, and locked again by Maya's walk: still Sam's, and his to open as his.
+        await openFamilyFolder(sam, family, 'Family');
+        await openSubfolder(sam, 'Trips');
+        await openSubfolder(sam, 'Later');
+        await openSubfolder(sam, 'Album');
+        await upload(sam, 'sams.txt', 'Written by Sam\n');
         // The only browser of the family: it walks the change itself.
         await sam.page.goto('/');
         await openFamilyPage(maya, groupPath, family);
@@ -1476,7 +1482,7 @@ test.describe.serial('a member’s moves in a family folder', () => {
         await openSubfolder(maya, 'Trips');
         await openSubfolder(maya, 'Later');
         await openSubfolder(maya, 'Album');
-        const row = fileRow(maya.page, 'photo.txt');
+        const row = fileRow(maya.page, 'sams.txt');
         photo = (await row.getAttribute('data-node-id'))!;
         await maya.page.evaluate(() => {
             const said = () => document.body.innerText.includes('can’t be shown');
@@ -1486,11 +1492,11 @@ test.describe.serial('a member’s moves in a family folder', () => {
         });
         drawn.done();
         await passed.reached;
-        await row.getByRole('link', { name: 'photo.txt' }).click();
+        await row.getByRole('link', { name: 'sams.txt' }).click();
         const dialog = maya.page.locator('[data-slot=dialog-content]');
-        await expect(dialog).toContainText(/Lofoten|can’t be shown/);
+        await expect(dialog).toContainText(/Written by Sam|can’t be shown/);
         pressed.done();
-        await expect(dialog).toContainText('Lofoten');
+        await expect(dialog).toContainText('Written by Sam');
         await expect(maya.page.locator('html')).not.toHaveAttribute('data-said');
         await maya.page.unrouteAll({ behavior: 'ignoreErrors' });
     });
