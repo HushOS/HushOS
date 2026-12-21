@@ -1,0 +1,117 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_3ef05cb81bb8da 1114
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/SettingsMark.kt
+  s_4677cab5ae2f49::t_4772e6f3bd65bc 15,17,20,23
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Links.kt
+  s_4677cab5ae2f49::t_c630e64de40def 68
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Names.kt
+  s_4677cab5ae2f49::t_940474f3ae6a86 33
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/NodeCache.kt
+  s_4677cab5ae2f49::t_769f277c9ab76d 196,217
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/ContactGuard.kt
+  s_4677cab5ae2f49::t_d6d41d9c9fbebc 40
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/ContactTrust.kt
+  s_4677cab5ae2f49::t_7ccab64427ffb4 476,533
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/Contacts.kt
+  s_4677cab5ae2f49::t_c45d26d0c23720 548-549,585
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/Integrity.kt
+  s_4677cab5ae2f49::t_6b99c746d10e58 499
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultFamilies.kt
+  s_4677cab5ae2f49::t_1a81fd94d9caad 312
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_cbb1c72a15ca86 2954
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/StopWords.kt
+  s_4677cab5ae2f49::t_6d29e8814c3bb0 30-31
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/ContactsUi.kt
+  s_4677cab5ae2f49::t_2b2182ddcc7fa5 220-221,227,236,301,306,308,311
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/ShareOpenTest.kt
+  s_4677cab5ae2f49::t_4902905a77f2db 111
+apps/android/app/src/test/kotlin/com/hushos/app/data/trust/ContactTrustTest.kt
+  s_4677cab5ae2f49::t_f289a523efd56f 155
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_58b0962659b1bc 715
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/StopWordsTest.kt
+  s_4677cab5ae2f49::t_e67b4187b2af1b 14-15,17-18
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_4fca67bb613d88 1047
+apps/ios/App/Sharing/Contacts.swift
+  s_4677cab5ae2f49::t_b5634867c395a4 153,161,169,178,294,302,304,307
+apps/ios/Files/FileProviderExtension.swift
+  s_4677cab5ae2f49::t_5281b99c0d9a9d 299,301
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DiskSaves.swift
+  s_4677cab5ae2f49::t_01ba7e7f34a639 172
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Links.swift
+  s_4677cab5ae2f49::t_0c5f0257ae2420 30,514
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/ContactGuard.swift
+  s_4677cab5ae2f49::t_3629d253de0e18 32
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Contacts.swift
+  s_4677cab5ae2f49::t_b00c866b7cf9d3 111,198,202
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Integrity.swift
+  s_4677cab5ae2f49::t_1976f24ab2f2c4 160
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/RollbackMarks.swift
+  s_4677cab5ae2f49::t_93fbd1a1cc39a8 34-35,373,393
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Trust.swift
+  s_4677cab5ae2f49::t_aac6c922a7c672 570,634
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/ContactGuardTests.swift
+  s_4677cab5ae2f49::t_f4f0839fdceac6 1396,1400
+apps/ios/Share/SaveModel.swift
+  s_4677cab5ae2f49::t_7daf59fee8eb64 76
+apps/web/src/components/app/release-notice.tsx
+  s_4677cab5ae2f49::t_9b56d277072c48 25-26
+apps/web/src/components/drive/account-changed.tsx
+  s_4677cab5ae2f49::t_fd5d950efe089c 131,138,150
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_4677cab5ae2f49::t_7ea196cd6de5bc 750,790,851,913,1372-1373,1526,1619,1675,1809-1810
+apps/web/src/components/drive/sharing/unverified-mark.tsx
+  s_4677cab5ae2f49::t_b390534d0cd28a 253
+apps/web/src/lib/api.server.ts
+  s_4677cab5ae2f49::t_21c6eb112e2931 84
+apps/web/src/lib/drive/space-registry.ts
+  s_4677cab5ae2f49::t_d336ce8f78d5f2 27
+apps/web/src/lib/trust/contact-guard.ts
+  s_4677cab5ae2f49::t_4306575916d11f 116
+apps/web/src/lib/trust/contacts.first-use.test.ts
+  s_4677cab5ae2f49::t_349fef848b2409 1126,1164
+apps/web/src/lib/trust/contacts.ts
+  s_4677cab5ae2f49::t_98eea7fd899900 252,591,848,1714,1859,1865,1991
+apps/web/src/lib/trust/rollback-marks.ts
+  s_4677cab5ae2f49::t_83b0e6ff3a3a87 69,81,414
+apps/web/src/routes/__root.tsx
+  s_4677cab5ae2f49::t_67b92d2e253544 145,151
+docs/editing-design.md
+  s_4677cab5ae2f49::t_95c45dc51e184f 406
+docs/integrity-design.md
+  s_4677cab5ae2f49::t_7b9d0f8bebcd74 223-224
+docs/optional-verification.md
+  s_4677cab5ae2f49::t_5d45ed941191bd 88,141,348,366,387,391,393,401,403,405
+e2e/first-use.spec.ts
+  s_4677cab5ae2f49::t_3ac980401d4991 143
+packages/auth/src/device-step.ts
+  s_4677cab5ae2f49::t_37de737b648d00 336
+packages/billing/src/provider.ts
+  s_4677cab5ae2f49::t_515827895f9b27 120,126
+packages/drive/src/mirror.ts
+  s_4677cab5ae2f49::t_73862bbec32f22 94
+packages/drive/src/save-runs.ts
+  s_4677cab5ae2f49::t_2beb306a4f9da5 104
+packages/drive/src/trust.ts
+  s_4677cab5ae2f49::t_f781570536260e 59
+packages/groups/src/server.ts
+  s_4677cab5ae2f49::t_55c4b06a61608a 2546,2710
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4066354a572ecb9b306aa75e11b7e3e9009e0679",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
