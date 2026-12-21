@@ -1,0 +1,25 @@
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_44d6bc3059f3f7 775
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_28e1a4eee00a75 3750-3762
+packages/db/src/growth.test.ts
+  s_4677cab5ae2f49::t_1f26e8eb599050 4-12,16,196-304
+packages/db/src/growth.ts
+  s_4677cab5ae2f49::t_5316b2c72c8331 1,124-181,186,233,243,268-271,273-276,288-291,294-295,299-304,311-313
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3923aee8b8b7ffb47675c4eb579f369225837de6",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
