@@ -702,6 +702,10 @@ test('a re-sealed record isn’t stood for by one that couldn’t be checked, no
     expect(checkedAsShown(row('verified', 'sam'), row('verified', 'maya', 'sam'), null)).toBe(true);
     expect(checkedAsShown(row('verified', 'sam'), row('verified', 'maya'), null)).toBe(false);
     expect(checkedAsShown(row('verified', 'sam'), row('verified', 'maya'), 'maya')).toBe(true);
+    // Re-keyed by this person's own walk over Bob's record: Bob's, not theirs, and not Sam's.
+    expect(checkedAsShown(row('verified', 'sam'), row('verified', 'maya', 'bob'), 'maya')).toBe(
+        false,
+    );
 });
 
 /* A server that answers with another wrapped key each time, none of which opens. */

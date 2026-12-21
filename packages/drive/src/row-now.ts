@@ -44,14 +44,18 @@ const writerOf = (row: DriveNode) => {
 
 /*
  * Whether `now`, the row read again, may stand for `shown`: its version's check is in and no worse,
- * and its writer is the same, or it is this person (`self`), whose own key change re-signs in a
- * personal drive what it re-keys (no server can sign as them).
+ * and its writer is the same, or it is this person (`self`) with no other writer behind them: their
+ * own key change re-signs in a personal drive what it re-keys, keeping no origin (no server can sign
+ * as them).
  */
 export function checkedAsShown(shown: DriveNode, now: DriveNode, self: string | null) {
     const is = standing(now);
     if (is === undefined || is < (standing(shown) ?? STANDING.unchecked)) return false;
     const writer = writerOf(now);
-    return writer === writerOf(shown) || (self !== null && now.currentVersion?.signer?.id === self);
+    // This person's own signature only where it is the record's: a re-keyed one names another writer.
+    const own =
+        self !== null && !now.currentVersion?.rekey && now.currentVersion?.signer?.id === self;
+    return writer === writerOf(shown) || own;
 }
 
 /*
