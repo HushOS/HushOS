@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import {
+    behindRow,
     closeDatabase,
     createTestFamily,
     hybridSignerFromSeed,
@@ -1172,7 +1173,8 @@ describe('identity succession', () => {
 });
 
 describe('the settings key in a master-key rotation', () => {
-    test('is re-wrapped with the root when the account has one, and only then', async () => {
+    /* An account signed in on one device, and a change of its password or root as that device sends it. */
+    async function account() {
         const workspaceId = randomUUID();
         const created = await auth.registerAccount({
             enrollmentTokenHash: await verifiedEnrollment('settings-key@hushos.test'),
@@ -1241,18 +1243,60 @@ describe('the settings key in a master-key rotation', () => {
                           ]
                         : undefined,
             });
+        const session = { userId: user.id, credentialVersion: 1, sessionTokenHash };
+        return { change, session };
+    }
+
+    test('is re-wrapped with the root when the account has one, and only then', async () => {
+        const { change, session } = await account();
         const rewrapped = { nonce: bytes(24), ciphertext: bytes(48) };
         // No key stored yet: a rotation carrying one would invent it.
         expect(await change('master-key', rewrapped)).toBe(false);
-        await auth.putSettingsKey({ userId: user.id, nonce: bytes(24), ciphertext: bytes(48) });
+        await auth.putSettingsKey({ ...session, nonce: bytes(24), ciphertext: bytes(48) });
         // A key stored and not carried along would stay sealed under a root that is gone.
         expect(await change('master-key', undefined)).toBe(false);
         // A password change keeps the root, so it has no settings key to carry.
         expect(await change('password', rewrapped)).toBe(false);
         expect(await change('master-key', rewrapped)).toBe(true);
-        const now = await auth.getSettingsKey(user.id);
+        const now = await auth.getSettingsKey(session.userId);
         expect(now?.ciphertext.equals(rewrapped.ciphertext)).toBe(true);
         expect(now?.nonce.equals(rewrapped.nonce)).toBe(true);
+    });
+
+    /*
+     * The first key, sent by another tab while the root is being changed: the change has looked,
+     * found none to carry, and is not finished. Stored after it, the key would be wrapped under
+     * the old root, which nobody has any more, and no other could ever be stored in its place.
+     */
+    test('is refused when a rotation that found none finished first', async () => {
+        const { change, session } = await account();
+        let saving: Promise<unknown> | undefined;
+        const changed = await behindRow(
+            // The change writes here first, just after it looked for a settings key.
+            {
+                text: 'select 1 from opaque_credentials where user_id = $1 for update',
+                values: [session.userId],
+            },
+            () => change('master-key', undefined),
+            async (held) => {
+                saving = auth.putSettingsKey({
+                    ...session,
+                    nonce: bytes(24),
+                    ciphertext: bytes(48),
+                });
+                // It waits for the change, at whichever statement of its own.
+                await expect
+                    .poll(
+                        async () =>
+                            (await held.waitingOn('"users"')) ||
+                            (await held.waitingOn('"account_settings_keys"')),
+                    )
+                    .toBe(true);
+            },
+        );
+        expect(changed).toBe(true);
+        expect(await saving).toBe('session');
+        expect(await auth.getSettingsKey(session.userId)).toBeNull();
     });
 });
 
