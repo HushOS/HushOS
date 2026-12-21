@@ -662,7 +662,9 @@ export class RotationRefusedError extends Error {
  * A key change that gave new keys to everything it could, but for items with a share or link: those
  * wait for the family folder's list of shares, which only a manager's device can put right. `here`:
  * this device can, but someone else's writes kept coming first. Nothing failed, and nothing of it
- * ended: the change goes on from here the next time it is walked.
+ * ended: the change goes on from here the next time it is walked. Elsewhere the words hold whether
+ * a manager's device repairs the list or, having read it as fine, just finishes the change: this
+ * device goes on refusing the list until it is written again, and lists nothing meanwhile.
  */
 export class RotationWaitsError extends Error {
     override name = 'RotationWaitsError';
@@ -670,7 +672,7 @@ export class RotationWaitsError extends Error {
         super(
             here
                 ? 'HushOS finishes it on this device the next time it checks the family.'
-                : 'A manager’s device finishes it the next time they open the family.',
+                : 'A manager’s device gives the shared items their new keys. Until the family’s list of shares is written again, this device can’t share from this folder or end a share in it. A manager can, from their device.',
         );
     }
 }

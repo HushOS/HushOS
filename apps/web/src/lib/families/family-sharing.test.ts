@@ -287,6 +287,19 @@ describe('a mark and the document’s number', () => {
         writeMark(USER, WS, { seen: [row(2, 4)], documentVersion: 3 }, true);
         expect(stored()?.documentVersion).toBe(4);
     });
+
+    test('keeps its number through a tab of an earlier release writing the mark back without it', () => {
+        writeMark(USER, WS, { seen: [row(2, 4)], documentVersion: 4 }, true);
+        // What such a tab writes: the rows alone.
+        localStorage.setItem(
+            `hushos.family-shares-mark:${USER}:${WS}`,
+            JSON.stringify({ seen: [row(2, 5)] }),
+        );
+        expect(readMark(USER, WS)).toEqual({ seen: [row(2, 5)], documentVersion: 4 });
+        // And it goes at a sign-out like the rest.
+        signedOutElsewhere();
+        expect(localStorage.getItem(`hushos.family-shares-number:${USER}:${WS}`)).toBeNull();
+    });
 });
 
 describe('what a repair of the list tells the manager whose device made it', () => {

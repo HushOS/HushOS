@@ -706,6 +706,10 @@ describe('a walk of several batches', () => {
         expect(waits).toBeInstanceOf(RotationWaitsError);
         // This person doesn't manage the family (no `live`): a manager's device finishes it.
         expect((waits as RotationWaitsError).here).toBe(false);
+        // True on this device whether a manager's repairs the list or just finishes the change.
+        expect((waits as RotationWaitsError).message).toBe(
+            'A manager’s device gives the shared items their new keys. Until the family’s list of shares is written again, this device can’t share from this folder or end a share in it. A manager can, from their device.',
+        );
         expect(h.sent).toEqual(['n1', 'n3']);
         // Nothing judged by a list this device refused, and its mark stays where it was.
         expect(h.stored()).toEqual(at(10));

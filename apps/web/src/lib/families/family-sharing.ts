@@ -59,16 +59,33 @@ onSignedOutElsewhere(() => {
     unwritten.clear();
     try {
         for (const key of Object.keys(localStorage))
-            if (/^hushos\.family-shares-(mark|pending):/.test(key)) localStorage.removeItem(key);
+            if (/^hushos\.family-shares-(mark|number|pending):/.test(key))
+                localStorage.removeItem(key);
     } catch {
         // No storage to clear.
     }
 });
 
+/*
+ * The document number of the mark (FamilySharesMark.documentVersion) is also kept under a key of its
+ * own, which a tab of a release from before it never writes: such a tab writes the mark back without
+ * it, and with the number gone this browser could no longer tell a list written out of turn from an
+ * older copy. Only ever raised. What an old tab still costs: the rows it writes may be from a list
+ * taken at a later number than this key says, so a later list may read as out of turn where it is
+ * older, and is repaired (never taken as it is) by a manager's device.
+ */
+const NUMBER = 'hushos.family-shares-number:';
+function storedNumber(userId: string, workspaceId: string) {
+    const value = Number(localStorage.getItem(`${NUMBER}${userId}:${workspaceId}`));
+    return Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
 function storedMark(userId: string, workspaceId: string): FamilySharesMark | null {
     try {
         const stored = localStorage.getItem(`hushos.family-shares-mark:${userId}:${workspaceId}`);
-        return stored ? (JSON.parse(stored) as FamilySharesMark) : null;
+        if (!stored) return null;
+        const mark = JSON.parse(stored) as FamilySharesMark;
+        const number = Math.max(mark.documentVersion ?? 0, storedNumber(userId, workspaceId));
+        return number > 0 ? { ...mark, documentVersion: number } : mark;
     } catch {
         return null;
     }
@@ -117,10 +134,16 @@ export function writeMark(
             return;
         }
         try {
+            const mark = withWrites(storedMark(userId, workspaceId), mine);
             localStorage.setItem(
                 `hushos.family-shares-mark:${userId}:${workspaceId}`,
-                JSON.stringify(withWrites(storedMark(userId, workspaceId), mine)),
+                JSON.stringify(mark),
             );
+            if ((mark?.documentVersion ?? 0) > storedNumber(userId, workspaceId))
+                localStorage.setItem(
+                    `${NUMBER}${userId}:${workspaceId}`,
+                    String(mark!.documentVersion),
+                );
         } catch {
             // Storage refused (full, private browsing): kept in this tab, which goes on judging by
             // it, and written with the next mark that is.
