@@ -1,0 +1,23 @@
+.github/workflows/advisories.yml
+  s_4677cab5ae2f49::t_99d4c400fadad0 1-49
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_cefd7ae0326421 705-715
+osv-scanner.toml
+  s_4677cab5ae2f49::t_33f86461f27c3c 1-46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2ece495680ba5cee29b9563a7942e2cfa2be9c64",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
