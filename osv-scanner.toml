@@ -1,6 +1,6 @@
 # Known advisories that .github/workflows/advisories.yml does not fail on. Each says why it cannot
-# hurt HushOS and ends on a date: from then on the scan fails again until someone has looked. To
-# add one, find out what uses the package (`bun why <name>`, `cargo tree -i <name>`) and whether
+# hurt HushOS and ends on a date: from then on the scan fails again until someone has looked. Only
+# one whose fix is already in the version here needs no date. To add one, find out what uses the package (`bun why <name>`, `cargo tree -i <name>`) and whether
 # that code can be reached, and give it three months at most. An upgrade is better than a line here.
 
 # Development tools only: neither the web app, the worker nor the relay ships them.
@@ -15,32 +15,55 @@ reason = "2026-12-22: only cmake-js uses it, to build the fuzzer (@jazzer.js) fr
 
 [[IgnoredVulns]]
 id = "GHSA-37g9-w4hg-h9qr"
-ignoreUntil = 2027-03-22
+effectiveUntil = 2027-03-22
 reason = "2026-12-22: ws, in the e-mail template preview (react-email), a server on the developer's own machine. Goes with its next upgrade."
 
 [[IgnoredVulns]]
 id = "GHSA-c8pq-854x-25q2"
-ignoreUntil = 2027-03-22
+effectiveUntil = 2027-03-22
 reason = "2026-12-22: engine.io, in the e-mail template preview (react-email), a server on the developer's own machine. Goes with its next upgrade."
 
 [[IgnoredVulns]]
 id = "GHSA-v775-f652-7rv6"
-ignoreUntil = 2027-03-22
+effectiveUntil = 2027-03-22
 reason = "2026-12-22: engine.io, as above."
 
 # The Rust core. Both come with opaque-ke 4.0.1, which pins the versions below the fixed ones.
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0620"
-ignoreUntil = 2027-03-22
+effectiveUntil = 2027-03-22
 reason = "2026-12-22: curve25519-dalek 4.1.3 multiplies wrongly in its AVX-512 code, which a stable compiler leaves out, and everything shipped is built with one. Phones and Apple silicon have no AVX-512 at all."
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0387"
-ignoreUntil = 2027-03-22
+effectiveUntil = 2027-03-22
 reason = "2026-12-22: crypto-bigint 0.5.5, whose big-number arithmetic is not constant-time. It comes with elliptic-curve; sign-in runs on Ristretto255, whose arithmetic is curve25519-dalek's, so none of it handles a secret."
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0374"
-ignoreUntil = 2027-03-22
+effectiveUntil = 2027-03-22
 reason = "2026-12-22: basic-toml is unmaintained, not vulnerable. It reads askama's settings while uniffi's code generator is compiled."
+
+# Fixed here already. xlsx is SheetJS's own 0.20.3 (vendor/), which npm never got, so the scanner
+# can't compare its version and names every advisory there ever was.
+
+[[IgnoredVulns]]
+id = "GHSA-5pgg-2g8v-p4x9"
+reason = "2026-12-22: fixed in xlsx 0.20.2."
+
+[[IgnoredVulns]]
+id = "GHSA-4r6h-8v6p-xvw6"
+reason = "2026-12-22: fixed in xlsx 0.19.3."
+
+[[IgnoredVulns]]
+id = "GHSA-3x9f-74h4-2fqr"
+reason = "2026-12-22: fixed in xlsx 0.17.0."
+
+[[IgnoredVulns]]
+id = "GHSA-8vcr-vxm8-293m"
+reason = "2026-12-22: fixed in xlsx 0.17.0."
+
+[[IgnoredVulns]]
+id = "GHSA-g973-978j-2c3p"
+reason = "2026-12-22: fixed in xlsx 0.17.0."
