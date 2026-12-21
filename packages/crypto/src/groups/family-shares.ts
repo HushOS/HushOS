@@ -450,8 +450,17 @@ export function parseFamilyShares(statement: Uint8Array): FamilySharesList {
     return list;
 }
 
-/* A verified list, with its statement's digest (the next version's previousDigest). */
-export type VerifiedFamilyShares = { list: FamilySharesList; digest: string };
+/*
+ * A verified list, with its statement's digest (the next version's previousDigest) and the number
+ * of the document it was opened as: what the envelope is sealed to, so nobody without the folder's
+ * key gives a list another, and the server adds one at every write of it. Left out only where no
+ * document was opened (the key-change rules on their own).
+ */
+export type VerifiedFamilyShares = {
+    list: FamilySharesList;
+    digest: string;
+    documentVersion?: number;
+};
 
 /*
  * The list a sealed document holds, verified: canonical, for this family and
@@ -463,6 +472,8 @@ export async function verifyFamilyShares(input: {
     rosters: ReadonlyMap<number, Roster>;
     workspaceId: string;
     document: unknown;
+    /* The number it was opened under, never the one the server names beside it. */
+    documentVersion?: number;
 }): Promise<VerifiedFamilyShares> {
     requireAccepted(input.chain);
     const bad = () => new CryptoError('This folder’s list of shares could not be checked.');
@@ -494,7 +505,13 @@ export async function verifyFamilyShares(input: {
         !(await signedUnder(roster, list.writerUserId, statement, document))
     )
         throw bad();
-    return { list, digest: await digest(statement) };
+    return {
+        list,
+        digest: await digest(statement),
+        ...(input.documentVersion === undefined
+            ? {}
+            : { documentVersion: integer(input.documentVersion, 'document version') }),
+    };
 }
 
 /*
@@ -543,7 +560,16 @@ export async function writeFamilyShares(input: {
     };
     if (!(await signedUnder(input.chain.roster, input.writerUserId, statement, document)))
         throw new CryptoError('These are not your keys on the family’s member list.');
-    return { document, verified: { list, digest: await digest(statement) } };
+    // Stored over the document `current` was opened as, or as the folder's first.
+    const over = input.current ? input.current.documentVersion : 0;
+    return {
+        document,
+        verified: {
+            list,
+            digest: await digest(statement),
+            ...(over === undefined ? {} : { documentVersion: over + 1 }),
+        },
+    };
 }
 
 /* Entries each digest once, sorted by it: one digest for two items or recipients is refused. */
@@ -598,6 +624,7 @@ export async function readFamilyShares(input: {
     rosters: ReadonlyMap<number, Roster>;
     workspaceId: string;
     document: unknown;
+    documentVersion?: number;
 }): Promise<FamilyListRead> {
     if (input.document === null || input.document === undefined) return null;
     try {
@@ -623,7 +650,7 @@ export function servedEnvelopeBytes(envelope: string) {
  * have seen: one more than the larger of the served document's version
  * (`served.version`, which moves with every write of the list, so it is never
  * below the list's own version) and the newest list version in this device's
- * mark. It names as its previous the newest list in the mark when it is that
+ * mark that a list could have (outOfReach). It names as its previous the newest list in the mark when it is that
  * list's very next version (so this device, and any that saw the same, read
  * it as following on); otherwise the SHA-256 of the served envelope's bytes,
  * naming what it replaced, and every other device reads it across versions it
@@ -639,10 +666,7 @@ export async function replaceFamilyShares(input: {
     signer: HybridSigningKey;
     signerMlDsaPublicKey: Uint8Array;
 }) {
-    const newest = (input.mark?.seen ?? []).reduce<FamilySharesMark['seen'][number] | null>(
-        (best, row) => (!best || row[1] > best[1] ? row : best),
-        null,
-    );
+    const newest = newestSeen(input.mark, input.served?.version);
     const version = Math.max(input.served?.version ?? 0, newest?.[1] ?? 0) + 1;
     const previousDigest =
         version === 1
@@ -666,6 +690,7 @@ export async function replaceFamilyShares(input: {
                       entries: [],
                   },
                   digest: previousDigest,
+                  documentVersion: input.served?.version ?? 0,
               };
     return writeFamilyShares({
         chain: input.chain,
@@ -692,8 +717,22 @@ export async function replaceFamilyShares(input: {
  * what its last writer claims.
  */
 export type FamilySharesMark = {
-    seen: [rosterVersion: number, listVersion: number, digest: string, records: string[] | null][];
+    seen: SeenRow[];
+    /*
+     * The highest document number a list was taken at, written with the rows in one value. What is
+     * written later has a higher one, whatever version its writer gives the list: so a list behind
+     * the newest seen, under a higher number than this, is no replay but a list someone with the
+     * folder's key wrote out of turn (freshness). Missing from a mark kept before it was, which can’t
+     * tell the two apart and takes neither.
+     */
+    documentVersion?: number;
 };
+type SeenRow = [
+    rosterVersion: number,
+    listVersion: number,
+    digest: string,
+    records: string[] | null,
+];
 /* The most roster versions a mark remembers: the newest 64. */
 const MARK_ENTRIES = 64;
 /*
@@ -708,6 +747,21 @@ export const UNLINKED_LIST =
     'The server sent a list of this folder’s shares that does not follow the one this device saw.';
 export const GAP_WRITER_LEFT =
     'This folder’s list of shares was last written by someone no longer in the family, after versions this device never saw.';
+/*
+ * What a manager's device puts right (repairFamilyShares): a list someone with the folder's key
+ * wrote, that doesn't follow what this device saw. Never OLDER_LIST, which a server can bring about
+ * on its own by serving an earlier copy.
+ */
+export const REPAIRABLE_LISTS: ReadonlySet<string> = new Set([UNLINKED_LIST, GAP_WRITER_LEFT]);
+export const ONLY_MANAGERS_REPAIR = 'A manager’s device puts this folder’s list of shares right.';
+/*
+ * How far a list's version may be above its document's number. Both go up by one at each write of
+ * the list, and the number alone when a key change seals it again, so a list is above only where a
+ * server went back to a backup, by the writes since it. A version from further out is one its
+ * writer made up, to leave none for a next list. Measured from the number, the room is never used
+ * up: a list at the limit has its next one at the limit of the next number.
+ */
+export const LIST_VERSIONS_AHEAD = 2 ** 32;
 export const DUPLICATE_GRANT = 'The server named one share or link twice on this item.';
 
 export function checkMark(mark: unknown): FamilySharesMark {
@@ -718,7 +772,7 @@ export function checkMark(mark: unknown): FamilySharesMark {
         !Array.isArray((mark as FamilySharesMark).seen)
     )
         throw bad();
-    const seen = (mark as { seen: unknown[] }).seen;
+    const { seen, documentVersion } = mark as { seen: unknown[]; documentVersion?: unknown };
     if (seen.length > MARK_ENTRIES) throw bad();
     let total = 0;
     const out: FamilySharesMark['seen'] = [];
@@ -743,13 +797,43 @@ export function checkMark(mark: unknown): FamilySharesMark {
         ]);
     }
     if (total > MARK_RECORDS) throw bad();
-    return { seen: out };
+    return documentVersion === undefined
+        ? { seen: out }
+        : { seen: out, documentVersion: integer(documentVersion, 'document version') };
+}
+
+/* Whether a list version is one no list at this document number has (LIST_VERSIONS_AHEAD). */
+export function outOfReach(listVersion: number, documentVersion: number | undefined) {
+    return documentVersion !== undefined && listVersion > documentVersion + LIST_VERSIONS_AHEAD;
+}
+const highest = (rows: readonly SeenRow[]) =>
+    rows.reduce<SeenRow | null>((best, row) => (!best || row[1] > best[1] ? row : best), null);
+/*
+ * The rows of a mark that name a list a device could have seen: within reach of the number the mark
+ * was kept at and of the document read now (`documentVersion`). One beyond was taken before such
+ * lists were refused. A mark kept before the number was holds rows up to the document's number
+ * itself, as every list honestly written was: a server gone back to a backup since leaves those
+ * above it judging nothing, until the device takes a list again.
+ */
+export function rowsInReach(mark: FamilySharesMark | null, documentVersion: number | undefined) {
+    return (mark?.seen ?? []).filter(
+        ([, listVersion]) =>
+            (mark?.documentVersion === undefined
+                ? documentVersion === undefined || listVersion <= documentVersion
+                : !outOfReach(listVersion, mark.documentVersion)) &&
+            !outOfReach(listVersion, documentVersion),
+    );
+}
+/* The newest list seen, of those a device could have. */
+function newestSeen(mark: FamilySharesMark | null, documentVersion: number | undefined) {
+    return highest(rowsInReach(mark, documentVersion));
 }
 
 /*
  * The mark after a read of `verified` with the chain's head at `head`
  * (refused as freshness() refuses it): the row at the head's version takes
- * this list if it is newer, with its records.
+ * this list if it is newer, with its records, and the document's number moves
+ * with it. Rows at a version out of reach go.
  */
 export function markAfterRead(
     mark: FamilySharesMark | null,
@@ -757,12 +841,14 @@ export function markAfterRead(
     verified: VerifiedFamilyShares | null,
 ): FamilySharesMark {
     freshness(mark, head, verified);
-    const seen = (mark?.seen ?? []).map(
-        ([r, l, d, records]) => [r, l, d, records] as FamilySharesMark['seen'][number],
+    const seen = (verified ? rowsInReach(mark, verified.documentVersion) : (mark?.seen ?? [])).map(
+        ([r, l, d, records]): SeenRow => [r, l, d, records],
     );
-    if (!verified) return { seen };
+    const number = Math.max(mark?.documentVersion ?? 0, verified?.documentVersion ?? 0);
+    const numbered = number > 0 ? { documentVersion: number } : {};
+    if (!verified) return { seen, ...numbered };
     const at = seen.findIndex(([r]) => r === head.rosterVersion);
-    const row: FamilySharesMark['seen'][number] = [
+    const row: SeenRow = [
         head.rosterVersion,
         verified.list.listVersion,
         verified.digest,
@@ -780,42 +866,137 @@ export function markAfterRead(
         if (total + records.length > MARK_RECORDS) kept[index]![3] = null;
         else total += records.length;
     }
-    return { seen: kept };
+    return { seen: kept, ...numbered };
 }
 
 /*
  * How `verified` stands against the newest list this device has seen
  * (design 3, "Older copies"):
- * - older, none at all, or another list at that version: refused (OLDER_LIST);
+ * - none at all, or older, or another list at that version: refused. As OLDER_LIST, unless its
+ *   document's number is above every one this device took a list at: then it was written after
+ *   what this device saw, by someone with the folder's key, out of turn (UNLINKED_LIST);
+ * - at a version out of reach (LIST_VERSIONS_AHEAD): refused the same two ways;
  * - the very next version: it must name the one seen as its previous
  *   (UNLINKED_LIST), so the chain from what this device saw is unbroken;
  * - further on (versions this device never saw, so no path to check): the
  *   list's writer must be active at the chain's head (GAP_WRITER_LEFT), and
  *   the caller carries no record by someone the head marks as left unless
  *   the newest list seen held it (`gap`, with that list's records).
+ * A manager's device repairs what is UNLINKED_LIST or GAP_WRITER_LEFT (repairFamilyShares).
  */
 function freshness(
     mark: FamilySharesMark | null,
     head: Roster,
     verified: VerifiedFamilyShares | null,
 ): { gap: false } | { gap: true; seen: ReadonlySet<string> } {
-    const newest = (mark?.seen ?? []).reduce<FamilySharesMark['seen'][number] | null>(
-        (best, row) => (!best || row[1] > best[1] ? row : best),
-        null,
-    );
-    if (!newest) return { gap: false };
-    if (!verified || verified.list.listVersion < newest[1]) throw new CryptoError(OLDER_LIST);
-    if (verified.list.listVersion === newest[1]) {
-        if (verified.digest !== newest[2]) throw new CryptoError(OLDER_LIST);
+    const at = verified?.documentVersion;
+    const newest = newestSeen(mark, at);
+    if (!verified) {
+        if (newest) throw new CryptoError(OLDER_LIST);
         return { gap: false };
     }
-    if (verified.list.listVersion === newest[1] + 1) {
-        if (verified.list.previousDigest !== newest[2]) throw new CryptoError(UNLINKED_LIST);
-        return { gap: false };
+    const later =
+        at !== undefined && mark?.documentVersion !== undefined && at > mark.documentVersion;
+    if (outOfReach(verified.list.listVersion, at))
+        throw new CryptoError(
+            later || mark?.documentVersion === undefined ? UNLINKED_LIST : OLDER_LIST,
+        );
+    // What this device took was out of reach (a release that let it through): any list is past it.
+    const past = newest ? null : highest(mark?.seen ?? []);
+    if (!newest && !past) return { gap: false };
+    if (newest) {
+        const ahead = verified.list.listVersion - newest[1];
+        if (ahead < 0 || (ahead === 0 && verified.digest !== newest[2]))
+            throw new CryptoError(later ? UNLINKED_LIST : OLDER_LIST);
+        if (ahead === 0) return { gap: false };
+        if (ahead === 1) {
+            if (verified.list.previousDigest !== newest[2]) throw new CryptoError(UNLINKED_LIST);
+            return { gap: false };
+        }
     }
     if (rosterEntry(head, verified.list.writerUserId)?.status !== 'active')
         throw new CryptoError(GAP_WRITER_LEFT);
-    return { gap: true, seen: new Set(newest[3] ?? []) };
+    return { gap: true, seen: new Set((newest ?? past)![3] ?? []) };
+}
+
+/* The repair ----------------------------------------------------------------- */
+
+/*
+ * The next version of a list that was refused, written by a manager's device so everyone's goes on
+ * (docs/family-sharing-design.md, "A list that doesn't follow"). An entry stays on it only when all
+ * three say so:
+ * - the served list holds it;
+ * - the newest list this device saw held it, by the mark's own record digests (a device that never
+ *   saw one has nothing to hold it to, and takes the served list's, as it always did);
+ * - the family's live shares and links do (`live`, their records' digests): a share the server has
+ *   ended is left out, though the mark may be older than its end and someone listed it again.
+ * Less what this device ended and still owes the list (`ended`). So it carries nothing that serving
+ * this device the list it last saw would not.
+ *
+ * Its version is one past the largest of the document's number, the newest version seen and the
+ * served list's, the last two only where in reach of that number: so it is in reach of its own. It
+ * names the served list as its previous (the newest seen, where it is that one's very next), so a
+ * device that took the refused list reads it as the next, and any other, released ones too, as
+ * further on, by a writer who is here. Null when the list is fine as it is, or the mark kept no
+ * record digests (nothing to judge by); one that an older copy would explain is refused still.
+ */
+export async function repairFamilyShares(input: {
+    chain: AcceptedRosters;
+    workspaceId: string;
+    served: VerifiedFamilyShares;
+    mark: FamilySharesMark | null;
+    live: ReadonlySet<string>;
+    ended?: readonly { nodeId: string; grantee: string }[];
+    writerUserId: string;
+    signer: HybridSigningKey;
+    signerMlDsaPublicKey: Uint8Array;
+}): Promise<{
+    document: FamilySharesDocument;
+    verified: VerifiedFamilyShares;
+    mark: FamilySharesMark;
+} | null> {
+    requireAccepted(input.chain);
+    const { served, mark } = input;
+    const head = input.chain.roster;
+    const me = rosterEntry(head, input.writerUserId);
+    if (me?.status !== 'active' || !me.roles.includes('members'))
+        throw new CryptoError(ONLY_MANAGERS_REPAIR);
+    try {
+        freshness(mark, head, served);
+        return null;
+    } catch (error) {
+        if (!(error instanceof CryptoError) || !REPAIRABLE_LISTS.has(error.message)) throw error;
+    }
+    const seen = highest(mark?.seen ?? []);
+    if (seen && !seen[3]) return null;
+    const held = seen && new Set(seen[3]);
+    const entries = served.list.entries.filter(
+        (at) =>
+            (!held || held.has(at.digest)) &&
+            input.live.has(at.digest) &&
+            !input.ended?.some((pair) => pair.nodeId === at.nodeId && pair.grantee === at.grantee),
+    );
+    const at = served.documentVersion;
+    const newest = newestSeen(mark, at);
+    const before = Math.max(
+        at ?? 0,
+        newest?.[1] ?? 0,
+        outOfReach(served.list.listVersion, at) ? 0 : served.list.listVersion,
+    );
+    const { document, verified } = await writeFamilyShares({
+        chain: input.chain,
+        workspaceId: input.workspaceId,
+        current: {
+            list: { ...served.list, listVersion: before, entries: [] },
+            digest: newest?.[1] === before ? newest[2] : served.digest,
+            ...(at === undefined ? {} : { documentVersion: at }),
+        },
+        entries,
+        writerUserId: input.writerUserId,
+        signer: input.signer,
+        signerMlDsaPublicKey: input.signerMlDsaPublicKey,
+    });
+    return { document, verified, mark: markAfterRead(mark, head, verified) };
 }
 
 /* The key change (design 3, 4) ---------------------------------------------- */

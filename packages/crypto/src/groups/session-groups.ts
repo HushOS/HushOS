@@ -186,6 +186,7 @@ import {
     type FamilyListRead,
     rostersOnChain,
     type CarryReason,
+    type CarryReport,
     type FamilySharesMark,
 } from './family-shares';
 import { carryNode } from './rotation-records';
@@ -2250,7 +2251,16 @@ export function createGroupSession(host: GroupHost) {
         if (!fromKey) throw new CryptoError(NOT_OPENED);
         const documents: RotatedDocumentWire[] = [];
         const kinds = new Set<string>();
-        const premark = rotation.familyShares?.mark ? checkMark(rotation.familyShares.mark) : null;
+        // The call is never refused over the folder's list of shares: a person being removed would
+        // keep the keys. What can't be judged by it (`unjudged`) ends with the old key instead.
+        let unjudged = false;
+        let premark: FamilySharesMark | null = null;
+        try {
+            premark = rotation.familyShares?.mark ? checkMark(rotation.familyShares.mark) : null;
+        } catch (error) {
+            if (!(error instanceof CryptoError)) throw error;
+            unjudged = true;
+        }
         const rosters = await rostersOnChain(carryChain, rotation.familyShares?.rosters ?? []);
         // The folder's list as this key change reads it (none when the area has no such document).
         let list: FamilyListRead = null;
@@ -2275,6 +2285,8 @@ export function createGroupSession(host: GroupHost) {
                     if (!(error instanceof CryptoError)) throw error;
                     opened = UNREADABLE_LIST;
                 }
+                // Stored, so never "no list yet": one that opened to nothing is no list at all.
+                opened ??= UNREADABLE_LIST;
                 list =
                     opened === UNREADABLE_LIST
                         ? 'unreadable'
@@ -2284,6 +2296,7 @@ export function createGroupSession(host: GroupHost) {
                                 rosters,
                                 workspaceId,
                                 document: opened,
+                                documentVersion: document.version,
                             })
                           : null;
                 if (list === 'unreadable') {
@@ -2309,8 +2322,10 @@ export function createGroupSession(host: GroupHost) {
                         try {
                             mark = markAfterRead(premark, carryChain.roster, list);
                         } catch (error) {
-                            // An older list than the mark: refused below if the root carries any.
+                            // Older than the mark, or not following it: sealed again as it is, for a
+                            // manager's device to put right, and believed about none of the root's.
                             if (!(error instanceof CryptoError)) throw error;
+                            unjudged = true;
                         }
                 }
             } else {
@@ -2332,7 +2347,7 @@ export function createGroupSession(host: GroupHost) {
         }
         // The root's shares and links: only those whose record verifies and whose digest is on
         // the folder's list, as the walk carries them below it; the rest end with the old key.
-        // A list that did not read carries none of them.
+        // A list that did not read, or could not be judged, carries none of them.
         let node = root;
         let carried: Set<string> | undefined;
         const grants = root.shares.length > 0 || root.links.length > 0;
@@ -2341,9 +2356,20 @@ export function createGroupSession(host: GroupHost) {
                 chain: carryChain,
                 rosters,
                 workspaceId,
-                list,
+                list: unjudged ? 'unreadable' : list,
                 mark: premark,
                 node: root,
+            }).catch((error: unknown): CarryReport => {
+                // A list the server left out, or one share named twice: nothing it can vouch for.
+                if (!(error instanceof CryptoError)) throw error;
+                return {
+                    carried: new Set(),
+                    ended: [...root.shares, ...root.links].map(({ id }) => ({
+                        id,
+                        reason: 'list-unreadable',
+                    })),
+                    fromRemoved: 0,
+                };
             });
             carried = report.carried;
             node = {

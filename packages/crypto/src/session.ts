@@ -85,6 +85,8 @@ import {
     linkGrantee,
     markAfterRead,
     readFamilyShares,
+    repairFamilyShares,
+    UNREADABLE_LIST,
     replaceFamilyShares,
     rostersOnChain,
     servedEnvelopeBytes,
@@ -401,20 +403,41 @@ type BaseRequests = {
         nodeId: string;
         granteeUserId: string;
     };
+    /*
+     * `documentVersion`: the number driveOpenDocument opened the list under, null with none. What
+     * was opened and holds nothing is no list at all, and reads as one that doesn't check.
+     */
     familySharesCheck: {
         workspaceId: string;
         document: unknown;
+        documentVersion: number | null;
         rosters: string[];
         mark: FamilySharesMark | null;
     };
     familySharesSign: {
         workspaceId: string;
         current: unknown;
+        documentVersion: number | null;
         rosters: string[];
         /* The live shares and links: each record's digest, and the item and recipient it is for. */
         entries: FamilyListEntry[];
         /* This device's mark of the folder's list, which `current` must not be older than. */
         mark: FamilySharesMark | null;
+    };
+    /*
+     * The next version of a list familySharesCheck refused as one to repair, by someone who manages
+     * the family (repairFamilyShares): what is on it, on the list this device last saw, and live
+     * (`live`: the record digests of the folder's shares and links the server lists now), less what
+     * this device ended and still owes it (`ended`).
+     */
+    familySharesRepair: {
+        workspaceId: string;
+        current: unknown;
+        documentVersion: number;
+        rosters: string[];
+        mark: FamilySharesMark | null;
+        live: string[];
+        ended: { nodeId: string; grantee: string }[];
     };
     driveOpenLink: {
         workspaceId: string;
@@ -1030,6 +1053,12 @@ type BaseResults = {
     };
     /* `mark`: this device's mark once the signed version is stored, to keep only after the write succeeds. */
     familySharesSign: { document: FamilySharesDocument; mark: FamilySharesMark };
+    /* Null when there is nothing to repair it by. `kept`: the record digests still on it. `mark` as familySharesSign's. */
+    familySharesRepair: {
+        document: FamilySharesDocument;
+        mark: FamilySharesMark;
+        kept: string[];
+    } | null;
     driveOpenLink: { opened: true };
     driveSealReport: { envelopes: { userId: string; keyEnvelope: string }[] };
     driveOpenReport: { opened: true };
@@ -1064,7 +1093,8 @@ type BaseResults = {
     };
     driveOpenWorkspace: { workspaceId: string; workspaceKeyVersion: number };
     driveSealDocument: { envelope: string; workspaceKeyVersion: number };
-    driveOpenDocument: { document: unknown; workspaceKeyVersion: number };
+    /* `version`: the number the envelope is sealed to and opened under. */
+    driveOpenDocument: { document: unknown; workspaceKeyVersion: number; version: number };
     driveRotateCommit: { committed: number };
     driveRotateDrop: { dropped: number };
     driveCreateNodes: {
@@ -1778,6 +1808,17 @@ export function createCryptoSession() {
      * signed). A personal workspace's open under any key version held, newest
      * first. Either way the caller learns the version.
      */
+    /* A folder's list as its document opened, verified: null only where the folder has no document. */
+    async function servedList(
+        chain: ReturnType<typeof groups.familyChainOf>,
+        rosters: Awaited<ReturnType<typeof rostersOnChain>>,
+        workspaceId: string,
+        document: unknown,
+        documentVersion: number | null,
+    ) {
+        if (documentVersion === null) return null;
+        return verifyFamilyShares({ chain, rosters, workspaceId, document, documentVersion });
+    }
     async function openDocumentUnderAny(
         workspaceId: string,
         kind: string,
@@ -1799,7 +1840,7 @@ export function createCryptoSession() {
                     kind,
                     version,
                 });
-                return { document, workspaceKeyVersion: keyVersion };
+                return { document, workspaceKeyVersion: keyVersion, version };
             } catch (error) {
                 if (!area) failure = error;
             }
@@ -2833,7 +2874,11 @@ export function createCryptoSession() {
                                   chain,
                                   rosters,
                                   workspaceId,
-                                  document: input.document,
+                                  // Served and opened to nothing: no list, never "none yet".
+                                  document: input.served
+                                      ? (input.document ?? UNREADABLE_LIST)
+                                      : input.document,
+                                  documentVersion: input.served?.version,
                               });
                               const mark = input.mark ? checkMark(input.mark) : null;
                               return { chain, rosters, list, mark, served: input.served ?? null };
@@ -2959,15 +3004,13 @@ export function createCryptoSession() {
                 const { workspaceId } = message.input;
                 const chain = groups.familyChainOf(workspaceId);
                 const rosters = await rostersOnChain(chain, message.input.rosters);
-                const verified =
-                    message.input.document === null || message.input.document === undefined
-                        ? null
-                        : await verifyFamilyShares({
-                              chain,
-                              rosters,
-                              workspaceId,
-                              document: message.input.document,
-                          });
+                const verified = await servedList(
+                    chain,
+                    rosters,
+                    workspaceId,
+                    message.input.document,
+                    message.input.documentVersion,
+                );
                 const mark = markAfterRead(
                     message.input.mark ? checkMark(message.input.mark) : null,
                     chain.roster,
@@ -2994,15 +3037,13 @@ export function createCryptoSession() {
                 if (!identityKey) throw new CryptoError('Open your identity first.');
                 const chain = groups.familyChainOf(workspaceId);
                 const rosters = await rostersOnChain(chain, message.input.rosters);
-                const current =
-                    message.input.current === null || message.input.current === undefined
-                        ? null
-                        : await verifyFamilyShares({
-                              chain,
-                              rosters,
-                              workspaceId,
-                              document: message.input.current,
-                          });
+                const current = await servedList(
+                    chain,
+                    rosters,
+                    workspaceId,
+                    message.input.current,
+                    message.input.documentVersion,
+                );
                 // What this device writes on is what it has seen: a replayed or forked `current`
                 // is refused here as a key change would refuse it.
                 const seen = markAfterRead(
@@ -3023,6 +3064,37 @@ export function createCryptoSession() {
                 // version it signed is the newest it has seen, so the list before the edit cannot
                 // be replayed at the next key change.
                 return { document, mark: markAfterRead(seen, chain.roster, verified) };
+            }
+            case 'familySharesRepair': {
+                const { workspaceId, documentVersion } = message.input;
+                requireWritable(workspaceId);
+                if (!identityKey) throw new CryptoError('Open your identity first.');
+                const chain = groups.familyChainOf(workspaceId);
+                const served = await verifyFamilyShares({
+                    chain,
+                    rosters: await rostersOnChain(chain, message.input.rosters),
+                    workspaceId,
+                    document: message.input.current,
+                    documentVersion,
+                });
+                const repaired = await repairFamilyShares({
+                    chain,
+                    workspaceId,
+                    served,
+                    mark: message.input.mark ? checkMark(message.input.mark) : null,
+                    live: new Set(message.input.live),
+                    ended: message.input.ended,
+                    writerUserId: identityKey.userId,
+                    signer: hybridKeys(),
+                    signerMlDsaPublicKey: identityMlDsaPublicKey(),
+                });
+                return (
+                    repaired && {
+                        document: repaired.document,
+                        mark: repaired.mark,
+                        kept: repaired.verified.list.entries.map((entry) => entry.digest),
+                    }
+                );
             }
             case 'driveOpenWorkspace': {
                 if (!accountKey || unlockedUserId !== message.input.userId)

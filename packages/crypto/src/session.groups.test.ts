@@ -1598,6 +1598,7 @@ describe('workspace documents in a rotation', () => {
         ).resolves.toEqual({
             document: { version: 2, tags: [], items: {} },
             workspaceKeyVersion: 2,
+            version: 5,
         });
     });
 });
@@ -1664,7 +1665,13 @@ describe('the folder’s list of shares in a rotation', () => {
         // The mark the call returned is the one Alice's check of it keeps, and Bob reads it too.
         const mark = staged.carries[0]!.mark!;
         await expect(
-            alice.call('familySharesCheck', { workspaceId: ws, document, rosters: [], mark }),
+            alice.call('familySharesCheck', {
+                workspaceId: ws,
+                document,
+                documentVersion: 5,
+                rosters: [],
+                mark,
+            }),
         ).resolves.toMatchObject({ mark, list: { listVersion: 5, entries: [] } });
     });
 });
@@ -1837,7 +1844,7 @@ describe('the write version (F9)', () => {
                 version: 2,
                 envelope: carried!.envelope,
             }),
-        ).resolves.toEqual({ document: { tags: ['beach'] }, workspaceKeyVersion: 2 });
+        ).resolves.toEqual({ document: { tags: ['beach'] }, workspaceKeyVersion: 2, version: 2 });
         // One under the replaced key is what a removed member could have written: refused.
         await expect(
             alice.call('driveOpenDocument', {
@@ -3144,6 +3151,7 @@ describe('the write version (F9)', () => {
         const { document } = await bob.call('familySharesSign', {
             workspaceId: ws,
             current: null,
+            documentVersion: null,
             rosters: [],
             entries: [{ digest, nodeId: area.root.id, grantee: CAROL }],
             mark: null,
@@ -3305,6 +3313,7 @@ describe('the write version (F9)', () => {
         const { document, mark: bobsMark } = await bob.call('familySharesSign', {
             workspaceId: ws,
             current: null,
+            documentVersion: null,
             rosters: [],
             entries: [entry],
             mark: null,
@@ -3312,6 +3321,7 @@ describe('the write version (F9)', () => {
         const checked = await alice.call('familySharesCheck', {
             workspaceId: ws,
             document,
+            documentVersion: 1,
             rosters: [],
             mark: null,
         });
@@ -3324,6 +3334,7 @@ describe('the write version (F9)', () => {
         const ended = await bob.call('familySharesSign', {
             workspaceId: ws,
             current: document,
+            documentVersion: 1,
             rosters: [],
             entries: [],
             mark: bobsMark,
@@ -3333,6 +3344,7 @@ describe('the write version (F9)', () => {
             bob.call('familySharesCheck', {
                 workspaceId: ws,
                 document,
+                documentVersion: 1,
                 rosters: [],
                 mark: ended.mark,
             }),
@@ -3342,6 +3354,7 @@ describe('the write version (F9)', () => {
             bob.call('familySharesSign', {
                 workspaceId: ws,
                 current: document,
+                documentVersion: 1,
                 rosters: [],
                 entries: [entry],
                 mark: ended.mark,
@@ -3352,10 +3365,22 @@ describe('the write version (F9)', () => {
             alice.call('familySharesCheck', {
                 workspaceId: ws,
                 document: null,
+                documentVersion: null,
                 rosters: [],
                 mark: checked.mark,
             }),
         ).rejects.toThrow('older list');
+        // A document stored that opens to nothing is no list at all, never "none yet": it doesn't
+        // check, so a key change replaces it rather than stopping at an older list for good.
+        await expect(
+            alice.call('familySharesCheck', {
+                workspaceId: ws,
+                document: null,
+                documentVersion: 2,
+                rosters: [],
+                mark: checked.mark,
+            }),
+        ).rejects.toThrow('could not be checked');
     });
 
     test('design 2.10 (F11): deleting a folder stages its tombstone alone, and the folder is written and opened no more', async () => {
