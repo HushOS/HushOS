@@ -1,0 +1,19 @@
+docs/phone-lock-design.md
+  s_ff2abccf732f2e::t_7605013a0b5f17 10,43-56,70,84-87,108-109,127,138,149,157-158,165,197-204,216,220,224,243,260-270,276-284,286,317-321,323-325,327,362-363,365-369,391-392,406-416,424,426-427,429-431,445,451-452,458,462-474,476,478,480,484,493-494,521-523,529,532-533,546-564
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6b1d9d0a067c7fdaab8dcb2e2e8d719d21a051aa",
+  "prompts": {},
+  "sessions": {
+    "s_ff2abccf732f2e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29ad1-46f3-75a0-8b29-f3afc054f0c0",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
