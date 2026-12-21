@@ -305,7 +305,6 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     var taggingMany by retain { mutableStateOf<List<Opened>?>(null) }
     var colouringMany by retain { mutableStateOf<List<Opened>?>(null) }
     var unreadFor by retain { mutableStateOf<com.hushos.app.data.drive.NodeView?>(null) }
-    var selectMenu by remember { mutableStateOf(false) }
     var folderMenu by remember { mutableStateOf(false) }
     BackHandler(enabled = stack.size > floor || onLeave != null) { if (stack.size > floor) stack.removeAt(stack.lastIndex) else onLeave?.invoke() }
     BackHandler(enabled = selecting) { clearSelection() }
@@ -378,59 +377,49 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
         topBar = {
             if (selecting) {
                 // The contextual bar: the same actions, in the same order, as iOS and the web.
-                TopAppBar(
+                val one = chosen.singleOrNull()
+                SelectionTopBar(
                     // While a Move to Trash runs its rows leave the list one by one: the count stays the selection's.
-                    title = { Text("${if (trashing) picked.size else chosen.size} selected") },
-                    navigationIcon = { IconButton(enabled = !trashing, onClick = clearSelection) { Icon(Icons.Outlined.Close, "Clear selection") } },
-                    actions = {
-                        val one = chosen.singleOrNull()
-                        // Each icon says what it does, aloud and on a long press.
-                        if (can.share) Labelled("Share") { IconButton(enabled = one != null && picks.share && !trashing, onClick = { sharing = one }) { Icon(Icons.Outlined.Share, "Share") } }
-                        if (can.change) Labelled("Move") { IconButton(enabled = chosen.isNotEmpty() && picks.change && !trashing, onClick = { movingMany = whole() }) { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, "Move") } }
-                        if (can.copy) Labelled("Copy") { IconButton(enabled = chosen.isNotEmpty() && picks.copy && !trashing, onClick = { /* The paste bar is the confirmation: no notice over it. */ model.copy(whole()); clearSelection() }) { Icon(Icons.Outlined.ContentCopy, "Copy") } }
-                        // While it runs, the same slot holds a ring the icon's size, so nothing in the bar moves.
-                        if (can.change) Labelled(if (trashing) "Moving to Trash" else "Move to Trash") {
-                            IconButton(enabled = chosen.isNotEmpty() && picks.change && !trashing, onClick = { model.trashAll(whole()) }) {
-                                if (trashing) androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                                else Icon(Icons.Outlined.Delete, "Move to Trash")
-                            }
-                        }
-                        Box {
-                            IconButton(enabled = !trashing, onClick = { selectMenu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
-                            DropdownMenu(expanded = selectMenu, onDismissRequest = { selectMenu = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
-                                // Several files go out together; folders can't be sent.
-                                if (can.open) DropdownMenuItem(text = { Text("Send a copy") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Send, null) }, enabled = chosen.isNotEmpty() && picks.open && chosen.none { it.isFolder },
-                                    onClick = { selectMenu = false; sendingMany = chosen; clearSelection() })
-                                if (can.change) DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, enabled = one != null && picks.change,
-                                    onClick = { selectMenu = false; one?.let { sheetSelects = false; sheetFor = it to ItemSheet.RENAME }; clearSelection() })
-                                if (can.tags) DropdownMenuItem(text = { Text("Tags") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Label, null) }, enabled = chosen.isNotEmpty() && picks.tags,
-                                    onClick = { selectMenu = false; taggingMany = chosen; clearSelection() })
-                                if (picks.editTools) DropdownMenuItem(text = { Text("Convert") }, leadingIcon = { Icon(Icons.Outlined.Transform, null) },
-                                    enabled = chosen.isNotEmpty() && chosen.all { com.hushos.app.data.transfers.ImagesPdf.takes(it) && capabilitiesOf(model, state, it).editTools },
-                                    onClick = { selectMenu = false; convertingMany = chosen; clearSelection() })
-                                if (picks.editTools) DropdownMenuItem(text = { Text("Edit pages") }, leadingIcon = { Icon(Icons.Outlined.Layers, null) },
-                                    enabled = chosen.isNotEmpty() && chosen.all { com.hushos.app.data.transfers.PdfPages.takes(it) && capabilitiesOf(model, state, it).editTools },
-                                    onClick = { selectMenu = false; pagesMany = chosen; clearSelection() })
-                                // Extract: one zip, into a new folder beside it.
-                                if (picks.editTools) DropdownMenuItem(text = { Text("Extract") }, leadingIcon = { Icon(Icons.Outlined.Unarchive, null) },
-                                    enabled = one != null && com.hushos.app.data.transfers.Extract.takes(one) && picks.editTools,
-                                    onClick = { selectMenu = false; one?.let { sheetSelects = false; sheetFor = it to ItemSheet.EXTRACT }; clearSelection() })
-                                // Compress: the selection into a zip beside it.
-                                if (picks.editTools) DropdownMenuItem(text = { Text("Compress") }, leadingIcon = { Icon(Icons.Outlined.FolderZip, null) },
-                                    enabled = com.hushos.app.data.transfers.Compress.takes(chosen) && picks.editTools,
-                                    onClick = { selectMenu = false; compressingMany = whole(); clearSelection() })
-                                if (can.change) DropdownMenuItem(text = { Text("Colour") }, leadingIcon = { Icon(Icons.Outlined.Palette, null) }, enabled = chosen.isNotEmpty() && picks.change && chosen.all { it.isFolder },
-                                    onClick = { selectMenu = false; colouringMany = chosen; clearSelection() })
-                                if (can.saveCopy) DropdownMenuItem(text = { Text("Save a copy to my files") }, leadingIcon = { Icon(Icons.Outlined.LibraryAdd, null) }, enabled = chosen.isNotEmpty() && picks.saveCopy,
-                                    onClick = { selectMenu = false; model.saveCopy(whole()); clearSelection() })
-                                val all = items.isNotEmpty() && chosen.size == items.size
-                                DropdownMenuItem(text = { Text(if (all) "Deselect all" else "Select all") }, leadingIcon = { Icon(Icons.Outlined.CheckCircleOutline, null) },
-                                    enabled = !trashing, onClick = { selectMenu = false; picked = if (all) emptySet() else items.map { it.id }.toSet() })
-                            }
-                        }
+                    count = if (trashing) picked.size else chosen.size,
+                    total = items.size,
+                    onClear = clearSelection,
+                    onSelectAll = { picked = items.map { it.id }.toSet() },
+                    enabled = !trashing,
+                    actions = buildList {
+                        if (can.share) add(SelectionAction("Share", Icons.Outlined.Share, enabled = one != null && picks.share) { sharing = one })
+                        if (can.change) add(SelectionAction("Move", Icons.AutoMirrored.Outlined.DriveFileMove, enabled = chosen.isNotEmpty() && picks.change) { movingMany = whole() })
+                        // The paste bar is the confirmation: no notice over it.
+                        if (can.copy) add(SelectionAction("Copy", Icons.Outlined.ContentCopy, enabled = chosen.isNotEmpty() && picks.copy) { model.copy(whole()); clearSelection() })
+                        if (can.change) add(SelectionAction(if (trashing) "Moving to Trash" else "Move to Trash", Icons.Outlined.Delete,
+                            enabled = chosen.isNotEmpty() && picks.change, busy = trashing, danger = true) { model.trashAll(whole()) })
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = alpine.tint, scrolledContainerColor = alpine.tint, titleContentColor = alpine.onTint, navigationIconContentColor = alpine.onTint, actionIconContentColor = alpine.onTint),
-                )
+                ) { close ->
+                    // Several files go out together; folders can't be sent.
+                    if (can.open) DropdownMenuItem(text = { Text("Send a copy") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Send, null) }, enabled = chosen.isNotEmpty() && picks.open && chosen.none { it.isFolder },
+                        onClick = { close(); sendingMany = chosen; clearSelection() })
+                    if (can.change) DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, enabled = one != null && picks.change,
+                        onClick = { close(); one?.let { sheetSelects = false; sheetFor = it to ItemSheet.RENAME }; clearSelection() })
+                    if (can.tags) DropdownMenuItem(text = { Text("Tags") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Label, null) }, enabled = chosen.isNotEmpty() && picks.tags,
+                        onClick = { close(); taggingMany = chosen; clearSelection() })
+                    if (picks.editTools) DropdownMenuItem(text = { Text("Convert") }, leadingIcon = { Icon(Icons.Outlined.Transform, null) },
+                        enabled = chosen.isNotEmpty() && chosen.all { com.hushos.app.data.transfers.ImagesPdf.takes(it) && capabilitiesOf(model, state, it).editTools },
+                        onClick = { close(); convertingMany = chosen; clearSelection() })
+                    if (picks.editTools) DropdownMenuItem(text = { Text("Edit pages") }, leadingIcon = { Icon(Icons.Outlined.Layers, null) },
+                        enabled = chosen.isNotEmpty() && chosen.all { com.hushos.app.data.transfers.PdfPages.takes(it) && capabilitiesOf(model, state, it).editTools },
+                        onClick = { close(); pagesMany = chosen; clearSelection() })
+                    // Extract: one zip, into a new folder beside it.
+                    if (picks.editTools) DropdownMenuItem(text = { Text("Extract") }, leadingIcon = { Icon(Icons.Outlined.Unarchive, null) },
+                        enabled = one != null && com.hushos.app.data.transfers.Extract.takes(one) && picks.editTools,
+                        onClick = { close(); one?.let { sheetSelects = false; sheetFor = it to ItemSheet.EXTRACT }; clearSelection() })
+                    // Compress: the selection into a zip beside it.
+                    if (picks.editTools) DropdownMenuItem(text = { Text("Compress") }, leadingIcon = { Icon(Icons.Outlined.FolderZip, null) },
+                        enabled = com.hushos.app.data.transfers.Compress.takes(chosen) && picks.editTools,
+                        onClick = { close(); compressingMany = whole(); clearSelection() })
+                    if (can.change) DropdownMenuItem(text = { Text("Colour") }, leadingIcon = { Icon(Icons.Outlined.Palette, null) }, enabled = chosen.isNotEmpty() && picks.change && chosen.all { it.isFolder },
+                        onClick = { close(); colouringMany = chosen; clearSelection() })
+                    if (can.saveCopy) DropdownMenuItem(text = { Text("Save a copy to my files") }, leadingIcon = { Icon(Icons.Outlined.LibraryAdd, null) }, enabled = chosen.isNotEmpty() && picks.saveCopy,
+                        onClick = { close(); model.saveCopy(whole()); clearSelection() })
+                }
             } else {
                 // One row: back (inside a folder), the title, and the folder's ⋮ menu.
                 DestinationBar(
@@ -689,19 +678,4 @@ private fun SortMenu(expanded: Boolean, dismiss: () -> Unit, view: String, sortK
             for (tag in tags) AlpineChip(tag.name, selected = tag.id == tagFilter, onClick = { onTag(tag.id) }, leading = { TagDot(tag.colour) })
         }
     }
-}
-
-/* An icon button that says what it does on a long press, as the selection bar's tooltips. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun Labelled(label: String, content: @Composable () -> Unit) {
-    androidx.compose.material3.TooltipBox(
-        positionProvider = androidx.compose.material3.TooltipDefaults.rememberTooltipPositionProvider(androidx.compose.material3.TooltipAnchorPosition.Below),
-        tooltip = {
-            val alpine = Alpine.colors
-            Text(label, color = alpine.onSnackbar, style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.background(alpine.snackbar, RoundedCornerShape(4.dp)).padding(horizontal = 8.dp, vertical = 4.dp))
-        },
-        state = androidx.compose.material3.rememberTooltipState(),
-    ) { content() }
 }
