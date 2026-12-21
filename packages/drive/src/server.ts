@@ -7,6 +7,7 @@ import {
     reportsRepository,
     rotationsRepository,
     type IdKind,
+    type NameBefore,
     type NodeRow,
     type UploadRow,
     type VersionRow,
@@ -25,6 +26,7 @@ import type {
     LookPage,
     MadeNode,
     MoveOf,
+    NameBeforeView,
     ShareRecordView,
 } from './api';
 import { objectKey, primaryStore } from './storage';
@@ -2733,6 +2735,7 @@ function reportItemView(item: reportsRepository.ReportItemRow, workspaceId: stri
                   // Snapshots keep only the origin's signer (in the row), not the origin (D10).
                   rekey: null,
                   originDropped: null,
+                  ...(item.versionUnopened ? { unopened: true as const } : {}),
               }
             : null;
     return {
@@ -2758,6 +2761,7 @@ function reportItemView(item: reportsRepository.ReportItemRow, workspaceId: stri
         metadataSignature: item.metadataSignature ? b64(item.metadataSignature) : null,
         metadataRekey: null,
         metadataOriginDropped: null,
+        ...(item.metadataUnopened ? { metadataUnopened: true as const } : {}),
     };
 }
 const reportGone = () => new DriveError('not-found', 'This report does not exist.', 404);
@@ -3134,10 +3138,29 @@ export async function noteReport(operatorUserId: string, reportId: string, note:
 type RotationWorkRow = rotationsRepository.RotationWorkNode;
 
 /* A node as the rotation work route serves it; a group area's root route serves its root the same way. */
+/* NameBeforeView, of what the server keeps for a running key change. */
+function nameBeforeView(before: NameBefore | null | undefined): NameBeforeView | undefined {
+    if (!before) return undefined;
+    return {
+        metadataVersion: before.metadataVersion,
+        metadataEnvelope: b64(before.envelope),
+        metadataSigner: signerOf(before.signerId),
+        metadataSignature: before.signature ? b64(before.signature) : null,
+        metadataRekey: rekeyView({
+            envelope: before.originEnvelope,
+            keyEnvelope: before.originKeyEnvelope,
+            signerId: before.originSignerId,
+            signature: before.originSignature,
+            rekeySignature: before.rekeySignature,
+        }),
+    };
+}
 export function rotationWorkView(row: RotationWorkRow) {
+    const before = nameBeforeView(row.nameBefore);
     return {
         ...nodeView(row),
         depth: row.depth,
+        ...(before ? { nameBefore: before } : {}),
         versions: row.versions.map((v) => ({
             id: v.id,
             objectId: v.objectId,
@@ -3347,6 +3370,8 @@ export type RotatedNodeWire = {
         hold?: boolean;
         /* A fresh epoch, for an item whose key at the target opens for nobody. */
         againAt?: number | null;
+        /* Its key wrapped under its folder's key at the epoch it named: a mislabelled child put right. */
+        prevKeyEnvelope?: string;
     } | null;
 };
 export type RekeyWire = { originKeyEnvelope: string; signature: string };
@@ -3394,6 +3419,9 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                   metadataFromKept: node.rotated.metadataFromKept ?? null,
                   hold: node.rotated.hold === true,
                   againAt: node.rotated.againAt ?? null,
+                  ...(node.rotated.prevKeyEnvelope
+                      ? { prevKeyEnvelope: keyEnvelope(node.rotated.prevKeyEnvelope) }
+                      : {}),
                   metadataSignature: node.rotated.metadataSignature
                       ? signature(node.rotated.metadataSignature)
                       : null,
@@ -3629,6 +3657,9 @@ export async function lookAt(
                 origin: version.origin_envelope ? b64(version.origin_envelope) : null,
                 ...(version.unopened ? { unopened: true as const } : {}),
             })),
+            ...(page.items[at]!.nameBefore
+                ? { nameBefore: nameBeforeView(page.items[at]!.nameBefore)! }
+                : {}),
         })),
         left: page.left,
     } satisfies LookPage;

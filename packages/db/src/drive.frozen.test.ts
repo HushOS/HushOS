@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { generateKey } from '@hushos/crypto/drive';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { judgeKept } from '../../crypto/src/drive/kept';
 import { judgeLook, type LookInput, type LookVerdict } from '../../crypto/src/drive/look';
@@ -147,6 +147,10 @@ async function look(
                     origin: version.origin_envelope && b64(version.origin_envelope),
                     unopened: version.unopened,
                 })),
+                nameBefore: item.nameBefore && {
+                    metadataVersion: item.nameBefore.metadataVersion,
+                    metadataEnvelope: b64(item.nameBefore.envelope),
+                },
             })),
             above: page.above.map(view),
             steps: page.steps.map((step) => ({
@@ -944,6 +948,123 @@ describe('a folder given a dead key by a batch', () => {
         expect((await rowOf(child.id)).prevMetadataEnvelope).toBeNull();
         expect(await run.finish()).toBe(true);
         expect((await rowOf(from.id)).prevMetadataEnvelope).toBeNull();
+    });
+
+    /* A folder and two folders in it; her batch gives it, and the first of them, keys that open for nobody. */
+    async function deadWithChild() {
+        const { folder, top } = await family();
+        const from = await folder.folder(top, 'From');
+        const child = await folder.folder(from, 'Child');
+        const other = await folder.folder(from, 'Other');
+        const run = await start(folder, from);
+        const theirs = await run.send(from, top, { by: carol.userId, envelope: garbage() });
+        expect(theirs.status).toBe('ok');
+        const dead_ = { ...from, key: generateKey(), epoch: run.targetEpoch };
+        expect((await run.send(child, dead_, { by: carol.userId })).status).toBe('ok');
+        return { folder, top, from, child, other, run, theirs: theirs.now };
+    }
+
+    test('given a key again, what her batch wrapped under its dead one is work again', async () => {
+        const { folder, top, from, child, other, run } = await deadWithChild();
+        const epoch = await next(folder);
+        const sent = { againAt: epoch, metadataEnvelope: null };
+        const now = await run.rekey(from, top, { epoch, sent });
+        expect((await run.work()).sort()).toEqual([child.id, other.id].sort());
+        expect(await run.finish()).toBe(false);
+        // It too gets a key again, from the one it had before, and the change ends.
+        const again = await next(folder);
+        await run.rekey(child, now, {
+            epoch: again,
+            sent: { againAt: again, metadataEnvelope: null },
+        });
+        await run.rekey(other, now);
+        expect(await run.work()).toEqual([]);
+        expect(await run.finish()).toBe(true);
+        expect(await folder.opens(child.id, now.key)).not.toBeNull();
+    });
+
+    test('the previous envelope a batch names is taken from a manager only', async () => {
+        const { folder, top } = await family();
+        const from = await folder.folder(top, 'From');
+        const was = (await rowOf(from.id)).keyEnvelope;
+        const run = await start(folder, from);
+        const sent = { prevKeyEnvelope: garbage() };
+        expect((await run.send(from, top, { by: carol.userId, sent })).status).toBe('ok');
+        expect((await rowOf(from.id)).prevKeyEnvelope).toEqual(was);
+    });
+
+    test('a change started inside a frozen folder clears nothing in it', async () => {
+        const { folder, from, child, run } = await deadWithChild();
+        const before = (await rowOf(child.id)).prevKeyEnvelope;
+        expect(await run.freeze(from)).toBe('ok');
+        expect(await run.finish()).toBe(true);
+        const inside = await start(folder, child);
+        expect(await inside.work()).toEqual([]);
+        expect(await inside.finish()).toBe(true);
+        expect((await rowOf(child.id)).prevKeyEnvelope).toEqual(before);
+    });
+
+    test('renamed after her batch, then frozen: the later name stays, and the one from before is kept beside it', async () => {
+        const { folder, top, from, run, theirs } = await deadWithChild();
+        const version = (await rowOf(from.id)).metadataVersion;
+        expect(await statusOf(folder.rename(theirs, carol.userId, 'Hers'))).toBe('ok');
+        expect(await run.freeze(from)).toBe('ok');
+        const row = await rowOf(from.id);
+        // Never backwards for a reader, and the later one not lost: it may be someone's honest name.
+        expect(row.metadataVersion).toBe(version + 1);
+        expect(await folder.name(row.metadataEnvelope!, theirs.id, version + 1, theirs.key)).toBe(
+            'Hers',
+        );
+        const kept = await db
+            .select()
+            .from(driveKeptNames)
+            .where(eq(driveKeptNames.nodeId, from.id));
+        const saved = kept.find((name) => name.metadataVersion === version)!;
+        expect(saved.keyEpoch).toBe(from.epoch);
+        expect(await folder.name(saved.metadataEnvelope, from.id, version, from.key)).toBe('From');
+        // So a look puts it back, as it puts back any kept name.
+        expect(await judged(folder, [from], { topKey: top.key })).toEqual([
+            { ...rekey, name: version },
+        ]);
+    });
+
+    test('deleted forever once frozen, all in it goes too', async () => {
+        const { folder, from, child, run } = await deadWithChild();
+        expect(await run.freeze(from)).toBe('ok');
+        expect(await run.finish()).toBe(true);
+        expect((await rowOf(child.id)).prevKeyEnvelope).not.toBeNull();
+        const at = { workspaceId: folder.workspaceId, nodeId: from.id, writer: owner.userId };
+        expect(await statusOf(drive.trashNode(at))).toBe('ok');
+        expect(await statusOf(drive.purgeNode(at))).toBe('ok');
+        await drive.purgeDescendants();
+        expect((await rowOf(child.id)).purgedAt).not.toBeNull();
+    });
+
+    test('in a second change, given a key again: its name from before is what opens', async () => {
+        const { folder, top } = await family();
+        const from = await folder.folder(top, 'From');
+        const first = await start(folder, from);
+        const was = await first.rekey(from, top);
+        expect(await first.finish()).toBe(true);
+        const run = await start(folder, from);
+        expect((await run.send(was, top, { by: carol.userId, envelope: garbage() })).status).toBe(
+            'ok',
+        );
+        expect(await judged(folder, [was], { topKey: top.key })).toEqual([
+            { ...rekey, again: true },
+        ]);
+    });
+
+    test('a rename by an app that knows nothing of the mark clears it', async () => {
+        const { folder, top } = await family();
+        const from = await folder.folder(top, 'From');
+        await db
+            .update(driveNodes)
+            .set({ metadataUnopened: true })
+            .where(eq(driveNodes.id, from.id));
+        await db.execute(sql`update drive_nodes set metadata_envelope = ${garbage(296)},
+            metadata_version = metadata_version + 1 where id = ${from.id}::uuid`);
+        expect((await rowOf(from.id)).metadataUnopened).toBe(false);
     });
 
     test('only a manager, only for a fresh epoch, and only while the key before it is held', async () => {

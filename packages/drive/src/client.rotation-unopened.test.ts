@@ -891,6 +891,59 @@ describe('what a key change carried, and what it froze, afterwards', () => {
     });
 });
 
+describe('a child wrapped under its folder’s new key with the old one’s label', () => {
+    const running = async () => (await server.getWorkspace(owner.userId)).rotation;
+    /* Plans, and Drafts in it; a walk broken off once Project had new keys; Plans as a released app wrote it. */
+    async function mislabeled() {
+        const plans = await folder(shared, 'Plans');
+        const drafts = await folder(plans, 'Drafts');
+        const { client, hooks } = await browser(mine, { look: true });
+        let reached = false;
+        hooks.beforeBatch = async (ids) => {
+            if (reached) throw new TypeError('Failed to fetch');
+            reached = ids.includes(shared.id);
+        };
+        expect(await changeKeys(client)).toMatchObject({ message: 'Failed to fetch' });
+        const label = (await rowNow(shared.id)).prev_key_epoch!;
+        const wrapped = await wrapNodeKey(await keyNow(plans.id), await keyNow(shared.id), {
+            workspaceId: owner.workspaceId,
+            nodeId: plans.id,
+            parentId: shared.id,
+            parentKeyEpoch: label,
+            keyEpoch: plans.keyEpoch,
+        });
+        await db.$client.query(
+            'update drive_nodes set key_envelope = $2, parent_key_epoch = $3 where id = $1',
+            [plans.id, Buffer.from(wrapped), label],
+        );
+        return { plans, drafts };
+    }
+
+    test('R3 put right, and the walk broken off before what is in it: another device finishes', async () => {
+        const { plans, drafts } = await mislabeled();
+        const { client, hooks } = await browser(await unlocked(), { look: true });
+        hooks.beforeBatch = async (ids) => {
+            if (ids.includes(drafts.id)) throw new TypeError('Failed to fetch');
+        };
+        expect(await client.resumeRotation().catch((error: unknown) => error)).toMatchObject({
+            message: 'Failed to fetch',
+        });
+        expect((await rowNow(plans.id)).key_epoch).toBe(await lastTarget());
+        const { client: other } = await browser(await unlocked(), { look: true });
+        expect(await other.resumeRotation()).toMatchObject({ rotated: 1 });
+        expect(await running()).toBeNull();
+        expect(await rekeyed(plans, drafts)).toEqual(['Plans', 'Drafts']);
+    });
+
+    test('R8 a walk that may not look leaves it as it is', async () => {
+        const { plans } = await mislabeled();
+        const before = await rowNow(plans.id);
+        const { client } = await browser(await unlocked());
+        await client.resumeRotation().catch(() => null);
+        expect((await rowNow(plans.id)).key_epoch).toBe(before.key_epoch);
+    });
+});
+
 describe('a share made while a key change runs', () => {
     const running = async () => (await server.getWorkspace(owner.userId)).rotation;
 

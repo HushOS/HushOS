@@ -190,9 +190,17 @@ const MAX_LOOK = 200;
 export function lookInput(page: LookPage): CryptoRequests['driveLookNodes']['page'] {
     return {
         ...page,
-        items: page.items.map((item) => ({
+        items: page.items.map(({ nameBefore, ...item }) => ({
             ...item,
             node: { ...item.node, origin: item.node.metadataRekey?.origin.envelope ?? null },
+            ...(nameBefore
+                ? {
+                      nameBefore: {
+                          metadataVersion: nameBefore.metadataVersion,
+                          metadataEnvelope: nameBefore.metadataEnvelope,
+                      },
+                  }
+                : {}),
         })),
     };
 }
@@ -5037,6 +5045,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
          * else's walk goes past such items as before, for theirs to finish.
          */
         let canLook = true;
+        /* Whether the server has served this walk a look: it does only for the drive's holder. */
+        let holder = false;
         let firstLook = true;
         let had: HadPath[] = [];
         /* Each item at the change number it was looked at: not looked at again unless it changes. */
@@ -5075,6 +5085,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     throw error;
                 }
                 asking.unshift(...page.left);
+                // Served a look: this account holds the drive (its owner, or a manager of the family).
+                holder = true;
                 // The folders above, as they are now, opened here as a listing would: one in the
                 // Trash is listed by nothing, and what is in it takes its key from it all the same.
                 await decorate(page.above.map(({ node }) => node));
@@ -5271,6 +5283,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                                   wrappedParentKeyEpoch: n.prevParentKeyEpoch!,
                                   keyEnvelope: n.prevKeyEnvelope!,
                                   againAt: againAt.get(n.id)!,
+                                  ...(n.nameBefore
+                                      ? {
+                                            nameBefore: {
+                                                metadataVersion: n.nameBefore.metadataVersion,
+                                                metadataEnvelope: n.nameBefore.metadataEnvelope,
+                                                metadataSigner:
+                                                    n.nameBefore.metadataSigner?.id ?? null,
+                                                metadataSignature: n.nameBefore.metadataSignature,
+                                                metadataRekey: servedRekeyOf(
+                                                    n.nameBefore.metadataRekey,
+                                                ),
+                                            },
+                                        }
+                                      : {}),
                               }
                             : {
                                   keyEpoch: n.keyEpoch,
@@ -5379,8 +5405,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 const sealed = await rpc('driveRotateNodes', {
                     ...input,
                     signers: await trustedSigners(),
-                    // A holder's walk only, which may look: see CryptoRequests.
-                    ...(canLook ? { relabel: true } : {}),
+                    // Only once the server has served this account a look, which it does for a holder
+                    // alone: see CryptoRequests.
+                    ...(holder ? { relabel: true } : {}),
                 });
                 listAfter = sealed.familyShares;
                 if (sealed.familyShares) {
@@ -5430,6 +5457,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                                   ...(result.hold ? { hold: true } : {}),
                                   ...(againAt.has(source.id)
                                       ? { againAt: againAt.get(source.id)! }
+                                      : {}),
+                                  ...(result.prevKeyEnvelope
+                                      ? { prevKeyEnvelope: result.prevKeyEnvelope }
                                       : {}),
                                   metadataSignature: result.metadataSignature,
                                   metadataRekey: result.metadataRekey ?? null,

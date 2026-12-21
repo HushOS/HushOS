@@ -28,6 +28,14 @@ const rekey = t.Nullable(
         signature: t.String(),
     }),
 );
+/* NameBeforeView: the name a member's batch replaced in a running key change, as it was. */
+const nameBefore = t.Object({
+    metadataVersion: t.Integer(),
+    metadataEnvelope: t.String(),
+    metadataSigner: t.Nullable(signer),
+    metadataSignature: t.Nullable(t.String()),
+    metadataRekey: rekey,
+});
 /* DroppedView: who the server says dropped a kept origin; or null. */
 const dropped = t.Nullable(t.Object({ by: signer }));
 
@@ -399,6 +407,7 @@ export const lookResponse = t.Object({
                     unopened: t.Optional(t.Literal(true)),
                 }),
             ),
+            nameBefore: t.Optional(nameBefore),
         }),
     ),
     ...keptAround,
@@ -450,6 +459,7 @@ export const shareChangesResponse = t.Object({
 export const rotationWorkNode = t.Object({
     ...nodeFields,
     depth: t.Integer(),
+    nameBefore: t.Optional(nameBefore),
     versions: t.Array(
         t.Object({
             id: t.String(),

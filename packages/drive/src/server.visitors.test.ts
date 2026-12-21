@@ -1,8 +1,9 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { db } from '../../db/src/client';
-import { closeDatabase, resetDatabase } from '../../db/test/helpers';
+import { closeDatabase, resetDatabase, setTestAdmin } from '../../db/test/helpers';
 import { file, folder, keysOf, link, member, root, share, type Account } from '../test/fixtures';
+import { reportsRepository } from '@hushos/db';
 import * as server from './server';
 
 /*
@@ -54,6 +55,43 @@ async function freezeRow(node: { id: string; keyEpoch: number; parentId: string 
         [node.id, owner.workspaceId, randomBytes(72), node.keyEpoch, node.parentId],
     );
 }
+
+describe('a reported folder', () => {
+    test('its snapshot says what a key change carried, so no operator tries a key on it', async () => {
+        const shared = await folder(owner, top);
+        const doc = await file(owner, shared);
+        await db.$client.query('update drive_nodes set metadata_unopened = true where id = $1', [
+            shared.id,
+        ]);
+        await db.$client.query('update file_versions set unopened = true where node_id = $1', [
+            doc.id,
+        ]);
+        // Someone to seal it to: reports are refused where there is no operator.
+        await setTestAdmin((await member()).userId);
+        const id = randomUUID();
+        const made = await reportsRepository.createReport({
+            id,
+            workspaceId: owner.workspaceId,
+            nodeId: shared.id,
+            keyEpoch: shared.keyEpoch,
+            linkId: null,
+            shareId: null,
+            category: 'other',
+            reason: 'Looks wrong.',
+            reporterUserId: null,
+            reporterEmail: null,
+            reporterAddressHash: null,
+            keys: (await reportsRepository.listOperators()).map((operator) => ({
+                operatorUserId: operator.userId,
+                keyEnvelope: randomBytes(112),
+            })),
+        });
+        expect(made.status).toBe('ok');
+        const listing = await server.reportChildren(id, shared.id);
+        expect(listing.folder.metadataUnopened).toBe(true);
+        expect(listing.children.map((node) => node.currentVersion?.unopened)).toEqual([true]);
+    });
+});
 
 describe('a frozen item', () => {
     test('is said to be frozen to its owner only: not to a grantee, nor to a link visitor', async () => {

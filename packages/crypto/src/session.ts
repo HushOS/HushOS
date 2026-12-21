@@ -2059,13 +2059,13 @@ export function createCryptoSession() {
             workspaceId,
             node,
             epoch,
-            async ({ old, others, fresh, parentKey, relabeled }) => {
+            async ({ old, others, fresh, parentKey, relabeled, correctedPrev }) => {
                 // Opened only by its folder's present key: it counts only if all of it opens with
                 // that, a marked part never does, and nothing is carried for it.
                 if (relabeled) {
                     await opensWhole(workspaceId, node, old);
                     keyed.opened = true;
-                    return rekeyNode({
+                    const rotated = await rekeyNode({
                         workspaceId,
                         targetEpoch: epoch,
                         granterUserId,
@@ -2077,6 +2077,7 @@ export function createCryptoSession() {
                         fresh,
                         parentKey,
                     });
+                    return correctedPrev ? { ...rotated, prevKeyEnvelope: correctedPrev } : rotated;
                 }
                 keyed.opened = true;
                 return rekeyNode({

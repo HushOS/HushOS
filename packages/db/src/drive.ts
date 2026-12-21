@@ -762,6 +762,7 @@ export const NO_VERSION_ORIGIN = {
  */
 /* No name from before a member's batch kept (driveNodes.prevMetadataEnvelope): after a key change, or a purge. */
 export const NO_NAME_BEFORE = {
+    prevMetadataVersion: null,
     prevMetadataEnvelope: null,
     prevMetadataSignerId: null,
     prevMetadataSignature: null,
@@ -838,6 +839,42 @@ function withVersionSigner(version: RawVersionRow): VersionRow {
 /* Node rows read without their versions (an update's returning clause), with their signers. */
 function signNodes(nodes: RawNodeRow[]): NodeRow[] {
     return nodes.map((node) => ({ ...node, metadataSigner: signerOf(node.metadataSignerId) }));
+}
+
+/* The name record a member's batch replaced in a key change (prevMetadataEnvelope), as it was. */
+export type NameBefore = {
+    metadataVersion: number;
+    envelope: Buffer;
+    signerId: string | null;
+    signature: Buffer | null;
+    originEnvelope: Buffer | null;
+    originKeyEnvelope: Buffer | null;
+    originSignerId: string | null;
+    originSignature: Buffer | null;
+    rekeySignature: Buffer | null;
+};
+/* Those of `ids` that have one, by id. */
+export async function namesBefore(tx: Tx, ids: readonly string[]) {
+    const found = new Map<string, NameBefore>();
+    if (!ids.length) return found;
+    const rows = await tx
+        .select({
+            id: driveNodes.id,
+            metadataVersion: driveNodes.prevMetadataVersion,
+            envelope: driveNodes.prevMetadataEnvelope,
+            signerId: driveNodes.prevMetadataSignerId,
+            signature: driveNodes.prevMetadataSignature,
+            originEnvelope: driveNodes.prevMetadataOriginEnvelope,
+            originKeyEnvelope: driveNodes.prevMetadataOriginKeyEnvelope,
+            originSignerId: driveNodes.prevMetadataOriginSignerId,
+            originSignature: driveNodes.prevMetadataOriginSignature,
+            rekeySignature: driveNodes.prevMetadataRekeySignature,
+        })
+        .from(driveNodes)
+        .where(and(inArray(driveNodes.id, [...ids]), isNotNull(driveNodes.prevMetadataEnvelope)));
+    for (const { id, metadataVersion, envelope, ...rest } of rows)
+        found.set(id, { metadataVersion: metadataVersion!, envelope: envelope!, ...rest });
+    return found;
 }
 
 export async function selectNodes(tx: Tx, ids: string[]) {
@@ -3834,6 +3871,10 @@ async function purgeOne(
             metadataSignerId: null,
             metadataSignature: null,
             ...PURGED_METADATA_ORIGIN,
+            // What a key change kept, which a frozen folder's contents hold after it finished.
+            prevKeyEnvelope: null,
+            prevKeyEpoch: null,
+            prevParentKeyEpoch: null,
             ...NO_NAME_BEFORE,
             changeSeq,
             updatedAt: now,

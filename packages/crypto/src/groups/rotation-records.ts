@@ -97,6 +97,14 @@ export type RotateNodeInput = {
      * envelope.
      */
     againAt?: number | null;
+    /* With `againAt`: the name record the batch that gave the dead key replaced, as it was. */
+    nameBefore?: {
+        metadataVersion: number;
+        metadataEnvelope: string;
+        metadataSigner: string | null;
+        metadataSignature: string | null;
+        metadataRekey?: ServedRekey | null;
+    } | null;
     /* How a kept name that goes in its name's place is signed: by what the kept record verified as. */
     putBackAs?: SignatureForm;
     /* Each version with who signed the envelope being replaced, and any origin kept. */
@@ -231,6 +239,8 @@ export type RotatedNode =
           /* The kept name that went in its place, by its metadata version. */
           metadataFromKept?: number;
           hold?: true;
+          /* Its key wrapped as it should have been before: kept as its previous envelope (area-ledger). */
+          prevKeyEnvelope?: string;
           /* The re-sealed metadata's legacy signature by this account; null when only rewrapped or not sent. */
           metadataSignature: string | null;
           metadataRekey?: RekeyOut | null;
@@ -589,6 +599,8 @@ export type RekeyedNode = {
     id: string;
     keyEnvelope: string;
     metadataEnvelope: string;
+    /* As on RotatedNode. */
+    prevKeyEnvelope?: string;
     metadataCarried?: true;
     metadataFromKept?: number;
     hold?: true;
@@ -723,6 +735,24 @@ export async function rekeyNode(input: {
                     signature: origin.signature,
                     rekey: null,
                     old: under,
+                });
+            // Or the record that batch replaced, where the origin is older than the key before it.
+            const saved =
+                node.againAt && node.nameBefore?.metadataVersion === node.metadataVersion
+                    ? node.nameBefore
+                    : null;
+            const savedUnder =
+                saved && (await keyOfName(saved.metadataEnvelope, node.metadataVersion));
+            if (saved && savedUnder)
+                return resealRecord({
+                    ...reseal,
+                    ...at,
+                    statement,
+                    envelope: decode(saved.metadataEnvelope),
+                    signer: saved.metadataSigner,
+                    signature: saved.metadataSignature,
+                    rekey: saved.metadataRekey ?? null,
+                    old: savedUnder,
                 });
         }
         const back = typeof parts?.name === 'object' ? parts.name : null;

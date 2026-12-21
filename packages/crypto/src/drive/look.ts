@@ -43,6 +43,8 @@ export type LookVersion = {
 export type LookItem = Omit<KeptItem, 'node'> & {
     node: KeptNode & { origin?: Envelope | null };
     versions: readonly LookVersion[];
+    /* The name a member's batch replaced in this change, as it was: what a key given again seals. */
+    nameBefore?: { metadataVersion: number; metadataEnvelope: Envelope } | null;
 };
 export type LookInput = Omit<KeptInput, 'page' | 'known'> & {
     page: Omit<KeptInput['page'], 'items'> & { items: readonly LookItem[] };
@@ -236,7 +238,10 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
         if (
             !node.metadataUnopened &&
             ((await named(node.metadataEnvelope, node.metadataVersion)) ||
-                (again && node.origin && (await named(node.origin, node.metadataVersion))))
+                (again && node.origin && (await named(node.origin, node.metadataVersion))) ||
+                (again &&
+                    item.nameBefore?.metadataVersion === node.metadataVersion &&
+                    (await named(item.nameBefore.metadataEnvelope, node.metadataVersion))))
         )
             name = 'own';
         else

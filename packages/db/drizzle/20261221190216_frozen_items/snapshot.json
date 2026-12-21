@@ -2,7 +2,7 @@
     "type": "diff",
     "version": "10",
     "dialect": "postgres",
-    "id": "0fa5ff6f-2a74-4015-ba68-b34a451d517e",
+    "id": "7560bc3c-c69a-484f-9624-ae3754e01e58",
     "prevIds": ["4e0dde43-f492-442f-81b2-b1da0be268ca"],
     "footprints": [
         {
@@ -52,6 +52,16 @@
                 "s|col|public.drive_nodes.metadata_unopened",
                 "n|col|public.drive_nodes.metadata_unopened",
                 "e|col|public.drive_nodes.metadata_unopened"
+            ],
+            "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_nodes", "prev_metadata_version"],
+            "writes": [
+                "s|col|public.drive_nodes.prev_metadata_version",
+                "n|col|public.drive_nodes.prev_metadata_version",
+                "e|col|public.drive_nodes.prev_metadata_version"
             ],
             "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
         },
@@ -154,6 +164,26 @@
                 "e|col|public.drive_nodes.prev_metadata_unopened"
             ],
             "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_report_items", "metadata_unopened"],
+            "writes": [
+                "s|col|public.drive_report_items.metadata_unopened",
+                "n|col|public.drive_report_items.metadata_unopened",
+                "e|col|public.drive_report_items.metadata_unopened"
+            ],
+            "reads": ["n|tbl|public.drive_report_items", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_report_items", "version_unopened"],
+            "writes": [
+                "s|col|public.drive_report_items.version_unopened",
+                "n|col|public.drive_report_items.version_unopened",
+                "e|col|public.drive_report_items.version_unopened"
+            ],
+            "reads": ["n|tbl|public.drive_report_items", "n|sch|public"]
         },
         {
             "statementType": "add_column",
@@ -267,6 +297,22 @@
                 "notNull": true,
                 "dimensions": 0,
                 "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "prev_metadata_version",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
                 "generated": null,
                 "identity": null,
                 "entityType": "columns"
@@ -411,6 +457,38 @@
                 "notNull": false,
                 "dimensions": 0,
                 "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "metadata_unopened",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "version_unopened",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
                 "generated": null,
                 "identity": null,
                 "entityType": "columns"

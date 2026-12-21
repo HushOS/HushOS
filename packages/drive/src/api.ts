@@ -74,6 +74,17 @@ export type RekeyView = {
     origin: { envelope: string; signer: Signer | null; signature: string; keyEnvelope: string };
     signature: string;
 };
+/*
+ * The name a family member's batch replaced in a running key change, as it was: where that batch
+ * gave a key that opens for nobody, a key given again is sealed from this one. Older servers omit it.
+ */
+export type NameBeforeView = {
+    metadataVersion: number;
+    metadataEnvelope: string;
+    metadataSigner: Signer | null;
+    metadataSignature: string | null;
+    metadataRekey: RekeyView | null;
+};
 
 export type NodeView = {
     id: string;
@@ -309,6 +320,7 @@ export type LookPage = Omit<KeptPage, 'items' | 'nextCursor'> & {
             origin: string | null;
             unopened?: true;
         }[];
+        nameBefore?: NameBeforeView;
     })[];
     left: string[];
 };
@@ -379,6 +391,7 @@ export type DocumentView = {
 /* A node the rotation still has to visit, with everything sealed under its key. */
 export type RotationWorkNode = NodeView & {
     depth: number;
+    nameBefore?: NameBeforeView;
     versions: {
         id: string;
         objectId: string;

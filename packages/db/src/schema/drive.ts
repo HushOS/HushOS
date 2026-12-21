@@ -92,6 +92,7 @@ export const driveNodes = pgTable(
          * batch gave opens for nobody, a freeze puts both back (rotations.ts, freezeNodeIn); the
          * finish clears them with the previous envelopes.
          */
+        prevMetadataVersion: integer('prev_metadata_version'),
         prevMetadataEnvelope: bytea('prev_metadata_envelope'),
         prevMetadataSignerId: uuid('prev_metadata_signer'),
         prevMetadataSignature: bytea('prev_metadata_signature'),
@@ -919,6 +920,9 @@ export const driveReportItems = pgTable(
         // evidence keeps who wrote it, not only who last locked it (decision D10, the minimum).
         metadataOriginSignerId: uuid('metadata_origin_signer'),
         versionOriginSignerId: uuid('version_origin_signer'),
+        // A key change carried the name, or the version, as it was: no key is tried on it.
+        metadataUnopened: boolean('metadata_unopened').notNull().default(false),
+        versionUnopened: boolean('version_unopened').notNull().default(false),
         evidenceCopiedAt: timestamp('evidence_copied_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     },

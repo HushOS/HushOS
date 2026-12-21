@@ -4,7 +4,7 @@ import type { AcceptedRosters } from './group-trust';
 import { areaWriteVersion, checkAreaRoot, sameGroupKey } from './groups';
 import { CryptoError } from '../primitives/errors';
 import { checkId } from '../primitives/ids';
-import { decode } from '../primitives/keys';
+import { decode, encode } from '../primitives/keys';
 import { generateKey, openNodeKey, openPreviousRootKey, wrapNodeKey } from '../drive/drive';
 import {
     GUARD_NOT_KEPT,
@@ -1197,6 +1197,12 @@ export function createAreaLedger() {
             parentKey: Uint8Array;
             /* The key opened only with the folder's present key at its label: nothing may be carried. */
             relabeled: boolean;
+            /*
+             * With `relabeled`: its key wrapped as it should have been, under its folder's key at the
+             * epoch it names. Kept as its previous envelope, a device that resumes the walk opens what
+             * is still wrapped under that key with it.
+             */
+            correctedPrev: string | null;
         }) => Promise<T>,
         relabel = false,
     ): Promise<
@@ -1239,12 +1245,28 @@ export function createAreaLedger() {
             const others = keptAt(workspaceId, node.id, node.keyEpoch)
                 .filter((key) => key.some((byte, at) => byte !== old[at]))
                 .map((key) => key.slice());
+            const correctedPrev = relabeled
+                ? encode(
+                      await wrapNodeKey(
+                          old,
+                          parentKeyFor(workspaceId, node.parentId, node.wrappedParentKeyEpoch),
+                          {
+                              workspaceId,
+                              nodeId: node.id,
+                              parentId: node.parentId,
+                              parentKeyEpoch: node.wrappedParentKeyEpoch,
+                              keyEpoch: node.keyEpoch,
+                          },
+                      ),
+                  )
+                : null;
             const result = await rekey({
                 old,
                 others,
                 fresh,
                 parentKey: parent.key,
                 relabeled,
+                correctedPrev,
             }).finally(() => {
                 for (const key of others) key.fill(0);
             });

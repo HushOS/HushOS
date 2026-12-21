@@ -628,6 +628,8 @@ export const rotatedNodeSchema = t.Object({
             metadataFromKept: t.Optional(t.Nullable(t.Integer({ minimum: 1 }))),
             hold: t.Optional(t.Boolean()),
             againAt: t.Optional(t.Nullable(epochSchema)),
+            // Its key wrapped as it should have been before: a holder's, for a child put right.
+            prevKeyEnvelope: t.Optional(keyEnvelopeSchema),
             // Optional beside a re-key (docs/integrity-design.md, "Re-keyed records").
             metadataSignature: t.Optional(t.Nullable(signatureSchema)),
             metadataRekey: t.Optional(t.Nullable(rekeySchema)),

@@ -5,6 +5,7 @@ import {
     inBatch,
     lockWorkspace,
     MAX_NODE_BATCH,
+    namesBefore,
     selectNodes,
     walkAll,
     type Tx,
@@ -376,9 +377,11 @@ export async function lookAt(input: {
                 );
                 if (!around.cut || !several) {
                     const versions = await lookVersions(tx, ids);
+                    const before = await namesBefore(tx, ids);
                     const items = around.items.map((item) => ({
                         ...item,
                         versions: versions.get(item.node.id) ?? [],
+                        nameBefore: before.get(item.node.id) ?? null,
                     }));
                     return { status: 'ok' as const, ...around, items, left };
                 }
