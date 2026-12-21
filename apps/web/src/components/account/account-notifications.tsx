@@ -45,8 +45,7 @@ export function AccountNotifications({ userId }: { userId: string }) {
         : settings.data;
     if (!toggles) return null;
     const problem =
-        error ??
-        (unread ? 'Your notification settings couldn’t be read. Please reload the page.' : null);
+        error ?? (unread ? 'Couldn’t load your notification settings. Reload the page.' : null);
 
     async function setBrowserOn(on: boolean) {
         setBusy(true);
@@ -71,7 +70,7 @@ export function AccountNotifications({ userId }: { userId: string }) {
             setToggles(await saveNotificationSettings({ ...before, [key]: on }));
         } catch {
             setToggles(before);
-            setError('Your notification settings weren’t saved. Please try again.');
+            setError('Couldn’t save that. Try again.');
         }
     }
 

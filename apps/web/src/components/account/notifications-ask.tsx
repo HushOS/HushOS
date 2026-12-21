@@ -55,7 +55,7 @@ export function NotificationsAsk({ userId }: { userId: string }) {
             toast.add({
                 type: 'error',
                 title: 'Notifications didn’t turn on',
-                description: `${cause instanceof Error ? cause.message : 'Please try again.'} You can turn them on later in Settings.`,
+                description: `${cause instanceof Error ? cause.message : 'Try again.'} Or turn them on later in Settings.`,
             });
         } finally {
             setBusy(false);

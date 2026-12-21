@@ -84,8 +84,8 @@ function RecoveryKeyPage() {
                     <h2 className="text-lg font-bold tracking-[-0.01em]">Recovery phrase</h2>
                 </div>
                 <p className="text-[15px] text-muted-foreground">
-                    These 24 words get you back in if you forget your password. Keep them somewhere
-                    private and offline. HushOS can’t recover them for you.
+                    These 24 words get you back in if you forget your password. Keep them private
+                    and offline: HushOS can’t recover them.
                 </p>
                 {backup && unlocked ? (
                     <>
@@ -122,8 +122,8 @@ function RecoveryKeyPage() {
                                         onCheckedChange={(value) => setSaved(value === true)}
                                         className="mt-px"
                                     />
-                                    I’ve saved my recovery phrase somewhere private. I understand
-                                    HushOS can’t recover it for me.
+                                    I’ve saved my recovery phrase somewhere private. HushOS can’t
+                                    recover it for me.
                                 </label>
                                 <Button
                                     className="w-fit"
@@ -140,7 +140,7 @@ function RecoveryKeyPage() {
                                     Lost your kit, or think someone saw it?
                                 </span>
                                 <span className="text-sm text-muted-foreground">
-                                    Make a new phrase. The old one stops working.
+                                    The old one stops working.
                                 </span>
                             </div>
                             <Button variant="outline" onClick={() => setMaking(true)}>

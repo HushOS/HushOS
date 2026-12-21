@@ -441,7 +441,7 @@ function BillingPage() {
             : live?.cancelAtPeriodEnd
               ? {
                     tone: 'quiet' as const,
-                    text: `Your plan ends on ${longDay(live.currentPeriodEnd)}. Resume any time before then to keep it.`,
+                    text: `Your plan ends on ${longDay(live.currentPeriodEnd)}. Resume before then to keep it.`,
                 }
               : null);
 
@@ -458,10 +458,7 @@ function BillingPage() {
                 <StorageCard userId={user.id} title={selling ? 'Storage' : undefined} />
 
                 {!selling && (
-                    <Notice tone="quiet">
-                        This HushOS server doesn’t sell plans. Ask whoever runs it if you need more
-                        room.
-                    </Notice>
+                    <Notice tone="quiet">Need more room? Ask whoever runs this server.</Notice>
                 )}
 
                 {selling && pooled && (
@@ -517,7 +514,7 @@ function BillingPage() {
                                               ? `${live.productName} · ${formatQuota(live.quotaBytes)}`
                                               : `Free · ${catalogue.data ? formatQuota(catalogue.data.freeQuotaBytes) : ''}`}
                                     </span>
-                                    <span className="text-sm text-muted-foreground">
+                                    <span className="text-sm text-muted-foreground empty:hidden">
                                         {live ? (
                                             <>
                                                 {paying(live, heldPlan, currency)} ·{' '}
@@ -544,9 +541,7 @@ function BillingPage() {
                                                     ? `${lapsedName} is paused`
                                                     : `${lapsedName}’s payment didn’t go through`}
                                             </span>
-                                        ) : (
-                                            'Choose a plan below when you need more room.'
-                                        )}
+                                        ) : null}
                                     </span>
                                 </div>
                                 <div className="flex shrink-0 flex-wrap gap-2">
@@ -594,12 +589,12 @@ function BillingPage() {
                             {lapsed && (
                                 <Notice tone={paused ? 'warning' : 'danger'}>
                                     {paused
-                                        ? `${lapsedName} is paused, so you have Free’s ${freeSize ?? 'storage'} until it resumes.`
-                                        : `Your payment for ${lapsedName} didn’t go through, so you have Free’s ${freeSize ?? 'storage'} for now.`}{' '}
-                                    Nothing is deleted, and uploads pause while you’re over it.{' '}
+                                        ? `You have Free’s ${freeSize ?? 'storage'} until ${lapsedName} resumes.`
+                                        : `You have Free’s ${freeSize ?? 'storage'} until ${lapsedName} is paid.`}{' '}
+                                    Nothing is deleted, but uploads pause while you’re over it.{' '}
                                     {paused
-                                        ? `Resume it in Card and invoices, or choose a plan below, which ends ${lapsedName} first.`
-                                        : `Choose a plan below to get more room; that ends ${lapsedName} first. If Card and invoices offers to retry the payment, that restores ${lapsedName}.`}
+                                        ? `Resume it in Card and invoices, or choose a plan below, which ends ${lapsedName}.`
+                                        : `Retry the payment in Card and invoices if it’s offered, or choose a plan below, which ends ${lapsedName}.`}
                                 </Notice>
                             )}
                             {live && !live.cancelAtPeriodEnd && !overdue && (
@@ -709,8 +704,7 @@ function BillingPage() {
                             </div>
                         )}
                         <p className="mt-3 text-[13px] text-muted-foreground">
-                            Plus tax where it applies; Polar adds it at checkout. Payments are
-                            handled by Polar.
+                            Plus tax where it applies. Polar handles payments.
                         </p>
                     </SettingsGroup>
                 )}
@@ -732,7 +726,7 @@ function BillingPage() {
                                         name={name}
                                         size={formatQuota(plan.quotaBytes)}
                                         price={`${formatMoney(price.base, price.currency)} ${per[plan.interval]}${plan.interval === 'year' && familySaving ? ' · 2 months free' : ''}`}
-                                        detail={`For up to ${plan.includedMembers} people, then ${formatMoney(price.perMember, price.currency)} ${per[plan.interval]} for each person after that, up to ${plan.maxMembers}.`}
+                                        detail={`Up to ${plan.includedMembers} people, then ${formatMoney(price.perMember, price.currency)} ${per[plan.interval]} for each extra person, up to ${plan.maxMembers}.`}
                                         note={tooSmall}
                                         current={false}
                                         recommended={plan.recommended}
@@ -754,9 +748,8 @@ function BillingPage() {
                             })}
                         </ul>
                         <p className="mt-3 text-[13px] text-muted-foreground">
-                            You name the family, then pay for it. Plus tax where it applies; Polar
-                            adds it at checkout. Someone in a family invites you by email, and you
-                            join from the link in it.
+                            Plus tax where it applies. Invited to a family? Open the link in the
+                            email.
                         </p>
                     </SettingsGroup>
                 )}
@@ -800,11 +793,8 @@ function BillingPage() {
                                 <DialogTitle>Choose {familyTierName(switching)}?</DialogTitle>
                                 <DialogDescription>
                                     {formatQuota(switching.quotaBytes)} for{' '}
-                                    {priceLine(switching, currency)}. This ends {lapsedName}
-                                    {paused
-                                        ? ', which is paused,'
-                                        : ', whose payment didn’t go through,'}{' '}
-                                    then opens Polar’s checkout.
+                                    {priceLine(switching, currency)}. This ends {lapsedName}, then
+                                    opens checkout.
                                 </DialogDescription>
                             </DialogHeader>
                             <DialogFooter>
@@ -836,9 +826,8 @@ function BillingPage() {
                                 <DialogTitle>Switch to {switching.name}?</DialogTitle>
                                 <DialogDescription>
                                     {formatQuota(switching.quotaBytes)} for{' '}
-                                    {priceLine(switching, currency)}. Your plan changes now. The
-                                    difference for the rest of this period is charged to the card
-                                    you pay with, or credited if it’s less.
+                                    {priceLine(switching, currency)}. It starts now. The difference
+                                    for this period is charged to your card, or credited.
                                 </DialogDescription>
                             </DialogHeader>
                             <DialogFooter>
@@ -847,7 +836,7 @@ function BillingPage() {
                                     disabled={busy !== null}
                                     onClick={() => void clearPlan()}
                                 >
-                                    Keep my current plan
+                                    Keep my plan
                                 </Button>
                                 <Button
                                     disabled={busy !== null}
@@ -978,8 +967,8 @@ function CancelDialog({
                 <DialogHeader>
                     <DialogTitle>Cancel {live.productName}?</DialogTitle>
                     <DialogDescription>
-                        You keep {live.productName} and {formatQuota(live.quotaBytes)} until{' '}
-                        {longDay(live.currentPeriodEnd)}. After that you’re on Free
+                        You keep {formatQuota(live.quotaBytes)} until{' '}
+                        {longDay(live.currentPeriodEnd)}, then you’re on Free
                         {freeSize ? `, with ${freeSize}` : ''}. Nothing is deleted.
                     </DialogDescription>
                 </DialogHeader>

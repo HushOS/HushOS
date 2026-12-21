@@ -107,8 +107,7 @@ export function CopyRowButton({ value, label }: { value: string; label: string }
                     toast.add({
                         type: 'error',
                         title: 'Copy failed',
-                        description:
-                            'Your browser blocked clipboard access. Select the value and copy it instead.',
+                        description: 'Select the value and copy it instead.',
                     });
                 })
             }

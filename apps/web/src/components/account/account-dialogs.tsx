@@ -257,10 +257,9 @@ export function ReplaceSharingKeysDialog({
             // can't be.
             await driveClient.ready();
             await succeedIdentity(queryClient, userId);
-            let resealed = 0;
             let failed = false;
             try {
-                ({ resealed } = await driveClient.upgradeShares({ all: true }));
+                await driveClient.upgradeShares({ all: true });
             } catch {
                 failed = true;
             }
@@ -269,10 +268,8 @@ export function ReplaceSharingKeysDialog({
                 type: failed ? 'warning' : 'success',
                 title: 'Sharing keys replaced',
                 description: failed
-                    ? 'Some shares weren’t sealed again yet. HushOS tries again the next time you open your files.'
-                    : resealed
-                      ? `${resealed} ${resealed === 1 ? 'share' : 'shares'} sealed again to your new keys. Your twelve words changed too.`
-                      : 'Your twelve words changed too.',
+                    ? 'Your twelve words changed too. Some shares will update when you next open your files.'
+                    : 'Your twelve words changed too.',
             });
             onOpenChange(false);
         } catch (cause) {
@@ -526,7 +523,7 @@ export function DeleteAccountDialog({
             }}
             pending={pending}
             title="Delete your account?"
-            description="Every file, earlier version, share and link is deleted with the account, and can’t be recovered."
+            description="Every file, earlier version, share and link is deleted. This can’t be undone."
             onSubmit={() => void submit()}
             footer={
                 <>

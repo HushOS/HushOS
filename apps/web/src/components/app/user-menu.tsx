@@ -204,15 +204,13 @@ function SignOutDialog({
                 <AlertDialogHeader>
                     <AlertDialogTitle>Sign out of HushOS?</AlertDialogTitle>
                     <AlertDialogDescription>
-                        This browser leaves your list of devices, and you’ll need your email and
-                        password to get back in.
+                        You’ll need your email and password to get back in.
                     </AlertDialogDescription>
                 </AlertDialogHeader>
                 {failed && (
                     <Alert variant="destructive">
                         <AlertDescription>
-                            HushOS is locked here, but signing out didn’t finish. Check your
-                            connection and try again.
+                            Locked, but not signed out. Check your connection, then try again.
                         </AlertDescription>
                     </Alert>
                 )}

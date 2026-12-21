@@ -69,7 +69,7 @@ export function deviceLabel(device: Pick<AccountDevice, 'kind' | 'name'>) {
 const approvals: Record<DeviceApproval, string> = {
     enrolment: 'Where you created your account',
     password: 'Signed in with your password',
-    existing: 'Already signed in when HushOS began listing devices',
+    existing: 'Signed in before devices were listed',
     device: 'Approved by another of your devices',
     phrase: 'Approved with your recovery phrase',
     'email-wait': 'Approved after the email wait',
@@ -387,8 +387,8 @@ function RemoveDialog({
                         <AlertDialogTitle>{title}</AlertDialogTitle>
                         <AlertDialogDescription>
                             {many
-                                ? `${count} devices are signed out at once, but files already on them may stay there. If one was lost or stolen, change your password too.`
-                                : 'It’s signed out at once, but files already on it may stay there. If it was lost or stolen, change your password too.'}
+                                ? `This signs out ${count} devices. Files already on them may stay. If one is lost or stolen, change your password too.`
+                                : 'This signs out the device. Files already on it may stay. If it’s lost or stolen, change your password too.'}
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <DialogField

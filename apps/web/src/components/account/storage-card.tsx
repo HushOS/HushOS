@@ -166,8 +166,7 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
                         )}
                         data-pool-line
                     >
-                        The family’s storage, for everyone’s own files and the family folders. Your
-                        files take {formatSpace(own)}.{' '}
+                        Shared by the whole family. Your files take {formatSpace(own)}.{' '}
                         {full
                             ? 'The family’s storage is full.'
                             : `${formatSpace(storage.data.availableBytes)} free.`}
@@ -232,18 +231,15 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
                 </>
             )}
             <p className="py-3 text-[13px] text-muted-foreground">
-                {pool &&
-                    'The family’s figures count each person’s files and the family folders separately, each rounded up to the whole GB. '}
-                Trash and earlier versions count until they’re removed. Trash empties itself after
-                30 days.
+                {pool && 'The family’s figures are rounded up to whole GB. '}
+                Trash and earlier versions count too. Trash empties itself after 30 days.
             </p>
             <AlertDialog open={asking} onOpenChange={(open) => !removing && setAsking(open)}>
                 <AlertDialogContent>
                     <AlertDialogHeader>
                         <AlertDialogTitle>Remove earlier versions?</AlertDialogTitle>
                         <AlertDialogDescription>
-                            The {formatBytes(parts?.versions ?? 0)} of earlier versions is deleted
-                            and can’t be restored.
+                            This deletes {formatBytes(parts?.versions ?? 0)} and can’t be undone.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
