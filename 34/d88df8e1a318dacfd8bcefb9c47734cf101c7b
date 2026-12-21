@@ -1,0 +1,41 @@
+apps/web/src/content/blog/how-hushos-1-0-was-built.mdx
+  s_4677cab5ae2f49::t_7dfdcaf6c2c06f 47
+apps/web/src/content/blog/post-quantum-sharing.mdx
+  s_53a3f33e2f60ea::t_26029d66c520cf 2-3,13,40,60
+apps/web/src/content/roadmap.ts
+  s_4677cab5ae2f49::t_fefc29f5ac9230 53,230
+apps/web/src/content/security.mdx
+  s_53a3f33e2f60ea::t_ebe42994128dfd 4,447,449,561,624-646,678,706
+apps/web/src/lib/site/compare.ts
+  s_4677cab5ae2f49::t_99fdf16e4b36be 302
+apps/web/src/routes/llms[.]txt.ts
+  s_4677cab5ae2f49::t_b29123678e6920 64
+docs/identity-pq-design.md
+  s_4677cab5ae2f49::t_0f7a7c1b18c5e7 9,229
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_18d9f850570184 841
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "34d88df8e1a318dacfd8bcefb9c47734cf101c7b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_53a3f33e2f60ea": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "02abd143-4565-4920-b34f-0acf9ebeead5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
