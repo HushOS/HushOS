@@ -38,10 +38,8 @@ export function KeyChangeNotice({
     const nameOf = (workspaceId: string) =>
         areas.find((area) => area.workspaceId === workspaceId)?.name ?? 'A family folder';
     const running = areas.filter((area) => area.view.rotation !== null);
-    // What only a manager can put right is said to managers alone.
-    const failed = walks.filter(
-        (walk) => walk.error !== null && !walk.waiting && (manager || !walk.unopened),
-    );
+    // What only a manager's device can put right: a member is told who finishes it.
+    const failed = walks.filter((walk) => walk.error !== null && !walk.waiting);
     // Items with a share or link wait for the folder's list: said with the walk, as what comes next.
     const waiting = walks.find((walk) => walk.waiting)?.error ?? null;
     const done = walks.reduce((sum, walk) => sum + walk.done, 0);
@@ -63,11 +61,13 @@ export function KeyChangeNotice({
             {failed.map((walk) => (
                 <Alert key={walk.workspaceId} variant="warning" data-key-change="stopped">
                     <AlertTitle>
-                        {walk.unopened?.title ??
+                        {(manager && walk.unopened?.title) ||
                             `Replacing keys in ${nameOf(walk.workspaceId)} stopped`}
                     </AlertTitle>
                     <AlertDescription>
-                        {walk.unopened?.description ?? walk.error} {retryWords(walk.retry, family)}
+                        {walk.unopened && !manager
+                            ? MANAGER_FINISHES
+                            : `${walk.unopened?.description ?? walk.error} ${retryWords(walk.retry, family)}`}
                     </AlertDescription>
                 </Alert>
             ))}
@@ -82,6 +82,10 @@ export function KeyChangeNotice({
         </>
     );
 }
+
+/* Said to a member whose walk met what only a manager's newer app can put right. */
+export const MANAGER_FINISHES =
+    'This finishes once a family manager opens HushOS on an updated app.';
 
 /* When a stopped walk is tried again, as this tab has it lined up (lib/families/spaces.ts FamilyWalk). */
 function retryWords(retry: number | 'online' | null, family: string) {

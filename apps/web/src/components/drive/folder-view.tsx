@@ -64,6 +64,7 @@ import { ReportDialog } from '@/components/drive/dialogs/report-dialog';
 import { ShareDialog } from '@/components/drive/sharing/share-dialog';
 import { TagDialog } from '@/components/drive/tags/tag-dialog';
 import { TagStamps } from '@/components/drive/tags/tag-stamp';
+import { FrozenLine, useFrozen } from '@/components/drive/frozen-line';
 import { RestoredLine, useRestoredLine } from '@/components/drive/restored-line';
 import { UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
 import { isTyping, keyLabel } from '@/components/drive/shortcuts';
@@ -487,6 +488,8 @@ const GridTile = memo(function GridTile({
     pending,
 }: ItemProps & { count: number }) {
     const { restored, id: restoredId } = useRestoredLine(node);
+    const frozen = useFrozen(node);
+    const lineId = frozen ? `frozen-${node.id}` : restoredId;
     return (
         <li
             ref={pending ? markPendingShown : calls.dragRef(node)}
@@ -510,7 +513,7 @@ const GridTile = memo(function GridTile({
             <button
                 type="button"
                 aria-label={node.name}
-                aria-describedby={restoredId}
+                aria-describedby={lineId}
                 aria-pressed={selected}
                 data-row-name
                 className="flex w-full min-w-0 cursor-default flex-col gap-2 text-left outline-none"
@@ -536,7 +539,9 @@ const GridTile = memo(function GridTile({
                             onOpen={() => calls.opened(node)}
                         />
                     </span>
-                    {restored ? (
+                    {frozen ? (
+                        <FrozenLine id={lineId} />
+                    ) : restored ? (
                         <RestoredLine restored={restored} id={restoredId} short />
                     ) : (
                         <span className="truncate text-xs text-muted-foreground tabular-nums">

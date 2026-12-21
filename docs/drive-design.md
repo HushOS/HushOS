@@ -1534,7 +1534,9 @@ On the web (`packages/drive/src/walk-pages.ts`):
 - **Tried again:** anything else, such as a parent not re-keyed yet, an item changed meanwhile, a folder in the Trash, attributes this client refuses or a newer format. Only those pages are read again, four rounds in a row with nothing re-keyed at most.
 - **A failed request** ends the walk and says nothing of any item.
 
-When only items that don't open are left, the walk stops. The rotation stays open on the server, so no other can start in the drive, and the tab doesn't try again until the files are next opened.
+The owner's walk (a manager's, in a family) then looks at those items and closes the change around them: [below](#items-that-dont-open-in-a-key-change). What follows is what a walk does that may not look (another member of a family, or one against a server from before), and what the owner still hears of an item no look could decide.
+
+When only items that don't open are left, the walk stops. The rotation stays open on the server, so no other can start in the drive, and the tab doesn't try again until the files are next opened. A family member is told that it finishes once a family manager opens HushOS on an updated app.
 
 The owner (a manager, in a family) is told what to do, once for each set of items (`apps/web/src/lib/drive/unopened-items.ts`). Each way out takes the item out of the work, so the next walk finishes:
 
@@ -1544,7 +1546,7 @@ The owner (a manager, in a family) is told what to do, once for each set of item
 
 ### Items that don't open in a key change
 
-Draft, 2026-12-20, revised after two reviews. Nothing here is built; "What doesn't open" above is what runs today. It replaces section 4 of [owed-key-changes-design.md](owed-key-changes-design.md).
+Designed 2026-12-20 after two reviews; built on the server and the web 2026-12-21 (`packages/crypto/src/drive/look.ts` with `look-cases.json`, `packages/db/src/kept-repair.ts` `lookAt`, `rotations.ts` `freezeNodes`, the walk in `packages/drive/src/client.ts`, `apps/web/src/components/drive/frozen-line.tsx`). The phones follow. It replaces section 4 of [owed-key-changes-design.md](owed-key-changes-design.md).
 
 One item that doesn't open keeps its key change open for good: the next change in the drive is refused, and so are moves out of the folder. An editor can plant one on purpose. One rule ends that.
 
