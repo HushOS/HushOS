@@ -132,25 +132,26 @@ class KeyChangeElsewhereTest {
         assertEquals(Problems.KEY_CHANGE, Problems.of(error).body)
     }
 
-    /* This phone's first batch: `answer` (null: as the server would), its reply lost when `unanswered`. */
-    private fun ownChange(unanswered: Boolean, answer: () -> Pair<Int, JSONObject>?) {
+    /* This phone's first batch, or first look at the `work`: `answer` (null: as the server would), its reply lost when `unanswered`. */
+    private fun ownChange(unanswered: Boolean, route: String = "nodes", answer: () -> Pair<Int, JSONObject>?) {
         var sent = 0
         server.extraRoutes = { method, segments, _, _ ->
-            if (method == "POST" && segments == listOf("drive", "nodes", plansId, "rotation", "nodes") && sent++ == 0) answer() else null
+            if (segments == listOf("drive", "nodes", plansId, "rotation", route) && sent++ == 0) answer() else null
         }
         var dropped = 0
         if (unanswered) server.dropReply = { method, path -> method == "POST" && path.endsWith("/rotation/nodes") && dropped++ == 0 }
     }
 
     /*
-     * This phone's key change after a stop: its first batch finds the change already ended by another device (404, or the
-     * answer lost after the other device ended it). It is ended here too: owed no more, nothing said, and no new change at
-     * the next launch. Fails if the phone keeps it owed and walks every key again.
+     * This phone's key change after a stop: its first batch, or first look, finds the change already ended by another device
+     * (404, or the answer lost after the other device ended it). It is ended here too: owed no more, nothing said, no new
+     * change at the next launch, and a folder made in it goes under its new key at the first try. Fails if the phone keeps it
+     * owed and walks every key again, or goes on from the rows it had.
      */
-    private fun endedElsewhere(unanswered: Boolean) {
+    private fun endedElsewhere(unanswered: Boolean, route: String = "nodes") {
         val owed = PendingRotations.of(context)
         owed.add(server.workspace, plansId)
-        ownChange(unanswered) {
+        ownChange(unanswered, route) {
             server.finishedElsewhere(plansId)
             if (unanswered) null else 404 to JSONObject().put("code", "not-found").put("message", "No key change is running.")
         }
@@ -161,10 +162,16 @@ class KeyChangeElsewhereTest {
         assertTrue(!vault.keysOwed(item))
         assertEquals(0, vault.finishRotations())
         assertEquals("another key change was started", target, server.rotationTarget(plansId))
+        assertEquals(server.node(plansId).keyEpoch, vault.resolve(plansId).node.keyEpoch.toLong())
+        val sends = server.requests.count { it.startsWith("POST ") && it.endsWith("/folders") }
+        val made = vault.createFolder(plansId, "After")
+        assertEquals(sends + 1, server.requests.count { it.startsWith("POST ") && it.endsWith("/folders") })
+        assertEquals("After", server.record(made.id).name)
     }
 
     @Test fun aChangeEndedElsewhereIsNotOwedAfterA404() = endedElsewhere(unanswered = false)
     @Test fun aChangeEndedElsewhereIsNotOwedAfterNoAnswer() = endedElsewhere(unanswered = true)
+    @Test fun aChangeEndedElsewhereBeforeItsFirstLookIsNotOwed() = endedElsewhere(unanswered = false, route = "work")
 
     /*
      * The change was running already when the share was stopped (another device began it, and may have read that share), and

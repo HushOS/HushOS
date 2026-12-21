@@ -90,8 +90,8 @@ extension OnFakeDrive {
 
     /*
      * This phone's key change after a stop, whose first look at the work, or first batch, finds it already ended by another
-     * device (the web): refused as not running (404), or with no answer. It is ended here too: owed no more, nothing said, and no change at the next launch.
-     * Fails if the phone keeps it owed, and walks every key of the folder again.
+     * device (the web): refused as not running (404), or with no answer. It is ended here too: owed no more, nothing said, and
+     * no change at the next launch. Fails if the phone keeps it owed, and walks every key of the folder again.
      */
     @Test(arguments: ["work", "nodes"], [false, true]) func aKeyChangeEndedElsewhereIsOwedNoMore(at route: String, unanswered: Bool) async throws {
         let feed = try FeedServer()
