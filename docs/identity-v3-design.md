@@ -67,7 +67,7 @@ The new keys aren't random. They are made from the four old seeds:
 seed(name, length) = HKDF-SHA-256(
     ikm   oldX25519 || oldEd25519 || oldMlKem768 || oldMlDsa65       32 + 32 + 64 + 32 bytes, as they are kept
     salt  "hushos/identity/upgrade-seeds/v1"
-    info  ["hushos/identity/upgrade-seeds", 1, name, userId, oldKeyVersion])
+    info  ["hushos/identity/upgrade-seeds", 1, name, userId])
 
 "x25519" 32 bytes, "ml-kem-1024" 64, "ml-dsa-87" 32
 ```
@@ -76,10 +76,12 @@ seed(name, length) = HKDF-SHA-256(
 - **Two links that name the same keys are one link,** whatever their signatures: ML-DSA may sign the same thing differently each time. The server answers a second device "done". Everything that compares links compares the keys, as a family's walk already does (`keysOf` in `succession-path.ts`).
 - **What the new keys rest on:** all four old seeds. They stay secret as long as one of the four was never learned. X25519 alone wouldn't do, since a quantum computer gets its private key from the public one. From a broken Ed25519, ML-KEM-768 or ML-DSA-65 it gets a key that works, but not the seed, which key generation hashes first.
 - **It is not a cure for a stolen identity.** Whoever copied the four old seeds can make the new ones too. Somebody who fears that uses "Replace your keys", which goes on using fresh random ones. The old seeds stay in the account's history as after any replacement, so there is no new place to steal them from.
-- **Every account has all four.** The database refuses a version 2 identity without them, and every app opens each seed and compares it with its public key. An account still on version 1 has no ML-DSA key: it goes to version 2 first, as today, and takes the one the server answers with. Nobody has it as Verified, since pins from that time don't count.
+- **Every account has all four.** The database refuses a version 2 identity without them, and every app opens each seed and compares it with its public key. **An account still on version 1** has no ML-DSA key, and the oldest have no ML-KEM key either. It goes to version 2 first, as today, but from this release the missing seeds are made from the ones it has, in the same way under a salt of its own, and no longer at random. Otherwise two devices would again end up with different keys. Nobody has such an account as Verified, since pins from that time don't count.
 - **Nothing stored on a device changes.** Every app opens the seeds from the account's own record, and recovery and a master key change wrap the same bytes again.
 
-One fixture for both languages holds old seeds, new seeds and new public keys.
+The key version isn't in there. It is the one input the seeds don't fix, and two accounts never share seeds.
+
+One fixture for both languages holds old seeds, new seeds and new public keys, for version 1 accounts too.
 
 ### On paper
 
@@ -222,10 +224,11 @@ history   "hushos/drive/sig/history"    close, count, sha256(listed)
 | `form`   | `written`: it is mine. `saved`: I took it in from a link. `resealed`: I locked it again and don't vouch for who wrote it. `rekeyed`: I locked it again, and here is who did |
 | `bytes`  | `["sha256", contentRoot]`, or `["unread"]` for an object stored before this                                                                                                 |
 | `close`  | `["key", keyId]` when a key change ends a key, or `["upgrade"]` for the one list made in the pass below                                                                     |
-| origin   | Only with `rekeyed`: `[writer, sha256(envelope), sha256(signature), keyEpoch, sha256(wrappedKey)]`                                                                          |
+| origin   | Only with `rekeyed`: `[writer, sha256(envelope), sha256(signature), keyEpoch, sha256(wrappedKey), held]`                                                                    |
 
 - **Today's eight domains for names and versions become two.** The form is a field, so `metadata-resealed`, `-saved`, `-rekeyed` and #686's `-link` have no version 2.
 - **`keyVersion` says which of that person's keys must hold:** their present ones, or a pair they have replaced, by the pin. Neither half is tried under any other. A record under a replaced pair reads "Signed with keys Maya has since replaced", as today, and now for both halves.
+- **`held`** is true if the device that locks a record again found the writer's signature good, by its own pins or the member list. A key change also carries records it can't confirm, and once version 1 is over nobody else can tell the two apart (see "Files from before").
 - **History has only `written`,** and only an account signs it.
 - **An entry of `listed`** is the SHA-256 of a version's id, object, suite, envelope digest, writer, `bytes` and the digest of its Ed25519 signature. #688's list is the same but for `bytes`, and names the writer by account only.
 - **`unread` is refused on suite 4,** and on any object uploaded after the switch. So nobody can make a new file whose bytes aren't covered. A restored version keeps the `bytes` of the one it came from, also when that is an old suite 3 object.
@@ -248,15 +251,17 @@ One fixture file holds these arrays for both languages, with every form and both
 past key || sha256(its list's statement) || sha256(the file's upgrade list's statement)       32 + 32 + 32 bytes, zeros for none
 ```
 
-- **A key change copies the two digests as it finds them,** whatever lists the server shows. It works out a new one only where there are zeros: for the key it ends, from the list it signs itself; for an `upgrade` list, from the one the server has, if its signature holds and the one who made it was the owner or a manager when this change began. So a list the server hides for a while isn't lost, and none has to be fetched.
-- **A version under a past key counts only on the list its entry names.** Zeros, no entry or another list: "HushOS couldn't confirm this version". A list must be signed by the owner, or in a family by somebody who is or was a member, since any member may run a key change. For a version under the present key, an `upgrade` list needs an owner or manager of today.
-- **No older ring fits.** Entries are written only in a key change, so each file key has one ring, and the seal names the key's epoch. A device that has the present key never looks at the envelopes kept for a running change. A server that shows the whole file as it was before the change can do so, as it can today.
+- **A key change copies the two digests as it finds them,** whatever lists the server shows, zeros included. It works out new ones only for an entry it makes itself, which is the key it ends, or a past key that wasn't in the ring yet: the list it signs, and the file's `upgrade` list if there is one. It takes that from the server only if the signature holds, the statement names this drive and this file with `close` `["upgrade"]`, and the signer is one who may make it. So a list the server hides for a while isn't lost.
+- **The device that makes an `upgrade` list** puts its digest in the entries that are there already, in the same request.
+- **A version under a past key must be on the list its entry names.** If its signature is version 1 and version 1 is over, it must be on the `upgrade` list its entry names as well. Zeros, no entry or another list: "HushOS couldn't confirm this version".
+- **Who may sign:** a key's list, the drive's owner, or in a family anybody who is or was a member, since any member may run a key change. An `upgrade` list, only the owner, or in a family somebody who is or was a manager, whichever key the version is under.
+- **No older ring fits.** Each file key has one ring, and the seal names the key's epoch. The only thing written into it later is an `upgrade` digest, and showing the ring from before that only makes versions unconfirmed. A device that has the present key never looks at the envelopes kept for a running change. A server that shows the whole file as it was before the change can do so, as it can today.
 
 What it doesn't stop, and #688 should say so too:
 
-- **Until the key change reaches the file,** whoever left knows its present key and could swap entry and list. They could have done the same the hour before they left.
+- **Until the key change reaches the file,** whoever left knows its present key and could swap entry and list. That is as long as the server likes, years if it wants, since it hands out the work and can hold one file back.
 - **Anyone else with the present key** (a viewer, somebody with a link) could seal an entry again for them, with the server's help. So could a member who runs the key change.
-- **What they gain is a wrong date on their own work.** A version still carries its writer's signature, so none of this puts a version under somebody else's name. There is one exception: once Ed25519 is broken, a forged `upgrade` list by a former manager could. That needs one of the two ways above as well.
+- **What they gain is a wrong date on their own work.** A version still carries its writer's signature, so none of this puts a version under somebody else's name. There is one exception: once Ed25519 is broken, a forged `upgrade` list by a former manager could. It needs one of the two ways above as well.
 
 ### Key changes, and what doesn't open (#679)
 
@@ -270,11 +275,10 @@ What it doesn't stop, and #688 should say so too:
 
 - **Names and present versions: whoever wrote one signs it again**, on their own device, in the background: check the old signature, sign the new statement with `["unread"]`. In batches of 200. 20,000 files take 200 signatures.
 - **Earlier versions aren't signed again** (#688, section 9). For each file with any, a device of the owner's or a manager's signs one list of all of them, whatever key each is under, with `close` `["upgrade"]`. 10,000 files with 200 versions each are 40 large signatures, not 7,800. The writer's own Ed25519 signature stays on each and is still checked: the list says "this was there", the signature says who.
-- **Whoever is away doesn't hold it up.** In the last release before version 1 stops counting, the owner's device, or a manager's, signs a `rekeyed` statement over each version 1 record that still verifies and that its writer hasn't signed again: somebody who left the family, an editor who hasn't opened HushOS for a year. The writer's own record stays beside it as the origin.
-- **What a reader sees on those:** the writer's name, as before, and in the details "Re-locked by Maya, who checked Sam's signature". That is Maya vouching, not Sam. While Ed25519 is sound a reader can still check Sam's half as well. After that, Maya's word is all there is.
-- **A frozen item** can't be signed while it is frozen. If it gets new keys only after version 1 has stopped counting, it reads "HushOS couldn't confirm who wrote this" until somebody saves it.
-- **Then version 1 is over, by the app's own code.** After that release no app signs an `upgrade` list or signs a version 1 record again, and such a version counts only on an `upgrade` list. If devices went on doing it, then once Ed25519 is weak a dishonest server could slip in a forged old version and have it signed. A list closed by a key change never makes an old signature count, which is why #688's device may sign the digest the server gives it.
-- **One exception: an owner who slept through all of it.** Their first unlock takes the identity from version 2 to 3, and the same run signs their own drive's records, once. A family whose family key is still in the old sizes is treated the same by the first manager back. Without this, somebody away for three years would find every file of theirs Unverified. The price: if Ed25519 is broken by then, a server with the help of somebody who had the file's key could have a forged version signed in that run.
+- **Whoever is away doesn't hold it up.** In the last release before version 1 stops counting, the owner's device, or a manager's, signs for them: somebody who left the family, an editor who hasn't opened HushOS for a year. It takes only records whose verdict is "verified" or "seen" today, under that device's own pin of Sam or the family's member list, never under a key the server merely serves for him. Those get a `rekeyed` statement with `held` true, and Sam's own record stays beside it as the origin. Everything else, a key he has since replaced included, gets `resealed`.
+- **What a reader sees on those:** the writer's name, as before, and in the details "Re-locked by Maya, who checked Sam's signature". That is Maya vouching, not Sam. While Ed25519 is sound a reader can still check Sam's half as well. After that Maya's word is all there is, so such a record never reads better than "seen", also for somebody who compared words with both. That covers a Sam whom Maya had only seen, and the server isn't told which it was.
+- **Then version 1 is over, by the app's own code,** a year or more after the day (section 8). From that release on, no app signs an `upgrade` list, and none signs a version 1 record as `written`, or as `rekeyed` with `held` true unless the record already said so. Otherwise, once Ed25519 is weak, a dishonest server could slip in a forged old version and have it signed. A list closed by a key change never makes an old signature count, which is why #688's device may sign the digest the server gives it.
+- **Who comes later gets `resealed`.** An owner who slept through all of it, the first manager back in a family, an item thawed after the end: their device signs those records as `resealed`, and they read "HushOS couldn't confirm who wrote this" until somebody saves them. The files open and nothing is lost but that word. An exception for late sleepers would be open to abuse: a new device can't tell a sleeping account from one whose old identity the server shows it, so a server could call for that run on any account.
 - **This does not raise the change number.** Raising it would send every device of every member the whole tree again. The Lean proofs know a row by its parent, kind, order, trash state and key epoch; signatures aren't in there and stay out. The price is that a device keeps the old signature until it next reads the row. That is harmless while version 1 still counts, and the cutoff release does one full listing.
 - **Old bytes stay unhashed.** Hashing them means every device downloading everything. They are what they are today: nobody without the file's key can alter them, and someone with it, helped by the server, could. The security page has to say "files added since" a date, not "every file". History keeps old formats for up to 10 years, so suites 1 to 3 are read that long.
 
@@ -357,7 +361,7 @@ So a wrong hash in the middle can't get in, and it doesn't rest on anyone checki
 
 - **The signature moves from the start to the last chunk.** Today the version is signed when the upload begins, before a byte is read. Now the root is known once the last chunk is sealed, which is before that chunk is sent. So the signature goes with the request for the last address, or with the first request for a file sealed before it starts. An upload without one is never published.
 - **After that the device isn't needed to publish.** Once the last part has landed, the server has all it checks, and can finish with the tab closed, HushOS locked or the phone asleep. Today's hourly job only finishes what a device has already asked it to, so it has to learn this. Step 6 waits for the next time the app is open. The iPhone saves the signature with the parts.
-- **Resuming: the device's own journal decides, never the server's list.** One key and nonce must never go with two different chunks: the server would get the two contents combined, and could forge under that chunk's key. So the device keeps the hash of every sealed chunk, 32 bytes each, 4 KB for a gigabyte, written before it asks for the address. A resumed chunk is sealed again and compared with that. If it differs, the file has changed, and the upload starts over with a new key and nonce. It does the same if the journal is gone, whatever the server says it has.
+- **Resuming: the server's list may forbid, and never permits.** One key and nonce must never go with two different chunks: the server would get the two contents combined, and could forge under that chunk's key. So the device keeps the hash of every sealed chunk, 32 bytes each, 4 KB for a gigabyte, written before it asks for the address. A resumed chunk is sealed again and compared with that. If it differs, the file has changed, and the upload starts over with a new key and nonce. It does the same if the journal is gone, or if the server has a hash for a part and the journal has none or another: then the journal is an old copy, from a restored profile, say. A server that lies about this can only make the upload start over.
 - **An upload begun before the switch** finishes in suite 3, with version 1. The server takes it until it expires.
 - **A copy inside a drive stays what it is today:** a new row for the same object, with the content key wrapped again (`copyFile`). No bytes move. The copier's device checks the original's signature, not its bytes, and signs its own statement naming the same object and the same `bytes`. An old file's copy says `["unread"]`, as the original does.
 - **Saving a copy from a share or a link**, into another drive, seals the bytes again under a new object id, as today. That copy gets its own hash, and the original is checked as it is read.
@@ -498,7 +502,7 @@ If we find a mistake in the writing after the release, the version number and th
 ### Going back, and letting go
 
 - **After the first upgrade the server can't go back past the release of step 1**, which reads everything. Going back to that one is safe.
-- **A sleeping account** stays on version 2 until it signs in, however long that is, and can be shared with all the while (section 3). Reading version 2 stays for that.
+- **A sleeping account** stays on version 2 until it signs in, however long that is, and can be shared with all the while (section 3). Reading version 2 stays for that. If it comes back after version 1 signatures are over, its old files open but read "couldn't confirm who wrote this" (section 4).
 - **Version 1 signatures** stop counting in a release of their own, after the counts show the pass is through and the owners' devices have signed for whoever is away (section 4). It has to be well before Ed25519 is weak: after that, an old record can't be told from a forged one. Carried and frozen parts keep theirs and read as Unverified.
 
 ## 9. What breaks if we are careless
@@ -519,6 +523,7 @@ If we find a mistake in the writing after the release, the version number and th
 | The server withholds or loses the hash list             | The device can make it from the whole file. A server that wants to hide a file can withhold that too                                                  |
 | Two devices upgrade at once                             | The same keys, and one link                                                                                                                           |
 | An editor is away until version 1 is over               | The owner's device has vouched for their files. They read as theirs                                                                                   |
+| An owner is away until after that                       | Their files open and read "couldn't confirm who wrote this" until saved                                                                               |
 | An upload is resumed and its journal is gone            | It starts over with a new key and nonce, whatever the server says it has                                                                              |
 
 ## 10. Tests
@@ -529,9 +534,9 @@ If we find a mistake in the writing after the release, the version number and th
 - **The tree:** a record in the wrong place, a path too long or too short, a node passed off as a leaf, a changed count, another writer, a batch of 1, 2, 3, 255, 256, 257.
 - **Bytes:** one bit flipped in each of a chunk, padding, thumbnail and list, in the middle and at the end; a chunk moved; an object cut; files of 0, 1, 8 MiB - 1, 8 MiB, 8 MiB + 1 bytes, with and without a thumbnail.
 - **An uploader with a fault put in**, one for each row of the table in section 5: a hash from another buffer in the middle, a wrong place, a wrong root, a chunk sealed with the wrong number or size, a byte changed on the way. None may publish. Against Garage in CI, and against R2 by hand before the switch.
-- **History:** a version on no list; on a list that isn't the one its entry names, signed by a former member; served without a `key_id`; a key change shown no list, or another, still carries the digest it found; and version 1 on a list a key change closed.
-- **Resuming against a lying server** that says no part has a hash, after the file has changed: the second chunk is never sent under the first one's nonce. The same with the journal deleted.
-- **An editor who never comes back:** their files still read as theirs after version 1 is over, and as the owner vouching.
+- **History:** a version on no list; on a list that isn't the one its entry names, signed by a former member; served without a `key_id`; a key change shown no list, or another, still carries the digest it found; an `upgrade` list for another file, or by a member who never was a manager; and version 1 on a list a key change closed.
+- **Resuming against a lying server** that says no part has a hash, after the file has changed: the second chunk is never sent under the first one's nonce. The same with the journal deleted, and with one from before the last parts were sent.
+- **Vouching:** an editor who never comes back reads as theirs after version 1 is over, and never better than "seen"; a record under a key the server made up for him, or one he has replaced, isn't vouched for; a device that starts after the end signs nothing but `resealed`, also when the server shows it a version 2 identity.
 - **Large files:** the server's arithmetic at 64 GiB, one byte under and over, with and without a thumbnail, and at 1 and 10 TiB, all without the bytes; deleting, copying to the replica, reporting and restoring a file of three objects, with a small piece size in the test; and one real file of 100 GiB on R2 and on Garage by hand.
 - **Shares:** from version 3 to version 2 and to version 3; a suite 4 share by someone who has upgraded since; one signed by an old key that no followed link names.
 - **Copies:** a copy inside a drive moves no bytes and keeps the root.
@@ -555,7 +560,7 @@ Third: no phone has been measured and no real drive listed. Section 4 says what 
 5. **No limit on a file's size but the person's space?** Recommended: yes, after suite 4, and with the web sending people to the Mac app for very large ones.
 6. **Leave the hosted limit at 32 GiB until then?** Recommended: yes. If larger files are wanted sooner: fix the upload window and the replica job, then 64 GiB.
 7. **Keep the chunk at 8 MiB and store very large files in pieces of 64 GiB?** Recommended: yes. Nobody sees it. The other ways cost memory, or the check that a file arrived whole.
-8. _No longer a question:_ someone who hasn't opened HushOS for years can still be shared with.
+8. **When do signatures of the old kind stop counting?** Recommended: a year after the day at the soonest. Whoever hasn't opened HushOS by then keeps every file, but their old ones say "HushOS couldn't confirm who wrote this" until they are saved again.
 
 ## 13. Order of PRs
 
