@@ -20,6 +20,8 @@ export type TagPlace = {
     /* null for My files. */
     workspaceId: string | null;
     groupId: string | null;
+    /* The family's name; null for My files. */
+    family: string | null;
     /* "My files", or "<family> › <folder>". */
     label: string;
     writable: boolean;
@@ -32,6 +34,7 @@ export type TagPlace = {
 export const MY_FILES_PLACE: TagPlace = {
     workspaceId: null,
     groupId: null,
+    family: null,
     label: 'My files',
     writable: true,
     ready: true,
@@ -156,6 +159,7 @@ export function useTagPlaces(userId: string, only?: string): TagPlaces {
         ...shown.map((state, index): TagPlace => ({
             workspaceId: state.workspaceId,
             groupId: family!.id,
+            family: family!.name,
             label: `${family!.name} › ${state.name ?? 'Family folder'}`,
             writable: state.write === 'writable',
             ready: opened[index]?.isSuccess === true,
