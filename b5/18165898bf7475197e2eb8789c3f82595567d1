@@ -1,0 +1,103 @@
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_17ca03da000ef8 186,188-189
+DESIGN.md
+  s_4677cab5ae2f49::t_0a8ce209e5c752 338-339,346,369,530-538,551,595,666,697,705-706,746,771,796,821-826,833
+apps/web/src/components/account/recovery-phrase.tsx
+  s_4677cab5ae2f49::t_02bf30bba9822a 5-12,23-28,38-39,134-140,143,157,167-174,205,211,228-244,246-287,319,330,336-366,478,482-483,497,514,527-528,531,534
+apps/web/src/components/auth/auth-layout.tsx
+  s_4677cab5ae2f49::t_f5665a6cdfbe9e 25,30-31,55,94-113
+apps/web/src/components/auth/code-field.tsx
+  s_4677cab5ae2f49::t_d768a6db8df0f8 1-3,5-20,22-24,26-34,36-40,43-81,83-100,102,104,106,108
+apps/web/src/components/auth/code-step.tsx
+  s_4677cab5ae2f49::t_7ec377038ccba7 1-202
+apps/web/src/components/auth/email-step.tsx
+  s_4677cab5ae2f49::t_db68fd870f2916 7,19,41-45,48-65,77-79,81-85,92,95,128-130,146,151,203-230,235,239-265,272-280,282,291,294-295,305,316-319,323,341,346-348
+apps/web/src/components/auth/verified-email-step.tsx
+  s_4677cab5ae2f49::t_e267bcc0b4ae14 80-82,85,88-90,100
+apps/web/src/lib/api/auth-responses.server.ts
+  s_4677cab5ae2f49::t_f0a7f7136224f1 216-217,219-222,225
+apps/web/src/lib/api/auth-responses.test.ts
+  s_4677cab5ae2f49::t_439a6597f80d21 465-468,1209
+apps/web/src/lib/api/auth.server.ts
+  s_4677cab5ae2f49::t_7a5ea53aa4b7f9 115-116,126,129-148
+apps/web/src/lib/api/signup-code.db.test.ts
+  s_4677cab5ae2f49::t_289636937b59e8 1-94
+apps/web/src/lib/auth/auth-api.ts
+  s_4677cab5ae2f49::t_554b7b1a5844c0 9-15
+apps/web/src/lib/auth/link-sent.ts
+  s_4677cab5ae2f49::t_d42f2ddba223d0 2-7,26-27,55,69-73
+apps/web/src/routes/_authenticated/setup/recovery-key.tsx
+  s_4677cab5ae2f49::t_4995d708750d91 5,8
+apps/web/src/routes/register/check-email.tsx
+  s_4677cab5ae2f49::t_28d28362888a35 2,4
+apps/web/src/routes/register/complete.tsx
+  s_4677cab5ae2f49::t_59a84aa340fd86 18-22,67,95,106-110,122-123
+apps/web/src/test/auth-edge.server.ts
+  s_4677cab5ae2f49::t_fb5a194b036b75 36-42,90-91,105,109-112,211-217,221-222,517
+docs/opaque-auth-design.md
+  s_4677cab5ae2f49::t_793813c6e04507 149,153,159-226
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_6527d113e318d1 415-419,494
+e2e/areas.ts
+  s_4677cab5ae2f49::t_15a91dc2744ce0 208,212-213,216,220-225,248
+e2e/helpers.ts
+  s_4677cab5ae2f49::t_9ebd75a2fee57b 371-382,457-462,466-467,470,487-488,498-504
+e2e/referrals.spec.ts
+  s_4677cab5ae2f49::t_55722731831b54 62-63,82-85,87,91
+e2e/signup.spec.ts
+  s_4677cab5ae2f49::t_91aea4a0f904ab 1-235
+packages/auth/src/api.ts
+  s_4677cab5ae2f49::t_43cc4370034a6e 315-322
+packages/auth/src/client-network.test.ts
+  s_4677cab5ae2f49::t_5e16611f4ac287 1-26
+packages/auth/src/client-network.ts
+  s_4677cab5ae2f49::t_6f01c2e1b9c3dd 1-38
+packages/auth/src/client.ts
+  s_4677cab5ae2f49::t_06d41ba09804fa 1295-1296
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_05c8bb7933100e 52-62,119,123,242-246,248-249,253-261,291-292,301,324-374
+packages/auth/src/signup-code.test.ts
+  s_4677cab5ae2f49::t_459ad8374259f0 1-574
+packages/auth/src/signup-code.ts
+  s_4677cab5ae2f49::t_cab263facbffc7 1-179
+packages/auth/src/tokens.ts
+  s_4677cab5ae2f49::t_fc7c2533c3aad9 42-46,72-75
+packages/db/drizzle/20261221214439_signup_code/migration.sql
+  s_4677cab5ae2f49::t_ce447b47651b7d 1-4
+packages/db/drizzle/20261221214439_signup_code/snapshot.json
+  s_4677cab5ae2f49::t_bd919a455a2256 1-146
+packages/db/src/auth.devices.test.ts
+  s_4677cab5ae2f49::t_8a976c45bc30d8 820-829
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_5168d0fa99cd5d 125-171,874-882,885-886,889,891-902
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_85e71e13aaa261 14
+packages/db/src/schema/auth.ts
+  s_4677cab5ae2f49::t_78ce9a6997f4cb 286-290,305-308
+packages/emails/scripts/render.tsx
+  s_4677cab5ae2f49::t_50217613080e23 50,55-56,61-62,69-70
+packages/emails/src/rendered/verify-email.ts
+  s_4677cab5ae2f49::t_78d0df46d1c2d9 7-10
+packages/emails/src/service.ts
+  s_4677cab5ae2f49::t_bf636425bdc7ff 160-161,163-169,176,178
+packages/emails/src/templates/verify-email.tsx
+  s_4677cab5ae2f49::t_468ca2b1abcd3c 37,44-45,95-97,186-188,191-222,304-306
+packages/logging/src/privacy.ts
+  s_4677cab5ae2f49::t_678549dc7b7628 89
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b518165898bf7475197e2eb8789c3f82595567d1",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
