@@ -139,6 +139,7 @@ export function PdfViewer({
                 if (!active) return;
                 setFirstPage({ width: viewport.width, height: viewport.height });
                 setDocument(loaded);
+                setBroken(false);
             } catch (error) {
                 if (!active) return;
                 // What pdf.js said, for whoever opens the console; never the file's name or bytes.
@@ -160,7 +161,8 @@ export function PdfViewer({
         });
         observer.observe(element);
         return () => observer.disconnect();
-    }, []);
+        // The card that says it can’t be shown takes the column away.
+    }, [broken]);
 
     if (broken)
         return (

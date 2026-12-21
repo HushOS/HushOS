@@ -140,7 +140,9 @@ export function OfficeViewer({
             return load(kind, bytes);
         })
             .then((loaded) => {
-                if (active) setState(loaded);
+                if (!active) return;
+                setState(loaded);
+                setFailure(false);
             })
             .catch(() => {
                 if (active) setFailure(true);
