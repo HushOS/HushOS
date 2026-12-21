@@ -10,7 +10,8 @@ export type SettingsPath =
     | '/app/settings/devices'
     | '/app/settings/notifications'
     | '/app/settings/appearance'
-    | '/app/settings/storage';
+    | '/app/settings/storage'
+    | '/app/settings/about';
 
 /* The section an old /app/account address was about, by its fragment (with or without its `#`). */
 export function oldAccountAddress(hash: string): { to: SettingsPath; hash?: string } {

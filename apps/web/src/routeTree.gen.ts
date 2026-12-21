@@ -69,6 +69,7 @@ import { Route as AuthenticatedAppDriveTrashRouteImport } from './routes/_authen
 import { Route as AuthenticatedAppAdminIndexRouteImport } from './routes/_authenticated/app/admin/index'
 import { Route as AuthenticatedAppAdminWorkspacesRouteImport } from './routes/_authenticated/app/admin/workspaces'
 import { Route as AuthenticatedAppSettingsIndexRouteImport } from './routes/_authenticated/app/settings/index'
+import { Route as AuthenticatedAppSettingsAboutRouteImport } from './routes/_authenticated/app/settings/about'
 import { Route as AuthenticatedAppSettingsAppearanceRouteImport } from './routes/_authenticated/app/settings/appearance'
 import { Route as AuthenticatedAppSettingsDevicesRouteImport } from './routes/_authenticated/app/settings/devices'
 import { Route as AuthenticatedAppSettingsNotificationsRouteImport } from './routes/_authenticated/app/settings/notifications'
@@ -408,6 +409,12 @@ const AuthenticatedAppSettingsIndexRoute =
     path: '/',
     getParentRoute: () => AuthenticatedAppSettingsRouteRoute,
   } as any)
+const AuthenticatedAppSettingsAboutRoute =
+  AuthenticatedAppSettingsAboutRouteImport.update({
+    id: '/about',
+    path: '/about',
+    getParentRoute: () => AuthenticatedAppSettingsRouteRoute,
+  } as any)
 const AuthenticatedAppSettingsAppearanceRoute =
   AuthenticatedAppSettingsAppearanceRouteImport.update({
     id: '/appearance',
@@ -603,6 +610,7 @@ export interface FileRoutesByFullPath {
   '/app/shared': typeof AuthenticatedAppDriveSharedRoute
   '/app/trash': typeof AuthenticatedAppDriveTrashRoute
   '/app/admin/workspaces': typeof AuthenticatedAppAdminWorkspacesRoute
+  '/app/settings/about': typeof AuthenticatedAppSettingsAboutRoute
   '/app/settings/appearance': typeof AuthenticatedAppSettingsAppearanceRoute
   '/app/settings/devices': typeof AuthenticatedAppSettingsDevicesRoute
   '/app/settings/notifications': typeof AuthenticatedAppSettingsNotificationsRoute
@@ -681,6 +689,7 @@ export interface FileRoutesByTo {
   '/app/shared': typeof AuthenticatedAppDriveSharedRoute
   '/app/trash': typeof AuthenticatedAppDriveTrashRoute
   '/app/admin/workspaces': typeof AuthenticatedAppAdminWorkspacesRoute
+  '/app/settings/about': typeof AuthenticatedAppSettingsAboutRoute
   '/app/settings/appearance': typeof AuthenticatedAppSettingsAppearanceRoute
   '/app/settings/devices': typeof AuthenticatedAppSettingsDevicesRoute
   '/app/settings/notifications': typeof AuthenticatedAppSettingsNotificationsRoute
@@ -765,6 +774,7 @@ export interface FileRoutesById {
   '/_authenticated/app/_drive/shared': typeof AuthenticatedAppDriveSharedRoute
   '/_authenticated/app/_drive/trash': typeof AuthenticatedAppDriveTrashRoute
   '/_authenticated/app/admin/workspaces': typeof AuthenticatedAppAdminWorkspacesRoute
+  '/_authenticated/app/settings/about': typeof AuthenticatedAppSettingsAboutRoute
   '/_authenticated/app/settings/appearance': typeof AuthenticatedAppSettingsAppearanceRoute
   '/_authenticated/app/settings/devices': typeof AuthenticatedAppSettingsDevicesRoute
   '/_authenticated/app/settings/notifications': typeof AuthenticatedAppSettingsNotificationsRoute
@@ -850,6 +860,7 @@ export interface FileRouteTypes {
     | '/app/shared'
     | '/app/trash'
     | '/app/admin/workspaces'
+    | '/app/settings/about'
     | '/app/settings/appearance'
     | '/app/settings/devices'
     | '/app/settings/notifications'
@@ -928,6 +939,7 @@ export interface FileRouteTypes {
     | '/app/shared'
     | '/app/trash'
     | '/app/admin/workspaces'
+    | '/app/settings/about'
     | '/app/settings/appearance'
     | '/app/settings/devices'
     | '/app/settings/notifications'
@@ -1011,6 +1023,7 @@ export interface FileRouteTypes {
     | '/_authenticated/app/_drive/shared'
     | '/_authenticated/app/_drive/trash'
     | '/_authenticated/app/admin/workspaces'
+    | '/_authenticated/app/settings/about'
     | '/_authenticated/app/settings/appearance'
     | '/_authenticated/app/settings/devices'
     | '/_authenticated/app/settings/notifications'
@@ -1500,6 +1513,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAppSettingsIndexRouteImport
       parentRoute: typeof AuthenticatedAppSettingsRouteRoute
     }
+    '/_authenticated/app/settings/about': {
+      id: '/_authenticated/app/settings/about'
+      path: '/about'
+      fullPath: '/app/settings/about'
+      preLoaderRoute: typeof AuthenticatedAppSettingsAboutRouteImport
+      parentRoute: typeof AuthenticatedAppSettingsRouteRoute
+    }
     '/_authenticated/app/settings/appearance': {
       id: '/_authenticated/app/settings/appearance'
       path: '/appearance'
@@ -1697,6 +1717,7 @@ const RegisterRouteRouteWithChildren = RegisterRouteRoute._addFileChildren(
 )
 
 interface AuthenticatedAppSettingsRouteRouteChildren {
+  AuthenticatedAppSettingsAboutRoute: typeof AuthenticatedAppSettingsAboutRoute
   AuthenticatedAppSettingsAppearanceRoute: typeof AuthenticatedAppSettingsAppearanceRoute
   AuthenticatedAppSettingsDevicesRoute: typeof AuthenticatedAppSettingsDevicesRoute
   AuthenticatedAppSettingsNotificationsRoute: typeof AuthenticatedAppSettingsNotificationsRoute
@@ -1709,6 +1730,7 @@ interface AuthenticatedAppSettingsRouteRouteChildren {
 
 const AuthenticatedAppSettingsRouteRouteChildren: AuthenticatedAppSettingsRouteRouteChildren =
   {
+    AuthenticatedAppSettingsAboutRoute: AuthenticatedAppSettingsAboutRoute,
     AuthenticatedAppSettingsAppearanceRoute:
       AuthenticatedAppSettingsAppearanceRoute,
     AuthenticatedAppSettingsDevicesRoute: AuthenticatedAppSettingsDevicesRoute,

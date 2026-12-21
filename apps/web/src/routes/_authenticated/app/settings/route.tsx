@@ -1,7 +1,7 @@
 import { createFileRoute, Outlet, useLocation } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { SettingsPage } from '@/components/account/settings';
-import { AboutLine, SettingsList, useSettingsSections } from '@/components/account/settings-list';
+import { SettingsList, useSettingsSections } from '@/components/account/settings-list';
 import { SettingsUp } from '@/components/account/settings-up';
 import { PageHeader } from '@/components/shared/page-header';
 
@@ -55,12 +55,11 @@ function Settings() {
                 <div
                     className={cn(
                         // Its tinted rows hang outside the column, as the sidebar's do.
-                        'flex min-w-0 flex-col gap-6 md:sticky md:top-7 md:-ml-3 md:self-start',
+                        'min-w-0 md:sticky md:top-7 md:-ml-3 md:self-start',
                         section && 'max-md:hidden',
                     )}
                 >
                     <SettingsList user={user} open={section?.to ?? null} />
-                    <AboutLine className="md:px-3" />
                 </div>
                 <div className={cn('min-w-0', !section && 'max-md:hidden')}>
                     <Outlet />

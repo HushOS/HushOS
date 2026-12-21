@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { getRouteApi, Link } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
 import {
     BellIcon,
@@ -7,6 +7,7 @@ import {
     CircleHelpIcon,
     GiftIcon,
     HardDriveIcon,
+    InfoIcon,
     LockKeyholeIcon,
     LockKeyholeOpenIcon,
     LogOutIcon,
@@ -15,7 +16,7 @@ import {
     SunIcon,
     UserIcon,
 } from 'lucide-react';
-import { useSyncExternalStore, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { devicesQueryOptions } from '@/components/account/account-devices';
 import { openDeviceDialog } from '@/components/account/device-control';
 import { openAccountDialog } from '@/components/app/account-dialog';
@@ -38,6 +39,7 @@ import { helpContactQueryOptions } from '@/lib/site/social';
  * phone they are a page of their own, in groups as on iOS, each row with what it is now, and under
  * them what the menu under the name holds: Invite friends, Help, Lock and Sign out.
  */
+const ABOUT = '/app/settings/about';
 type Section = { to: SettingsPath; label: string; icon: typeof UserIcon };
 
 export function useSettingsSections(userId: string) {
@@ -63,6 +65,7 @@ export function useSettingsSections(userId: string) {
             label: billing ? 'Plan and storage' : 'Storage',
             icon: HardDriveIcon,
         },
+        { to: ABOUT, label: 'About', icon: InfoIcon },
     ];
     return sections;
 }
@@ -151,7 +154,8 @@ export function SettingsList({
             </ul>
             <ul className={cn('m-0 flex list-none flex-col p-0 md:mt-0.5 md:gap-0.5', PHONE_CARD)}>
                 {rest.map((section) => (
-                    <li key={section.to}>
+                    // On a phone About is the last arrow row, under Help.
+                    <li key={section.to} className={cn(section.to === ABOUT && 'max-md:hidden')}>
                         {link(
                             section,
                             <>
@@ -167,7 +171,7 @@ export function SettingsList({
                     </li>
                 ))}
             </ul>
-            {phoneList && <PhoneExtras userId={user.id} />}
+            {phoneList && <PhoneExtras userId={user.id} about={link(rest.at(-1)!, <AboutRow />)} />}
         </nav>
     );
 }
@@ -196,8 +200,19 @@ function StorageNow() {
     );
 }
 
-/* What the menu under the name holds beside Settings, at the foot of the phone's list. */
-function PhoneExtras({ userId }: { userId: string }) {
+function AboutRow() {
+    return (
+        <>
+            <InfoIcon aria-hidden="true" className="size-[18px] shrink-0 text-muted-foreground" />
+            About
+            <span className="ml-auto" />
+            <Onward />
+        </>
+    );
+}
+
+/* What the menu under the name holds beside Settings, and About, at the foot of the phone's list. */
+function PhoneExtras({ userId, about }: { userId: string; about: ReactNode }) {
     const { data: contact } = useQuery(helpContactQueryOptions);
     const unlocked = useAuthView((state) => state.unlockedUserId) === userId;
     const restoring = useAuthView((state) => state.restoring);
@@ -226,6 +241,7 @@ function PhoneExtras({ userId }: { userId: string }) {
                         </a>
                     </li>
                 )}
+                <li>{about}</li>
             </ul>
             <ul className={list}>
                 <li>
@@ -256,32 +272,5 @@ function PhoneExtras({ userId }: { userId: string }) {
                 </li>
             </ul>
         </>
-    );
-}
-
-const root = getRouteApi('__root__');
-const noSubscription = () => () => {};
-
-/*
- * The foot of the list: which HushOS this is, and on a self-hosted one, which server, so a
- * person with accounts on two knows where they are.
- */
-export function AboutLine({ className }: { className?: string }) {
-    const release = root.useLoaderData()?.release ?? null;
-    const selfHosted = !useBillingEnabled();
-    // The server renders without a host; the browser fills it in after hydrating.
-    const host = useSyncExternalStore(
-        noSubscription,
-        () => window.location.host,
-        () => '',
-    );
-    const parts = [
-        release ? `HushOS ${release.slice(0, 7)}` : 'HushOS',
-        selfHosted && host ? `Server ${host}` : null,
-    ].filter(Boolean);
-    return (
-        <p className={cn('font-mono text-xs text-muted-foreground wrap-anywhere', className)}>
-            {parts.join(' · ')}
-        </p>
     );
 }

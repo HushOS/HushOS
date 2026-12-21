@@ -173,6 +173,7 @@ const knownPages = new Set([
     '/app/settings/notifications',
     '/app/settings/appearance',
     '/app/settings/storage',
+    '/app/settings/about',
     '/app/contacts',
     '/app/drive',
     '/app/shared',
