@@ -61,7 +61,7 @@ function Security() {
                         </>
                     }
                 >
-                    <span className="text-muted-foreground">24 words</span>
+                    <span className="whitespace-nowrap text-muted-foreground">24 words</span>
                 </Setting>
             </SettingsGroup>
 

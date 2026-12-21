@@ -107,14 +107,14 @@ const account: (NavItem & { keywords?: string[] })[] = [
         label: 'Settings',
         icon: SettingsIcon,
         active: () => false,
-        keywords: ['account', 'preferences'],
+        keywords: ['account'],
     },
     {
         to: '/app/settings/storage',
         label: 'Plan and storage',
         icon: CreditCardIcon,
         active: () => false,
-        keywords: ['storage', 'plan', 'billing'],
+        keywords: ['plan and storage', 'storage', 'billing'],
     },
     {
         to: '/app/settings/security/recovery-phrase',
@@ -128,7 +128,11 @@ const account: (NavItem & { keywords?: string[] })[] = [
 const SEARCH_HITS = 8;
 function paletteFilter(value: string, search: string, keywords?: string[]) {
     if (value.startsWith('hit:') || value.startsWith('act:')) return 1;
-    return defaultFilter(value, search, keywords);
+    // An old name counts from its start only: matched letter by letter, as a label is, "account"
+    // would put Settings first for "sign out".
+    const typed = search.trim().toLowerCase();
+    if (typed && keywords?.some((word) => word.startsWith(typed))) return 1;
+    return defaultFilter(value, search);
 }
 
 export function CommandCenter({ user }: { user: { id: string; role: string } }) {
