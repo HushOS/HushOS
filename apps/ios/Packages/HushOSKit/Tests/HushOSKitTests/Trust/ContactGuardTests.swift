@@ -869,6 +869,164 @@ extension OnFakeDrive {
             #expect(sealedShares(sent) == ["share-1"])
         }
 
+        /*
+         * A folder shared with Maya and a file in it, and between the walk's two batches a share of the file is made (on another
+         * device, or here between two turns): the file's work lists it, and the ledger the walk read at the folder doesn't hold it.
+         * The server ends what a key change doesn't carry, as rotateNodeIn does. `saved`: whether that share reached the ledger.
+         */
+        func shareBetweenBatches(saved: Bool) async throws -> (sent: Sent, ended: Sent, outcome: Result<RotationOutcome, any Error>, keys: IdentityKeys, workspace: String, fileId: String, keyOf: (String) throws -> Data, later: (TimeInterval) async throws -> RotationOutcome) {
+            let identity = try makeIdentity(maya)
+            let server = server(maya: identity.envelope)
+            let phone = await phone(server)
+            _ = try await phone.vault.addContact(email: "maya@example.com")
+            let workspace = UUID().uuidString.lowercased()
+            let workspaceKey = try randomBytes(length: 32)
+            await phone.vault.adopt(workspace: WorkspaceView(workspaceId: workspace, changeSeq: nil, grant: nil, root: nil), key: workspaceKey)
+            let (folderId, fileId) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
+            let (folderKey, fileKey) = (try randomBytes(length: 32), try randomBytes(length: 32))
+            func node(_ id: String, parent: String?, kind: String, key: Data, name: String) throws -> (wire: [String: Any], metadata: NodeMetadata) {
+                let metadata = NodeMetadata(name: name, mime: nil, size: 3, modified: nil, attributes: [:])
+                let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: workspace, nodeId: id, metadataVersion: 1), nodeKey: key, metadata: metadata)
+                let wrapped = try nodeWrap(ctx: NodeKeyContext(workspaceId: workspace, nodeId: id, parentId: parent ?? workspace, parentKeyEpoch: 1, keyEpoch: 1),
+                                           parentKey: parent == nil ? workspaceKey : folderKey, nodeKey: key)
+                var wire: [String: Any] = ["id": id, "workspaceId": workspace, "kind": kind, "keyEpoch": 1, "parentKeyEpoch": 1,
+                                           "keyEnvelope": base64urlEncode(bytes: wrapped), "metadataVersion": 1,
+                                           "metadataEnvelope": base64urlEncode(bytes: sealed), "changeSeq": 1]
+                if let parent { wire["parentId"] = parent }
+                return (wire, metadata)
+            }
+            let folder = try node(folderId, parent: nil, kind: "folder", key: folderKey, name: "Plans")
+            let file = try node(fileId, parent: folderId, kind: "file", key: fileKey, name: "plan.md")
+            let folderItem = try await phone.vault.adopt(try JSONDecoder().decode(NodeView.self, from: JSONSerialization.data(withJSONObject: folder.wire)),
+                                                         nodeKey: folderKey, metadata: folder.metadata, in: workspace)
+            _ = try await phone.vault.adopt(try JSONDecoder().decode(NodeView.self, from: JSONSerialization.data(withJSONObject: file.wire)),
+                                            nodeKey: fileKey, metadata: file.metadata, in: workspace)
+            var document = try server.document(root: root)
+            document["sharing"] = ["shares": [folderId: [maya]], "links": [String: Any]()]
+            try server.replace(document, root: root)
+            let served = identity.envelope
+            let toMaya = { (id: String) -> [String: Any] in
+                ["id": id, "granteeUserId": self.maya, "grantee": [
+                    "keyVersion": served.keyVersion, "identityVersion": Int(served.version), "encryptionPublicKey": served.encryptionPublicKey,
+                    "signingPublicKey": served.signingPublicKey, "mlDsaPublicKey": served.mlDsa!.publicKey, "kemPublicKey": served.kem!.publicKey,
+                    "keysSignature": served.keysSignature!,
+                ]]
+            }
+            let (sent, ended, applied) = (Sent(), Sent(), Applied())
+            let me = self.me
+            // A row as the server holds it: re-keyed once a batch applied it.
+            let held = { (wire: [String: Any]) -> [String: Any] in
+                guard let id = wire["id"] as? String, let taken = applied.wires[id], let rotated = taken["rotated"] as? [String: Any] else { return wire }
+                var row = wire
+                (row["keyEpoch"], row["keyEnvelope"], row["parentKeyEpoch"]) = (2, taken["keyEnvelope"], taken["parentKeyEpoch"] ?? 1)
+                (row["metadataEnvelope"], row["metadataSignature"], row["metadataSigner"], row["changeSeq"]) = (rotated["metadataEnvelope"], rotated["metadataSignature"], ["id": me], 2)
+                return row
+            }
+            let root = self.root
+            let maya = self.maya
+            server.routes = { method, path, body in
+                switch (method, path) {
+                case ("POST", "/api/drive/nodes/\(folderId)/rotation"):
+                    return (200, ["rotation": ["nodeId": folderId, "targetEpoch": 2]])
+                case ("GET", "/api/drive/nodes/\(folderId)/children"):
+                    return (200, ["folder": held(folder.wire), "ancestors": [Any](), "children": [held(file.wire)], "nextCursor": NSNull()])
+                case ("GET", "/api/drive/nodes/\(folderId)/rotation/work"):
+                    func entry(_ wire: [String: Any], depth: Int, shares: [Any]) -> [String: Any] {
+                        var entry = held(wire)
+                        (entry["depth"], entry["versions"], entry["links"], entry["shares"]) = (depth, [Any](), [Any](), shares)
+                        return entry
+                    }
+                    // The file's share exists once the folder's batch has landed.
+                    let fileShares: [Any] = applied.wires[folderId] == nil ? [] : [toMaya("share-2")]
+                    let due = [entry(folder.wire, depth: 0, shares: [toMaya("share-1")]), entry(file.wire, depth: 1, shares: fileShares)]
+                        .filter { applied.wires[$0["id"] as? String ?? ""] == nil }
+                    return (200, ["rotation": ["nodeId": folderId, "targetEpoch": 2], "nodes": due, "nextCursor": NSNull(), "done": due.isEmpty])
+                case ("POST", "/api/drive/nodes/\(folderId)/rotation/nodes"):
+                    let nodes = body["nodes"] as? [[String: Any]] ?? []
+                    sent.nodes += nodes
+                    for wire in nodes {
+                        guard let id = wire["id"] as? String else { continue }
+                        applied.wires[id] = wire
+                        // What the change doesn't carry, the server ends.
+                        let carried = Set(((wire["rotated"] as? [String: Any])?["shares"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String })
+                        let listed = id == folderId ? ["share-1"] : ["share-2"]
+                        for share in listed where !carried.contains(share) { ended.nodes.append(["id": share]) }
+                        // Between the batches: the file is shared too, its ledger saved or not yet.
+                        if id == folderId, saved, var document = try? server.document(root: root) {
+                            document["sharing"] = ["shares": [folderId: [maya], fileId: [maya]], "links": [String: Any]()]
+                            try? server.replace(document, root: root)
+                        }
+                    }
+                    return (200, ["results": nodes.map { ["id": $0["id"] as? String ?? "", "status": "ok"] }])
+                default:
+                    return nil
+                }
+            }
+            await phone.vault.adopt(signers: try TrustedSigners(userId: me, identities: [try identityOpen(userId: me, accountKey: root, envelope: own)], pins: []))
+            let clock = KeptClock()
+            await phone.vault.setGrantClock { clock.now }
+            var outcome: Result<RotationOutcome, any Error>
+            do { outcome = .success(try await phone.vault.rotate(folderItem)) } catch { outcome = .failure(error) }
+            // The same change tried again `seconds` later, as the next opening does.
+            let later = { (seconds: TimeInterval) async throws -> RotationOutcome in
+                clock.pass(seconds)
+                return try await phone.vault.rotate(folderItem)
+            }
+            let keyOf = { (id: String) throws -> Data in
+                let folderNow = try nodeOpen(ctx: NodeKeyContext(workspaceId: workspace, nodeId: folderId, parentId: workspace, parentKeyEpoch: 1, keyEpoch: 2),
+                                             parentKey: workspaceKey, keyEnvelope: try base64urlDecode(value: applied.wires[folderId]?["keyEnvelope"] as? String ?? ""))
+                if id == folderId { return folderNow }
+                return try nodeOpen(ctx: NodeKeyContext(workspaceId: workspace, nodeId: fileId, parentId: folderId, parentKeyEpoch: 2, keyEpoch: 2),
+                                    parentKey: folderNow, keyEnvelope: try base64urlDecode(value: applied.wires[fileId]?["keyEnvelope"] as? String ?? ""))
+            }
+            return (sent, ended, outcome, identity.keys, workspace, fileId, keyOf, later)
+        }
+
+        /*
+         * The share made between the batches is sealed again, though the ledger the walk read at the folder didn't hold it: the server
+         * ends nothing, and Maya opens the file's new key with it. Fails if the walk goes by the ledger it read first.
+         */
+        @Test func aShareMadeBetweenBatchesIsSealedAgainAndOpensForItsGrantee() async throws {
+            defer { done() }
+            let (sent, ended, outcome, keys, workspace, fileId, keyOf, _) = try await shareBetweenBatches(saved: true)
+            _ = try outcome.get()
+            #expect(ended.nodes.isEmpty)
+            let wire = try #require(sent.nodes.last { $0["id"] as? String == fileId })
+            let share = try #require(((wire["rotated"] as? [String: Any])?["shares"] as? [[String: Any]])?.first { $0["id"] as? String == "share-2" })
+            let mine = try identityOpen(userId: me, accountKey: root, envelope: own)
+            let granter = HybridPublicKey(signingPublicKey: try base64urlDecode(value: mine.signingPublicKey), mlDsaPublicKey: try base64urlDecode(value: try #require(mine.mlDsaPublicKey)))
+            let opened = try shareOpen(envelope: try base64urlDecode(value: try #require(share["shareEnvelope"] as? String)), granter: granter, grantee: keys,
+                                       ctx: ShareContext(workspaceId: workspace, nodeId: fileId, keyEpoch: 2, granteeUserId: maya, granterUserId: me))
+            #expect(opened == (try keyOf(fileId)))
+        }
+
+        /*
+         * The same share, its maker not having saved it to the ledger yet (the ledger goes after the grant): the file isn't sent, so
+         * the share isn't ended, and the change waits. Fails if the file goes without it.
+         */
+        @Test func aShareTheLedgerDoesntHoldYetKeepsItsNodeUnsent() async throws {
+            defer { done() }
+            let (sent, ended, outcome, _, _, _, _, later) = try await shareBetweenBatches(saved: false)
+            #expect(throws: (any Error).self) { try outcome.get() }
+            #expect(ended.nodes.isEmpty)
+            #expect(sent.nodes.count == 1)
+            // Still not saved half the wait later: the change waits on.
+            await #expect(throws: (any Error).self) { _ = try await later(unknownGrantWait / 2) }
+            #expect(sent.nodes.count == 1 && ended.nodes.isEmpty)
+            // Its maker stopped before the ledger's save and nothing else records it: past the wait the change goes on as before,
+            // and the server ends what it doesn't carry. Fails if such a grant holds the item's key changes up for good.
+            _ = try await later(unknownGrantWait)
+            #expect(sent.nodes.count == 2 && ended.nodes.map { $0["id"] as? String } == ["share-2"])
+        }
+
+        /* A clock the tests move. */
+        final class KeptClock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var at = Date(timeIntervalSince1970: 1_800_000_000)
+            var now: Date { lock.withLock { at } }
+            func pass(_ seconds: TimeInterval) { lock.withLock { at += seconds } }
+        }
+
         @Test func aRotationWhoseSendFailsStillListsTheFileInItsFolder() async throws {
             defer { done() }
             let server = server(maya: try makeIdentity(maya).envelope)

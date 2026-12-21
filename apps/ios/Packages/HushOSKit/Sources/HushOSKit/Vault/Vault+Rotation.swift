@@ -219,6 +219,9 @@ extension RotationWorkNode {
         shares.filter { ledger.holdsShare(node: node.id, grantee: $0.granteeUserId) }
     }
 
+    /* Whether the ledger holds every share and link listed for this node. */
+    func holdsAll(_ ledger: SharingLedger) -> Bool { ledgerShares(ledger).count == shares.count && ledgerLinks(ledger).count == links.count }
+
     /* The links to seal again: only those the ledger says were made for this node. */
     func ledgerLinks(_ ledger: SharingLedger) -> [Link] {
         links.filter { ledger.holdsLink($0.id, node: node.id) }
@@ -280,6 +283,21 @@ extension DriveAPI {
     func rotateNodes(workspaceId: String, nodeId: String, nodes: [[String: Any]]) async throws -> [RotationResults.Result] {
         try await performPublic(try mutationPublic("/nodes/\(nodeId)/rotation/nodes", body: ["workspaceId": workspaceId, "nodes": nodes]), as: RotationResults.self).results
     }
+}
+
+/* How long a grant the ledger doesn't hold keeps its node waiting, from when this device first met it in a key change. */
+let unknownGrantWait: TimeInterval = 10 * 60
+
+extension Vault {
+    /* Whether every one of these grants has been unknown to the ledger for longer than that; each first met now is noted. */
+    func grantsLongUnknown(_ ids: [String]) -> Bool {
+        let now = grantClock()
+        return ids.map { id in unknownGrants[id.lowercased()] ?? { unknownGrants[id.lowercased()] = now; return now }() }
+            .allSatisfy { now.timeIntervalSince($0) > unknownGrantWait }
+    }
+
+    /* For tests: the clock grants are timed by. */
+    func setGrantClock(_ clock: @escaping @Sendable () -> Date) { grantClock = clock }
 }
 
 extension Vault {
@@ -520,7 +538,15 @@ extension Vault {
                 // what it holds, as the web's does, and the rest get their keys (`WorkCursor` says when only such are left).
                 let held = epochs[node.id] == node.keyEpoch ? nodeKeys[ref(node.id)] : nil
                 let opens: OpenedWork
-                do { opens = try OpenedWork(entry, workspaceId: ws, under: wrappedUnder, held: held, metadata: node.keyEpoch < target) } catch { continue }
+                do { opens = try OpenedWork(entry, workspaceId: ws, under: wrappedUnder, held: held, metadata: node.keyEpoch < target) } catch {
+                    // Under an earlier label than its folder's present key, that key is tried too: what an Android phone up to 1.15.1
+                    // wrote while its own key change had the folder's batch out. Only a holder of the present key could have made
+                    // such a wrap. Counted once its name and every version open, whatever its epoch, and wrapped below under the
+                    // label it truly has; otherwise it waits as one that doesn't open.
+                    guard node.parentKeyEpoch < target, node.id.lowercased() != rootId, wrapUnder != wrappedUnder,
+                          let recovered = try? OpenedWork(entry, workspaceId: ws, under: wrapUnder, held: nil, metadata: true) else { continue }
+                    opens = recovered
+                }
                 let old = opens.key
                 var wire: [String: Any] = ["id": node.id, "changeSeq": node.changeSeq ?? 0, "parentKeyEpoch": newParentEpoch]
                 if node.keyEpoch >= target {
@@ -561,9 +587,19 @@ extension Vault {
                     versions.append(["id": version.id, "contentKeyEnvelope": base64urlEncode(bytes: resealed), "signature": signature])
                 }
                 var shares: [[String: Any]] = []
-                if (!entry.shares.isEmpty || !entry.links.isEmpty) && sharing == nil {
+                // Read again when it lists a share or link the ledger held doesn't (one made during this walk): left out, the server
+                // would end it.
+                let heldLedger = sharing?.ledger
+                if (!entry.shares.isEmpty || !entry.links.isEmpty), heldLedger.map({ !entry.holdsAll($0) }) ?? true {
                     let settings = try await loadSettings()
                     sharing = (try await identityKeys(), settings.contacts, settings.ledger)
+                    // Still not in it: its maker (another device) may not have saved it yet, as the ledger goes after the grant. Left
+                    // for a later page, and past the walk's rounds the change waits, as for any node it can't send.
+                    // Not for ever: a maker stopped between the two never saves it, and nothing else records it, so ten minutes after this
+                    // device first met it, it is left out as any grant the ledger doesn't hold, and the server ends it.
+                    let strangers = entry.shares.filter { !settings.ledger.holdsShare(node: node.id, grantee: $0.granteeUserId) }.map(\.id)
+                        + entry.links.filter { !settings.ledger.holdsLink($0.id, node: node.id) }.map(\.id)
+                    if !strangers.isEmpty, !grantsLongUnknown(strangers) { continue }
                 }
                 for share in sharing.map({ entry.ledgerShares($0.ledger) }) ?? [] {
                     // Sealed only to the pinned keys: a grantee whose served keys moved on is left out until this person checks again.

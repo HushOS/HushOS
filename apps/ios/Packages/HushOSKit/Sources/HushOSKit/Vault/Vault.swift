@@ -115,6 +115,9 @@ public actor Vault {
      * meanwhile) opens what is left.
      */
     var rotatedKeys = NodeTable<RotatedKey>()
+    /* Grants key changes listed that the ledger didn't hold, by id, with when this device first met each (Vault+Rotation). */
+    var unknownGrants: [String: Date] = [:]
+    var grantClock: @Sendable () -> Date = { Date() }
     /*
      * Rows the server confirmed gone (trashed from here, a feed tombstone, a purge), by workspace and
      * node: `remove`, never `forget`, which only drops a row to be read again. Info beside the list

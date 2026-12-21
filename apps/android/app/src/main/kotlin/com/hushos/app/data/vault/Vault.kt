@@ -438,6 +438,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * and `earlyLock`, before the vault's own lock.
      */
     internal val openTurn = Any()
+    /* Grants key changes listed that the ledger didn't hold, by id, with when this device first met each (Rotation.kt); the clock is the tests'. */
+    internal val unknownGrants = ConcurrentHashMap<String, Long>()
+    internal var grantClock: () -> Long = System::currentTimeMillis
     /* Rows were opened from the device's copy, and whether this vault's feed has been read to its head and filed since (requireAtHead). */
     @Volatile internal var earlyOpened = false
     @Volatile internal var earlyAtHead = false
