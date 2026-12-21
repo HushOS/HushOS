@@ -82,6 +82,18 @@ colors:
     danger-soft-dark: '#3a1f1d'
     danger-soft-light-high: '#f8e3e1'
     danger-soft-dark-high: '#3d1512'
+    primary-fill: '#2c428e'
+    primary-fill-dark: '#4259b8'
+    primary-fill-light-high: '#1a2c6b'
+    primary-fill-dark-high: '#3a52a8'
+    danger-fill: '#b3261e'
+    danger-fill-dark: '#c4332a'
+    danger-fill-light-high: '#7e120c'
+    danger-fill-dark-high: '#a8201a'
+    on-fill: '#ffffff'
+    on-fill-dark: '#ffffff'
+    on-fill-light-high: '#ffffff'
+    on-fill-dark-high: '#ffffff'
     snackbar: '#1e2638'
     snackbar-dark: '#ecedf1'
     snackbar-light-high: '#070b18'
@@ -303,7 +315,7 @@ The dark ground is pure black, as in Apple's Files app, and the surface (#1c1c1e
 - **Tint (#dce3f7, dark #262e4a) with on-tint (#2c428e / #c0cbf8):** selection, hover, active navigation, soft chips. Never the only sign of a state: selected rows add a check; navigation and segmented controls add a solid fill or a heavier label.
 - **Hover, highlight and the focus ring (web).** Under the pointer a row, a button or a menu item takes `hover`: ink laid over whatever is beneath (6%, dark 8%), not one grey, so it shows on the ground (the sidebar), on a card, in a menu and in a dialog alike. The item a menu, a select or the command palette has highlighted, and an open trigger, take `highlight` (9%, dark 12%): a fill and no outline. A fill alone is about 1.3:1, enough to follow a pointer and not to find by keyboard, so the item the keyboard moved to also carries the focus ring, inset round its fill (`focus-ring`, 3:1 and more against the fill and the surface): whenever the keyboard, not a pointer, was used last (`data-moved` on the page), in menus, selects, the palette, the share dialog's picker and the autocomplete alike. Where a hover sits on a ground that is not its own (the admin tiles, a pixel apart on the rule's colour) it is the same step mixed into the panel, opaque (`hover-solid`). `muted` stays the quiet solid fill for things that are not states. Keyboard focus on a control that stands alone draws a 2px ring in the accent at 65%, inset, and never on a click (`:focus-visible`); it holds 3:1 on the ground and the surface in both themes, and the quiet ink holds 4.5:1 on a hovered or highlighted row (`apps/web/src/lib/platform/states.test.ts`). High contrast is where the thick, full-strength outline belongs: there the ring is the accent whole, the fills are 12% and 20%, and the highlighted item draws the ring whatever moved it. These are web aliases in `styles.css`; the shared tokens in `packages/tokens`, and so the phones, are unchanged.
 - **Folder back and front:** the two sheets of the folder mark, the back darker.
-- **Success, danger:** ink-strength, readable as text, each with a soft fill for notices. **Warning (#87530d, dark #e3b46a) and warning-soft:** cautions only, such as a fair password. It is never used for links.
+- **Success, danger:** ink-strength, readable as text, each with a soft fill for notices. **Primary fill (#2c428e, dark #4259b8) and danger fill (#b3261e, dark #c4332a) with on-fill (white):** the fills a platform draws white on, in every scheme: iOS swipe actions, a Mac's prominent button, the phones' red confirm. Primary and danger are text colours that turn pale in the dark, so white on them vanishes there; the fills stay deep, 4.5:1 with white in light and dark and 7:1 in high contrast, and 3:1 off the ground in light and dark (`packages/tokens/src/contrast.test.ts`). Android's filled buttons keep `primary` with `on-primary`, which flip together. **Warning (#87530d, dark #e3b46a) and warning-soft:** cautions only, such as a fair password. It is never used for links.
 - **Snackbar, on-snackbar, snackbar-action:** the dark notice (toast, snackbar) in light mode and its inverse in dark.
 - **Avatar 1–4 with on-avatar 1–4:** four tones that tell people apart without a second accent. A person looks the same in every avatar (the account menu, members, contacts, share sheets): the tone is picked from their user id, and the initials are the first letters of the first two words of their name, skipping brackets ("Lisa (you)" is L), punctuation and emoji (`PersonAvatar`, `lib/platform/initials.ts`); "(you)" is shown beside a name, never inside it. **Scrim:** behind sheets and dialogs.
 

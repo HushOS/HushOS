@@ -170,6 +170,32 @@ export const color = {
         darkHigh: '#3D1512',
         use: 'Behind destructive notices.',
     },
+    /*
+     * Fills the platform draws white on, whatever the scheme: iOS swipe actions, a Mac's
+     * prominent button, a red confirm button. Primary and danger are text colours and turn
+     * pale in the dark, so white on them would vanish; these stay deep in both.
+     */
+    primaryFill: {
+        light: '#2C428E',
+        dark: '#4259B8',
+        lightHigh: '#1A2C6B',
+        darkHigh: '#3A52A8',
+        use: 'Behind white content in the brand colour: swipe actions, prominent buttons where the platform draws the label white.',
+    },
+    dangerFill: {
+        light: '#B3261E',
+        dark: '#C4332A',
+        lightHigh: '#7E120C',
+        darkHigh: '#A8201A',
+        use: 'Behind white content for a destructive action: the Move to Trash swipe, a Delete forever button.',
+    },
+    onFill: {
+        light: '#FFFFFF',
+        dark: '#FFFFFF',
+        lightHigh: '#FFFFFF',
+        darkHigh: '#FFFFFF',
+        use: 'Text and icons on primaryFill and dangerFill.',
+    },
     snackbar: {
         light: '#1E2638',
         dark: '#ECEDF1',

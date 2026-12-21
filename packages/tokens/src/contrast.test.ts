@@ -32,6 +32,8 @@ const text: [ColorRole, ColorRole][] = [
     ['onAvatar2', 'avatar2'],
     ['onAvatar3', 'avatar3'],
     ['onAvatar4', 'avatar4'],
+    ['onFill', 'primaryFill'],
+    ['onFill', 'dangerFill'],
 ];
 
 /** Edges people need to find a control, and the focus ring (primary). */
@@ -80,6 +82,27 @@ describe.each(schemes)('$scheme', ({ scheme, text: minText, edge: minEdge }) => 
     if (scheme === 'lightHigh' || scheme === 'darkHigh') {
         test.each(highContrastMarks)(`%s on %s is a visible mark`, (fg, bg) => {
             expect(contrast(color[fg][scheme], color[bg][scheme])).toBeGreaterThanOrEqual(4.5);
+        });
+    }
+});
+
+/*
+ * The fills hold content the platform draws white, whatever onFill says: an iOS swipe
+ * action's icon, a Mac prominent button's label. So they are measured against white
+ * itself, at the text bar of each scheme. In light and dark the fill also stands off the
+ * ground at 3:1, the bar for a control's shape; dark high contrast cannot have both (7:1
+ * with white leaves at most 3.0:1 with black), and keeps the white.
+ */
+const fills = ['primaryFill', 'dangerFill'] as const satisfies readonly ColorRole[];
+
+describe.each(schemes)('fills, $scheme', ({ scheme, text: minText }) => {
+    test.each(fills)('white reads on %s', (fill) => {
+        expect(contrast('#FFFFFF', color[fill][scheme])).toBeGreaterThanOrEqual(minText);
+    });
+
+    if (scheme === 'light' || scheme === 'dark') {
+        test.each(fills)('%s stands off the ground', (fill) => {
+            expect(contrast(color[fill][scheme], color.ground[scheme])).toBeGreaterThanOrEqual(3);
         });
     }
 });

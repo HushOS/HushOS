@@ -26,6 +26,9 @@
     --success-soft: #ddefe5;
     --danger: #b3261e;
     --danger-soft: #f8e3e1;
+    --primary-fill: #2c428e;
+    --danger-fill: #b3261e;
+    --on-fill: #ffffff;
     --snackbar: #1e2638;
     --on-snackbar: #f1f3f9;
     --snackbar-action: #aab8f4;
@@ -67,6 +70,9 @@
         --success-soft: #16302a;
         --danger: #f2a69f;
         --danger-soft: #3a1f1d;
+        --primary-fill: #4259b8;
+        --danger-fill: #c4332a;
+        --on-fill: #ffffff;
         --snackbar: #ecedf1;
         --on-snackbar: #17203a;
         --snackbar-action: #2c428e;
@@ -108,6 +114,9 @@
     --success-soft: #16302a;
     --danger: #f2a69f;
     --danger-soft: #3a1f1d;
+    --primary-fill: #4259b8;
+    --danger-fill: #c4332a;
+    --on-fill: #ffffff;
     --snackbar: #ecedf1;
     --on-snackbar: #17203a;
     --snackbar-action: #2c428e;
@@ -149,6 +158,9 @@
         --success-soft: #ddefe5;
         --danger: #7e120c;
         --danger-soft: #f8e3e1;
+        --primary-fill: #1a2c6b;
+        --danger-fill: #7e120c;
+        --on-fill: #ffffff;
         --snackbar: #070b18;
         --on-snackbar: #ffffff;
         --snackbar-action: #c9d3ff;
@@ -190,6 +202,9 @@
         --success-soft: #0e2a20;
         --danger: #ffb8b0;
         --danger-soft: #3d1512;
+        --primary-fill: #3a52a8;
+        --danger-fill: #a8201a;
+        --on-fill: #ffffff;
         --snackbar: #ffffff;
         --on-snackbar: #05081a;
         --snackbar-action: #1a2c6b;
@@ -230,6 +245,9 @@
     --success-soft: #ddefe5;
     --danger: #7e120c;
     --danger-soft: #f8e3e1;
+    --primary-fill: #1a2c6b;
+    --danger-fill: #7e120c;
+    --on-fill: #ffffff;
     --snackbar: #070b18;
     --on-snackbar: #ffffff;
     --snackbar-action: #c9d3ff;
@@ -271,6 +289,9 @@
         --success-soft: #0e2a20;
         --danger: #ffb8b0;
         --danger-soft: #3d1512;
+        --primary-fill: #3a52a8;
+        --danger-fill: #a8201a;
+        --on-fill: #ffffff;
         --snackbar: #ffffff;
         --on-snackbar: #05081a;
         --snackbar-action: #1a2c6b;
@@ -311,6 +332,9 @@
     --success-soft: #0e2a20;
     --danger: #ffb8b0;
     --danger-soft: #3d1512;
+    --primary-fill: #3a52a8;
+    --danger-fill: #a8201a;
+    --on-fill: #ffffff;
     --snackbar: #ffffff;
     --on-snackbar: #05081a;
     --snackbar-action: #1a2c6b;
@@ -350,6 +374,9 @@
     --color-success-soft: var(--success-soft);
     --color-danger: var(--danger);
     --color-danger-soft: var(--danger-soft);
+    --color-primary-fill: var(--primary-fill);
+    --color-danger-fill: var(--danger-fill);
+    --color-on-fill: var(--on-fill);
     --color-snackbar: var(--snackbar);
     --color-on-snackbar: var(--on-snackbar);
     --color-snackbar-action: var(--snackbar-action);
