@@ -1,0 +1,98 @@
+CONTRIBUTING.md
+  h_f7ba60a6997566 186,188-189
+DESIGN.md
+  h_f7ba60a6997566 338-339,346,369,530-538,551,595,666,697,705-706,746,771,796,821-826,833
+apps/web/src/components/account/recovery-phrase.tsx
+  h_f7ba60a6997566 5-12,23-28,38-39,134-140,143,157,167-174,205,211,228-244,246-287,319,330,336-366,478,482-483,497,514,527-528,531,534
+apps/web/src/components/auth/auth-layout.tsx
+  h_f7ba60a6997566 25,30-31,55,94-113
+apps/web/src/components/auth/code-field.tsx
+  h_f7ba60a6997566 1-3,5-20,22-24,26-34,36-40,43-81,83-100,102,104,106,108
+apps/web/src/components/auth/code-step.tsx
+  h_f7ba60a6997566 1-202
+apps/web/src/components/auth/email-step.tsx
+  h_f7ba60a6997566 7,19,41-45,48-65,77-79,81-85,92,95,128-130,146,151,203-230,235,239-265,272-280,282,291,294-295,305,316-319,323,341,346-348
+apps/web/src/components/auth/verified-email-step.tsx
+  h_f7ba60a6997566 80-82,85,88-90,100
+apps/web/src/lib/api/auth-responses.server.ts
+  h_f7ba60a6997566 216-217,219-222,225
+apps/web/src/lib/api/auth-responses.test.ts
+  h_f7ba60a6997566 465-468,1209
+apps/web/src/lib/api/auth.server.ts
+  h_f7ba60a6997566 115-116,126,129-148
+apps/web/src/lib/api/signup-code.db.test.ts
+  h_f7ba60a6997566 1-94
+apps/web/src/lib/auth/auth-api.ts
+  h_f7ba60a6997566 9-15
+apps/web/src/lib/auth/link-sent.ts
+  h_f7ba60a6997566 2-7,26-27,55,69-73
+apps/web/src/routes/_authenticated/setup/recovery-key.tsx
+  h_f7ba60a6997566 5,8
+apps/web/src/routes/register/check-email.tsx
+  h_f7ba60a6997566 2,4
+apps/web/src/routes/register/complete.tsx
+  h_f7ba60a6997566 18-22,67,95,106-110,122-123
+apps/web/src/test/auth-edge.server.ts
+  h_f7ba60a6997566 36-42,90-91,105,109-112,211-217,221-222,517
+docs/opaque-auth-design.md
+  h_f7ba60a6997566 149,153,159-226
+docs/self-hosting.md
+  h_f7ba60a6997566 415-419,494
+e2e/areas.ts
+  h_f7ba60a6997566 208,212-213,216,220-225,248
+e2e/helpers.ts
+  h_f7ba60a6997566 371-382,457-462,466-467,470,487-488,498-504
+e2e/referrals.spec.ts
+  h_f7ba60a6997566 62-63,82-85,87,91
+e2e/signup.spec.ts
+  h_f7ba60a6997566 1-235
+packages/auth/src/api.ts
+  h_f7ba60a6997566 315-322
+packages/auth/src/client-network.test.ts
+  h_f7ba60a6997566 1-26
+packages/auth/src/client-network.ts
+  h_f7ba60a6997566 1-38
+packages/auth/src/client.ts
+  h_f7ba60a6997566 1295-1296
+packages/auth/src/server.ts
+  h_f7ba60a6997566 52-62,119,123,242-246,248-249,253-261,291-292,301,324-374
+packages/auth/src/signup-code.test.ts
+  h_f7ba60a6997566 1-574
+packages/auth/src/signup-code.ts
+  h_f7ba60a6997566 1-179
+packages/auth/src/tokens.ts
+  h_f7ba60a6997566 42-46,72-75
+packages/db/drizzle/20261221214439_signup_code/migration.sql
+  h_f7ba60a6997566 1-4
+packages/db/drizzle/20261221214439_signup_code/snapshot.json
+  h_f7ba60a6997566 1-146
+packages/db/src/auth.devices.test.ts
+  h_f7ba60a6997566 820-829
+packages/db/src/auth.ts
+  h_f7ba60a6997566 125-171,874-882,885-886,889,891-902
+packages/db/src/readiness.ts
+  h_f7ba60a6997566 14
+packages/db/src/schema/auth.ts
+  h_f7ba60a6997566 286-290,305-308
+packages/emails/scripts/render.tsx
+  h_f7ba60a6997566 50,55-56,61-62,69-70
+packages/emails/src/rendered/verify-email.ts
+  h_f7ba60a6997566 7-10
+packages/emails/src/service.ts
+  h_f7ba60a6997566 160-161,163-169,176,178
+packages/emails/src/templates/verify-email.tsx
+  h_f7ba60a6997566 37,44-45,95-97,186-188,191-222,304-306
+packages/logging/src/privacy.ts
+  h_f7ba60a6997566 89
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "63cda730424cf5a7e8351be48bbbf7d625970146",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
