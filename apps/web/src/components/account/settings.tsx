@@ -153,9 +153,13 @@ export function SettingsDisclosure({
  *
  * On a phone the label has a line of its own and the actions stay at the right edge:
  * beside the value while they fit, on a line beneath it when they don't. The value keeps
- * 160px beside them, so one action sits beside it and two go beneath: a name is never
+ * 144px beside them, so one action sits beside it and two go beneath: a name is never
  * squeezed until it breaks inside a word. A row with no value (a switch) keeps its label
  * and its action on one line.
+ *
+ * Every row is 60px tall, or 68px for a finger: a button with 12px above and below. One without
+ * a button (an email, a switch) is no shorter, and a label on two lines still fits; only two
+ * lines of value make a taller row. Label, value and action share its centre line.
  */
 export function Setting({
     label,
@@ -176,11 +180,11 @@ export function Setting({
 }) {
     const bare = children === undefined || children === null || children === false;
     return (
-        <div {...data} data-setting className="flex flex-col gap-2 py-3">
+        <div {...data} data-setting className="flex flex-col gap-2 py-2.5">
             <div
                 className={cn(
                     'flex flex-wrap gap-x-4 gap-y-1.5 sm:grid sm:grid-cols-[8.5rem_minmax(0,1fr)_auto] sm:gap-x-6',
-                    top ? 'items-start' : 'items-center',
+                    top ? 'items-start' : 'min-h-10 items-center pointer-coarse:min-h-12',
                 )}
             >
                 {label !== undefined && (
@@ -194,7 +198,16 @@ export function Setting({
                     </span>
                 )}
                 {!bare && (
-                    <div className="min-w-0 flex-1 basis-40 text-[15px] sm:col-start-2">
+                    <div
+                        className={cn(
+                            'min-w-0 flex-1 basis-36 text-[15px] sm:col-start-2',
+                            // A box of its own: in the line of text it would sit on its baseline, lower.
+                            '[&>.font-mono]:block',
+                            // Under its label it is a line of its own, as tall as one with a button.
+                            !top &&
+                                'max-sm:min-h-9 max-sm:content-center max-sm:pointer-coarse:min-h-11',
+                        )}
+                    >
                         {children}
                     </div>
                 )}
@@ -210,6 +223,7 @@ export function Setting({
     );
 }
 
+/* As tall as a button with its track, 36px or 44px for a finger. */
 export function Segmented<T extends string>({
     label,
     options,
@@ -239,7 +253,7 @@ export function Segmented<T extends string>({
                     disabled={disabled}
                     onClick={() => onChange(option.value)}
                     className={cn(
-                        'h-8 cursor-pointer rounded-sm px-2.5 text-sm font-semibold sm:px-3.5 whitespace-nowrap outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring disabled:cursor-default',
+                        'h-7 cursor-pointer rounded-sm px-2.5 text-sm font-semibold sm:px-3.5 pointer-coarse:h-9 whitespace-nowrap outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring disabled:cursor-default',
                         value === option.value
                             ? segmentOn
                             : 'text-muted-foreground hover:text-foreground',
