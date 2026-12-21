@@ -15,6 +15,7 @@ struct TagKey: Hashable {
 
 struct HomeView: View {
     @Environment(DriveStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
     /* The tabs have finished appearing (MainView): a notice's tap that opened the app pushes its page only then. */
     let appeared: Bool
     @State private var loaded = false
@@ -240,7 +241,7 @@ struct HomeView: View {
                 // In the action colour, so it never reads as a tag.
                 Button { managingTags = true } label: {
                     Text("Manage").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.primary)
-                        .padding(.horizontal, 10).frame(height: 28)
+                        .padding(.horizontal, 10).padding(.vertical, 4).frame(minHeight: 28)
                         .background(Alpine.surface, in: Capsule())
                         .overlay(Capsule().strokeBorder(Alpine.rule, lineWidth: 1))
                 }
@@ -256,13 +257,17 @@ struct HomeView: View {
     /* Once something is kept here: how many files. What they add up to is on its page (`OnThisPhoneView.total`). */
     private var onThisPhone: some View {
         HStack(spacing: Alpine.Space.s3) {
-            Image(systemName: "iphone").font(.body.weight(.medium)).foregroundStyle(Alpine.onTint)
+            Image(systemName: "iphone").font(.system(size: 17, weight: .medium)).foregroundStyle(Alpine.onTint)
                 .frame(width: Theme.mark, height: Theme.mark).background(Alpine.tint, in: Circle())
                 .accessibilityHidden(true)
-            Text("On this phone").font(Theme.Text.body).foregroundStyle(Alpine.ink)
-            Spacer(minLength: Alpine.Space.s2)
-            Text(kept.isEmpty ? OnThisPhoneView.folders(Offline.keptFolders().count) : OnThisPhoneView.files(kept.count))
-                .font(Theme.Text.body).foregroundStyle(Alpine.inkMuted)
+            // The count goes under the name at the largest text sizes, where the two no longer fit beside each other.
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout())
+            layout {
+                Text("On this phone").font(Theme.Text.body).foregroundStyle(Alpine.ink)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: Alpine.Space.s2) }
+                Text(kept.isEmpty ? OnThisPhoneView.folders(Offline.keptFolders().count) : OnThisPhoneView.files(kept.count))
+                    .font(Theme.Text.body).foregroundStyle(Alpine.inkMuted)
+            }
         }
         .frame(minHeight: Theme.row)
     }

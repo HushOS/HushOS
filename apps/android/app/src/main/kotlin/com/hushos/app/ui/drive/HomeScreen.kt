@@ -255,7 +255,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                     if (state.tags.tags.isNotEmpty() || placesWithTags.isNotEmpty()) item(key = "tags") {
                         // One row that scrolls to the screen's edges, Manage its last chip.
                         Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S4),
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).heightIn(min = 48.dp).padding(horizontal = AlpineSpace.S4),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2),
                         ) {
                             // My files' tags, then each family folder's under its place's name: two lists, never merged.

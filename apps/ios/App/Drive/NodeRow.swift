@@ -421,7 +421,8 @@ struct TagPill: View {
             Text(tag.name).font(.footnote.weight(.semibold))
         }
         .foregroundStyle(selected ? Alpine.onTint : Alpine.ink)
-        .padding(.horizontal, 10).frame(height: 28)
+        // Taller only as its text grows.
+        .padding(.horizontal, 10).padding(.vertical, 4).frame(minHeight: 28)
         .background(selected ? Alpine.tint : Alpine.surface, in: Capsule())
         .overlay(Capsule().strokeBorder(selected ? Alpine.primary : Alpine.rule, lineWidth: 1))
         .accessibilityAddTraits(selected ? .isSelected : [])
