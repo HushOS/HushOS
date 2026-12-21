@@ -1,0 +1,79 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SaveRuns.kt
+  s_4677cab5ae2f49::t_fae0d8b97e76cb 328,473,488,491,516,518-519,522-524
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FolderCapabilities.kt
+  s_4677cab5ae2f49::t_4fc72466e34eb8 153
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunTest.kt
+  s_4677cab5ae2f49::t_a1df61c8b77e06 643-644,699,1416,1579
+apps/ios/App/Transfers/BackgroundAccess.swift
+  s_4677cab5ae2f49::t_961f8364ebbcf5 85,87,89,92-93
+apps/ios/App/Transfers/Transfers.swift
+  s_4677cab5ae2f49::t_408fecf4023809 15-16,25-26
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/FolderCapabilities.swift
+  s_4677cab5ae2f49::t_604f9dfe8b8ace 160
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/UnreadableItem.swift
+  s_4677cab5ae2f49::t_b5ce582c1c6bc7 53-54
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveRuns.swift
+  s_4677cab5ae2f49::t_a1a7d24c13edac 36,467,649,659,691-693,695-697
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunTests.swift
+  s_4677cab5ae2f49::t_a5885db3abec34 896-897,948,1667,2024
+apps/web/src/components/drive/dialogs/collision-dialog.tsx
+  s_4677cab5ae2f49::t_548c6b3f821bcd 44,46-47,111-115,151-153
+apps/web/src/components/drive/dialogs/move-dialog.tsx
+  s_4677cab5ae2f49::t_f83d41de30cf8c 215-217,358,364,367
+apps/web/src/components/drive/dialogs/report-dialog.tsx
+  s_4677cab5ae2f49::t_9f5466e29b1c9c 100-101,124,126
+apps/web/src/components/drive/interrupted-runs.tsx
+  s_4677cab5ae2f49::t_78773222fec93e 42,47,52,59-60,73,84,86-87
+apps/web/src/components/drive/transfers-panel.tsx
+  s_4677cab5ae2f49::t_e58ac9d1f0e9e4 87
+apps/web/src/components/drive/viewers/json-view.tsx
+  s_4677cab5ae2f49::t_2a9f6e71a62b36 135
+apps/web/src/lib/drive/move-across.ts
+  s_4677cab5ae2f49::t_cad1059f625d7e 203
+apps/web/src/lib/drive/runs/save-runs.ts
+  s_4677cab5ae2f49::t_4027340fb21cad 61
+apps/web/src/lib/drive/save-copy.ts
+  s_4677cab5ae2f49::t_20fb07c03e384b 97
+apps/web/src/lib/drive/shared-folder.ts
+  s_4677cab5ae2f49::t_a2d67a4bcaa3e9 23-24
+apps/web/src/lib/drive/transfers/download-sinks.ts
+  s_4677cab5ae2f49::t_33b1f8c19d0e09 145,153
+apps/web/src/lib/drive/transfers/uploads.ts
+  s_4677cab5ae2f49::t_de91f5b22e6040 237
+apps/web/src/lib/images/clean-copy.test.ts
+  s_4677cab5ae2f49::t_7534355bd1c57b 407
+apps/web/src/routes/s/$token.tsx
+  s_4677cab5ae2f49::t_7b457097d50902 129,192,279,379,401,583
+docs/families-shared-pool.md
+  s_4677cab5ae2f49::t_81f17ab5d8741d 509
+docs/file-tools-design.md
+  s_4677cab5ae2f49::t_6b1f6d5b278cb1 120,679
+e2e/drive.spec.ts
+  s_4677cab5ae2f49::t_072f09f0d43370 415
+e2e/extract.spec.ts
+  s_4677cab5ae2f49::t_65122430de2a6c 457
+e2e/families.spec.ts
+  s_4677cab5ae2f49::t_2e4a807344341a 3333,3336,3338,3372,3418
+e2e/links.spec.ts
+  s_4677cab5ae2f49::t_04a7e2e67df1d3 112,275
+packages/drive/src/save-runs.test.ts
+  s_4677cab5ae2f49::t_b0e6f7af33e212 1140,1248,1315,1775,1789,2504
+packages/drive/src/save-runs.ts
+  s_4677cab5ae2f49::t_f23c2a689f400a 107,166,188,221,223,227,229,231
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cf561c0aa0dde9ad004f72fb8ce8c865177f8091",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
