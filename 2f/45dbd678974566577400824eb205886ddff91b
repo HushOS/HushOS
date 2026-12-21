@@ -1,0 +1,62 @@
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_95934753ef1649 64
+crates/hushos-core/examples/family_sharing_fixtures.rs
+  s_4677cab5ae2f49::t_06516ab79a7a82 119,494,567
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_0ffdba8dfa38f9 4349,4352-4354,4362,4373,4381,4390-4450,4533,4554-4556,4565,4568
+crates/hushos-core/src/groups/family_shares.rs
+  s_4677cab5ae2f49::t_386087c384a188 51-62,535-538,543,625,651-654,716-721,781,785,834-836,846-847,867,901-908,938-940,944-976,980-985,992,999-1015,1020,1049-1056,1081-1167,1406-1415,1474,1479-1482,1484-1489,1582,1587-1594,1623,1628,1637-1644,1665,1670-1729,2192,2315,2463-2469,2473,2504,2506
+crates/hushos-core/src/groups/roster_calls/removal.rs
+  s_4677cab5ae2f49::t_3a559306ea9b48 32,248-254,280-286,308-309,311,346-356
+crates/hushos-core/src/groups/roster_calls/tests.rs
+  s_4677cab5ae2f49::t_8bc4599d2821f2 2519-2530,2533-2539
+crates/hushos-core/tests/family_share_repair.rs
+  s_4677cab5ae2f49::t_46d1e712091ad3 1-199
+crates/hushos-core/tests/family_sharing_fixtures.rs
+  s_4677cab5ae2f49::t_912e764277eb85 122,248-254,293,365
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyPolicies.swift
+  s_4677cab5ae2f49::t_1db5bc3910ed0c 172-177
+  s_4677cab5ae2f49::t_e6761ab103d244 233-235
+  s_4677cab5ae2f49::t_195ba4f8ba8172 262
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyReplaceKeys.swift
+  s_4677cab5ae2f49::t_80e07ed3430843 13-14
+  s_4677cab5ae2f49::t_5056c914b21ab1 65-67
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyShares.swift
+  s_4677cab5ae2f49::t_2fa595aec724d1 448-449
+  s_4677cab5ae2f49::t_9812b42c28a46e 332-349,354-356
+  s_4677cab5ae2f49::t_b58547de66a9ee 248,256
+  s_4677cab5ae2f49::t_1abb3f95dc19a1 61-84
+  s_4677cab5ae2f49::t_b9baaefb9d5dfa 132-135,139-164
+  s_4677cab5ae2f49::t_c5022b6b533e61 270-291
+  s_4677cab5ae2f49::t_0a84c586f29144 396-416
+  s_4677cab5ae2f49::t_ec287555af38d8 428,432,438,440-445,450-452
+  s_4677cab5ae2f49::t_98668ead2603f7 599-600,602,606-609,611-616,627,629-630,635-637,641-691
+  s_4677cab5ae2f49::t_b806ec1ac76f17 203,205-210
+  s_4677cab5ae2f49::t_2bc094f720a03e 692
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_69711b6386aa26 447-448
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_8719306024bdf7 743-744,765-783,896,919,926-934,1344-1345,1349
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyWalks.swift
+  s_4677cab5ae2f49::t_4d4f767074e10d 52-60,201-202,223,244-245,247,250-251,254-257,260-265,289,310-311,322-354,361-362,373-374
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageStub.swift
+  s_4677cab5ae2f49::t_ff6edbfdebbd03 86-89,271-272,429
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySharingTests.swift
+  s_4677cab5ae2f49::t_82a62639e677a4 36-52,54,439-533,668,706,1117,1119,1301-1306,1311,1318,1333-1341,1343-1344,1364,1388-1389,1397,1401,1435-1582,1585-1610,1724-1764,1768-1810,2060,2193,2329
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2f45dbd678974566577400824eb205886ddff91b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
