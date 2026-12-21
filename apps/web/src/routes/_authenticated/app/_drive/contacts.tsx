@@ -1,11 +1,14 @@
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, Link } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { cn } from 'cn';
 import {
+    ArrowLeftIcon,
     CheckIcon,
     EllipsisIcon,
     RotateCcwIcon,
     SearchIcon,
     ShieldCheckIcon,
+    TextQuoteIcon,
     UserPlusIcon,
     UserXIcon,
 } from 'lucide-react';
@@ -26,7 +29,7 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -126,19 +129,56 @@ function People() {
         }
     }
 
+    /* In the page's menu, and in each person's beside checking them: the other half of a check. */
+    const ownWords = (
+        <DropdownMenuItem onClick={() => setShowingWords(true)}>
+            <TextQuoteIcon aria-hidden="true" />
+            Your twelve words
+        </DropdownMenuItem>
+    );
+
     return (
         <div className="flex flex-1 flex-col">
             <PageHeader
                 title="Contacts"
                 description="People you share with. Add someone by the email they use for HushOS."
+                back={
+                    // Up to Shared, whose button leads here.
+                    <Link
+                        to="/app/shared"
+                        aria-label="Shared"
+                        className={cn(
+                            buttonVariants({ variant: 'ghost', size: 'icon' }),
+                            '-ml-2.5',
+                        )}
+                    >
+                        <ArrowLeftIcon />
+                    </Link>
+                }
             >
-                <Button variant="outline" onClick={() => setShowingWords(true)}>
-                    Your twelve words
-                </Button>
                 <Button onClick={() => setFlow({ kind: 'add' })}>
                     <UserPlusIcon />
                     Add someone
                 </Button>
+                {/* Here with nobody listed too: someone being checked is told to look in Contacts. */}
+                <DropdownMenu>
+                    <DropdownMenuTrigger
+                        render={
+                            <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label="Contacts menu"
+                                // Over the rows' own menus, which hang into the gutter.
+                                className="sm:-mr-3"
+                            />
+                        }
+                    >
+                        <EllipsisIcon className="size-5" aria-hidden="true" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-56">
+                        {ownWords}
+                    </DropdownMenuContent>
+                </DropdownMenu>
             </PageHeader>
             {settings.isPending && <SkeletonRows rows={3} />}
             {settings.isError && (
@@ -170,12 +210,10 @@ function People() {
                 </Alert>
             )}
             {settings.data && contacts.length === 0 && (
-                <div className="flex flex-col border-y border-rule px-5 py-4 sm:px-8">
-                    <span className="text-[15px] font-medium">Nobody here yet</span>
-                    <span className="text-[13px] text-muted-foreground">
-                        Add someone by their email, or add them while you share.
-                    </span>
-                </div>
+                <EmptyState
+                    title="Nobody here yet"
+                    body="Add someone by their email, or add them while you share."
+                />
             )}
             {filtering && (
                 <div className="relative mx-5 mb-3 max-w-md sm:mx-8">
@@ -282,6 +320,7 @@ function People() {
                                                     ? 'Check again'
                                                     : `Check it’s ${first}`}
                                             </DropdownMenuItem>
+                                            {ownWords}
                                         </DropdownMenuGroup>
                                         <DropdownMenuSeparator />
                                         <DropdownMenuGroup>
