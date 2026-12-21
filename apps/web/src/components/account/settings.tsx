@@ -142,7 +142,8 @@ export function SettingsDisclosure({
 /*
  * One row: label, what it is now, and its actions. Rows, and groups, are told apart by
  * their spacing, not by rules. The label column fits the longest fixed label ("Member
- * list version") on one line; a long name wraps.
+ * list version") on one line; a long name wraps. A page whose labels are longer sets
+ * `--setting-label` around its rows.
  *
  * The actions are one column down the whole page: every row's end at the same right
  * edge, centred on the row, each a 36px button (44px for a finger) with the same gap.
@@ -194,7 +195,7 @@ export function Setting({
                             'text-sm font-semibold wrap-break-word',
                             bare
                                 ? 'min-w-0 flex-1'
-                                : 'w-full @[22rem]/row:w-34 @[22rem]/row:shrink-0',
+                                : 'w-full @[22rem]/row:w-(--setting-label,8.5rem) @[22rem]/row:shrink-0',
                         )}
                     >
                         {label}
@@ -205,7 +206,8 @@ export function Setting({
                         className={cn(
                             'min-w-0 max-w-full flex-1 basis-36 text-[15px] @[22rem]/row:min-w-min @[22rem]/row:basis-20',
                             // Without a label its words still start where the other values do.
-                            label === undefined && '@[22rem]/row:ml-40',
+                            label === undefined &&
+                                '@[22rem]/row:ml-[calc(var(--setting-label,8.5rem)+1.5rem)]',
                             // A box of its own: in the line of text it would sit on its baseline, lower.
                             '[&>.font-mono]:block',
                             // Under its label it is a line of its own, as tall as one with a button.
@@ -223,7 +225,11 @@ export function Setting({
                     {action}
                 </div>
             </div>
-            {below && <div className="@[22rem]/row:pl-40">{below}</div>}
+            {below && (
+                <div className="@[22rem]/row:pl-[calc(var(--setting-label,8.5rem)+1.5rem)]">
+                    {below}
+                </div>
+            )}
         </div>
     );
 }

@@ -1,152 +1,40 @@
-import type { AffiliateView } from '@hushos/billing/api';
-import { createFileRoute } from '@tanstack/react-router';
-import { cn } from 'cn';
-import { CheckIcon, CopyIcon, RotateCcwIcon, Share2Icon } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import type { AffiliateView, ReferralSummary } from '@hushos/billing/api';
 import { useQuery } from '@tanstack/react-query';
-import { CopyValue } from '@/components/shared/copy-value';
-import { Spinner } from '@/components/shared/motion';
+import { createFileRoute } from '@tanstack/react-router';
+import { RotateCcwIcon } from 'lucide-react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Setting, SettingsGroup, SettingsPage } from '@/components/account/settings';
+import { CopyRowButton, DoneSwap } from '@/components/shared/copy-button';
+import { Spinner, TextSwap } from '@/components/shared/motion';
 import { PageHeader } from '@/components/shared/page-header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { formatQuota, formatMoney } from '@/lib/platform/format';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { describeCommission, describeDiscount, referralsQueryOptions } from '@/lib/billing/growth';
-import { cue } from '@/lib/platform/sounds';
+import {
+    linkText,
+    readInvitesSeen,
+    rewardProgress,
+    rewardStanding,
+    seatsOf,
+    writeInvitesSeen,
+    type InviteFigures,
+} from '@/lib/billing/invite';
+import { storageQueryOptions, useBillingEnabled } from '@/lib/billing/queries';
+import { formatMoney, formatSpace } from '@/lib/platform/format';
 
 export const Route = createFileRoute('/_authenticated/app/_drive/referrals')({
     head: () => ({ meta: [{ title: 'Invite friends · HushOS' }] }),
-    component: ReferralsPage,
+    component: Referrals,
 });
 
 /*
- * A person's invite link and what it has earned. Rewards are storage, granted
- * to both sides when someone joins through the link, up to a cap. Nothing
- * about the people who joined is shown beyond the count: who they are is
- * their business.
+ * A person's invite link and what it has earned, in Settings' rows. Rewards are storage, granted
+ * to both sides when someone joins through the link, up to a cap. Nothing about the people who
+ * joined is shown beyond how many: who they are is their business.
  */
-function ReferralsPage() {
-    return (
-        <>
-            <Referrals />
-        </>
-    );
-}
-
-/*
- * The link is the one thing to do here, so it leads: in a field, with Copy and,
- * where the device can, Share. The code is for people who type it at sign-up.
- */
-function InviteLink({ url, code, bonus }: { url: string; code: string; bonus: string }) {
-    const [copied, setCopied] = useState(false);
-    const [canShare] = useState(() => typeof navigator !== 'undefined' && 'share' in navigator);
-    useEffect(() => {
-        if (!copied) return;
-        const timer = window.setTimeout(() => setCopied(false), 2_000);
-        return () => window.clearTimeout(timer);
-    }, [copied]);
-    async function copy() {
-        try {
-            await navigator.clipboard.writeText(url);
-            cue('success', { volume: 0.4 });
-            setCopied(true);
-        } catch {
-            cue('error');
-        }
-    }
-    return (
-        <div className="flex flex-col gap-3 rounded-2xl bg-muted p-5">
-            <label htmlFor="invite-link" className="text-sm font-semibold">
-                Your invite link
-            </label>
-            <div className="flex flex-col gap-2 sm:flex-row">
-                <Input
-                    id="invite-link"
-                    readOnly
-                    value={url}
-                    onFocus={(event) => event.currentTarget.select()}
-                    className="bg-card font-mono text-[15px]"
-                />
-                <div className="flex shrink-0 gap-2">
-                    <Button size="lg" className="flex-1 sm:flex-none" onClick={() => void copy()}>
-                        {copied ? <CheckIcon /> : <CopyIcon />}
-                        {copied ? 'Copied' : 'Copy link'}
-                    </Button>
-                    {canShare && (
-                        <Button
-                            variant="outline"
-                            size="lg"
-                            className="flex-1 bg-card sm:flex-none"
-                            onClick={() =>
-                                void navigator
-                                    .share({
-                                        title: 'Join me on HushOS',
-                                        text: `We both get ${bonus} more space when you join.`,
-                                        url,
-                                    })
-                                    .catch(() => {})
-                            }
-                        >
-                            <Share2Icon />
-                            Share
-                        </Button>
-                    )}
-                </div>
-            </div>
-            <p className="text-sm text-muted-foreground">
-                Or they can type your code{' '}
-                <span className="font-mono font-semibold text-foreground">
-                    <CopyValue value={code} label="Invite code" />
-                </span>{' '}
-                when they create an account.
-            </p>
-        </div>
-    );
-}
-
-/* Earned so far against the most this kind of invite can earn. */
-function Earned({
-    kind,
-    title,
-    earned,
-    cap,
-    line,
-}: {
-    kind: string;
-    title: string;
-    earned: string;
-    cap: string;
-    line: string;
-}) {
-    const share = Number(cap) > 0 ? Math.min(1, Number(earned) / Number(cap)) : 0;
-    return (
-        <div data-earned={kind} className="flex flex-col gap-2 py-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-x-4">
-                <span className="text-[15px] font-semibold">{title}</span>
-                <span className="text-sm text-muted-foreground tabular-nums">
-                    <span className="font-semibold text-foreground">{formatQuota(earned)}</span> of{' '}
-                    {formatQuota(cap)}
-                </span>
-            </div>
-            <meter
-                min={0}
-                max={1}
-                value={share}
-                aria-label={`${title}: ${formatQuota(earned)} of ${formatQuota(cap)}`}
-                className="sr-only"
-            />
-            <span aria-hidden="true" className="flex h-2 overflow-hidden rounded-full bg-rule">
-                <span
-                    className="rounded-full bg-primary"
-                    style={{ width: share > 0 ? `${Math.max(2, share * 100)}%` : '0%' }}
-                />
-            </span>
-            <span className="text-[13px] text-muted-foreground">{line}</span>
-        </div>
-    );
-}
-
 function Referrals() {
+    const { user } = Route.useRouteContext();
     const summary = useQuery(referralsQueryOptions);
     if (summary.isPending)
         return (
@@ -154,7 +42,7 @@ function Referrals() {
                 <Spinner />
             </div>
         );
-    if (summary.isError || !summary.data)
+    if (!summary.data)
         return (
             <div className="flex flex-col">
                 <PageHeader title="Invite friends" />
@@ -169,135 +57,386 @@ function Referrals() {
                 </div>
             </div>
         );
-    const data = summary.data;
-    const bonus = formatQuota(data.signup.bonusBytes);
-    const paidBonus = formatQuota(data.paid.bonusBytes);
-    const people = (n: number) => (n === 1 ? '1 friend' : `${n} friends`);
+    return <Invite key={user.id} userId={user.id} data={summary.data} />;
+}
+
+/*
+ * The figures on screen. The first paint has the ones this browser showed last time, and the
+ * page's own follow in the next frame, so what came in since arrives in place, once. A tab in the
+ * background paints no frame, so there it waits until it is looked at. With nothing to compare
+ * with, or nothing new, nothing moves.
+ */
+function useFigures(userId: string, data: ReferralSummary) {
+    const now = useMemo<InviteFigures>(
+        () => ({
+            joined: data.joined,
+            signupBytes: data.signup.bytes,
+            paidCount: data.paid.count,
+            paidBytes: data.paid.bytes,
+        }),
+        [data],
+    );
+    const [shown, setShown] = useState(() => readInvitesSeen(userId) ?? now);
+    useEffect(() => {
+        const frame = requestAnimationFrame(() => {
+            setShown(now);
+            writeInvitesSeen(userId, now);
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [userId, now]);
+    return shown;
+}
+
+function Invite({ userId, data }: { userId: string; data: ReferralSummary }) {
+    const phone = useIsMobile();
+    const sells = useBillingEnabled();
+    const { data: storage } = useQuery(storageQueryOptions);
+    const figures = useFigures(userId, data);
+
+    const signup = rewardStanding({ ...data.signup, bytes: figures.signupBytes });
+    const paid = rewardStanding({ ...data.paid, bytes: figures.paidBytes });
+    // A reward that is off, or a server that sells no plans, still shows what was earned before.
+    const plansPay = sells && paid.given && paid.most > 0n;
+    const showSignup = signup.given || signup.earned > 0n;
+    const showPaid = plansPay || paid.earned > 0n;
+    const bonus = formatSpace(data.signup.bonusBytes);
+
+    const seats = seatsOf(signup);
+
+    const joined = !showSignup && (
+        <Fact label="Friends who joined" earned="signup">
+            {figures.joined > 0 ? figures.joined : 'None yet'}
+        </Fact>
+    );
+    const see = (
+        <Fact label="What you see">How many joined, never who they are or their files</Fact>
+    );
+    const share = {
+        title: 'Join me on HushOS',
+        url: data.url,
+        ...(signup.given && {
+            text: `${signup.full ? 'You' : 'We both'} get ${bonus} more space when you join.`,
+        }),
+    };
+
     return (
-        <div className="flex flex-1 flex-col pb-10">
-            <PageHeader
-                title="Invite friends"
-                description={`Give ${bonus}, get ${bonus}. When a friend joins with your link, you both get ${bonus} more space.`}
-            />
-            <div className="flex max-w-2xl flex-col gap-8 px-5 sm:px-8">
-                <InviteLink url={data.url} code={data.code} bonus={bonus} />
-
-                <section aria-labelledby="earned-title" className="flex flex-col">
-                    <h2 id="earned-title" className="border-b border-rule pb-3 text-lg font-bold">
-                        What you’ve earned
-                    </h2>
-                    <div className="divide-y divide-rule">
-                        <Earned
-                            kind="signup"
-                            title="Friends who joined"
-                            earned={data.signup.bytes}
-                            cap={data.signup.capBytes}
-                            line={`${people(data.joined)} joined through you · ${bonus} each`}
-                        />
-                        <Earned
-                            kind="paid"
-                            title="Friends who took a plan"
-                            earned={data.paid.bytes}
-                            cap={data.paid.capBytes}
-                            line={`${people(data.paid.count)} went paid · ${paidBonus} more each`}
-                        />
-                    </div>
-                    <p className="text-[13px] text-muted-foreground">
-                        Space you earn stays as long as both accounts exist. You see how many
-                        joined, never who they are or their files.
-                    </p>
-                </section>
-
-                {data.affiliates.length === 1 ? (
-                    <section aria-labelledby="creator-title" className="flex flex-col gap-3">
-                        <CreatorCode affiliate={data.affiliates[0]!}>
-                            <h2 id="creator-title" className="text-lg font-bold">
-                                Your creator code
-                            </h2>
-                        </CreatorCode>
-                    </section>
-                ) : data.affiliates.length > 1 ? (
-                    <section aria-labelledby="creator-title" className="flex flex-col gap-6">
-                        <h2
-                            id="creator-title"
-                            className="border-b border-rule pb-3 text-lg font-bold"
+        <SettingsPage className="flex-1 pb-10">
+            <PageHeader title="Invite friends" />
+            <div className="flex flex-col gap-8 px-5 [--setting-label:100%] sm:px-8 md:[--setting-label:12.5rem]">
+                <div className="flex flex-col gap-4">
+                    <SettingsGroup outlined>
+                        <Setting
+                            label="Your link"
+                            data={{ 'data-invite': 'link' }}
+                            action={
+                                phone ? (
+                                    <CopyRowButton value={data.url} label="link" />
+                                ) : (
+                                    <>
+                                        <ShareButton share={share} text="Share" />
+                                        <CopyRowButton
+                                            value={data.url}
+                                            label="link"
+                                            text="Copy link"
+                                            variant="default"
+                                        />
+                                    </>
+                                )
+                            }
                         >
-                            Your creator codes
-                        </h2>
-                        {data.affiliates.map((affiliate) => (
-                            <section
-                                key={affiliate.id}
-                                aria-labelledby={`creator-${affiliate.id}`}
-                                className="flex flex-col gap-3"
+                            <Mono>{linkText(data.url)}</Mono>
+                        </Setting>
+                        <Setting
+                            label="Your code"
+                            data={{ 'data-invite': 'code' }}
+                            action={<CopyRowButton value={data.code} label="invite code" />}
+                        >
+                            <Mono>{data.code}</Mono>
+                        </Setting>
+                    </SettingsGroup>
+                    {phone && (
+                        <ShareButton
+                            share={share}
+                            text="Share your link"
+                            variant="default"
+                            size="lg"
+                            className="w-full"
+                            otherwise={
+                                <CopyRowButton
+                                    value={data.url}
+                                    label="link"
+                                    text="Copy link"
+                                    variant="default"
+                                    size="lg"
+                                    className="w-full"
+                                />
+                            }
+                        />
+                    )}
+                </div>
+
+                {showSignup || showPaid ? (
+                    <SettingsGroup title="Space you earn" outlined>
+                        {joined}
+                        {showSignup && (
+                            <Fact
+                                label="When a friend joins"
+                                earned="signup"
+                                seats={seats}
+                                progress={
+                                    signup.given
+                                        ? rewardProgress(figures.joined, 'joined', signup)
+                                        : `${figures.joined} joined`
+                                }
                             >
-                                <CreatorCode affiliate={affiliate} plain>
-                                    <h3
-                                        id={`creator-${affiliate.id}`}
-                                        className="min-w-0 text-base font-bold wrap-anywhere"
-                                    >
-                                        {affiliate.name}
-                                    </h3>
-                                </CreatorCode>
-                            </section>
-                        ))}
-                    </section>
-                ) : null}
+                                <TextSwap className="max-w-full">
+                                    {!signup.given
+                                        ? `You earned ${formatSpace(String(signup.earned))}`
+                                        : signup.full
+                                          ? `${bonus} for your friend`
+                                          : `${bonus} for each of you`}
+                                </TextSwap>
+                            </Fact>
+                        )}
+                        {showPaid && (
+                            <Fact
+                                label="When they take a plan"
+                                earned="paid"
+                                progress={
+                                    plansPay
+                                        ? rewardProgress(figures.paidCount, 'took a plan', paid)
+                                        : `${figures.paidCount} took a plan`
+                                }
+                            >
+                                {!plansPay
+                                    ? `You earned ${formatSpace(String(paid.earned))}`
+                                    : paid.full
+                                      ? 'You have the most you can earn'
+                                      : `${formatSpace(data.paid.bonusBytes)} for you`}
+                            </Fact>
+                        )}
+                        {storage?.pool && (
+                            <Fact label="On your family plan">Kept in case you leave it</Fact>
+                        )}
+                        <Fact label="How long it lasts">As long as you have your account</Fact>
+                        {see}
+                    </SettingsGroup>
+                ) : (
+                    <SettingsGroup outlined>
+                        {joined}
+                        {see}
+                    </SettingsGroup>
+                )}
+
+                <CreatorCodes affiliates={data.affiliates} />
             </div>
-        </div>
+        </SettingsPage>
     );
 }
 
 /*
- * One creator code the account runs: its heading and state, what it offers and
- * earns, its page and code to copy, and its numbers. Earnings stay per code:
- * each is owed and paid out on its own, often in different currencies.
+ * A row that only says something, and what has come of it so far. At a phone's width every label
+ * has a line of its own, however wide the phone (`--setting-label`), and the progress goes beneath
+ * the words; on a computer it is at the right edge, with the other rows' buttons.
  */
-function CreatorCode({
-    affiliate,
-    plain,
+function Fact({
+    label,
+    earned,
+    seats,
+    progress,
     children,
 }: {
-    affiliate: AffiliateView;
-    /* Under a section's own heading: no rule above the name. */
-    plain?: boolean;
-    children: React.ReactNode;
+    label: string;
+    earned?: 'signup' | 'paid';
+    seats?: { taken: number; total: number } | null;
+    progress?: string;
+    children: ReactNode;
 }) {
+    const phone = useIsMobile();
+    const line = (progress || seats) && (
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-muted-foreground tabular-nums">
+            {seats && <Seats {...seats} />}
+            {progress && <TextSwap>{progress}</TextSwap>}
+        </span>
+    );
+    return (
+        <Setting label={label} data={earned && { 'data-earned': earned }} action={!phone && line}>
+            <div className="flex flex-col gap-2">
+                <div className="max-md:min-h-9 max-md:content-center max-md:pointer-coarse:min-h-11">
+                    {children}
+                </div>
+                {phone && line}
+            </div>
+        </Setting>
+    );
+}
+
+/* A link or a code: one click selects the whole of it, for a browser that refuses to copy. */
+const Mono = ({ children }: { children: string }) => (
+    <span className="font-mono text-sm wrap-anywhere select-all">{children}</span>
+);
+
+/* The device's own share sheet, where it has one; `otherwise` where it doesn't. */
+function ShareButton({
+    share,
+    text,
+    otherwise = null,
+    variant = 'outline',
+    ...props
+}: {
+    share: ShareData;
+    text: string;
+    otherwise?: ReactNode;
+} & Pick<React.ComponentProps<typeof Button>, 'variant' | 'size' | 'className'>) {
+    const [canShare] = useState(() => typeof navigator !== 'undefined' && 'share' in navigator);
+    const [shared, setShared] = useState(false);
+    useEffect(() => {
+        if (!shared) return;
+        const timer = window.setTimeout(() => setShared(false), 1_600);
+        return () => window.clearTimeout(timer);
+    }, [shared]);
+    if (!canShare) return otherwise;
+    return (
+        <Button
+            type="button"
+            variant={variant}
+            aria-label={shared ? 'Shared' : text}
+            {...props}
+            onClick={() =>
+                void navigator.share(share).then(
+                    () => setShared(true),
+                    // Closed without sending it: nothing to say.
+                    () => {},
+                )
+            }
+        >
+            <DoneSwap done={shared}>{text}</DoneSwap>
+        </Button>
+    );
+}
+
+const SEAT_TONES = [
+    'bg-avatar1 text-on-avatar1',
+    'bg-avatar2 text-on-avatar2',
+    'bg-avatar3 text-on-avatar3',
+    'bg-avatar4 text-on-avatar4',
+];
+
+/*
+ * A seat for each friend whose space still counts, and one kept for each to come. A taken one has
+ * somebody in it and never says who. One taken while the page is open has them come up into it.
+ */
+function Seats({ taken, total }: { taken: number; total: number }) {
+    const [before] = useState(taken);
+    return (
+        <span className="flex shrink-0 gap-1">
+            <span className="sr-only">{`${taken} of ${total} seats taken`}</span>
+            {Array.from({ length: total }, (_, seat) =>
+                seat < taken ? (
+                    <span
+                        key={seat}
+                        data-seat={seat < before ? 'taken' : 'new'}
+                        style={{ '--i': seat - before } as React.CSSProperties}
+                        className={`size-7 overflow-hidden rounded-full ${SEAT_TONES[seat % SEAT_TONES.length]}`}
+                    >
+                        <svg viewBox="0 0 24 24" fill="currentColor" className="size-full">
+                            <circle cx="12" cy="9.3" r="4" />
+                            <path d="M4 24c0-5 3.6-8.2 8-8.2s8 3.2 8 8.2z" />
+                        </svg>
+                    </span>
+                ) : (
+                    <span
+                        key={seat}
+                        data-seat="open"
+                        className="size-7 rounded-full border-[1.5px] border-dashed border-input"
+                    />
+                ),
+            )}
+        </span>
+    );
+}
+
+/* The creator codes the account runs, if any: one card each, under its own name when there are several. */
+function CreatorCodes({ affiliates }: { affiliates: AffiliateView[] }) {
+    if (affiliates.length === 0) return null;
+    const [only] = affiliates;
+    if (only && affiliates.length === 1)
+        return (
+            <SettingsGroup title="Your creator code" status={<CodeState of={only} />} outlined>
+                <CreatorRows affiliate={only} />
+            </SettingsGroup>
+        );
+    return (
+        <section aria-labelledby="creator-title" className="flex flex-col gap-5">
+            <h2 id="creator-title" className="text-lg font-bold tracking-[-0.01em]">
+                Your creator codes
+            </h2>
+            {affiliates.map((affiliate) => (
+                <section
+                    key={affiliate.id}
+                    aria-labelledby={`creator-${affiliate.id}`}
+                    className="flex flex-col gap-2"
+                >
+                    <div className="flex items-center gap-2.5">
+                        <h3
+                            id={`creator-${affiliate.id}`}
+                            className="min-w-0 text-base font-bold wrap-anywhere"
+                        >
+                            {affiliate.name}
+                        </h3>
+                        <CodeState of={affiliate} />
+                    </div>
+                    <SettingsGroup outlined>
+                        <CreatorRows affiliate={affiliate} />
+                    </SettingsGroup>
+                </section>
+            ))}
+        </section>
+    );
+}
+
+const CodeState = ({ of }: { of: AffiliateView }) => (
+    <Badge variant="secondary">{of.active ? 'Active' : 'Paused'}</Badge>
+);
+
+/*
+ * One creator code: its page and code to copy, what it gives and earns, and its numbers. Earnings
+ * stay per code: each is owed and paid out on its own, often in different currencies.
+ */
+function CreatorRows({ affiliate }: { affiliate: AffiliateView }) {
+    const { stats } = affiliate;
+    const owed = money(stats.earnings, 'unpaid');
     return (
         <>
-            <div className={cn('flex items-center gap-2', !plain && 'border-b border-rule pb-3')}>
-                {children}
-                <Badge variant="secondary">{affiliate.active ? 'Active' : 'Paused'}</Badge>
-            </div>
-            <p className="text-sm text-muted-foreground">
-                People who sign up through your page get {describeDiscount(affiliate)}, and you earn{' '}
-                {describeCommission(affiliate.commissionBps)} of what they pay. HushOS pays out
-                what’s owed.
-            </p>
-            <dl className="divide-y divide-rule rounded-xl border border-rule px-4">
-                <Fact label="Your page">
-                    <CopyValue value={affiliate.url} label="Affiliate link" wrap />
-                </Fact>
-                <Fact label="Code">
-                    <CopyValue value={affiliate.code} label="Affiliate code" />
-                </Fact>
-                <Fact label="Sign-ups">{affiliate.stats.signups}</Fact>
-                <Fact label="Paid orders">{affiliate.stats.orders}</Fact>
-                <Fact label="Owed to you">{money(affiliate.stats.earnings, 'unpaid')}</Fact>
-                <Fact label="Paid out">{money(affiliate.stats.earnings, 'paid')}</Fact>
-            </dl>
+            <Setting
+                label="Your page"
+                action={<CopyRowButton value={affiliate.url} label="your page’s address" />}
+            >
+                <Mono>{linkText(affiliate.url)}</Mono>
+            </Setting>
+            <Setting
+                label="Code"
+                action={<CopyRowButton value={affiliate.code} label="creator code" />}
+            >
+                <Mono>{affiliate.code}</Mono>
+            </Setting>
+            <Fact label="They get">{describeDiscount(affiliate, 'their')}</Fact>
+            <Fact label="You earn">
+                {describeCommission(affiliate.commissionBps)} of what they pay
+            </Fact>
+            <Fact label="Sign-ups">{stats.signups}</Fact>
+            <Fact label="Paid orders">{stats.orders}</Fact>
+            <Fact label="Owed to you">
+                {owed === NOTHING
+                    ? 'Nothing yet. HushOS pays it out.'
+                    : `${owed}, paid out by HushOS`}
+            </Fact>
+            <Fact label="Paid out">{money(stats.earnings, 'paid')}</Fact>
         </>
     );
 }
 
-function Fact({ label, children }: { label: string; children: React.ReactNode }) {
-    return (
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-3 text-sm">
-            <dt className="text-muted-foreground">{label}</dt>
-            <dd className="min-w-0 font-medium tabular-nums wrap-anywhere">{children}</dd>
-        </div>
-    );
-}
-
+const NOTHING = '–';
 /* Totals per currency on one line: "$12.00 · ₹900.00", or a dash when nothing. */
 export function money(
     earnings: Record<string, { unpaid: number; paid: number }>,
@@ -306,5 +445,5 @@ export function money(
     const parts = Object.entries(earnings)
         .filter(([, totals]) => totals[side] > 0)
         .map(([currency, totals]) => formatMoney(totals[side], currency));
-    return parts.length ? parts.join(' · ') : '–';
+    return parts.length ? parts.join(' · ') : NOTHING;
 }
