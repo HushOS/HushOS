@@ -99,7 +99,7 @@ Images get **Convert**: to JPEG, PNG or WebP, optionally resized (longest side 1
 
 ### Out of scope
 
-- **7z and RAR.** RAR is a proprietary format whose reference decoder's licence (UnRAR) forbids using it to recreate the compressor and does not fit AGPL-3.0. 7z's solid LZMA blocks must be decompressed from the start of a block to reach any file, which defeats browsing by range. A 7-Zip WebAssembly build is several megabytes and carries the same RAR code. "Download the archive to open it on your computer."
+- **7z and RAR.** RAR is a proprietary format whose reference decoder's licence (UnRAR) forbids using it to recreate the compressor and does not fit AGPL-3.0. 7z's solid LZMA blocks must be decompressed from the start of a block to reach any file, which defeats browsing by range. A 7-Zip WebAssembly build is several megabytes and carries the same RAR code. "Download the archive to open it elsewhere."
 - **Office to PDF.** It needs a layout engine, which is editing's Office question (the ONLYOFFICE spike in editing-design.md). It waits for that answer and is not built twice.
 - **Video and audio conversion.** ffmpeg compiled to WebAssembly is tens of megabytes, slow enough to run for minutes on a phone, bounded by memory well below the files people keep, and brings codec patent licensing with it. Media plays as it is today.
 
