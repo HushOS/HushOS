@@ -449,6 +449,28 @@ await add(
     },
     { family: true },
 );
+/* Under its folder's present key, with the label of the one before: as a released app wrote some. */
+async function relabeled(drive: KeptDrive, opens: { name: boolean; version: boolean }) {
+    const { root, make, rekey: on, wrap, version } = drive;
+    const folder = await make('folder', root);
+    const item = await make('item', folder);
+    await version(item, 'photo', opens.version ? {} : { envelope: garbage('photo', 84) });
+    if (!opens.name) item.metadataEnvelope = garbage('a name, relabeled');
+    const label = folder.keyEpoch;
+    await on(folder);
+    item.keyEnvelope = await wrap(item, item.key, folder, label, folder.nowKey);
+    return item;
+}
+await add('wrapped under its folder’s new key with the old label', async (drive) => {
+    return [[await relabeled(drive, { name: true, version: true }), rekey()]];
+});
+for (const [what, opens] of [
+    ['and its name opens for nobody', { name: false, version: true }],
+    ['and a version opens for nobody', { name: true, version: false }],
+] as const)
+    await add(`the same, ${what}: nothing is carried for it`, async (drive) => {
+        return [[await relabeled(drive, opens), frozen]];
+    });
 await add('two items, each judged by itself', async ({ root, make, rename }) => {
     const [a, b] = [await make('a', root), await make('b', root, { envelope: garbage('b') })];
     await rename(a, { by: OWNER, name: 'mine' });

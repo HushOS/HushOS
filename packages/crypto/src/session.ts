@@ -47,6 +47,7 @@ import { settingsOpenFor } from './trust/settings-marks';
 import {
     judgeKept,
     keptRef,
+    readName,
     type KeptInput,
     type KeptOpened,
     type KeptVerdict,
@@ -554,6 +555,12 @@ type BaseRequests = {
             rosters: string[];
             mark: FamilySharesMark | null;
         };
+        /*
+         * Sent by the owner's walk (a manager's): a child that doesn't open under its folder's key at
+         * its label is tried with the folder's present key at that label, and counts only if all of it
+         * opens with what that gives. A released app once wrapped children that way.
+         */
+        relabel?: boolean;
     };
     /*
      * Drive: opens the workspace key from the member's grant and keeps it in
@@ -2025,6 +2032,15 @@ export function createCryptoSession() {
             throw new CryptoError(ITEM_CHANGED);
         return right;
     }
+    async function opensWhole(workspaceId: string, node: RotateNodeInput, key: Uint8Array) {
+        const at = { workspaceId, nodeId: node.id, metadataVersion: node.metadataVersion };
+        if (node.metadataUnopened || !(await readName(at, node.metadataEnvelope, key)))
+            throw new UnopenedError('This item could not be opened. It may be damaged.');
+        for (const version of node.versions) {
+            const opened = await openVersionUnder(key, workspaceId, node.id, version);
+            opened.contentKey.fill(0);
+        }
+    }
     async function rotateOne(
         workspaceId: string,
         targetEpoch: number,
@@ -2033,6 +2049,8 @@ export function createCryptoSession() {
         judge: RecordJudge,
         keyed: { opened: boolean },
         carried?: ReadonlySet<string>,
+        /* A holder's walk: a child is tried with its folder's present key as well (ledger.rotateKey). */
+        relabel = false,
     ): Promise<RotatedNode> {
         const nodeId = node.id;
         // Another than the target's, for one the change gave a dead key already.
@@ -2041,7 +2059,25 @@ export function createCryptoSession() {
             workspaceId,
             node,
             epoch,
-            ({ old, others, fresh, parentKey }) => {
+            async ({ old, others, fresh, parentKey, relabeled }) => {
+                // Opened only by its folder's present key: it counts only if all of it opens with
+                // that, a marked part never does, and nothing is carried for it.
+                if (relabeled) {
+                    await opensWhole(workspaceId, node, old);
+                    keyed.opened = true;
+                    return rekeyNode({
+                        workspaceId,
+                        targetEpoch: epoch,
+                        granterUserId,
+                        node,
+                        judge,
+                        old,
+                        others: [],
+                        parts: null,
+                        fresh,
+                        parentKey,
+                    });
+                }
                 keyed.opened = true;
                 return rekeyNode({
                     workspaceId,
@@ -2057,9 +2093,17 @@ export function createCryptoSession() {
                     ...(carried ? { carried } : {}),
                 });
             },
+            relabel,
         );
         if (!rotated.rewrap) return rotated.result;
-        // Already at the target, only wrapped under an unrotated parent: the same key, rewrapped.
+        // Already at the target, only wrapped under an unrotated parent: the same key, rewrapped. One
+        // opened only by its folder's present key counts only if its name and every version open.
+        try {
+            if (rotated.relabeled) await opensWhole(workspaceId, node, rotated.key);
+        } catch (error) {
+            rotated.key.fill(0);
+            throw error;
+        }
         rotated.key.fill(0);
         return {
             id: nodeId,
@@ -3071,6 +3115,7 @@ export function createCryptoSession() {
                                 judge,
                                 keyed,
                                 carried,
+                                message.input.relabel === true,
                             ),
                         );
                     } catch (error) {

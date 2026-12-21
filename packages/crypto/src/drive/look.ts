@@ -3,6 +3,7 @@ import { decode } from '../primitives/keys';
 import {
     KEY_ENVELOPE_BYTES,
     LEGACY_CONTENT_SUITE,
+    openNodeKey,
     READABLE_CONTENT_SUITES,
     VERSION_ENVELOPE_BYTES,
     contentKeyContext,
@@ -151,6 +152,41 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
         return false;
     }
 
+    /* The item's key from its present envelope, opened with its folder's present key at the label it names. */
+    async function relabeledKey(node: KeptNode, folder: KeptNode | undefined) {
+        if (!folder || folder.keyEpoch === node.parentKeyEpoch) return null;
+        for (const key of keysOf(folder.id, folder.keyEpoch))
+            try {
+                return await openNodeKey(decode(node.keyEnvelope, 72), key, {
+                    workspaceId,
+                    nodeId: node.id,
+                    parentId: folder.id,
+                    parentKeyEpoch: node.parentKeyEpoch,
+                    keyEpoch: node.keyEpoch,
+                });
+            } catch (error) {
+                if (!(error instanceof CryptoError)) throw error;
+            }
+        return null;
+    }
+    /* Whether a key opens an item's name and every version: nothing is carried for one found that way. */
+    async function opensWhole({ node, versions }: LookItem, key: Uint8Array) {
+        if (node.metadataUnopened) return false;
+        const at = { workspaceId, nodeId: node.id, metadataVersion: node.metadataVersion };
+        if (!(await readName(at, node.metadataEnvelope, key))) return false;
+        for (const version of versions)
+            if (
+                version.unopened ||
+                !(await versionOpens(
+                    { workspaceId, nodeId: node.id },
+                    version,
+                    version.contentKeyEnvelope,
+                    key,
+                ))
+            )
+                return false;
+        return true;
+    }
     async function look(item: LookItem): Promise<LookVerdict> {
         const { node } = item;
         const id = { id: node.id, changeSeq: node.changeSeq ?? 0 };
@@ -170,7 +206,18 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
             !present.length && node.prevKeyEpoch !== null ? keysOf(node.id, node.prevKeyEpoch) : [];
         const again = dead.length > 0;
         if (again && !input.family) return { ...id, do: 'wait', for: 'key' };
-        const keys = again ? dead : present;
+        let keys = again ? dead : present;
+        // Wrapped under its folder's present key with the label of the one before, as a released app
+        // once did: it counts only if its name and every version open with what that gives (rule 9).
+        let relabeled = false;
+        if (!keys.length && node.parentId !== null) {
+            const folder = nodes.get(node.parentId);
+            const tried = await relabeledKey(node, folder);
+            if (tried && (await opensWhole(item, tried))) {
+                keys = [tried];
+                relabeled = true;
+            }
+        }
         if (!keys.length) {
             if (missing) return { ...id, do: 'wait', for: 'key' };
             // A folder of it with no key at that epoch says nothing of what is wrapped under it.
@@ -214,6 +261,8 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
             if (!opens) carried.push(version.id);
         }
         const partial = !whole && (name === 'carried' || carried.length > 0);
+        if (relabeled)
+            return { ...id, do: 'rekey', again: false, name: 'own', carried: [], partial: false };
         return { ...id, do: 'rekey', again, name, carried, partial };
     }
     const looks: LookVerdict[] = [];

@@ -31,13 +31,14 @@ On a `rekey`, `again` says that its present envelope opens for nobody and its pr
 1. **Open everything** as rules 1 and 2 of `kept-cases.md` do, with the `known` keys as if the page had led to them. They come after the drive's own, in the order listed.
 2. **`wait`, `format`** first: a later `envelopeSuite` on the item or any folder above it, or a version in a content suite this app doesn't read.
 3. **Its keys** are all that were found at its present epoch. If none was, those at its previous epoch, with `again`. In a personal drive that is `wait`, `key`: only the owner's devices send a batch there.
-4. **With no key:**
+4. **Under its folder's present key, with the label of the one before.** Where no key of it was found, its present wrap is tried with each key its folder has at its present epoch, in the context of the epoch it names. A released app wrote some that way. One found so counts only if its name (rule 5) and every version open with it, and nothing is carried for it; else it is as if nothing had been found.
+5. **With no key:**
     - `wait`, `key`, when any wrap on the page is under a version of the drive's key that isn't in `workspaceKeys`;
     - `wait`, `folder`, when no key was found for its folder at the very epoch its envelope names;
     - else `freeze`. It doesn't matter what else opens under the folder's key, nor that a kept envelope is under a folder that opens for nobody. An editor can plant either.
-5. **Its name** is `own` when the present one opens under any of its keys. Opens is as in rule 9 of `kept-cases.md`: a valid name, or one refused for nothing but a later app's attributes. **Bytes that decrypt and are no name don't open.** Whoever may edit has the key to seal them with, and the name they replaced is kept.
+6. **Its name** is `own` when the present one opens under any of its keys. Opens is as in rule 9 of `kept-cases.md`: a valid name, or one refused for nothing but a later app's attributes. **Bytes that decrypt and are no name don't open.** Whoever may edit has the key to seal them with, and the name they replaced is kept.
     - Else the newest kept name of its present epoch that opens. Else `carried`.
     - A marked name never opens, present or kept.
-6. **A version** opens when it decrypts under any of its keys and has its suite's length. One that is marked never does. Nothing is kept of a version, so one that doesn't open is carried.
-7. **With `again`,** an `origin` that opens counts as the record. Otherwise it is never asked: it is under the key before.
-8. **Something was left out** for an item when the tries ran out, the page is cut, or a `known` folder one of its wraps is under isn't `whole`.
+7. **A version** opens when it decrypts under any of its keys and has its suite's length. One that is marked never does. Nothing is kept of a version, so one that doesn't open is carried.
+8. **With `again`,** an `origin` that opens counts as the record. Otherwise it is never asked: it is under the key before.
+9. **Something was left out** for an item when the tries ran out, the page is cut, or a `known` folder one of its wraps is under isn't `whole`.
