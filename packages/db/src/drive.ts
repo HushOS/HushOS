@@ -791,7 +791,7 @@ export const PURGED_VERSION_ORIGIN = {
 export type Signer = { id: string };
 type RawNodeRow = Omit<
     typeof driveNodes.$inferSelect,
-    'createdBy' | 'purgedAt' | 'purgedAncestorIds'
+    'createdBy' | 'purgedAt' | 'purgedAncestorIds' | keyof typeof NO_NAME_BEFORE
 > & {
     /* A key change went by and nothing opened its key (kept.ts, isFrozen). */
     frozen: boolean;
