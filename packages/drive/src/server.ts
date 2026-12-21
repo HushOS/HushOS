@@ -3292,6 +3292,21 @@ export async function rotationWork(
     };
 }
 
+/* One item of the running change, in the shape of its work, for one that is no work (rotationItem). */
+export async function rotationItem(
+    userId: string,
+    workspaceId: string,
+    nodeId: string,
+    itemId: string,
+) {
+    await requireMember(userId, workspaceId);
+    const rotation = await rotationsRepository.getRotation(workspaceId, nodeId);
+    if (!rotation) throw noRotation();
+    const item = await rotationsRepository.rotationItem({ workspaceId, rootId: nodeId, itemId });
+    if (!item) throw notFound();
+    return { node: rotationWorkView(item) };
+}
+
 /* A node of a rotation batch as a client sends it. */
 export type RotatedNodeWire = {
     id: string;

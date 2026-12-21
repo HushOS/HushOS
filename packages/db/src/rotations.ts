@@ -476,6 +476,23 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
 }
 
 /*
+ * One item of a running change as its work has it, whether or not it is work: a folder a member's batch
+ * gave a dead key is at the target already, and only its children are. Null for one outside the change.
+ */
+export async function rotationItem(input: { workspaceId: string; rootId: string; itemId: string }) {
+    return db.transaction(async (tx) => {
+        const chain = await walk(tx, input.itemId);
+        if (!changeable(chain, input.workspaceId)) return null;
+        const inside =
+            input.itemId === input.rootId ||
+            chain.ancestors.some((ancestor) => ancestor.id === input.rootId);
+        if (!inside || (await inFrozen(tx, input.itemId))) return null;
+        const [node] = await workNodes(tx, [{ id: input.itemId, depth: chain.depth }]);
+        return node ?? null;
+    });
+}
+
+/*
  * A re-keyed record's part of a rotation (docs/integrity-design.md, "Re-keyed
  * records"): the origin's opening key wrapped under the new node key, and the
  * rotating account's signature over the rekeyed statement. The origin itself

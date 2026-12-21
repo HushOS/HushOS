@@ -1076,6 +1076,12 @@ export interface DriveApi {
         nodeId: string,
         nodes: { id: string; changeSeq: number }[],
     ): Promise<{ results: { id: string; status: FreezeOutcome }[] }>;
+    /* One item of the running change in the shape of its work, whether or not it is work. */
+    rotationItem(
+        workspaceId: string,
+        nodeId: string,
+        itemId: string,
+    ): Promise<{ node: RotationWorkNode }>;
     lookAt(workspaceId: string, ask: { items: string[]; had: HadPath[] }): Promise<LookPage>;
     nodeLinks(workspaceId: string, nodeId: string): Promise<{ links: LinkView[] }>;
     revokeLink(workspaceId: string, linkId: string): Promise<{ revoked: boolean }>;

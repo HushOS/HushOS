@@ -796,6 +796,10 @@ describe('a folder given a dead key by a batch', () => {
         const { folder, top, from, child, run } = await dead();
         // It is at the target, so it is no work; what is in it is, and can't be wrapped.
         expect(await run.work()).toEqual([child.id]);
+        // Asked for by itself, it is served as work is, and nothing outside the change is.
+        const at = { workspaceId: folder.workspaceId, rootId: from.id };
+        expect((await rotations.rotationItem({ ...at, itemId: from.id }))?.id).toBe(from.id);
+        expect(await rotations.rotationItem({ ...at, itemId: top.id })).toBeNull();
         expect(await run.finish()).toBe(false);
         expect(await judged(folder, [from], { topKey: top.key })).toEqual([
             // Its name opens with the key before: the batch kept what its writer sealed beside its own.

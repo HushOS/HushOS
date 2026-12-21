@@ -495,6 +495,9 @@ export const rotationWorkResponse = t.Object({
     done: t.Boolean(),
 });
 
+/* GET /drive/nodes/:id/rotation/items/:item: one item of the running change, as its work has it. */
+export const rotationItemResponse = t.Object({ node: rotationWorkNode });
+
 /* GET /drive/links/open: the link a visitor's token names, and its node as a visitor sees it. */
 export const openLinkResponse = t.Object({
     link: t.Object({

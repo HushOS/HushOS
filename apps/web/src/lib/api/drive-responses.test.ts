@@ -24,6 +24,7 @@ import {
     keptResponse,
     lookResponse,
     freezeNodesResponse,
+    rotationItemResponse,
     linkDownloadUrlResponse,
     linkListingResponse,
     linkResponse,
@@ -909,6 +910,14 @@ const cases: Record<string, Case> = {
         stray: (v) => v.changes.flatMap((c: any) => [c, c.node].filter(Boolean)),
         required: ['changes', (v) => delete v.cursor],
     },
+    'GET /drive/nodes/:id/rotation/items/:item': {
+        schema: rotationItemResponse,
+        samples: {
+            item: { node: rotationWorkView(workRow) } satisfies Reply<typeof drive.rotationItem>,
+        },
+        stray: (v) => [v.node, ...v.node.versions, ...v.node.shares],
+        required: ['item', (v) => delete v.node.depth],
+    },
     'GET /drive/nodes/:id/rotation/work': {
         schema: rotationWorkResponse,
         samples: {
@@ -1559,6 +1568,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/nodes/:id/rotation': startRotationResponse,
     'POST /api/drive/nodes/:id/rotation/nodes': rotateNodesResponse,
     'POST /api/drive/nodes/:id/rotation/freeze': freezeNodesResponse,
+    'GET /api/drive/nodes/:id/rotation/items/:item': rotationItemResponse,
     'GET /api/drive/workspaces/:id/storage': storageResponse,
     'POST /api/drive/workspaces/:id/versions/discard-superseded': drainResponse,
     'POST /api/drive/workspaces/:id/trash/empty': drainResponse,

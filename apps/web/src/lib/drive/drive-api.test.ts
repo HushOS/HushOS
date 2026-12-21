@@ -95,6 +95,7 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
     rotationWork: ['w', 'n'],
     rotateNodes: ['w', 'n', []],
     freezeNodes: ['w', 'n', []],
+    rotationItem: ['w', 'n', 'i'],
     nodeLinks: ['w', 'n'],
     revokeLink: ['w', 'l'],
     sharedByMe: [],
