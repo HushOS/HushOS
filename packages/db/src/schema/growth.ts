@@ -71,7 +71,11 @@ export const affiliates = pgTable(
     ],
 );
 
-// Who a person arrived through. One row per referred account, written once at sign-up.
+/*
+ * Who a person arrived through. One row per referred account, written once at sign-up. It stays
+ * when that person or affiliate goes, naming nobody: `referrer_user_id` or `affiliate_id` goes
+ * null, and an account's deletion clears its invite code from the row (deleteAccount).
+ */
 export const referrals = pgTable(
     'referrals',
     {
@@ -85,7 +89,7 @@ export const referrals = pgTable(
             onDelete: 'set null',
         }),
         affiliateId: uuid('affiliate_id').references(() => affiliates.id, { onDelete: 'set null' }),
-        code: text().notNull(),
+        code: text(),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     },
     (table) => [
@@ -93,7 +97,8 @@ export const referrals = pgTable(
         index('referrals_affiliate_idx').on(table.affiliateId),
         check(
             'referrals_kind',
-            sql`(${table.kind} = 'user' and ${table.referrerUserId} is not null and ${table.affiliateId} is null) or (${table.kind} = 'affiliate' and ${table.affiliateId} is not null and ${table.referrerUserId} is null)`,
+            // Never both, and a code beside whoever is named. Neither: they have gone.
+            sql`((${table.kind} = 'user' and ${table.affiliateId} is null) or (${table.kind} = 'affiliate' and ${table.referrerUserId} is null)) and (${table.code} is not null or (${table.referrerUserId} is null and ${table.affiliateId} is null))`,
         ),
     ],
 );

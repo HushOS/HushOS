@@ -68,6 +68,8 @@ import {
     authRateLimits,
     opaqueCredentials,
     opaqueLoginAttempts,
+    referralCodes,
+    referrals,
     removedSessionTokens,
     serverSecrets,
     accountSecurityEvents,
@@ -1132,12 +1134,17 @@ export async function getStorageAllowance(userId: string) {
  * `billing` holder, or the last `members` holder of a group with others
  * active, cannot be deleted until they hand over (`group-holder`), and
  * nothing is changed.
+ *
+ * `rehearse` does all of it, answers as it would, and rolls back. Asked before
+ * anything outside the database ends for the deletion (the plan at Polar), so
+ * whatever would refuse or fail it costs the person nothing.
  */
 export async function deleteAccount(input: {
     userId: string;
     credentialVersion: number;
     sessionTokenHash: Buffer;
     twoStep?: StepProof;
+    rehearse?: boolean;
 }): Promise<boolean | 'group-holder' | 'busy' | 'pays' | 'unavailable' | TwoStepRefusal> {
     class Holder extends Error {}
     // They pay for a family's plan: a change to it holds its claim, or it renews (payerHold).
@@ -1145,6 +1152,7 @@ export async function deleteAccount(input: {
     class Pays extends Error {}
     // Thrown, never returned, so the departures above roll back with it.
     class Refused extends Error {}
+    class Rehearsed extends Error {}
     try {
         return await db.transaction(async (tx) => {
             if (!(await sessionIsCurrent(tx, input))) return false;
@@ -1153,6 +1161,7 @@ export async function deleteAccount(input: {
             if (departed.status === 'pays') throw new Pays();
             if (departed.status !== 'ok') throw new Holder();
             if (!(await deleteAccountRow(tx, input))) throw new Refused();
+            if (input.rehearse) throw new Rehearsed();
             return true;
         });
     } catch (error) {
@@ -1160,6 +1169,7 @@ export async function deleteAccount(input: {
         if (error instanceof Busy) return 'busy';
         if (error instanceof Pays) return 'pays';
         if (error instanceof Refused) return false;
+        if (error instanceof Rehearsed) return true;
         // The step did not pass: the departures above rolled back with it.
         const refusal = await settleRefusal(error);
         if (refusal) return refusal;
@@ -1220,8 +1230,35 @@ async function deleteAccountRow(
     await tx
         .delete(accountEnrollments)
         .where(eq(accountEnrollments.normalizedEmail, user.normalizedEmail));
+    await forgetInviter(tx, user.id);
     await tx.delete(users).where(eq(users.id, user.id));
     return true;
+}
+
+/*
+ * The people this account invited keep their own row and the storage it gave them, naming nobody:
+ * the invite code goes from it, and from what a sign-up kept of the link it came through. The
+ * account's lock is held, so no invitation lands after this.
+ */
+async function forgetInviter(tx: Tx, userId: string) {
+    await tx
+        .update(referrals)
+        .set({ referrerUserId: null, code: null })
+        .where(eq(referrals.referrerUserId, userId));
+    const [invite] = await tx
+        .select({ code: referralCodes.code })
+        .from(referralCodes)
+        .where(eq(referralCodes.userId, userId));
+    if (!invite) return;
+    // Kept as it was typed; the code itself is lower case.
+    await tx
+        .update(accountIntents)
+        .set({ referralCode: null })
+        .where(sql`lower(${accountIntents.referralCode}) = ${invite.code}`);
+    await tx
+        .update(accountEnrollments)
+        .set({ intent: sql`${accountEnrollments.intent} - 'referral'` })
+        .where(sql`lower(${accountEnrollments.intent}->>'referral') = ${invite.code}`);
 }
 
 export async function getAccountSetup(userId: string) {
