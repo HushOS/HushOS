@@ -490,7 +490,7 @@ Because the server serves public keys, a dishonest server could substitute one o
 
 <Step id="links" n={6} title={contents.links}>
 
-The secret part of a link sits after the # in the address, which browsers never send to a server. If you add a password, it is needed too, and we can’t tell whether there is one. Links can end on a date up to a year away, and you can turn one off at any time. Anyone with the link opens it in their own browser, without an account.
+The secret part of a link sits after the # in the address, which browsers never send to a server. If you add a password, it is needed too. We can see that a link has a password, never what it is. Links can end on a date up to a year away, and you can turn one off at any time. Anyone with the link opens it in their own browser, without an account.
 
 <LinkAnatomy />
 
@@ -589,7 +589,10 @@ An operator opens a report under their own identity. Which operators a report is
             'Always',
             'Your email, the shape of your tree (ids and parents), the size of each encrypted object (padded, so a file’s size only to within a few percent), times, how much you store, and which account wrote each change',
         ],
-        ['Sharing', 'Which accounts you share with, and that a link exists; not what is behind it'],
+        [
+            'Sharing',
+            'Which accounts you share with, that a link exists and whether it has a password; not what is behind it',
+        ],
         [
             'Search',
             'Nothing. Search runs on your device over names it has already decrypted; no query is sent anywhere.',
