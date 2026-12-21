@@ -1655,7 +1655,7 @@ export async function notifyDevices(
         when: noticeWhen(at),
         count,
         method: signedInWith,
-        accountUrl: new URL('/app/account#devices', authEnv.APP_ORIGIN).href,
+        accountUrl: new URL('/app/settings/devices', authEnv.APP_ORIGIN).href,
     });
 }
 

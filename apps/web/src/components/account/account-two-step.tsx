@@ -44,7 +44,7 @@ import { cue } from '@/lib/platform/sounds';
 import { securityEventsQueryOptions, twoStepQueryOptions, useStepUp } from '@/lib/auth/two-step';
 
 /*
- * Two-step sign-in in Account (docs/two-step-design.md 2, 3, 4, 7, 12): passkeys and security
+ * Two-step sign-in in Settings (docs/two-step-design.md 2, 3, 4, 7, 12): passkeys and security
  * keys (add, name, remove, up to ten), the authenticator app, approving on another device,
  * which of them is offered first, the backup codes shown once, and the account's recent
  * security activity. Every
@@ -154,6 +154,7 @@ export function AccountTwoStep({ user }: { user: SessionUser }) {
     return (
         <div id="two-step" className="scroll-mt-20">
             <SettingsGroup
+                outlined
                 title="Two-step sign-in"
                 status={
                     status.isSuccess && (

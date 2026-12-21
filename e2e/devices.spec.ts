@@ -25,7 +25,7 @@ const current = (page: Page) =>
     rows(page).filter({ has: page.getByText('This browser', { exact: true }) });
 
 async function openDevices(page: Page) {
-    await page.goto('/app/account', { waitUntil: 'networkidle' });
+    await page.goto('/app/settings/devices', { waitUntil: 'networkidle' });
     await expect(devices(page)).toBeVisible({ timeout: 60_000 });
 }
 
@@ -81,11 +81,19 @@ test('two browsers on one account list, rename and remove each other', async ({ 
     await expect(bRow).toContainText('Signed in with your password');
     await expect(bRow).toContainText('Active today');
     await expect(current(a)).toContainText('Where you created your account');
-    // This browser has no Remove: signing out is how it leaves.
+    // This browser has no Remove, in its row or its menu: signing out is how it leaves.
     await expect(current(a).getByRole('button', { name: /^Remove/ })).toHaveCount(0);
+    await current(a)
+        .getByRole('button', { name: /^More for/ })
+        .click();
+    await expect(a.getByRole('menuitem', { name: 'Rename' })).toBeVisible();
+    await expect(a.getByRole('menuitem', { name: /^Remove/ })).toHaveCount(0);
+    await a.keyboard.press('Escape');
+    await expect(a.getByRole('menu')).toHaveCount(0);
 
     // A renames B.
-    await bRow.getByRole('button', { name: /^Rename/ }).click();
+    await bRow.getByRole('button', { name: /^More for/ }).click();
+    await a.getByRole('menuitem', { name: 'Rename' }).click();
     const rename = a.getByRole('dialog');
     await rename.getByLabel('Name').fill('Work laptop');
     await rename.getByRole('button', { name: 'Save name' }).click();
@@ -98,7 +106,8 @@ test('two browsers on one account list, rename and remove each other', async ({ 
     await b.goto('about:blank');
 
     // A removes B: B is signed out at once, and its own key and saved unlock go.
-    await bRow.getByRole('button', { name: 'Remove Work laptop' }).click();
+    await bRow.getByRole('button', { name: 'More for Work laptop' }).click();
+    await a.getByRole('menuitem', { name: 'Remove' }).click();
     const confirm = a.getByRole('alertdialog');
     await expect(confirm).toContainText('Remove Work laptop?');
     await expect(confirm).toContainText('may stay there');
@@ -180,6 +189,7 @@ test('two browsers on one account list, rename and remove each other', async ({ 
 
     // A password change on A: B is signed out, A is still the same device.
     const newPassword = `${PASSWORD}-changed`;
+    await a.goto('/app/settings/security', { waitUntil: 'networkidle' });
     await a.getByRole('button', { name: 'Change password' }).click();
     const change = a.getByRole('dialog');
     await change.getByLabel('Current password', { exact: true }).fill(PASSWORD);

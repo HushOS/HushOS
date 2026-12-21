@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
+import { Setting, SettingsGroup } from '@/components/account/settings';
 import {
     AlertDialog,
     AlertDialogCancel,
@@ -11,7 +12,7 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { driveError, formatBytes } from '@/lib/drive/drive';
 import { formatQuota, formatSpace, storageQueryOptions } from '@/lib/billing/queries';
@@ -32,6 +33,16 @@ const tone = {
 
 function Swatch({ kind }: { kind: keyof typeof tone }) {
     return <span className={cn('size-2.5 shrink-0 rounded-full', tone[kind])} aria-hidden="true" />;
+}
+
+/* A part's label, with the colour it has in the bar when the bar shows it. */
+function Part({ kind, children }: { kind: keyof typeof tone | null; children: ReactNode }) {
+    return (
+        <span className="flex items-center gap-2">
+            {kind && <Swatch kind={kind} />}
+            {children}
+        </span>
+    );
 }
 
 export function StorageMeter({
@@ -78,7 +89,8 @@ export function StorageMeter({
     );
 }
 
-export function StorageCard({ userId }: { userId: string }) {
+/* `title` names the group where the page holds more than storage. */
+export function StorageCard({ userId, title }: { userId: string; title?: string }) {
     const queryClient = useQueryClient();
     const storage = useQuery(storageQueryOptions);
     const breakdown = useQuery(storageBreakdownQueryOptions(queryClient, userId));
@@ -86,7 +98,14 @@ export function StorageCard({ userId }: { userId: string }) {
     const [removing, setRemoving] = useState(false);
     if (!storage.data)
         return (
-            <div className="h-[168px] animate-pulse rounded-xl border border-rule bg-muted/40" />
+            <SettingsGroup title={title}>
+                <div
+                    className={cn(
+                        'h-[290px] animate-pulse rounded-xl border border-rule bg-muted/40',
+                        title && 'mt-2',
+                    )}
+                />
+            </SettingsGroup>
         );
     const used = Number(storage.data.usedBytes);
     const quota = Number(storage.data.quotaBytes);
@@ -129,78 +148,90 @@ export function StorageCard({ userId }: { userId: string }) {
     }
 
     return (
-        <div className="flex flex-col gap-4 rounded-xl border border-rule p-5">
-            <p className="flex flex-wrap items-baseline gap-x-2">
-                <span className="text-[28px] leading-none font-extrabold tracking-[-0.03em] tabular-nums">
-                    {formatSpace(used)}
-                </span>
-                <span className="text-[15px] text-muted-foreground">
-                    of {formatQuota(quota)} used
-                </span>
-            </p>
-            {pool && (
-                <p
-                    className={cn(
-                        '-mt-2 text-sm',
-                        full ? 'text-destructive' : 'text-muted-foreground',
-                    )}
-                    data-pool-line
-                >
-                    The family’s storage, for everyone’s own files and the family folders. Your
-                    files take {formatSpace(own)}.{' '}
-                    {full
-                        ? 'The family’s storage is full.'
-                        : `${formatSpace(storage.data.availableBytes)} free.`}
+        <SettingsGroup title={title} outlined>
+            <div className="flex flex-col gap-4 px-4 py-5">
+                <p className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="text-[28px] leading-none font-extrabold tracking-[-0.03em] tabular-nums">
+                        {formatSpace(used)}
+                    </span>
+                    <span className="text-[15px] text-muted-foreground">
+                        of {formatQuota(quota)} used
+                    </span>
                 </p>
-            )}
-            <StorageMeter used={used} quota={quota} parts={pool ? null : parts} className="h-2.5" />
+                {pool && (
+                    <p
+                        className={cn(
+                            '-mt-2 text-sm',
+                            full ? 'text-destructive' : 'text-muted-foreground',
+                        )}
+                        data-pool-line
+                    >
+                        The family’s storage, for everyone’s own files and the family folders. Your
+                        files take {formatSpace(own)}.{' '}
+                        {full
+                            ? 'The family’s storage is full.'
+                            : `${formatSpace(storage.data.availableBytes)} free.`}
+                    </p>
+                )}
+                <StorageMeter
+                    used={used}
+                    quota={quota}
+                    parts={pool ? null : parts}
+                    className="h-2.5"
+                />
+            </div>
             {parts && (
-                <dl className="grid gap-4 text-sm sm:grid-cols-3">
-                    <div className="flex flex-col gap-1">
-                        <dt className="flex items-center gap-2 font-semibold">
-                            {!pool && <Swatch kind="files" />}
-                            {pool ? 'Your files' : 'Files'}
-                        </dt>
-                        <dd className="text-muted-foreground tabular-nums">
+                <>
+                    <Setting
+                        label={
+                            <Part kind={pool ? null : 'files'}>
+                                {pool ? 'Your files' : 'Files'}
+                            </Part>
+                        }
+                    >
+                        <span className="text-muted-foreground tabular-nums">
                             {formatBytes(parts.files)}
-                        </dd>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                        <dt className="flex items-center gap-2 font-semibold">
-                            {!pool && <Swatch kind="versions" />}
-                            Earlier versions
-                        </dt>
-                        <dd className="flex items-center gap-2 text-muted-foreground tabular-nums">
-                            {formatBytes(parts.versions)}
-                            {parts.versions > 0 && (
-                                <button
-                                    type="button"
+                        </span>
+                    </Setting>
+                    <Setting
+                        label={<Part kind={pool ? null : 'versions'}>Earlier versions</Part>}
+                        action={
+                            parts.versions > 0 && (
+                                <Button
+                                    variant="destructive-outline"
                                     onClick={() => setAsking(true)}
-                                    className="cursor-pointer font-semibold text-primary underline underline-offset-2 hover:text-primary-hover"
                                 >
                                     Remove
-                                </button>
-                            )}
-                        </dd>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                        <dt className="flex items-center gap-2 font-semibold">
-                            {!pool && <Swatch kind="trash" />}
-                            {pool ? 'Your trash' : 'Trash'}
-                        </dt>
-                        <dd className="flex items-center gap-2 text-muted-foreground tabular-nums">
-                            {formatBytes(parts.trash)}
+                                </Button>
+                            )
+                        }
+                    >
+                        <span className="text-muted-foreground tabular-nums">
+                            {formatBytes(parts.versions)}
+                        </span>
+                    </Setting>
+                    <Setting
+                        label={
+                            <Part kind={pool ? null : 'trash'}>
+                                {pool ? 'Your trash' : 'Trash'}
+                            </Part>
+                        }
+                        action={
                             <Link
                                 to="/app/trash"
-                                className="font-semibold text-primary underline underline-offset-2 hover:text-primary-hover"
+                                className={buttonVariants({ variant: 'outline' })}
                             >
                                 Open trash
                             </Link>
-                        </dd>
-                    </div>
-                </dl>
+                        }
+                    >
+                        <span className="text-muted-foreground tabular-nums">
+                            {formatBytes(parts.trash)}
+                        </span>
+                    </Setting>
+                </>
             )}
-            <p className="text-[13px] text-muted-foreground">
+            <p className="py-3 text-[13px] text-muted-foreground">
                 {pool &&
                     'The family’s figures count each person’s files and the family folders separately, each rounded up to the whole GB. '}
                 Trash and earlier versions count until they’re removed. Trash empties itself after
@@ -227,6 +258,6 @@ export function StorageCard({ userId }: { userId: string }) {
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>
-        </div>
+        </SettingsGroup>
     );
 }

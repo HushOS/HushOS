@@ -7,10 +7,9 @@ import { SECRET_FIELD } from '@/components/auth/password-input';
 import { segmentOn, segmentTrack } from '@/components/ui/segment';
 
 /*
- * The pieces Account, Plan and storage and Family are built from: the page across the
- * pane, a group with its title and no rule beneath, rows with the label
- * left and the actions right, a segmented choice, and a labelled field for the
- * dialogs that ask for a password.
+ * The pieces Settings and Family are built from: the page across the pane, a group with
+ * its title and no rule beneath, rows with the label left and the actions right, a
+ * segmented choice, and a labelled field for the dialogs that ask for a password.
  */
 
 /*
@@ -32,22 +31,44 @@ export function SettingsPage({ className, children, ...props }: ComponentProps<'
  * A group of rows under its title. `status` says the group's state once, beside the
  * title (On, Off); `action` is the group's own, at the end of that line. A group says
  * what it is in its title and has no sentence beneath: `description` is for the pages
- * that explain a choice (a plan, a family), not for Account.
+ * that explain a choice (a plan, a family), not for the rest of Settings.
+ *
+ * `outlined`, for Settings: the rows sit in one card with a hairline between them, so the eye
+ * follows a label to its button across a wide pane. A group whose section already says what
+ * it is (a name and an email under Profile) has no title.
  */
 export function SettingsGroup({
     title,
     status,
     description,
     action,
+    outlined = false,
     children,
 }: {
-    title: string;
+    title?: string;
     status?: ReactNode;
     description?: string;
     action?: ReactNode;
+    outlined?: boolean;
     children?: ReactNode;
 }) {
     const id = useId();
+    const rows = outlined ? (
+        <div
+            className={cn(
+                'flex flex-col rounded-xl border border-rule',
+                // Whatever the group holds, a row, a list of rows or a line of words, keeps one gutter.
+                '**:data-setting:px-4 [&>:is(p,[aria-busy])]:px-4',
+                '[&>*+*]:border-t [&>*+*]:border-rule [&>ul>li+li]:border-t [&>ul>li+li]:border-rule',
+                title !== undefined && 'mt-2',
+            )}
+        >
+            {children}
+        </div>
+    ) : (
+        children
+    );
+    if (title === undefined) return rows;
     return (
         <section aria-labelledby={id} className="flex flex-col">
             <div className="hang-end flex items-end justify-between gap-4 pb-1">
@@ -72,7 +93,7 @@ export function SettingsGroup({
                 </div>
                 {action}
             </div>
-            {children}
+            {rows}
         </section>
     );
 }
@@ -155,7 +176,7 @@ export function Setting({
 }) {
     const bare = children === undefined || children === null || children === false;
     return (
-        <div {...data} className="flex flex-col gap-2 py-3">
+        <div {...data} data-setting className="flex flex-col gap-2 py-3">
             <div
                 className={cn(
                     'flex flex-wrap gap-x-4 gap-y-1.5 sm:grid sm:grid-cols-[8.5rem_minmax(0,1fr)_auto] sm:gap-x-6',
@@ -218,7 +239,7 @@ export function Segmented<T extends string>({
                     disabled={disabled}
                     onClick={() => onChange(option.value)}
                     className={cn(
-                        'h-8 cursor-pointer rounded-sm px-3.5 text-sm font-semibold whitespace-nowrap outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring disabled:cursor-default',
+                        'h-8 cursor-pointer rounded-sm px-2.5 text-sm font-semibold sm:px-3.5 whitespace-nowrap outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring disabled:cursor-default',
                         value === option.value
                             ? segmentOn
                             : 'text-muted-foreground hover:text-foreground',

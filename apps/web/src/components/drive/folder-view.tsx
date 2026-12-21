@@ -1,3 +1,4 @@
+import { PageTitle } from '@/components/app/page-title';
 import {
     AccessBanner,
     AccessCell,
@@ -138,6 +139,7 @@ import { Link, useNavigate, useRouter, useSearch } from '@tanstack/react-router'
 import { cn } from 'cn';
 import {
     ArrowDownUpIcon,
+    ArrowUpIcon,
     ChevronRightIcon,
     CopyIcon,
     FileUpIcon,
@@ -2202,7 +2204,7 @@ function FolderPath({
     const draggableCrumb = (crumb: DriveNode, index: number) =>
         index > 0 && crumb.workspaceId === workspaceId ? crumb.id : undefined;
     const crumbClass =
-        '-mx-1.5 min-w-0 truncate rounded-md px-1.5 py-0.5 text-lg font-semibold tracking-[-0.02em] text-foreground transition-colors hover:bg-hover sm:text-2xl';
+        '-mx-1.5 min-w-0 truncate rounded-md px-1.5 py-0.5 text-[15px] font-semibold tracking-[-0.01em] text-foreground transition-colors hover:bg-hover md:text-2xl md:tracking-[-0.02em]';
     // The "…" menus: a 44px target on touch, as every control there.
     const foldClass =
         'inline-flex shrink-0 cursor-pointer items-center justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11';
@@ -2215,15 +2217,23 @@ function FolderPath({
         'flex min-w-[3.25rem] shrink-[100000] items-center gap-1',
         fold && 'max-sm:hidden',
     );
-    const chevron = (
+    // Between two places. The last way up leads to the title, which a phone has in its top bar.
+    const chevron = (last: boolean) => (
         <ChevronRightIcon
-            className="size-5 shrink-0 text-muted-foreground"
+            className={cn('size-5 shrink-0 text-muted-foreground', last && 'max-md:hidden')}
             strokeWidth={2.2}
             aria-hidden="true"
         />
     );
     return (
+        // On a phone the title is in the top bar: only the ways up are here, after an arrow that says so.
         <nav aria-label="Folder path" className="flex h-11 min-w-0 items-center gap-1">
+            {(area || shared || above.length > 0) && (
+                <ArrowUpIcon
+                    className="mr-1 size-4 shrink-0 text-muted-foreground md:hidden"
+                    aria-hidden="true"
+                />
+            )}
             {fold && (
                 <span className="flex shrink-0 items-center gap-1 sm:hidden">
                     <DropdownMenu>
@@ -2254,7 +2264,6 @@ function FolderPath({
                             ))}
                         </DropdownMenuContent>
                     </DropdownMenu>
-                    {chevron}
                 </span>
             )}
             {area && (
@@ -2262,11 +2271,7 @@ function FolderPath({
                     <Link to="/app/family/folders" title={area.family} className={crumbClass}>
                         {area.family}
                     </Link>
-                    <ChevronRightIcon
-                        className="size-5 shrink-0 text-muted-foreground"
-                        strokeWidth={2.2}
-                        aria-hidden="true"
-                    />
+                    {chevron(!shared && above.length === 0)}
                 </span>
             )}
             {shared && (
@@ -2274,14 +2279,10 @@ function FolderPath({
                     <Link to="/app/shared" title="Shared with me" className={crumbClass}>
                         Shared with me
                     </Link>
-                    <ChevronRightIcon
-                        className="size-5 shrink-0 text-muted-foreground"
-                        strokeWidth={2.2}
-                        aria-hidden="true"
-                    />
+                    {chevron(above.length === 0)}
                 </span>
             )}
-            {shown.map((crumb) => (
+            {shown.map((crumb, index) => (
                 <span
                     key={crumb?.id ?? 'fold'}
                     className={
@@ -2324,14 +2325,10 @@ function FolderPath({
                             </DropdownMenuContent>
                         </DropdownMenu>
                     )}
-                    <ChevronRightIcon
-                        className="size-5 shrink-0 text-muted-foreground"
-                        strokeWidth={2.2}
-                        aria-hidden="true"
-                    />
+                    {chevron(index === shown.length - 1)}
                 </span>
             ))}
-            <h1
+            <PageTitle
                 aria-current="page"
                 data-crumb-drag={
                     current && crumbs.length > 1 && current.workspaceId === workspaceId
@@ -2341,7 +2338,7 @@ function FolderPath({
                 className="min-w-0 truncate text-xl leading-tight font-extrabold tracking-[-0.03em] sm:text-[28px]"
             >
                 {title || '…'}
-            </h1>
+            </PageTitle>
         </nav>
     );
 }

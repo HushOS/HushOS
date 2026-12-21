@@ -1,5 +1,6 @@
 import type { AccountDevice, DeviceApproval, DeviceKind } from '@hushos/auth/protocol';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { EllipsisIcon } from 'lucide-react';
 import { useState } from 'react';
 import { ApprovalRows } from '@/components/account/device-approvals';
 import { DialogField, Setting, SettingsGroup } from '@/components/account/settings';
@@ -21,6 +22,13 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuGroup,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/toast';
 import { authClient } from '@/lib/auth/auth-client';
@@ -32,7 +40,7 @@ import { cue } from '@/lib/platform/sounds';
 /*
  * Your devices (docs/devices-design.md, step 1): every browser and phone signed
  * in to the account, how each got in and when it was last seen, with Rename and
- * Remove. This browser has no Remove; signing out is how it leaves. The copy
+ * Remove in its row's menu. This browser has no Remove; signing out is how it leaves. The copy
  * says what removal does and what it cannot: a removed device is signed out,
  * but whatever it already holds may stay on it.
  */
@@ -101,8 +109,8 @@ export function AccountDevices() {
     const others = list.filter((device) => !device.current);
     const refresh = () => queryClient.invalidateQueries({ queryKey: devicesQueryOptions.queryKey });
     return (
-        <div id="devices" className="scroll-mt-20">
-            <SettingsGroup title="Your devices">
+        <div id="devices" className="flex scroll-mt-20 flex-col gap-3">
+            <SettingsGroup title="Your devices" outlined>
                 {devices.isPending ? (
                     <div className="flex flex-col gap-2 py-3" aria-busy="true">
                         <Skeleton className="h-5 w-48" />
@@ -136,21 +144,18 @@ export function AccountDevices() {
                                 </li>
                             ))}
                         </ul>
-                        {others.length > 0 && (
-                            <div className="flex justify-end pt-2">
-                                <Button
-                                    variant="destructive-outline"
-                                    onClick={() =>
-                                        setPending({ kind: 'remove-others', count: others.length })
-                                    }
-                                >
-                                    Remove all other devices
-                                </Button>
-                            </div>
-                        )}
                     </>
                 )}
             </SettingsGroup>
+            {devices.isSuccess && others.length > 0 && (
+                <Button
+                    variant="destructive-outline"
+                    className="self-end"
+                    onClick={() => setPending({ kind: 'remove-others', count: others.length })}
+                >
+                    Remove all other devices
+                </Button>
+            )}
             <RenameDialog
                 device={pending?.kind === 'rename' ? pending.device : null}
                 onClose={() => setPending(null)}
@@ -181,20 +186,33 @@ function DeviceRow({
         <Setting
             label={device.kind ? kindWords[device.kind] : 'Unknown'}
             action={
-                <>
-                    <Button variant="outline" onClick={onRename} aria-label={`Rename ${name}`}>
-                        Rename
-                    </Button>
-                    {!device.current && (
-                        <Button
-                            variant="destructive-outline"
-                            onClick={onRemove}
-                            aria-label={`Remove ${name}`}
+                // A bare ⋯ hangs its padding, so the dots end on the buttons' edge.
+                <span className="-mr-2">
+                    <DropdownMenu>
+                        <DropdownMenuTrigger
+                            render={
+                                <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    aria-label={`More for ${name}`}
+                                    className="text-muted-foreground hover:text-foreground"
+                                />
+                            }
                         >
-                            Remove
-                        </Button>
-                    )}
-                </>
+                            <EllipsisIcon className="size-5" aria-hidden="true" />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-44">
+                            <DropdownMenuGroup>
+                                <DropdownMenuItem onClick={onRename}>Rename</DropdownMenuItem>
+                                {!device.current && (
+                                    <DropdownMenuItem variant="destructive" onClick={onRemove}>
+                                        Remove
+                                    </DropdownMenuItem>
+                                )}
+                            </DropdownMenuGroup>
+                        </DropdownMenuContent>
+                    </DropdownMenu>
+                </span>
             }
         >
             <div className="flex min-w-0 flex-col gap-0.5">

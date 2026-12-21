@@ -1,8 +1,9 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Setting, SettingsGroup } from '@/components/account/settings';
 import { Switch } from '@/components/ui/switch';
+import { notificationSettingsQueryOptions } from '@/lib/account/notification-settings';
 import {
-    notificationSettings,
     saveNotificationSettings,
     turnOffWebPush,
     turnOnWebPush,
@@ -13,27 +14,21 @@ import {
 type Toggles = { shared: boolean; family: boolean };
 
 /*
- * Account → Notifications (docs/devices-design.md 5, Settings): whether this browser gets them,
+ * Settings → Notifications (docs/devices-design.md 5, Settings): whether this browser gets them,
  * and the two kinds a person can turn off. Security notices always come. Hidden on a server with
  * notifications off. The browser asks its permission only from the switch, never on its own.
  */
 export function AccountNotifications({ userId }: { userId: string }) {
-    // undefined while loading, null on a server with notifications off.
-    const [toggles, setToggles] = useState<Toggles | null | undefined>(undefined);
+    const queryClient = useQueryClient();
+    const options = notificationSettingsQueryOptions(userId);
+    const settings = useQuery(options);
+    const setToggles = (next: Toggles) => queryClient.setQueryData(options.queryKey, next);
     const [browser, setBrowser] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
         let current = true;
-        void notificationSettings()
-            .then((settings) => current && setToggles(settings))
-            .catch(() => {
-                if (!current) return;
-                // Shown with the defaults, so the section never vanishes on a passing error.
-                setToggles({ shared: true, family: true });
-                setError('Your notification settings couldn’t be read. Please reload the page.');
-            });
         void webPushOn(userId)
             .then((on) => current && setBrowser(on))
             .catch(() => {});
@@ -42,7 +37,16 @@ export function AccountNotifications({ userId }: { userId: string }) {
         };
     }, [userId]);
 
+    // Shown with the defaults when they can't be read, so the section never vanishes on a passing error.
+    const unread = settings.isError && settings.data === undefined;
+    // undefined while loading, null on a server with notifications off.
+    const toggles: Toggles | null | undefined = unread
+        ? { shared: true, family: true }
+        : settings.data;
     if (!toggles) return null;
+    const problem =
+        error ??
+        (unread ? 'Your notification settings couldn’t be read. Please reload the page.' : null);
 
     async function setBrowserOn(on: boolean) {
         setBusy(true);
@@ -59,6 +63,8 @@ export function AccountNotifications({ userId }: { userId: string }) {
 
     async function setToggle(key: keyof Toggles, on: boolean) {
         const before = toggles!;
+        // A reading on its way would put back what is being changed.
+        void queryClient.cancelQueries({ queryKey: options.queryKey });
         setToggles({ ...before, [key]: on });
         setError(null);
         try {
@@ -70,7 +76,7 @@ export function AccountNotifications({ userId }: { userId: string }) {
     }
 
     return (
-        <SettingsGroup title="Notifications">
+        <SettingsGroup outlined>
             {webPushSupported() && (
                 <Setting
                     label={<label htmlFor="notifications-browser">On this browser</label>}
@@ -106,9 +112,9 @@ export function AccountNotifications({ userId }: { userId: string }) {
                     />
                 }
             />
-            {error && (
-                <p role="alert" className="text-sm text-destructive">
-                    {error}
+            {problem && (
+                <p role="alert" className="py-3 text-sm text-destructive">
+                    {problem}
                 </p>
             )}
         </SettingsGroup>

@@ -42,8 +42,13 @@ async function failedSteps(page: Page) {
 }
 const REFUSED = 'Your other device didn’t approve this.';
 
+/* Sign-in and security, where two-step sign-in is; and Devices, where a request is answered. */
 async function openAccount(page: Page) {
-    await page.goto('/app/account', { waitUntil: 'networkidle' });
+    await page.goto('/app/settings/security', { waitUntil: 'networkidle' });
+    await expect(section(page)).toBeVisible({ timeout: 60_000 });
+}
+async function openDevices(page: Page) {
+    await page.goto('/app/settings/devices', { waitUntil: 'networkidle' });
     await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible({
         timeout: 60_000,
     });
@@ -89,6 +94,7 @@ async function twoBrowsers(browser: Browser) {
  * and value as one string, "Calls itself“Chrome on Windows”, new").
  */
 async function openRequest(page: Page, says: { line: RegExp; title: string; device: RegExp }) {
+    if (!page.url().endsWith('/app/settings/devices')) await openDevices(page);
     await expect(waiting(page)).toHaveCount(1, { timeout: 30_000 });
     await expect(waiting(page)).toContainText(says.line);
     await waiting(page).getByRole('button', { name: 'Answer' }).click();
@@ -151,7 +157,7 @@ test('another browser turns the step on, then answers a sign-in: a wrong code an
     // B is asked, by the name the account has for A, and told it was the one chosen. Turning
     // the method on runs the code the other way: nothing is typed on B. It approves on a
     // press, and then shows the code; A shows none, and no QR code, and waits for it typed.
-    await openAccount(b);
+    await openDevices(b);
     // With no second step yet, A's name is only A's word for itself: the prompt says so, and when it was added.
     const turnOn = {
         line: /^Turn on Approve on another device on a device calling itself “.+”, added \d{1,2} \w+/,
@@ -226,7 +232,7 @@ test('another browser turns the step on, then answers a sign-in: a wrong code an
     await expect(b.locator('[data-step-method=device]')).toBeVisible();
     await expect(ask(b, 'waiting')).toBeVisible({ timeout: 30_000 });
     await expect(b.locator('[data-step-note]')).toHaveCount(0);
-    await openAccount(a);
+    await openDevices(a);
     await expect(waiting(a)).toHaveCount(1, { timeout: 30_000 });
     // The other ways are behind Use another way, and coming back shows the same request: it is
     // not made again, so A still has the one to answer.
@@ -286,7 +292,9 @@ test('another browser turns the step on, then answers a sign-in: a wrong code an
     await openAccount(a);
     await expect(activity(a)).toContainText('Signed in with your password and another device');
     await expect(await failedSteps(a)).toHaveCount(3);
+    await openDevices(a);
     await expect(waiting(a)).toHaveCount(0);
+    await openAccount(a);
 
     // A change, on devices newer than seven days: another device is not a way to confirm it.
     // The form says its usual way is out in one line, and opens on the next.

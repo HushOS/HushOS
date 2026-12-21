@@ -206,7 +206,7 @@ export function StorageFullDialog() {
                             disabled={working !== null}
                             onClick={() => {
                                 setOpen(false);
-                                void navigate({ to: '/app/billing' });
+                                void navigate({ to: '/app/settings/storage' });
                             }}
                         />
                     )}
@@ -219,7 +219,7 @@ export function StorageFullDialog() {
                             disabled={working !== null}
                             onClick={() => {
                                 setOpen(false);
-                                void navigate({ to: '/app/billing' });
+                                void navigate({ to: '/app/settings/storage' });
                             }}
                         />
                     )}
