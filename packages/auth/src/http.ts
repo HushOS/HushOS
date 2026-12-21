@@ -57,8 +57,10 @@ export function authCookie(kind: TokenKind, token: string | null) {
     return `${cookieName(kind)}=${token ?? ''}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${secure() ? '; Secure' : ''}`;
 }
 
+export { clientNetwork } from './client-network';
+
 /*
- * The address rate limits are keyed on. Behind a reverse proxy, set
+ * The address a request came from. Rate limits count its network (`clientNetwork`). Behind a reverse proxy, set
  * TRUSTED_PROXY_HEADER so the proxy's header is used; the last value in a
  * comma-separated list is the one the nearest proxy appended. Without it the
  * socket address is used, which behind a proxy is the proxy itself.
