@@ -37,7 +37,24 @@ import type { GroupRole } from '../src/schema';
  */
 export async function resetDatabase() {
     emptyTables ??= await emptyingStatement();
+    await settled();
     await db.execute(sql.raw(emptyTables));
+}
+
+/*
+ * Until nothing else is running on this database: a test that timed out leaves its queries going, and
+ * emptying every table beside them deadlocks (40P01), failing the next test for the last one's sake.
+ * Bounded: one that never ends is the reset's to report.
+ */
+async function settled() {
+    for (let waited = 0; waited < 60_000; waited += 100) {
+        const { rows } = await db.execute<{ busy: number }>(sql`
+            select count(*)::int as busy from pg_stat_activity
+            where datname = current_database() and pid <> pg_backend_pid() and state <> 'idle'
+        `);
+        if (!rows[0]?.busy) return;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+    }
 }
 
 let emptyTables: string | undefined;
