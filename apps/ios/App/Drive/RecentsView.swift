@@ -368,7 +368,8 @@ struct TrashView: View {
             }
         }
         .alpineRow() } header: {
-            header(state)
+            // Read as the picker and notes it holds, not folded into one heading with no name.
+            header(state).accessibilityElement(children: .contain).accessibilityRemoveTraits(.isHeader)
         } footer: {
             // Why some rows offer nothing and stay, or why some folders' Trash is missing.
             if let stays = TrashWords.stays(plan) { Text(stays) }
