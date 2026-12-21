@@ -1,26 +1,35 @@
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { DriveNode, ShareMount } from '@hushos/drive/client';
-import type { LinkView, ShareView } from '@hushos/drive/api';
 import {
     ContactIcon,
     CopyIcon,
+    EllipsisIcon,
     Link2Icon,
     Link2OffIcon,
     RotateCcwIcon,
     TriangleAlertIcon,
+    UsersIcon,
     UserXIcon,
 } from 'lucide-react';
 import { cn } from 'cn';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useContactFlow } from '@/components/drive/sharing/contact-flow';
 import { useDrive } from '@/components/drive/drive-shell';
-import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
+import { EmptyState, RowMenuButton, SkeletonRows } from '@/components/drive/file-list';
 import { FileMark } from '@/components/drive/file-mark';
 import { describeLink } from '@/components/drive/sharing/link-row';
 import { Preview } from '@/components/drive/viewers/preview';
 import { useListActions } from '@/components/drive/list-actions';
 import { NodeMoreMenu, type MenuEntry } from '@/components/drive/node-actions';
+import {
+    outgoingItems,
+    shortName,
+    whoCanOpen,
+    type Outgoing,
+    type OutgoingLink,
+    type OutgoingShare,
+} from '@/components/drive/sharing/outgoing';
 import { ShareDialog } from '@/components/drive/sharing/share-dialog';
 import { UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
 import { Badge } from '@/components/ui/badge';
@@ -36,6 +45,14 @@ import {
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button, buttonVariants } from '@/components/ui/button';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuGroup,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { toast } from '@/components/ui/toast';
 import { accountChangeOf, GUARD_UNREADABLE, useAccountChanges } from '@/lib/trust/contacts';
 import {
@@ -69,8 +86,8 @@ export const Route = createFileRoute('/_authenticated/app/_drive/shared')({
 
 /*
  * Sharing in both directions. "With me": what other people gave this person a
- * key to, each a root of its own. "By me": every person and every link this
- * person shares with, and the means to stop each, asked once.
+ * key to, each a root of its own. "By me": every item this person shares, who can
+ * open it in a sentence, and in its menu the means to stop each person and link, asked once.
  */
 const firstName = (name: string) => name.trim().split(/\s+/)[0] ?? name;
 
@@ -465,9 +482,7 @@ function WithMeRow({
     );
 }
 
-type Stop =
-    | { kind: 'share'; share: ShareView & { node: DriveNode } }
-    | { kind: 'link'; link: LinkView & { node: DriveNode } };
+type Stop = { kind: 'share'; share: OutgoingShare } | { kind: 'link'; link: OutgoingLink };
 
 function ByMe() {
     const queryClient = useQueryClient();
@@ -529,9 +544,13 @@ function ByMe() {
             setBusy(null);
         }
     }
-    async function copy(link: LinkView & { node: DriveNode }) {
+    async function copy(link: OutgoingLink) {
         try {
-            const url = await driveClient.linkUrl(link.node, link, window.location.origin);
+            const url = await clientFor(link.node.workspaceId).linkUrl(
+                link.node,
+                link,
+                window.location.origin,
+            );
             if (!url)
                 throw new Error(
                     'This link was made before links could be shown again. Make a new one.',
@@ -558,106 +577,35 @@ function ByMe() {
                 body="Choose Share on any folder or file to let someone open it."
             />
         );
-    const files = [
-        ...mine.data.shares.map((entry) => entry.node),
-        ...mine.data.links.map((entry) => entry.node),
-    ].filter(
-        (node, index, all) =>
-            node.kind === 'file' && all.findIndex((other) => other.id === node.id) === index,
-    );
+    const items = outgoingItems(mine.data);
+    const files = items.flatMap(({ node }) => (node.kind === 'file' ? [node] : []));
     return (
-        <div className="flex flex-col gap-8 pb-8">
-            <Section
-                title={`With people (${mine.data.shares.length})`}
-                empty="You’re not sharing with anyone."
+        <>
+            <div
+                aria-hidden="true"
+                className={cn(
+                    BY_ME,
+                    'h-10 border-b border-rule text-xs font-semibold text-muted-foreground',
+                )}
             >
-                {mine.data.shares.map((share) => (
+                <span className="col-span-2">Name</span>
+                <span className="max-md:hidden">Who can open</span>
+                <span className="max-sm:hidden">Since</span>
+                <span />
+            </div>
+            <ul aria-label="Shared by me" className="flex flex-col pb-8">
+                {items.map((item) => (
                     <OutgoingRow
-                        key={share.id}
-                        node={share.node}
-                        data={{ 'data-by-me': share.grantee.email }}
-                        detail={
-                            <span className="flex min-w-0 items-center gap-1.5">
-                                <PersonAvatar
-                                    name={share.grantee.name}
-                                    seed={share.grantee.id}
-                                    size={18}
-                                />
-                                <span className="truncate">
-                                    {share.grantee.name} ·{' '}
-                                    {share.role === 'editor' ? 'can edit' : 'can view'} · since{' '}
-                                    {formatWhen(share.createdAt, { lower: true })}
-                                </span>
-                            </span>
-                        }
+                        key={item.node.id}
+                        item={item}
+                        busy={busy !== null}
                         onPreview={setPreviewing}
-                    >
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            className="max-md:hidden"
-                            onClick={() => void openSharing(share.node)}
-                        >
-                            Who can open
-                        </Button>
-                        <Button
-                            variant="destructive-outline"
-                            size="sm"
-                            aria-label={`Stop sharing ${share.node.name} with ${share.grantee.name}`}
-                            disabled={busy !== null}
-                            onClick={() => setStopping({ kind: 'share', share })}
-                        >
-                            <UserXIcon />
-                            <span className="max-sm:sr-only">Stop sharing</span>
-                        </Button>
-                    </OutgoingRow>
+                        onOpenSharing={() => void openSharing(item.node)}
+                        onCopy={(link) => void copy(link)}
+                        onStop={setStopping}
+                    />
                 ))}
-            </Section>
-            <Section title={`Links (${mine.data.links.length})`} empty="No links are on.">
-                {mine.data.links.map((link) => (
-                    <OutgoingRow
-                        key={link.id}
-                        node={link.node}
-                        data={{ 'data-link': link.id }}
-                        detail={
-                            <span className="flex min-w-0 items-center gap-1.5">
-                                <Link2Icon
-                                    className="size-3.5 shrink-0 text-primary"
-                                    strokeWidth={2.4}
-                                    aria-hidden="true"
-                                />
-                                <span className="truncate">
-                                    Anyone with the link · {describeLink(link)}
-                                </span>
-                            </span>
-                        }
-                        onPreview={setPreviewing}
-                    >
-                        <Button variant="outline" size="sm" onClick={() => void copy(link)}>
-                            <CopyIcon />
-                            <span className="max-sm:sr-only">Copy link</span>
-                        </Button>
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            className="max-md:hidden"
-                            onClick={() => void openSharing(link.node)}
-                        >
-                            Who can open
-                        </Button>
-                        <Button
-                            variant="destructive-outline"
-                            size="sm"
-                            aria-label={`Turn off the link to ${link.node.name}`}
-                            disabled={busy !== null}
-                            onClick={() => setStopping({ kind: 'link', link })}
-                        >
-                            <Link2OffIcon />
-                            <span className="max-sm:sr-only">Turn off link</span>
-                        </Button>
-                    </OutgoingRow>
-                ))}
-            </Section>
+            </ul>
             <Preview
                 files={files}
                 current={previewing}
@@ -711,59 +659,182 @@ function ByMe() {
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>
-        </div>
+        </>
     );
 }
 
-function Section({
-    title,
-    empty,
-    children,
-}: {
-    title: string;
-    empty: string;
-    children: ReactNode[];
-}) {
-    return (
-        <section className="flex flex-col">
-            <h2 className="border-b border-rule px-5 pb-2 text-[15px] font-bold sm:px-8">
-                {title}
-            </h2>
-            {children.length === 0 ? (
-                <p className="px-5 py-4 text-sm text-muted-foreground sm:px-8">{empty}</p>
-            ) : (
-                <ul className="flex flex-col">{children}</ul>
-            )}
-        </section>
-    );
-}
+/* Mark, name, who can open it, since when, menu: under the name on a narrow screen. */
+const BY_ME =
+    'grid grid-cols-[2.5rem_minmax(0,1fr)_3.5rem] items-center gap-x-4 pr-3 pl-5 sm:grid-cols-[2.5rem_minmax(0,1fr)_8rem_4rem] sm:pr-5 sm:pl-8 md:grid-cols-[2.5rem_minmax(0,1fr)_minmax(0,1fr)_8rem_4rem]';
+/* A menu names this many people and this many links; Who can open has the rest. */
+const NAMED = 5;
 
 function OutgoingRow({
-    node,
-    detail,
-    data,
+    item,
+    busy,
     onPreview,
-    children,
+    onOpenSharing,
+    onCopy,
+    onStop,
 }: {
-    node: DriveNode;
-    detail: ReactNode;
-    data: Record<string, string>;
+    item: Outgoing;
+    /* Something is being stopped: one at a time. */
+    busy: boolean;
     onPreview: (node: DriveNode) => void;
-    children: ReactNode;
+    onOpenSharing: () => void;
+    onCopy: (link: OutgoingLink) => void;
+    onStop: (stop: Stop) => void;
 }) {
+    const { node, shares, links } = item;
+    const sentence = whoCanOpen(item);
+    const several = shares.length + links.length > 1;
+    // Told apart by when they were made, as in the Share window.
+    const about = (link: OutgoingLink) =>
+        links.length > 1
+            ? `Made ${formatWhen(link.createdAt, { lower: true })} · ${describeLink(link)}`
+            : describeLink(link);
+    const more = [
+        [shares.length - NAMED, 'person', 'people'] as const,
+        [links.length - NAMED, 'link', 'links'] as const,
+    ]
+        .filter(([count]) => count > 0)
+        .map(([count, one, many]) => `${count} more ${count === 1 ? one : many}`)
+        .join(' and ');
     return (
         <li
-            {...data}
-            className="flex min-h-16 items-center gap-4 border-b border-rule py-2 pr-3 pl-5 hover:bg-hover sm:pr-5 sm:pl-8"
+            data-outgoing={displayName(node)}
+            data-by-me={
+                shares.length ? shares.map((share) => share.grantee.email).join(' ') : undefined
+            }
+            data-links={links.length}
+            className={cn(BY_ME, 'min-h-14 border-b border-rule py-2 hover:bg-hover')}
         >
-            <span className="flex size-10 shrink-0 items-center justify-center">
+            <span className="flex size-10 items-center justify-center">
                 <FileMark node={node} size="list" />
             </span>
-            <span className="flex min-w-0 flex-1 flex-col">
+            <span className="flex min-w-0 flex-col">
                 <ItemName node={node} onPreview={onPreview} />
-                <span className="min-w-0 text-[13px] text-muted-foreground">{detail}</span>
+                <span className="line-clamp-2 text-[13px] text-muted-foreground md:hidden">
+                    {sentence}
+                </span>
             </span>
-            <span className="flex shrink-0 items-center gap-2">{children}</span>
+            <span className="flex min-w-0 items-center gap-2 text-[13px] max-md:hidden">
+                {shares.length > 0 && (
+                    <span className="flex shrink-0 -space-x-1.5">
+                        {shares.slice(0, 3).map((share) => (
+                            <PersonAvatar
+                                key={share.id}
+                                name={share.grantee.name}
+                                seed={share.grantee.id}
+                                size={24}
+                                className="ring-2 ring-background"
+                            />
+                        ))}
+                    </span>
+                )}
+                {links.length > 0 && (
+                    <Link2Icon
+                        className="size-3.5 shrink-0 text-primary"
+                        strokeWidth={2.4}
+                        aria-hidden="true"
+                    />
+                )}
+                <span className="line-clamp-2" title={sentence}>
+                    {sentence}
+                </span>
+            </span>
+            <span className="text-[13px] text-muted-foreground tabular-nums max-sm:hidden">
+                {formatWhen(item.since)}
+            </span>
+            <span className="flex justify-end">
+                <DropdownMenu>
+                    <DropdownMenuTrigger
+                        render={
+                            <RowMenuButton
+                                aria-label={`More for ${displayName(node)}`}
+                                disabled={busy}
+                            />
+                        }
+                    >
+                        <EllipsisIcon className="size-5" aria-hidden="true" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-72">
+                        <DropdownMenuGroup>
+                            {links.slice(0, NAMED).map((link) => (
+                                <Entry
+                                    key={link.id}
+                                    icon={<CopyIcon aria-hidden="true" />}
+                                    label="Copy link"
+                                    about={about(link)}
+                                    onClick={() => onCopy(link)}
+                                />
+                            ))}
+                            <Entry
+                                icon={<UsersIcon aria-hidden="true" />}
+                                label="Who can open"
+                                about={more}
+                                onClick={onOpenSharing}
+                            />
+                        </DropdownMenuGroup>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuGroup>
+                            {shares.slice(0, NAMED).map((share) => (
+                                <Entry
+                                    key={share.id}
+                                    destructive
+                                    icon={<UserXIcon aria-hidden="true" />}
+                                    label={`Stop sharing with ${shortName(share, shares)}`}
+                                    about={
+                                        several
+                                            ? `${share.role === 'editor' ? 'Can edit' : 'Can view'} · since ${formatWhen(share.createdAt, { lower: true })}`
+                                            : ''
+                                    }
+                                    onClick={() => onStop({ kind: 'share', share })}
+                                />
+                            ))}
+                            {links.slice(0, NAMED).map((link) => (
+                                <Entry
+                                    key={link.id}
+                                    destructive
+                                    icon={<Link2OffIcon aria-hidden="true" />}
+                                    label="Turn off link"
+                                    about={links.length > 1 ? about(link) : ''}
+                                    onClick={() => onStop({ kind: 'link', link })}
+                                />
+                            ))}
+                        </DropdownMenuGroup>
+                    </DropdownMenuContent>
+                </DropdownMenu>
+            </span>
         </li>
+    );
+}
+
+/* One of the row's menu: the verb, and under it which person or link it is about. */
+function Entry({
+    icon,
+    label,
+    about,
+    destructive = false,
+    onClick,
+}: {
+    icon: ReactNode;
+    label: string;
+    about: string;
+    destructive?: boolean;
+    onClick: () => void;
+}) {
+    return (
+        <DropdownMenuItem
+            variant={destructive ? 'destructive' : 'default'}
+            onClick={onClick}
+            className="items-start [&>svg]:mt-0.5"
+        >
+            {icon}
+            <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="truncate">{label}</span>{' '}
+                {about && <span className="text-[13px] text-muted-foreground">{about}</span>}
+            </span>
+        </DropdownMenuItem>
     );
 }
