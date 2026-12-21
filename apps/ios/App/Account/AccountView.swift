@@ -870,7 +870,7 @@ struct RecoveryPhraseSheet: View {
                 }
                 if let phrase {
                     Section { PhraseGrid(phrase: phrase).padding(.vertical, Alpine.Space.s2).alpineRow() }
-                    Section {
+                    BareSection {
                         HStack(spacing: Alpine.Space.s2) {
                             Button { Task { await KitShare.present(phrase: phrase, email: model.user?.email ?? "", accountId: model.user?.id ?? "") } } label: {
                                 Text("Save the kit").frame(maxWidth: .infinity)
@@ -883,7 +883,6 @@ struct RecoveryPhraseSheet: View {
                             } label: { Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") }
                                 .buttonStyle(SecondaryCapsuleStyle())
                         }
-                        .bareRow(top: 0, bottom: 0)
                     }
                     // Not yet marked as saved: say so, then pick three words back, as on the web and Android.
                     if confirmed == false {

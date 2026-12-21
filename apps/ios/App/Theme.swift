@@ -333,6 +333,30 @@ func changedLabel(_ date: Date?) -> String? {
  *   so a pushed screen never asks for one.
  */
 
+/*
+ * Controls that stand alone between a list's cards (a segmented picker, capsule buttons), edge to edge: a section's
+ * header rather than a row. An inset grouped list rounds a lone row's corners to its cards' (26pt), which cuts the
+ * ends off anything rounder than that drawn to the row's edges; a header is not clipped, and sits where the row did.
+ */
+struct BareSection<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        Section {} header: { content().bareHeader() }
+    }
+}
+
+extension View {
+    /*
+     * Controls drawn as a section's header (BareSection): the body's own type and case, flush with the cards' edges,
+     * and read by VoiceOver as the controls they are, not folded into one heading.
+     */
+    func bareHeader() -> some View {
+        font(.body).textCase(nil).listRowInsets(EdgeInsets())
+            .accessibilityElement(children: .contain).accessibilityRemoveTraits(.isHeader)
+    }
+}
+
 /* An icon in the bar: the system sizes it and makes the 44pt target. */
 struct HeaderIcon: View {
     let symbol: String

@@ -153,12 +153,19 @@ struct ShareItemSheet: View {
                     Text(FamilySharingWords.familySees).font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).alpineRow()
                 }
                 if clean || plan != nil { cleanSection(plan) }
-                Section { addPeople } header: { EmptyView() }
+                // The field and the role over the matches' card, or the chosen person's card over the role: never as bare
+                // rows inside the card, whose corners the list would round onto them (cutting the field's ends, squaring the card's).
+                if chosen != nil {
+                    Section { addPeople } footer: { roleLine.bareHeader() }
+                } else {
+                    Section { addPeople } header: {
+                        VStack(spacing: Alpine.Space.s1) { addField; roleLine }.padding(.bottom, Alpine.Space.s2).bareHeader()
+                    }
+                }
                 if let chosen {
-                    Section {
+                    BareSection {
                         Button { share(with: chosen, choice: choiceNow) } label: { Text(sharing ? "Sharing…" : "Share").frame(maxWidth: .infinity) }
                             .buttonStyle(PrimaryCapsuleStyle()).disabled(busy)
-                            .bareRow(top: 0, bottom: 0)
                     }
                 }
                 Section {
@@ -428,7 +435,7 @@ struct ShareItemSheet: View {
         Text(text).font(Theme.Text.title).foregroundStyle(Alpine.ink).textCase(nil).padding(.leading, -Alpine.Space.s1)
     }
 
-    /* Type a name or an email; pick a contact, or add someone new by their email. */
+    /* Type a name or an email; pick a contact, or add someone new by their email. The card's rows: the chosen person, or the matches. */
     @ViewBuilder private var addPeople: some View {
         if let chosen {
             HStack(spacing: Alpine.Space.s3) {
@@ -442,54 +449,53 @@ struct ShareItemSheet: View {
                     .buttonStyle(.plain).accessibilityLabel("Choose someone else")
             }
             .frame(minHeight: Theme.row).itemRow()
-            roleLine
-        } else {
-            HStack(spacing: Alpine.Space.s2) {
-                Image(systemName: "person.badge.plus").foregroundStyle(Alpine.inkMuted)
-                TextField("Add a name or email", text: $query)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.emailAddress)
-                    .foregroundStyle(Alpine.ink)
-                    .onSubmit { if let typedEmail { shareWithNew(typedEmail, choice: choiceNow) } else if matches.count == 1 { chosen = matches[0] } }
+        } else if !query.trimmingCharacters(in: .whitespaces).isEmpty || pins.isEmpty {
+            // Someone not in Contacts by their full email: the list's first row, added and shared with in one step (6.3).
+            if let typedEmail {
+                Button { shareWithNew(typedEmail, choice: choiceNow) } label: {
+                    HStack(spacing: Alpine.Space.s3) {
+                        Image(systemName: "person.badge.plus").font(.system(size: 14, weight: .semibold)).foregroundStyle(Alpine.primary)
+                            .frame(width: 32, height: 32).background(Alpine.tint, in: Circle())
+                        Text(sharing ? "Sharing…" : "Share with \(typedEmail)").foregroundStyle(Alpine.ink).lineLimit(1)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).disabled(busy).alpineRow()
             }
-            .padding(.horizontal, Alpine.Space.s4).frame(minHeight: Theme.control)
-            .background(Alpine.surface, in: Capsule())
-            // A field keeps a visible edge: faint normally, solid in high contrast.
-            .overlay(Capsule().strokeBorder(Alpine.field.opacity(0.35), lineWidth: 1))
-            .highContrastEdge(Capsule())
-            .bareRow(top: 0, bottom: Alpine.Space.s1)
-            roleLine
-            if !query.trimmingCharacters(in: .whitespaces).isEmpty || pins.isEmpty {
-                // Someone not in Contacts by their full email: the list's first row, added and shared with in one step (6.3).
-                if let typedEmail {
-                    Button { shareWithNew(typedEmail, choice: choiceNow) } label: {
-                        HStack(spacing: Alpine.Space.s3) {
-                            Image(systemName: "person.badge.plus").font(.system(size: 14, weight: .semibold)).foregroundStyle(Alpine.primary)
-                                .frame(width: 32, height: 32).background(Alpine.tint, in: Circle())
-                            Text(sharing ? "Sharing…" : "Share with \(typedEmail)").foregroundStyle(Alpine.ink).lineLimit(1)
+            ForEach(matches.prefix(6)) { pin in
+                Button { chosen = pin; query = "" } label: {
+                    HStack(spacing: Alpine.Space.s3) {
+                        PersonAvatar(name: pin.name, seed: pin.userId, size: 32)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(pin.name.isEmpty ? pin.email : pin.name).foregroundStyle(Alpine.ink)
+                            Text(pin.email).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
                         }
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain).disabled(busy).alpineRow()
+                    .contentShape(Rectangle())
                 }
-                ForEach(matches.prefix(6)) { pin in
-                    Button { chosen = pin; query = "" } label: {
-                        HStack(spacing: Alpine.Space.s3) {
-                            PersonAvatar(name: pin.name, seed: pin.userId, size: 32)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(pin.name.isEmpty ? pin.email : pin.name).foregroundStyle(Alpine.ink)
-                                Text(pin.email).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).alpineRow()
-                }
-                if typedEmail == nil && matches.isEmpty {
-                    Text(pins.isEmpty ? "Type their email to share with someone new." : "No one by that name yet. Type their full email to add them.")
-                        .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).alpineRow()
-                }
+                .buttonStyle(.plain).alpineRow()
+            }
+            if typedEmail == nil && matches.isEmpty {
+                Text(pins.isEmpty ? "Type their email to share with someone new." : "No one by that name yet. Type their full email to add them.")
+                    .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).alpineRow()
             }
         }
+    }
+
+    /* The field over the card, until someone is chosen. */
+    private var addField: some View {
+        HStack(spacing: Alpine.Space.s2) {
+            Image(systemName: "person.badge.plus").foregroundStyle(Alpine.inkMuted).accessibilityHidden(true)
+            TextField("Add a name or email", text: $query)
+                .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.emailAddress)
+                .font(.body).foregroundStyle(Alpine.ink)
+                .onSubmit { if let typedEmail { shareWithNew(typedEmail, choice: choiceNow) } else if matches.count == 1 { chosen = matches[0] } }
+        }
+        .padding(.horizontal, Alpine.Space.s4).frame(minHeight: Theme.control)
+        .background(Alpine.surface, in: Capsule())
+        // A field keeps a visible edge: faint normally, solid in high contrast.
+        .overlay(Capsule().strokeBorder(Alpine.field.opacity(0.35), lineWidth: 1))
+        .highContrastEdge(Capsule())
     }
 
     /*
@@ -500,14 +506,24 @@ struct ShareItemSheet: View {
         HStack {
             Text("What they can do").foregroundStyle(Alpine.inkMuted)
             Spacer()
-            Picker("What they can do", selection: $role) {
-                Text("Can view").tag("viewer")
-                Text("Can edit").tag("editor")
+            // A menu holding the picker rather than a menu picker: over a card (not in a row) a menu picker pads itself
+            // in from the edge, and the choice would stop short of the field's end above it.
+            Menu {
+                Picker("What they can do", selection: $role) {
+                    Text("Can view").tag("viewer")
+                    Text("Can edit").tag("editor")
+                }
+            } label: {
+                HStack(spacing: Alpine.Space.s1) {
+                    Text(role == "editor" ? "Can edit" : "Can view")
+                    Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold))
+                }
+                .foregroundStyle(Alpine.primary)
             }
-            .pickerStyle(.menu).tint(Alpine.primary).labelsHidden()
+            .accessibilityLabel("What they can do")
+            .accessibilityValue(role == "editor" ? "Can edit" : "Can view")
         }
         .font(Theme.Text.callout)
-        .bareRow(top: 0, bottom: 0)
     }
 
     /* Review settled the change: what it stopped runs again, with the keys looked up afresh. */
