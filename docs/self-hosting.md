@@ -584,7 +584,7 @@ Stopping cuts the server off at once and then rotates keys. The owner's device g
 
 ### Sharing from family folders
 
-A family's managers choose who may share from its folders (docs/family-sharing-design.md): Off (every family starts there), Managers or Everyone.
+A family's managers choose who may share from its folders (docs/family-sharing-design.md): No one (every family starts there), Managers or Everyone.
 
 - The server refuses, with 409 `family-sharing`, a share or link the family's latest member list does not allow, and one without a record its maker signed.
 - A member list that turns sharing off or narrows it ends, in its own transaction, every share and link it no longer allows.

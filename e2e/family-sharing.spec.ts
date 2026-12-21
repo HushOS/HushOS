@@ -145,9 +145,10 @@ async function expectCleaned(bytes: Buffer) {
     expect(bytes.includes(CAMERA)).toBe(false);
 }
 
-async function setSharing(maya: Person, label: 'Off' | 'Managers' | 'Everyone', narrows: boolean) {
+const SHARING = { 'No one': 'off', Managers: 'managers', Everyone: 'everyone' } as const;
+async function setSharing(maya: Person, label: keyof typeof SHARING, narrows: boolean) {
     await maya.page.goto('/app/family/sharing');
-    await maya.page.getByRole('combobox', { name: 'Who can share' }).click();
+    await maya.page.getByRole('combobox', { name: 'Who can share outside the family' }).click();
     await maya.page.getByRole('option', { name: label }).click();
     if (narrows) {
         const ask = maya.page.getByRole('alertdialog', { name: 'Change who can share?' });
@@ -158,7 +159,7 @@ async function setSharing(maya: Person, label: 'Off' | 'Managers' | 'Everyone', 
     }
     await expect(maya.page.locator('[data-family-sharing]')).toHaveAttribute(
         'data-family-sharing',
-        label.toLowerCase(),
+        SHARING[label],
         { timeout: 90_000 },
     );
 }
@@ -229,14 +230,19 @@ test.describe.serial('sharing from a family folder', () => {
         await db?.close();
     });
 
-    test('sharing starts Off: no Share in the family’s folder, and the setting is the manager’s', async () => {
+    test('sharing starts with No one: no Share in the family’s folder, and the setting is the manager’s', async () => {
         await sam.page.goto('/app/family/sharing');
         await expect(sam.page.locator('[data-family-sharing]')).toHaveAttribute(
             'data-family-sharing',
             'off',
             { timeout: 60_000 },
         );
-        await expect(sam.page.getByRole('combobox', { name: 'Who can share' })).toHaveCount(0);
+        await expect(sam.page.locator('[data-family-sharing]')).toHaveText(
+            /^Who can share outside the family\s*No one$/,
+        );
+        await expect(
+            sam.page.getByRole('combobox', { name: 'Who can share outside the family' }),
+        ).toHaveCount(0);
         await openFamilyFolder(sam, 'Family');
         await sam.page
             .locator('input[type=file]')
@@ -512,7 +518,7 @@ test.describe.serial('sharing from a family folder', () => {
 
     test('Maya turns sharing Off: the share ends at once, Ana loses it, and the file gets new keys', async () => {
         const plan = await nodeOf(db, ana.email);
-        await setSharing(maya, 'Off', true);
+        await setSharing(maya, 'No one', true);
         expect((await shareRow(db, ana.email)).revoked_at).not.toBeNull();
         // Maya's device re-keys every item the setting ended a share on, in the background.
         await expect

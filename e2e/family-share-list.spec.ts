@@ -133,7 +133,7 @@ test.describe.serial('a family folder’s list of shares written while the manag
         });
         // Everyone may share.
         await maya.page.goto('/app/family/sharing');
-        await maya.page.getByRole('combobox', { name: 'Who can share' }).click();
+        await maya.page.getByRole('combobox', { name: 'Who can share outside the family' }).click();
         await maya.page.getByRole('option', { name: 'Everyone' }).click();
         await expect(maya.page.locator('[data-family-sharing]')).toHaveAttribute(
             'data-family-sharing',

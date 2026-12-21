@@ -34,14 +34,14 @@ import { cue } from '@/lib/platform/sounds';
 
 /*
  * Sharing from the family's folders (docs/family-sharing-design.md): the
- * family's managers choose who may share outside the family (Off, Managers,
- * Everyone), as a member list change like a role change; everyone sees the
+ * family's managers choose who may share outside the family (No one,
+ * Managers, Everyone), as a member list change like a role change; everyone sees the
  * setting. Managers also see every share and link made from the family's
  * folders, and can end any of them.
  */
 
 export const SHARING_CHOICES: { value: SharingPolicy; label: string }[] = [
-    { value: 'off', label: 'Off' },
+    { value: 'off', label: 'No one' },
     { value: 'managers', label: 'Managers' },
     { value: 'everyone', label: 'Everyone' },
 ];
@@ -115,13 +115,13 @@ export function FamilySharing({
         if (narrows(sharing, next)) setAsking(next);
         else void change(next);
     };
-    const label = SHARING_CHOICES.find((choice) => choice.value === sharing)?.label ?? 'Off';
+    const label = SHARING_CHOICES.find((choice) => choice.value === sharing)?.label ?? 'No one';
 
     return (
         <>
             <SettingsGroup title="Sharing">
                 <Setting
-                    label="Who can share"
+                    label="Who can share outside the family"
                     data={{ 'data-family-sharing': sharing }}
                     below={
                         manager && unknownPolicies ? (
@@ -141,7 +141,7 @@ export function FamilySharing({
                             >
                                 <SelectTrigger
                                     className="h-9 w-[148px] pointer-coarse:h-11"
-                                    aria-label="Who can share"
+                                    aria-label="Who can share outside the family"
                                     aria-busy={busy}
                                 >
                                     <SelectValue />
