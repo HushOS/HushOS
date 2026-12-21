@@ -1,0 +1,21 @@
+e2e/areas.ts
+  s_4677cab5ae2f49::t_f4b5f955491d79 37
+e2e/family-share-list.spec.ts
+  s_4677cab5ae2f49::t_9b2a30c2bce409 1-203
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "adb70f72433cbe74fd2dee0d01605562c533ecc5",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
