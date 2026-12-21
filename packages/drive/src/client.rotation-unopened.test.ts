@@ -220,6 +220,8 @@ async function browser(
             asked('kept', ws, server.kept(owner.userId, ws, ask)),
         rename: (_ws: string, id: string, input: Parameters<typeof server.renameNode>[3]) =>
             asked('rename', id, server.renameNode(owner.userId, ws, id, input)),
+        move: (_ws: string, id: string, input: Parameters<typeof server.moveNode>[3]) =>
+            asked('move', id, server.moveNode(owner.userId, ws, id, input)),
         lookAt: (_ws: string, ask: { items: string[]; had: server.HadPathWire[] }) =>
             look
                 ? asked('look', ws, server.lookAt(owner.userId, ws, ask))
@@ -629,7 +631,7 @@ describe('a key change resumed among items that don’t open', () => {
 });
 
 describe('a key change by the owner’s device, which looks at what fails', () => {
-    const looking = () => browser(mine, { look: true });
+    const looking = (call = mine) => browser(call, { look: true });
     const running = async () => (await server.getWorkspace(owner.userId)).rotation;
     const frozenIn = async (folderId: string) =>
         (await server.listChildren(owner.userId, owner.workspaceId, folderId)).children
@@ -693,6 +695,30 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         const { children: top } = await later.listFolder(shared.id);
         const carried = top.find((node) => node.id === noisy)!;
         expect([carried.metadataUnopened, carried.openError !== null]).toEqual([true, true]);
+    });
+
+    test('sets aside an item an editor put in a folder of noise: it finishes, and the item comes out with new keys', async () => {
+        const plans = await folder(shared, 'Plans');
+        const inPlans = await folder(plans, 'In Plans');
+        const [noise] = await plant(shared, 1);
+        await server.moveNode(editor.userId, owner.workspaceId, plans.id, {
+            parentId: noise!,
+            parentKeyEpoch: 1,
+            keyEpoch: 1,
+            keyEnvelope: b64(randomBytes(72)),
+        });
+        // The owner stops a share of its own that it had, before their device put it right.
+        const { client } = await looking();
+        await client.rotate(plans);
+        expect(await running()).toBeNull();
+        expect(await frozenIn(noise!)).toEqual([plans.id]);
+
+        const { client: next } = await looking(await unlocked());
+        await next.settleKept(owner.workspaceId, { changeKeys: next.changeKeptKeys });
+        expect(await running()).toBeNull();
+        expect(await rekeyed(plans, inPlans)).toEqual(['Plans', 'In Plans']);
+        const { children } = await server.listChildren(owner.userId, owner.workspaceId, top.id);
+        expect(children.map(({ id }) => id)).toContain(plans.id);
     });
 
     test('resumed under a folder re-keyed and then put in the Trash, it finishes', async () => {
@@ -931,6 +957,18 @@ describe('a child wrapped under its folder’s new key with the old one’s labe
         expect((await rowNow(plans.id)).key_epoch).toBe(await lastTarget());
         const { client: other } = await browser(await unlocked(), { look: true });
         expect(await other.resumeRotation()).toMatchObject({ rotated: 1 });
+        expect(await running()).toBeNull();
+        expect(await rekeyed(plans, drafts)).toEqual(['Plans', 'Drafts']);
+    });
+
+    test('put right too where nothing opens the folder’s key at that label', async () => {
+        const { plans, drafts } = await mislabeled();
+        await db.$client.query('update drive_nodes set prev_key_envelope = $2 where id = $1', [
+            shared.id,
+            randomBytes(72),
+        ]);
+        const { client } = await browser(await unlocked(), { look: true });
+        expect(await client.resumeRotation()).toMatchObject({ rotated: 2 });
         expect(await running()).toBeNull();
         expect(await rekeyed(plans, drafts)).toEqual(['Plans', 'Drafts']);
     });

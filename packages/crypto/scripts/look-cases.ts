@@ -374,24 +374,157 @@ await add('in a later format', async ({ root, make, version }) => {
         [file, wait('format')],
     ];
 });
+/* A device that opened the family since its key last changed has none of its key's versions before. */
+const onlyNow = (input: LookInput): LookInput => ({
+    ...input,
+    workspaceKeys: input.workspaceKeys.slice(-1),
+});
 await add(
-    'in a family, under a version of its key this device doesn’t have',
+    'in a family, kept keys from under a version of its key this device doesn’t have',
     async ({ root, make, move, rekeyFamily }) => {
-        const item = await make('item', root);
-        await move(item, root, { envelope: garbage('under both versions') });
+        const item = await make('item', root, { by: CAROL, envelope: garbage('from the start') });
+        await move(item, root, { envelope: garbage('and over it') });
         await rekeyFamily(root);
+        // The steps above the kept key name the version before. Its top folder has one key at an epoch
+        // whatever that is wrapped under, and here it is: nothing is missing. Else anyone holds the
+        // change up by moving their own garbage once before they are removed.
+        return { expected: [[item, frozen]], change: onlyNow };
+    },
+    { family: true },
+);
+await add(
+    'the same once the change is over, and only the steps have its top folder’s key',
+    async ({ root, make, freeze, rekeyFamily }) => {
+        const item = await make('item', root);
+        const beside = await make('beside', root, { by: CAROL, envelope: garbage('beside it') });
+        freeze(item);
+        await rekeyFamily(root);
+        root.prev = null;
+        beside.parentKeyEpoch = root.keyEpoch;
         return {
-            expected: [[item, wait('key')]],
-            change: (input) => {
-                // The steps above the kept key are from before.
-                const keys = input.workspaceKeys.filter(({ version }) => version > 1);
-                const items = input.page.items.map((each) => ({
-                    ...each,
-                    keys: each.keys.map((key) => ({ ...key, keyEnvelope: garbage('kept') })),
-                }));
-                return { ...onPage(input, { items }), workspaceKeys: keys };
-            },
+            expected: [
+                // A device with that version may open it.
+                [item, wait('key')],
+                // Nothing that leads to this one is missing.
+                [beside, frozen],
+            ],
+            change: onlyNow,
         };
+    },
+    { family: true },
+);
+
+/* The key its folder had at the epoch it names is past finding. */
+const lost = { do: 'freeze', sure: false } as const;
+/* A folder a member's batch gave a dead key, given another since: no envelope has the dead one any more. */
+async function givenAgain({ root, make, rekey: on }: KeptDrive) {
+    const folder = await make('folder', root);
+    await on(folder);
+    const dead = folder.keyEpoch;
+    const before = folder.prev;
+    folder.prev = null;
+    await on(folder);
+    folder.prev = before;
+    return { folder, dead };
+}
+await add(
+    'made in a folder whose key was dead, which has another since',
+    async (drive) => {
+        const { folder, dead } = await givenAgain(drive);
+        const made = { by: CAROL, envelope: garbage('under the dead key') };
+        const item = await drive.make('item', folder, made);
+        item.parentKeyEpoch = dead;
+        const honest = await drive.make('honest', folder);
+        honest.parentKeyEpoch = folder.prev!.epoch;
+        honest.keyEnvelope = await drive.wrap(honest, honest.key, folder, folder.prev!.epoch);
+        // Whoever opened that folder could make this one, and with that key nobody but its maker did.
+        return [
+            [item, lost],
+            [honest, rekey()],
+        ];
+    },
+    { family: true },
+);
+await add(
+    'the same, on a page that is cut',
+    async (drive) => {
+        const { folder, dead } = await givenAgain(drive);
+        const item = await drive.make('item', folder, { by: CAROL, envelope: garbage('cut') });
+        item.parentKeyEpoch = dead;
+        // A wrap of that key may be among what was left out.
+        return { expected: [[item, wait('folder')]], change: cut };
+    },
+    { family: true },
+);
+await add(
+    'the same, with a key of that epoch kept for its folder',
+    async (drive) => {
+        const { root, make, wrap } = drive;
+        const { folder, dead } = await givenAgain(drive);
+        const key = keyOf('that folder, for a while');
+        folder.keys.push({
+            keyEpoch: dead,
+            keyEnvelope: await wrap({ id: folder.id, keyEpoch: dead }, key, root),
+            parentId: root.id,
+            parentKeyEpoch: root.keyEpoch,
+            replacedBy: { id: CAROL },
+            repaired: false,
+        });
+        const item = await make('item', folder);
+        item.parentKeyEpoch = dead;
+        item.keyEnvelope = await wrap(item, item.key, folder, dead, key);
+        return [[item, rekey()]];
+    },
+    { family: true },
+);
+await add(
+    'an older one moved into it with noise',
+    async (drive) => {
+        const { folder, dead } = await givenAgain(drive);
+        const item = await drive.make('item', drive.root);
+        await drive.move(item, folder, { envelope: garbage('into there') });
+        item.parentKeyEpoch = dead;
+        // The key it had where it was is kept.
+        return [[item, rekey()]];
+    },
+    { family: true },
+);
+await add(
+    'in a folder that opened for nobody before a member’s batch gave it a key that does',
+    async ({ root, make, rekey: on }) => {
+        const folder = await make('folder', root, { by: CAROL, envelope: garbage('at first') });
+        const item = await make('item', folder, { by: CAROL });
+        await on(folder);
+        // Every wrap there is of the folder's first key was tried, under every key of what it is in.
+        return [[item, lost]];
+    },
+    { family: true },
+);
+await add(
+    'the same, and its new key opens for nobody either',
+    async ({ root, make, rekey: on }) => {
+        const folder = await make('folder', root, {
+            by: CAROL,
+            envelope: garbage('at first, too'),
+        });
+        const item = await make('item', folder, { by: CAROL });
+        await on(folder);
+        folder.keyEnvelope = garbage('and then');
+        // The folder is what is frozen, with this in it.
+        return [[item, wait('folder')]];
+    },
+    { family: true },
+);
+await add(
+    'in a folder whose first key only a version this device doesn’t have leads to',
+    async ({ root, make, move, rekey: on, rekeyFamily }) => {
+        const folder = await make('folder', root);
+        const item = await make('item', folder);
+        await move(folder, root, { envelope: garbage('over the folder’s') });
+        await rekeyFamily(root);
+        root.prev = null;
+        await on(folder);
+        return { expected: [[item, wait('key')]], change: onlyNow };
     },
     { family: true },
 );

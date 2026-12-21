@@ -22,7 +22,7 @@ const { cases } = JSON.parse(
 ) as { cases: Case[] };
 
 test.each(cases)('$name', async ({ expected, known, ...input }) => {
-    const { looks } = await judgeLook({
+    const { looks, folders } = await judgeLook({
         ...input,
         workspaceKeys: input.workspaceKeys.map(({ version, key }) => ({
             version,
@@ -37,4 +37,7 @@ test.each(cases)('$name', async ({ expected, known, ...input }) => {
         }),
     });
     expect(looks).toEqual(expected);
+    // What the next look leaves out: only a folder there is a key for, or it would look like one
+    // the page has nothing of.
+    expect(folders.filter(({ keys }) => !keys.length)).toEqual([]);
 });

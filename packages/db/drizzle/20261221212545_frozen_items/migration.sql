@@ -10,6 +10,7 @@ ALTER TABLE "drive_kept_keys" ADD COLUMN "held" boolean DEFAULT false NOT NULL;-
 ALTER TABLE "drive_kept_names" ADD COLUMN "unopened" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "drive_kept_names" ADD COLUMN "held" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "drive_nodes" ADD COLUMN "metadata_unopened" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "drive_nodes" ADD COLUMN "prev_metadata_key_epoch" integer;--> statement-breakpoint
 ALTER TABLE "drive_nodes" ADD COLUMN "prev_metadata_version" integer;--> statement-breakpoint
 ALTER TABLE "drive_nodes" ADD COLUMN "prev_metadata_envelope" bytea;--> statement-breakpoint
 ALTER TABLE "drive_nodes" ADD COLUMN "prev_metadata_signer" uuid;--> statement-breakpoint
@@ -24,7 +25,6 @@ ALTER TABLE "drive_report_items" ADD COLUMN "metadata_unopened" boolean DEFAULT 
 ALTER TABLE "drive_report_items" ADD COLUMN "version_unopened" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "drive_rotations" ADD COLUMN "frozen" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "file_versions" ADD COLUMN "unopened" boolean DEFAULT false NOT NULL;--> statement-breakpoint
-CREATE INDEX "drive_kept_keys_frozen_idx" ON "drive_kept_keys" ("node_id") WHERE frozen;--> statement-breakpoint
 -- A new name clears the mark, whoever writes it: a container of the previous release beside the new
 -- ones knows nothing of it, and its rename would leave a good name marked as never opening.
 CREATE FUNCTION "drive_nodes_clear_unopened"() RETURNS trigger LANGUAGE plpgsql AS $$

@@ -26,7 +26,7 @@ import {
     type ShareRecordInput,
 } from './family-shares';
 import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
-import { dropKept, inFrozen, isFrozen, keepKey, keepName, maySaveFrom } from './kept';
+import { dropKept, inFrozen, isFrozen, isHolder, keepKey, keepName, maySaveFrom } from './kept';
 export { MAX_KEPT_BY_OTHERS } from './kept';
 import { heldObjectCondition } from './reports';
 import { settlingPool, storageFigures, type StorageFigures } from './pool';
@@ -382,8 +382,18 @@ const walkedByNow = (rotation: { walkedAt: Date }) =>
  * the subtree it is no work any more, so the rotation would finish without it
  * and none of it would open again. Asked by every write that changes a
  * parent: a move, and a restore to the top folder.
+ *
+ * In a family folder it also keeps the folders above what it re-keys where they are, but for whoever
+ * manages the family: what is inside is wrapped under a path that opens from the top, and noise over
+ * a wrap of it would hold the rotation up, while the rotation holds up the new keys that mend it.
  */
-async function heldByRotation(tx: Tx, workspaceId: string, node: Walk, destination: Walk) {
+async function heldByRotation(
+    tx: Tx,
+    workspaceId: string,
+    node: Walk,
+    destination: Walk,
+    writer: string | undefined,
+) {
     const rotation = await activeRotation(tx, workspaceId);
     if (!rotation) return false;
     const [self] = await tx
@@ -394,7 +404,24 @@ async function heldByRotation(tx: Tx, workspaceId: string, node: Walk, destinati
         walked.node.id === rotation.nodeId ||
         walked.ancestors.some((ancestor) => ancestor.id === rotation.nodeId);
     if (self?.prev || (inside(node) && !inside(destination))) return true;
+    if (await aboveRotation(tx, workspaceId, node, rotation.nodeId, writer)) return true;
     return underUnrotatedParent(tx, workspaceId, destination);
+}
+
+async function aboveRotation(
+    tx: Tx,
+    workspaceId: string,
+    node: Walk,
+    rootId: string,
+    writer: string | undefined,
+) {
+    const root = await walk(tx, rootId);
+    if (!root?.ancestors.some((ancestor) => ancestor.id === node.node.id)) return false;
+    const [workspace] = await tx
+        .select({ ownerKind: workspaces.ownerKind })
+        .from(workspaces)
+        .where(eq(workspaces.id, workspaceId));
+    return workspace?.ownerKind === 'group' && !(await isHolder(tx, workspaceId, writer ?? null));
 }
 
 /*
@@ -762,6 +789,7 @@ export const NO_VERSION_ORIGIN = {
  */
 /* No name from before a member's batch kept (driveNodes.prevMetadataEnvelope): after a key change, or a purge. */
 export const NO_NAME_BEFORE = {
+    prevMetadataKeyEpoch: null,
     prevMetadataVersion: null,
     prevMetadataEnvelope: null,
     prevMetadataSignerId: null,
@@ -871,7 +899,13 @@ export async function namesBefore(tx: Tx, ids: readonly string[]) {
             rekeySignature: driveNodes.prevMetadataRekeySignature,
         })
         .from(driveNodes)
-        .where(and(inArray(driveNodes.id, [...ids]), isNotNull(driveNodes.prevMetadataEnvelope)));
+        .where(
+            and(
+                inArray(driveNodes.id, [...ids]),
+                isNotNull(driveNodes.prevMetadataEnvelope),
+                eq(driveNodes.prevMetadataKeyEpoch, driveNodes.prevKeyEpoch),
+            ),
+        );
     for (const { id, metadataVersion, envelope, ...rest } of rows)
         found.set(id, { metadataVersion: metadataVersion!, envelope: envelope!, ...rest });
     return found;
@@ -1371,7 +1405,7 @@ export async function moveNode(input: {
             return { status: 'cycle' as const };
         if (destination.depth + 1 + chain.node.height_bound > MAX_DEPTH)
             return { status: 'too-deep' as const };
-        if (await heldByRotation(tx, input.workspaceId, chain, destination))
+        if (await heldByRotation(tx, input.workspaceId, chain, destination, input.writer))
             return { status: 'rotating' as const };
         if (
             (await inFrozen(tx, input.parentId)) ||
@@ -1744,7 +1778,7 @@ export async function restoreNode(input: {
             const root = await walk(tx, chain.rootId);
             if (!root) return { status: 'not-found' as const };
             // A new parent, as a move gives: what a move may not take out of a rotation stays here too.
-            if (await heldByRotation(tx, input.workspaceId, chain, root))
+            if (await heldByRotation(tx, input.workspaceId, chain, root, input.writer))
                 return { status: 'rotating' as const };
             const { changeSeq: named, sameKey } = input.toRoot;
             if (!(await mayLeave(tx, { ...input, seen: named !== undefined, sameKey })))

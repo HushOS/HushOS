@@ -29,6 +29,7 @@ import { rekeyedFor } from '@hushos/crypto/rekeyed-scope';
 import {
     dropKeptNames,
     dropReplacedKeys,
+    hasKeptKey,
     inFrozen,
     isFrozen,
     isHolder,
@@ -497,6 +498,7 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
 /* A node's name record as it stands, as the one from before a member's batch (prevMetadataEnvelope). */
 function nameBefore(node: typeof driveNodes.$inferSelect) {
     return {
+        prevMetadataKeyEpoch: node.keyEpoch,
         prevMetadataVersion: node.metadataVersion,
         prevMetadataEnvelope: node.metadataEnvelope,
         prevMetadataSignerId: node.metadataSignerId,
@@ -586,8 +588,9 @@ export type RotatedNodeInput = {
         /* Something carried may open with a kept key that was out of reach: what is kept stays. */
         hold?: boolean;
         /*
-         * The item has the target's epoch already, with a key that opens for nobody (a member's batch
-         * gave it), and gets another at this fresh epoch, sealed from its previous one.
+         * The item has the target's epoch already, or a later one, with an envelope that opens for
+         * nobody (a member's batch gave it, or a move), and gets another key at this fresh epoch,
+         * sealed from its previous one or from a kept one.
          */
         againAt?: number | null;
         /*
@@ -877,8 +880,15 @@ export async function rotateNodeIn(
             .select({ seq: workspaces.keyEpochSeq })
             .from(workspaces)
             .where(eq(workspaces.id, input.workspaceId));
-        // Only while the previous key is held, and only where anyone but the owner sends batches.
-        if (!holder || !group || !node.prevKeyEnvelope || node.keyEpoch < input.targetEpoch)
+        // Only from a key that is held beside the one it has: the previous, or a kept one of its epoch
+        // (made since the change began, and moved with noise). And only where anyone but the owner
+        // sends batches.
+        if (
+            !holder ||
+            !group ||
+            node.keyEpoch < input.targetEpoch ||
+            !(node.prevKeyEnvelope || (await hasKeptKey(tx, item.id)))
+        )
             return 'unsupported';
         if (again <= node.keyEpoch || again > counter!.seq) return 'stale';
     }
@@ -1016,6 +1026,7 @@ export async function rotateNodeIn(
             typeof metadata === 'string' &&
             again !== null &&
             node.prevMetadataEnvelope &&
+            node.prevMetadataKeyEpoch === node.prevKeyEpoch &&
             node.prevMetadataVersion === node.metadataVersion
         )
             metadata = check({
@@ -1246,7 +1257,7 @@ export async function rotateNodeIn(
                           prevKeyEpoch: sql`case when ${driveShares.granterUserId} = ${input.userId} then coalesce(${driveShares.prevKeyEpoch}, ${driveShares.keyEpoch}) ${theirsEpoch} end`,
                           // The batch with the dead key left nothing that opens it: the one from before
                           // that is this account's, at that epoch.
-                          ...(again === null
+                          ...(again === null || !node.prevKeyEnvelope
                               ? {}
                               : {
                                     prevShareEnvelope: resealed,
@@ -1403,18 +1414,20 @@ async function freezeNodeIn(
          * written over it since. Else the present name stays, and the one from before is kept beside
          * it, for a look to choose: a later rename may be someone's honest one, and its only copy.
          */
-        const saved = before!.prevMetadataEnvelope
-            ? {
-                  metadataEnvelope: before!.prevMetadataEnvelope,
-                  metadataSignerId: before!.prevMetadataSignerId,
-                  metadataSignature: before!.prevMetadataSignature,
-                  metadataOriginEnvelope: before!.prevMetadataOriginEnvelope,
-                  metadataOriginKeyEnvelope: before!.prevMetadataOriginKeyEnvelope,
-                  metadataOriginSignerId: before!.prevMetadataOriginSignerId,
-                  metadataOriginSignature: before!.prevMetadataOriginSignature,
-                  metadataRekeySignature: before!.prevMetadataRekeySignature,
-              }
-            : null;
+        const theirs = before!.prevMetadataKeyEpoch === before!.prevKeyEpoch;
+        const saved =
+            theirs && before!.prevMetadataEnvelope
+                ? {
+                      metadataEnvelope: before!.prevMetadataEnvelope,
+                      metadataSignerId: before!.prevMetadataSignerId,
+                      metadataSignature: before!.prevMetadataSignature,
+                      metadataOriginEnvelope: before!.prevMetadataOriginEnvelope,
+                      metadataOriginKeyEnvelope: before!.prevMetadataOriginKeyEnvelope,
+                      metadataOriginSignerId: before!.prevMetadataOriginSignerId,
+                      metadataOriginSignature: before!.prevMetadataOriginSignature,
+                      metadataRekeySignature: before!.prevMetadataRekeySignature,
+                  }
+                : null;
         const inPlace = saved !== null && before!.prevMetadataVersion === before!.metadataVersion;
         await tx
             .update(driveNodes)

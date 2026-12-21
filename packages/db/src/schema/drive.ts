@@ -91,7 +91,12 @@ export const driveNodes = pgTable(
          * the name record as it stood before, as the previous key envelope is kept. If the key that
          * batch gave opens for nobody, a freeze puts both back (rotations.ts, freezeNodeIn); the
          * finish clears them with the previous envelopes.
+         *
+         * `prevMetadataKeyEpoch` is the key it was sealed under, and it counts only beside a previous
+         * envelope of that epoch: a container that knows nothing of these columns ends a change
+         * without clearing them, and a later change must never take that name for its own.
          */
+        prevMetadataKeyEpoch: integer('prev_metadata_key_epoch'),
         prevMetadataVersion: integer('prev_metadata_version'),
         prevMetadataEnvelope: bytea('prev_metadata_envelope'),
         prevMetadataSignerId: uuid('prev_metadata_signer'),
@@ -671,9 +676,6 @@ export const driveKeptKeys = pgTable(
     },
     (table) => [
         primaryKey({ columns: [table.nodeId, table.replacedSeq] }),
-        index('drive_kept_keys_frozen_idx')
-            .on(table.nodeId)
-            .where(sql`frozen`),
         index('drive_kept_keys_workspace_idx').on(table.workspaceId, table.nodeId),
         // Whether a step is still needed (kept.ts, dropSteps).
         index('drive_kept_keys_parent_idx').on(table.parentId, table.parentKeyEpoch),

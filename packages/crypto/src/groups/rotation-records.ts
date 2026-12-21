@@ -93,8 +93,8 @@ export type RotateNodeInput = {
     changeSeq?: number;
     /*
      * The epoch its new key takes, where that isn't the change's target: the item has the target's
-     * already, with a key that opens for nobody, and is given here as it was before, by its previous
-     * envelope.
+     * already, or a later one, with an envelope that opens for nobody. It is given here as it was
+     * before, by its previous envelope, or, where a look found its key in a kept one, as it is.
      */
     againAt?: number | null;
     /* With `againAt`: the name record the batch that gave the dead key replaced, as it was. */

@@ -114,25 +114,45 @@ async function versionOpens(
     }
 }
 
+/*
+ * The folders, each at one key epoch, that a wrap leads to from a version of the drive's key this
+ * device doesn't have (an older one, of a family's): a key of them may be missing here. Not through a
+ * top folder that opened some other way: its member list gives it one key for an epoch.
+ */
+function waitingForKeys({ workspaceKeys, page }: LookInput, opened: (at: string) => boolean) {
+    const here = new Set(workspaceKeys.map(({ version }) => version));
+    const inside = new Map<string, string[]>();
+    const waits = new Set<string>();
+    function wrap(at: string, parentId: string | null, parentKeyEpoch: number) {
+        if (parentId === null) {
+            if (!here.has(parentKeyEpoch) && !opened(at)) waits.add(at);
+            return;
+        }
+        const under = keptRef(parentId, parentKeyEpoch);
+        inside.set(under, [...(inside.get(under) ?? []), at]);
+    }
+    for (const { node, keys } of [...page.above, ...page.items]) {
+        wrap(keptRef(node.id, node.keyEpoch), node.parentId, node.parentKeyEpoch);
+        if (node.prevKeyEpoch && node.prevParentKeyEpoch)
+            wrap(keptRef(node.id, node.prevKeyEpoch), node.parentId, node.prevParentKeyEpoch);
+        for (const key of keys)
+            wrap(keptRef(node.id, key.keyEpoch), key.parentId, key.parentKeyEpoch);
+    }
+    for (const step of page.steps)
+        wrap(keptRef(step.nodeId, step.keyEpoch), step.parentId, step.parentKeyEpoch);
+    // A set's walk takes in what is added on the way.
+    for (const at of waits) for (const each of inside.get(at) ?? []) waits.add(each);
+    return waits;
+}
+
 /* Throws as judgeKept does for a page nothing may be decided from. */
 export async function judgeLook(input: LookInput): Promise<Looked> {
     const { workspaceId, page, known = [] } = input;
     const opened = await judgeKept({ ...input, known });
     const nodes = new Map([...page.above, ...page.items].map((item) => [item.node.id, item.node]));
-    const versions = new Set(input.workspaceKeys.map(({ version }) => version));
-    /* A wrap on the page under a version of the drive's key that isn't here: an older one, of a family's. */
-    const missing = [
-        ...[...page.above, ...page.items].flatMap(({ node, keys }) => [
-            { parentId: node.parentId, at: node.parentKeyEpoch },
-            ...(node.prevParentKeyEpoch
-                ? [{ parentId: node.parentId, at: node.prevParentKeyEpoch }]
-                : []),
-            ...keys.map((key) => ({ parentId: key.parentId, at: key.parentKeyEpoch })),
-        ]),
-        ...page.steps.map((step) => ({ parentId: step.parentId, at: step.parentKeyEpoch })),
-    ].some(({ parentId, at }) => parentId === null && !versions.has(at));
     const keysOf = (nodeId: string, keyEpoch: number) =>
         (opened.keys.get(keptRef(nodeId, keyEpoch)) ?? []).map(({ key }) => key);
+    const waits = waitingForKeys(input, (at) => (opened.keys.get(at) ?? []).length > 0);
     /* Whether nothing was left out of what leads to a folder's keys, here or on the earlier look it came from. */
     const before = new Map(known.map((each) => [keptRef(each.nodeId, each.keyEpoch), each.whole]));
     const wholeAt = (nodeId: string, keyEpoch: number) =>
@@ -221,11 +241,29 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
             }
         }
         if (!keys.length) {
-            if (missing) return { ...id, do: 'wait', for: 'key' };
-            // A folder of it with no key at that epoch says nothing of what is wrapped under it.
-            if (node.parentId === null || !keysOf(node.parentId, node.parentKeyEpoch).length)
-                return { ...id, do: 'wait', for: 'folder' };
-            return { ...id, do: 'freeze', sure: whole };
+            if (
+                wrapsOf(item).some(({ nodeId, keyEpoch }) =>
+                    nodeId === null
+                        ? !input.workspaceKeys.some(({ version }) => version === keyEpoch)
+                        : waits.has(keptRef(nodeId, keyEpoch)),
+                )
+            )
+                return { ...id, do: 'wait', for: 'key' };
+            if (node.parentId === null) return { ...id, do: 'wait', for: 'folder' };
+            if (keysOf(node.parentId, node.parentKeyEpoch).length)
+                return { ...id, do: 'freeze', sure: whole };
+            // A folder of it with no key at that epoch says nothing of what is wrapped under it, but
+            // where that key is past finding: the folder opens, at a later epoch, and all there ever
+            // was to that one is here and was tried.
+            const folder = nodes.get(node.parentId);
+            const past =
+                whole &&
+                folder !== undefined &&
+                folder.keyEpoch > node.parentKeyEpoch &&
+                keysOf(folder.id, folder.keyEpoch).length > 0;
+            return past
+                ? { ...id, do: 'freeze', sure: false }
+                : { ...id, do: 'wait', for: 'folder' };
         }
 
         const at = { workspaceId, nodeId: node.id };
@@ -275,7 +313,10 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
     const folders = new Map(
         page.items.flatMap((item) =>
             wrapsOf(item).flatMap(({ nodeId, keyEpoch }) =>
-                nodeId === null
+                // Without a key, or with another that may be missing, it is looked at each time.
+                nodeId === null ||
+                !keysOf(nodeId, keyEpoch).length ||
+                waits.has(keptRef(nodeId, keyEpoch))
                     ? []
                     : [
                           [

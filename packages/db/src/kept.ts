@@ -82,10 +82,14 @@ export async function maySaveFrom(
 ) {
     if (!input.seen || input.sameKey) return false;
     if (!(await isHolder(tx, input.workspaceId, input.writer ?? null))) return false;
+    return hasKeptKey(tx, input.nodeId);
+}
+/* Whether a key an item has had at its present epoch is kept, replaced by a write and not frozen. */
+export async function hasKeptKey(tx: Tx, nodeId: string) {
     const found = await tx.execute<{ kept: boolean }>(sql`
         select exists (
             select 1 from drive_kept_keys k join drive_nodes n on n.id = k.node_id
-            where n.id = ${input.nodeId} and k.key_epoch = n.key_epoch and not k.frozen
+            where n.id = ${nodeId} and k.key_epoch = n.key_epoch and not k.frozen
         ) as kept
     `);
     return found.rows[0]!.kept;

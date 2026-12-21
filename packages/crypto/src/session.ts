@@ -1142,6 +1142,11 @@ type BaseResults = {
         looks: LookVerdict[];
         /* The folders whose keys this walk has by now, for the server to leave out of the next look. */
         had: { nodeId: string; keyEpoch: number; changeSeq: number }[];
+        /*
+         * Those of the items whose envelope opens nothing as the drive is now, and whose key no ordinary
+         * move puts back either (judgeKept).
+         */
+        shut: string[];
     };
     driveVerify: { nodes: DriveVerifiedNode[] };
     driveVerifyAs: { nodes: DriveVerifiedNode[] };
@@ -3670,6 +3675,12 @@ export function createCryptoSession() {
                 }
                 return {
                     looks: judged.looks,
+                    shut: judged.verdicts.flatMap((verdict) =>
+                        judged.present.has(verdict.id) ||
+                        (verdict.do === 'repair' && verdict.key?.back)
+                            ? []
+                            : [verdict.id],
+                    ),
                     // The newest, as many as a look may name.
                     had: [...known.values()].slice(-200).map(({ nodeId, keyEpoch, changeSeq }) => ({
                         nodeId,

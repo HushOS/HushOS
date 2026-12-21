@@ -299,12 +299,15 @@ export async function createTestFamily(input: {
     areas?: number;
     pooled?: boolean;
     areaQuotaBytes?: bigint;
+    /* The ids a client made it with, whose worker has its real keys; its one area is that client's. */
+    made?: { groupId: string; idSeed: string; area: { id: string; idSeed: string } };
 }) {
-    const id = randomUUID();
+    const { made } = input;
+    const id = made?.groupId ?? randomUUID();
     const seed = () => randomBytes(16).toString('base64url');
     await db.insert(groups).values({
         id,
-        idSeed: seed(),
+        idSeed: made?.idSeed ?? seed(),
         kind: 'family',
         name: 'The Family',
         creatorUserId: input.organizerId,
@@ -337,7 +340,13 @@ export async function createTestFamily(input: {
     for (let index = 0; index < (input.areas ?? 1); index++) {
         const [area] = await db
             .insert(workspaces)
-            .values({ ownerKind: 'group', groupId: id, areaKind: 'shared', idSeed: seed() })
+            .values({
+                ownerKind: 'group',
+                groupId: id,
+                areaKind: 'shared',
+                idSeed: made?.area.idSeed ?? seed(),
+                ...(made ? { id: made.area.id } : {}),
+            })
             .returning({ id: workspaces.id });
         await db.insert(workspaceStorage).values({
             workspaceId: area!.id,

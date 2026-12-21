@@ -1083,6 +1083,63 @@ describe('a folder given a dead key by a batch', () => {
             .set({ prevKeyEnvelope: null, prevKeyEpoch: null, prevParentKeyEpoch: null })
             .where(eq(driveNodes.id, from.id));
         expect(await at(owner.userId, fresh)).toBe('unsupported');
+        // Or a kept one of its epoch, as one made since the change began has once it is moved.
+        const kept = { nodeId: from.id, replacedSeq: 1, workspaceId: folder.workspaceId };
+        const row = await rowOf(from.id);
+        await db.insert(driveKeptKeys).values({
+            ...kept,
+            keyEnvelope: garbage(),
+            keyEpoch: row.keyEpoch,
+            parentId: top.id,
+            parentKeyEpoch: row.parentKeyEpoch,
+            byOther: true,
+            repaired: false,
+        });
+        expect(await at(carol.userId, fresh)).toBe('unsupported');
+        expect(await at(owner.userId, fresh)).toBe('ok');
+    });
+
+    test('a name a container of the release before left behind is no later change’s', async () => {
+        const { folder, top } = await family();
+        const from = await folder.folder(top, 'From');
+        const first = await start(folder, from);
+        const { status, now } = await first.send(from, top, { by: carol.userId });
+        expect(status).toBe('ok');
+        const {
+            prevMetadataKeyEpoch,
+            prevMetadataVersion,
+            prevMetadataEnvelope,
+            prevMetadataSignerId,
+            prevMetadataSignature,
+        } = await rowOf(from.id);
+        expect(await first.finish()).toBe(true);
+        const run = await start(folder, from);
+        await run.rekey(now, top);
+        // That container's finish cleared the previous key alone, and its batch saved no name.
+        await db
+            .update(driveNodes)
+            .set({
+                prevMetadataKeyEpoch,
+                prevMetadataVersion,
+                prevMetadataEnvelope,
+                prevMetadataSignerId,
+                prevMetadataSignature,
+            })
+            .where(eq(driveNodes.id, from.id));
+        const { page } = await look(folder, [from], { topKey: top.key });
+        expect(page.items[0]!.nameBefore ?? null).toBeNull();
+        const before = await rowOf(from.id);
+        expect(before.metadataEnvelope).not.toEqual(prevMetadataEnvelope);
+        expect(await run.freeze(from)).toBe('ok');
+        // Neither in the place of the name it has, nor beside it.
+        const after = await rowOf(from.id);
+        expect(after.metadataEnvelope).toEqual(before.metadataEnvelope);
+        expect(after.prevMetadataEnvelope).toBeNull();
+        const names = await db
+            .select()
+            .from(driveKeptNames)
+            .where(eq(driveKeptNames.nodeId, from.id));
+        expect(names).toEqual([]);
     });
 
     test('a share the dead key was sealed to falls behind, and ends', async () => {
