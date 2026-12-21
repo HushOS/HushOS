@@ -87,7 +87,7 @@ fun NotificationsSection() {
     fun turnOn(target: String) = scope.launch {
         val outcome = withContext(Dispatchers.IO) {
             runCatching {
-                if (!PushTokens.allowed(context)) throw PushNotifications.Refused("Notifications are off for HushOS. Turn them on in Settings, then try again.")
+                if (!PushTokens.allowed(context)) throw PushNotifications.Refused("Turn on notifications for HushOS in Settings, then try again.")
                 PushNotifications.register(context, PushTokens.token(context), target)
             }
         }
@@ -100,7 +100,7 @@ fun NotificationsSection() {
         val target = relay
         if (granted && target != null) turnOn(target)
         else {
-            problem = "Notifications are off for HushOS. Turn them on in Settings, then try again."
+            problem = "Turn on notifications for HushOS in Settings, then try again."
             phone = false
             busy = false
         }

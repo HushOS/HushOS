@@ -179,7 +179,7 @@ class PushRegistrar(
             status = connection.responseCode
             text = (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
         } catch (error: java.io.IOException) {
-            throw PushNotifications.Refused("HushOS couldn’t reach its push relay. Check your connection, then try again.")
+            throw PushNotifications.Refused("This phone couldn’t sign up for notifications. Try again later.")
         } finally {
             connection.disconnect()
         }
@@ -187,7 +187,7 @@ class PushRegistrar(
         val handle = json?.optString("handle").orEmpty()
         val secret = json?.optString("deleteSecret").orEmpty()
         val whole = runCatching { base64urlDecode(handle).size == 32 && base64urlDecode(secret).size == 32 }.getOrDefault(false)
-        if (status != 200 || !whole) throw PushNotifications.Refused("The push relay didn’t take this phone. Try again later.")
+        if (status != 200 || !whole) throw PushNotifications.Refused("This phone couldn’t sign up for notifications. Try again later.")
         return handle to secret
     }
 

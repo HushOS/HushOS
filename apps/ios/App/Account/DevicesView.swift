@@ -47,7 +47,7 @@ struct DevicesView: View {
                 }
                 Section {
                     if others.isEmpty {
-                        Text("No other devices are signed in.").foregroundStyle(Alpine.inkMuted)
+                        Text("No other devices").foregroundStyle(Alpine.inkMuted)
                     }
                     ForEach(others) { device in
                         row(device)
@@ -63,7 +63,7 @@ struct DevicesView: View {
                         Button("Remove all other devices", role: .destructive) { removingOthers = true }
                             .foregroundStyle(Alpine.danger).alpineRow()
                     } footer: {
-                        Text("They’re signed out at once and need your password to sign in again.")
+                        Text("They’ll need your password to sign in again.")
                     }
                 }
             }
@@ -89,7 +89,7 @@ struct DevicesView: View {
             }
             .disabled(password.isEmpty)
         } message: {
-            Text("It’s signed out at once, but files already on it may stay there. If it was lost or stolen, change your password too.")
+            Text("This signs out the device. Files already on it may stay. If it’s lost or stolen, change your password too.")
         }
         .alert("Remove all other devices?", isPresented: $removingOthers) {
             SecureField("Your password", text: $password).textContentType(.password)
@@ -101,7 +101,7 @@ struct DevicesView: View {
             }
             .disabled(password.isEmpty)
         } message: {
-            Text("They’re signed out at once, but files already on them may stay there. If one was lost or stolen, change your password too.")
+            Text("Files already on them may stay. If one is lost or stolen, change your password too.")
         }
     }
 
