@@ -978,6 +978,13 @@ export const driveRotations = pgTable(
         targetEpoch: integer('target_epoch').notNull(),
         startedBy: uuid('started_by'),
         startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+        /*
+         * Whether it is being walked now: when it started, a batch of it last landed, or a device last
+         * asked for its work; and how many asks since it started or a batch last landed. Only the first
+         * few move `walked_at` (drive.ts, rotationAsked).
+         */
+        walkedAt: timestamp('walked_at', { withTimezone: true }).notNull().defaultNow(),
+        walkAsks: smallint('walk_asks').notNull().default(0),
         finishedAt: timestamp('finished_at', { withTimezone: true }),
     },
     (table) => [

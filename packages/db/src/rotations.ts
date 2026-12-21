@@ -8,6 +8,8 @@ import {
     currentSigningKey,
     lockWorkspace,
     nextChangeSeq,
+    rotationAsked,
+    rotationLanded,
     selectNodes,
     signerOf,
     walk,
@@ -113,6 +115,8 @@ export async function startRotationIn(tx: Tx, input: StartRotationInput) {
             nodeId: input.nodeId,
             targetEpoch,
             startedBy: input.startedBy,
+            // By this server's clock, as every later stamp is.
+            walkedAt: new Date(),
         })
         .returning({
             id: driveRotations.id,
@@ -434,8 +438,11 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
     `);
     const page = result.rows.slice(0, limit);
     const last = page.at(-1);
+    const nodes = await workNodes(tx, page);
+    // Asked for before every batch: the change is being walked (underUnrotatedParent).
+    await rotationAsked(tx, input.workspaceId, input.rootId);
     return {
-        nodes: await workNodes(tx, page),
+        nodes,
         nextCursor: result.rows.length > limit && last ? { depth: last.depth, id: last.id } : null,
     };
 }
@@ -764,6 +771,7 @@ export async function rotateNodeIn(
                 changeSeq,
             })
             .where(eq(driveNodes.id, item.id));
+        await rotationLanded(tx, input.workspaceId, input.rootId);
         return 'ok';
     }
     const rotated = item.rotated!;
@@ -1103,6 +1111,7 @@ export async function rotateNodeIn(
                 sql`${driveLinks.keyEpoch} < ${input.targetEpoch}`,
             ),
         );
+    await rotationLanded(tx, input.workspaceId, input.rootId);
     return 'ok';
 }
 
