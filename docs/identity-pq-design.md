@@ -6,7 +6,7 @@ Production holds mostly test accounts (owner, 2026-10-15), so this ships as one 
 
 ## Why, and what it fixes
 
-Confidentiality is already post-quantum: contents, names and keys are sealed with 256-bit symmetric keys, and shares, group seals and reports with X25519 and ML-KEM-768. Authenticity is not. One Ed25519 key, which is public, decides whose keys a person's contacts trust. Someone who could break Ed25519 could, without touching a device:
+Confidentiality is already post-quantum: contents, names and keys are sealed with 256-bit symmetric keys, and shares, group seals and reports with X25519 and ML-KEM-768. The exception is an account whose password can be guessed: OPAQUE's OPRF is on ristretto255, so whoever can break it can test password guesses offline from one sign-in reply, and with a copy of the database a right guess opens the account key. Authenticity is not. One Ed25519 key, which is public, decides whose keys a person's contacts trust. Someone who could break Ed25519 could, without touching a device:
 
 - **forge an identity succession**, moving a contact's pin to their own keys, so new shares are sealed to them;
 - **forge the KEM binding.** The ML-KEM key is vouched for only by an Ed25519 signature, and the words cover only X25519 and Ed25519; swapping it while breaking X25519 defeats hybrid sealing for new shares;
@@ -226,7 +226,7 @@ Because every account will already hold an ML-DSA key and every pin will already
 ## 8. Out of scope
 
 - **The recovery reset signature** (`signRecoveryReset`) uses a classical key derived from the recovery phrase. It authenticates a reset request to the server, which already controls access, and forging it gives no keys: the root stays wrapped under the phrase. It moves to ML-DSA with the next recovery format.
-- **OPAQUE, TLS and the device unlock bundle** are authentication or symmetric wrapping, not signatures people rely on.
+- **OPAQUE, TLS and the device unlock bundle** are authentication or symmetric wrapping, not signatures people rely on. OPAQUE also guards the password wrap of the account key, so its break matters to confidentiality too (see "Why, and what it fixes").
 - **Links and reports** carry no identity signatures.
 
 ## 9. Tests that must exist

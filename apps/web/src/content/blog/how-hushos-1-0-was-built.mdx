@@ -44,7 +44,7 @@ So we started over. Every item on that list is one of the rules above.
 
 ## Under sharing, search and reports
 
-- **Shares between accounts** are sealed with X25519 and ML-KEM-768 together. Opening one needs both private halves, so a copy of the database taken today stays shut even if a quantum computer later breaks X25519. [The details have their own post](/blog/post-quantum-sharing).
+- **Shares between accounts** are sealed with X25519 and ML-KEM-768 together. Opening one needs both private halves, so breaking X25519 later, with a quantum computer, isn't enough to open one in a copy of the database taken today. [The details have their own post](/blog/post-quantum-sharing).
 - **Search and tags** run in the browser, over names the device has already unlocked. No query leaves it. Tags are sealed to the workspace and never written on a file, which is why the people you share with cannot see them.
 - **Reports** work by escrow: when someone with access reports an item, their browser seals that item's key to the operators' identity keys. That is the only path by which an operator ever reads content, and it is opened by a person who had legitimate access. A report snapshots what was shared and holds the bytes, and copies of reported material can go to a separate, write-once store that the application itself cannot delete from.
 - **No addresses are logged** for people who upload, share or report, and nothing is scanned, because nothing can be.

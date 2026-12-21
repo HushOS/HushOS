@@ -312,7 +312,7 @@ export const comparisons: Comparison[] = [
         ],
         ours: [
             'The server is open too, not just the apps. You can run a complete HushOS for your family or team on a machine you own, for free.',
-            'Sharing with people is sealed to keys your device remembers and you can check by comparing twelve words, so a swapped key is caught, and it is post-quantum: a copy of our database taken today stays shut to a quantum computer later.',
+            'Sharing with people is sealed to keys your device remembers and you can check by comparing twelve words, so a swapped key is caught, and it is post-quantum: breaking the older of its two locks with a quantum computer later isn’t enough to open a share.',
             'There is nothing to learn. One phrase to keep safe at sign-up, and then it is just a drive.',
             'A family plan holds up to 20 people, not 6, with one pool of storage for everyone.',
         ],
