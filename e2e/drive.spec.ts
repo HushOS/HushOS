@@ -412,7 +412,7 @@ test('a taken name can also be kept under another name or skipped, once or for t
     // Skip, applied to the rest of the drop: one dialog, nothing uploads.
     await input.setInputFiles([samples.files.markdown, samples.files.text]);
     await expect(dialog(page)).toContainText('“notes.md” is already here');
-    await expect(dialog(page)).toContainText('1 other file');
+    await expect(dialog(page)).toContainText('Do the same for the other one');
     await dialog(page).getByRole('radio', { name: /Skip/ }).click();
     await dialog(page).getByRole('checkbox').click();
     await dialog(page).getByRole('button', { name: 'Continue' }).click();

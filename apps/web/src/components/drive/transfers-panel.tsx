@@ -84,7 +84,7 @@ function useOffline() {
 /* What went wrong, said as what to do about it. */
 function failure(item: { error: string | null; errorCode?: string | null }) {
     if (item.errorCode === 'unavailable' || isNetworkFailure(item.error)) return OFFLINE_WORDS;
-    return item.error ?? 'This didn’t finish. Retry, or remove it from the list.';
+    return item.error ?? 'This didn’t finish. Retry, or remove it.';
 }
 
 function statusLine(item: UploadItem, offline: boolean) {

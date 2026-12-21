@@ -12,8 +12,8 @@ import UIKit
 /* What a row says when something went wrong, and why. */
 enum TransferWords {
     static let network = "Couldn’t reach HushOS. Check your connection, then retry."
-    static let keep = "Couldn’t update the copy on this phone. Retry, or keep it again later."
-    static let repeated = "This kept failing. Retry, or remove it from the list."
+    static let keep = "This phone’s copy didn’t update. Retry, or keep it again later."
+    static let repeated = "This didn’t finish. Retry, or remove it."
     static let signedOut = "Sign in again to finish this."
     static let gone = "The file isn’t there any more. Pick it again."
     static let noRoom = "Not enough room for this file."
@@ -22,8 +22,8 @@ enum TransferWords {
 
     /* Keep on this phone, for a folder some of which doesn't open here. */
     static func keptWithout(_ count: Int, in folder: String) -> String {
-        count == 1 ? "One item in “\(folder)” can’t be read here, so it isn’t on this phone."
-            : "\(count) items in “\(folder)” can’t be read here, so they aren’t on this phone."
+        count == 1 ? "One item in “\(folder)” can’t be kept here."
+            : "\(count) items in “\(folder)” can’t be kept here."
     }
 
     static func reason(_ error: Error) -> String {

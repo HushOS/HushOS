@@ -3330,12 +3330,12 @@ test.describe.serial('moving between My files and a family folder', () => {
         await location.getByRole('button', { name: 'Places' }).click({ timeout: 60_000 });
         await dialog.getByRole('button', { name: 'Family', exact: true }).click();
         await expect(location.locator('[aria-current=location]')).toHaveText('Family');
-        // Said before it starts: what a move to another place loses, and what it costs.
+        // Said before it starts: what a move to another place loses.
         const notice = dialog.locator('[data-move-across]');
         await expect(notice).toContainText(
-            'Only the current version of each file moves; earlier versions are deleted.',
+            'Only the current version of each file moves. Earlier versions are deleted.',
         );
-        return { dialog, notice };
+        return { dialog };
     }
 
     async function storage() {
@@ -3369,8 +3369,7 @@ test.describe.serial('moving between My files and a family folder', () => {
         await ada.page.goto('/app/drive');
         await upload(ada, 'stays.txt', 'Not moving\n');
         await upload(ada, 'recipe.txt', 'Jollof, for eight\n');
-        const { dialog, notice } = await moveToFamilyFolder('recipe.txt');
-        await expect(notice).toContainText('It needs free space in Family for the copy');
+        const { dialog } = await moveToFamilyFolder('recipe.txt');
         await dialog.getByRole('button', { name: 'Move here' }).click();
         await expect(dialog).toHaveCount(0, { timeout: 60_000 });
         // Done when it leaves My files, as the person sees it, and nothing more is on its way.
@@ -3416,8 +3415,7 @@ test.describe.serial('moving between My files and a family folder', () => {
         await expect.poll(async () => (await storage()).usedBytes).not.toBe('0');
         await ada.page.reload();
         const before = { api: (await storage()).usedBytes, shown: await meter.innerText() };
-        const { dialog, notice } = await moveToFamilyFolder('budget.txt');
-        await expect(notice).toContainText('It uses no more of the family’s storage.');
+        const { dialog } = await moveToFamilyFolder('budget.txt');
         await dialog.getByRole('button', { name: 'Move here' }).click();
         await expect(dialog).toHaveCount(0, { timeout: 60_000 });
         // Done when it leaves My files, as the person sees it, and nothing more is on its way.

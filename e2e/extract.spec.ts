@@ -454,7 +454,7 @@ test('a cancel leaves in the Trash, not deleted, a folder in which another tab s
         .click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Stop' }).click();
     await expect(transfers(page)).toContainText(
-        'Cancelled. What was made is in the Trash, not deleted, since it may have changed.',
+        'Cancelled. It may have changed, so it’s in the Trash, not deleted.',
         { timeout: 60_000 },
     );
     await page.unrouteAll({ behavior: 'ignoreErrors' });

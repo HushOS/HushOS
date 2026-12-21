@@ -126,8 +126,7 @@ function LinkPage() {
                                 This link no longer works
                             </h1>
                             <p className="text-sm text-muted-foreground">
-                                Whoever shared it turned it off, or it reached its end date. Ask
-                                them for a new link.
+                                It was turned off or has ended. Ask for a new link.
                             </p>
                         </Card>
                     ) : opened ? (
@@ -190,9 +189,7 @@ function NewHere() {
                         New to HushOS?
                     </h2>
                     <p className="text-sm leading-relaxed text-pretty text-muted-foreground">
-                        It’s private storage that works like the drive you already use. This was
-                        locked on a device before it reached us. The key is in the link, with its
-                        password if it has one, so we can’t open it unless someone reports it.
+                        HushOS is private storage. This was locked before it reached us, so we can only open it if someone reports it.
                     </p>
                 </div>
                 {/* Back to this link after signing up, key and all, as Sign in does. */}
@@ -279,8 +276,7 @@ function MissingKey() {
                 This link is incomplete
             </h1>
             <p className="text-sm text-muted-foreground">
-                The end of the link is missing, usually because it was cut off while copying. Paste
-                the whole link, or the part after the # if it was sent separately.
+                The end of the link is missing. Paste the whole link.
             </p>
             <form
                 className="flex w-full gap-2 pt-2 text-left"
@@ -325,9 +321,6 @@ function Opening() {
         <Card>
             <Spinner className="size-6 text-primary" />
             <h1 className="text-[22px] font-extrabold tracking-[-0.02em]">Opening the link</h1>
-            <p className="text-sm text-muted-foreground">
-                This takes a moment on a slow connection.
-            </p>
         </Card>
     );
 }
@@ -383,7 +376,7 @@ function Unlock({
                     This link couldn’t be opened
                 </h1>
                 <p className="text-sm text-muted-foreground">
-                    Check your connection and try again. If it keeps happening, ask for a new link.
+                    Check your connection, or ask for a new link.
                 </p>
                 <p className="text-[13px] text-muted-foreground">{error}</p>
                 <Button
@@ -405,7 +398,7 @@ function Unlock({
                 This link has a password
             </h1>
             <p className="text-sm text-muted-foreground">
-                Whoever shared it set one. Ask them if you don’t have it.
+                Ask whoever shared it for the password.
             </p>
             <form
                 className="flex w-full flex-col gap-3 pt-2 text-left"
@@ -587,7 +580,7 @@ function LinkContents({ opened }: { opened: Opened }) {
                         )}
                         {listing.data && rows.length === 0 && (
                             <p className="px-5 py-16 text-center text-[15px] text-muted-foreground">
-                                Nothing in this folder.
+                                This folder is empty
                             </p>
                         )}
                         {rows.length > 0 && (

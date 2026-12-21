@@ -142,7 +142,7 @@ async function fileSystemSink(file: { name: string }) {
 function blobSink(file: { name: string; size: number | null }): DownloadSink {
     if (file.size !== null && file.size > BLOB_LIMIT)
         throw new Error(
-            'This browser cannot stream downloads to disk, and the file is too large to hold in memory.',
+            'This file is too large to download in this browser. Try another.',
         );
     const parts: Uint8Array[] = [];
     let total = 0;
@@ -150,7 +150,7 @@ function blobSink(file: { name: string; size: number | null }): DownloadSink {
         async write(chunk) {
             total += chunk.byteLength;
             if (total > BLOB_LIMIT)
-                throw new Error('This download grew too large to hold in memory in this browser.');
+                throw new Error('This file is too large to download in this browser. Try another.');
             parts.push(chunk.slice());
         },
         async close() {

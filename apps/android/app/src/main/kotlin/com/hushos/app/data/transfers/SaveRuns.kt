@@ -325,7 +325,7 @@ class SaveRunJournal(val file: File, internal val epoch: Epoch = account) {
 /* The journal is there but can't be read or made sense of: nothing is written over it. */
 class SaveJournalUnreadable(cause: Throwable) : java.io.IOException("This device’s record of saves couldn’t be read.", cause)
 
-class SaveRecordNotUpdated : Exception("This was saved, but this device couldn’t update its record of it. Try again.")
+class SaveRecordNotUpdated : Exception("Saved, but this device’s record didn’t update. Try again.")
 
 /* finish() refused while a folder, file or version is still on its way (waiting()): ask again once it is in. The web's RunBusy. */
 class RunBusy : Exception("Some results are still being saved.")
@@ -470,7 +470,7 @@ sealed class VersionSaved {
 
 object SaveRuns {
     const val NO_ROOM = "There isn’t enough room for this. Nothing was saved."
-    const val NO_ROOM_SHARED = "There isn’t enough room in this shared folder for this. Nothing was saved."
+    const val NO_ROOM_SHARED = "There isn’t enough room in this shared folder. Nothing was saved."
     const val CANCELLED = "Cancelled. Nothing was saved."
     const val FAILED = "This couldn’t be saved, so nothing was kept."
     const val UNRECORDED = "This device couldn’t keep a record of this save."
@@ -485,10 +485,10 @@ object SaveRuns {
     }
 
     /* A re-look (after a key change) or a begin that named another folder or workspace than the run's (the web's DESTINATION_CHANGED). */
-    const val DESTINATION_CHANGED = "HushOS answered with a different folder than the one this was going to. Nothing was uploaded there."
+    const val DESTINATION_CHANGED = "HushOS answered with a different folder, so nothing was uploaded."
 
     /* A result asked into a folder of another workspace than the run's: refused, nothing made (the web's OUTSIDE_RUN). */
-    const val OUTSIDE_RUN = "This is saved in another Drive than the rest. Save it on its own."
+    const val OUTSIDE_RUN = "Save this one on its own."
 
     /* This process: a row another launch left is interrupted, one of this launch's is a live run's. */
     val launch: String = UUID.randomUUID().toString()
@@ -513,15 +513,15 @@ object SaveRuns {
         // New files or folders that may still be there (LEFT), or out of reach. The row is kept, but no screen of the app asks
         // about it yet (interrupted): what was made stays until the person deletes it, and that is what is said. A family
         // manager's pause kept the clean-up from them: said as such.
-        val left = if (held && remains == SaveCleanup.LEFT) " Changes are paused in this family, so what was made is still there. You can delete it once changes are allowed again."
+        val left = if (held && remains == SaveCleanup.LEFT) " Changes are paused in this family, so what was made is still there."
         else when (remains) {
-            SaveCleanup.LEFT -> " Some of what was made may still be there or in the Trash. Delete it yourself if you don’t want it."
-            SaveCleanup.NO_ACCESS -> " Some of what was made may still be there, and you can no longer remove it."
+            SaveCleanup.LEFT -> " Some of it may be left, here or in the Trash. Delete it if you don’t need it."
+            SaveCleanup.NO_ACCESS -> " Some of it may still be there, and you can’t change that folder any more."
             // After a sign-out: what may stay with nothing more to ask.
             SaveCleanup.NOTHING -> " Some of what was made may still be there."
-            SaveCleanup.KEPT_IN_TRASH -> " What was made is in the Trash, not deleted, since it may have changed."
-            SaveCleanup.UNCHECKED_IN_TRASH -> " What was made is in the Trash, not deleted, since HushOS couldn’t check what’s in it."
-            SaveCleanup.PUT_BACK -> " Some of what was made was put back from the Trash, so it’s still there."
+            SaveCleanup.KEPT_IN_TRASH -> " It may have changed, so it’s in the Trash, not deleted."
+            SaveCleanup.UNCHECKED_IN_TRASH -> " HushOS couldn’t check it, so it’s in the Trash, not deleted."
+            SaveCleanup.PUT_BACK -> " Some of it was put back from the Trash."
             else -> ""
         }
         val opening = when (reason) {

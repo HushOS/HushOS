@@ -50,8 +50,8 @@ public struct ItemsLeftOut: WordedError, Equatable {
     public init(of folder: String, count: Int) { (self.folder, self.count) = (folder, count) }
 
     public var errorDescription: String? {
-        count == 1 ? "One item in “\(folder)” can’t be read here, so it wasn’t copied. Everything else was."
-            : "\(count) items in “\(folder)” can’t be read here, so they weren’t copied. Everything else was."
+        count == 1 ? "One item in “\(folder)” couldn’t be copied. Everything else was."
+            : "\(count) items in “\(folder)” couldn’t be copied. Everything else was."
     }
 
     /*
