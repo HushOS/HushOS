@@ -226,12 +226,9 @@ export function FamilyPage({
     return (
         <SettingsPage className="flex-1" data-family-tab={tab}>
             <PageHeader
-                title={
-                    <span className="flex min-w-0 items-center gap-3">
-                        <PersonAvatar name={family} seed={groupId} />
-                        <span className="min-w-0">{family}</span>
-                    </span>
-                }
+                // Beside the title, not in it: a title is read as its words alone.
+                back={<PersonAvatar name={family} seed={groupId} className="mr-2" />}
+                title={family}
             >
                 {tab === 'folders' && offered && view && (
                     <Button
