@@ -190,7 +190,7 @@ export function CheckScene() {
                                 />
                                 <CheckCard
                                     title="Check it’s Sam"
-                                    description={`Ask Sam to open ${FAMILY} and choose Check it’s Maya beside your name. If the twelve words on both screens match, you’ve checked each other.`}
+                                    description={`Ask Sam to choose Check it’s Maya beside your name in ${FAMILY}. If the words match on both screens, you’ve checked each other.`}
                                     reading={s.reading}
                                     open={s.open}
                                     target="match"

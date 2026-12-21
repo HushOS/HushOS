@@ -90,11 +90,7 @@ export function TagsView({
         <div className="flex flex-1 flex-col">
             <PageHeader
                 title="Tags"
-                description={
-                    several || checking
-                        ? undefined
-                        : 'Only you see your tags. People you share with don’t.'
-                }
+                description={several || checking ? undefined : 'Only you see your tags.'}
             >
                 <Button onClick={() => setCreating(true)}>
                     <PlusIcon />

@@ -122,9 +122,7 @@ export function lapsedEndsWords(
     const several = plans.length > 1;
     const names = `${plans.map((plan) => planWord(plan.name)).join(' and ')} ${several ? 'plans' : 'plan'}`;
     const how = several ? 'which give nothing now' : standingWords(plans[0]!.standing);
-    const after = several
-        ? 'Nothing of them is refunded: no part of them is in use.'
-        : 'Nothing of it is refunded: no part of it is in use.';
+    const after = 'Nothing is refunded.';
     return goer.you
         ? `The ${names} for ${family}, which you pay for and ${how}, ${several ? 'end' : 'ends'} at once when you leave. ${after}`
         : `${goer.name} pays for the ${names} for ${family}, ${how}. ${several ? 'They end' : 'It ends'} at once when they’re removed. ${after}`;
@@ -204,8 +202,7 @@ export function placesOf(
  * a discounted family is told the figure is before it, never a wrong total.
  */
 export { TAX_LINE } from '@/lib/billing/plans';
-export const TAX_ON_CHARGES =
-    'Before any discount. Plus tax where it applies; Polar adds it to each charge.';
+export const TAX_ON_CHARGES = 'Before any discount, plus tax where it applies.';
 
 /*
  * How much of the plan this person sees: the payer, a `billing` holder, or

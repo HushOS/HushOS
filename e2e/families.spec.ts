@@ -407,7 +407,7 @@ test.describe.serial('two people', () => {
             'data-variant',
             'outline',
         );
-        await expect(sam.page.getByText('Maya lets you in from the family’s page.')).toBeVisible();
+        await expect(sam.page.getByText('Maya needs to let you in.')).toBeVisible();
         await letThemIn(maya, sam, family);
         await expectNotVerified(maya, sam);
         await expectNotVerified(sam, maya);
@@ -554,7 +554,7 @@ test.describe.serial('two people', () => {
         await openFamilyPage(sam, '/app/family', family);
         const mayaSide = await openCheck(maya, sam);
         await expect(mayaSide).toContainText(
-            'Ask Sam to open Lindqvist family and choose Check it’s Maya beside your name.',
+            'Ask Sam to choose Check it’s Maya beside your name in Lindqvist family.',
         );
         const samSide = await openCheck(sam, maya);
         const mayaWords = await words(mayaSide.locator('[data-kind=pair-code]'));
@@ -564,7 +564,7 @@ test.describe.serial('two people', () => {
         // Sam says they don't match: what to do, and nothing saved on either side.
         await samSide.getByRole('button', { name: 'They don’t match' }).click();
         await expect(samSide).toContainText(
-            'These don’t match. Make sure you’re both in Lindqvist family, reload, and compare again. If they still don’t match, ask Maya to help.',
+            'These don’t match. Reload on both sides and compare again. If they still don’t match, ask Maya to help.',
         );
         await samSide.getByRole('button', { name: 'Done' }).click();
         await expectNotVerified(sam, maya);
@@ -1570,7 +1570,7 @@ test.describe.serial('a member’s account changes', () => {
         await expect(notice).toBeVisible({ timeout: 120_000 });
         await expect(notice).toContainText('Sam’s account changed');
         await expect(notice).toContainText(
-            'This happens when someone starts their HushOS account over. Continue to give Sam the family folders again.',
+            'This happens when someone starts their account over. Continue to give Sam the family folders again.',
         );
         // Calm: never the alarm colour; Continue the blue button, the check beside it.
         await expect(notice).not.toHaveAttribute('data-variant', 'destructive');
@@ -1738,9 +1738,7 @@ test.describe.serial('a member’s account changes', () => {
         await create.getByLabel('Name').fill('Photos');
         await create.getByRole('button', { name: 'Create folder' }).click();
         await expect(
-            create.getByText(
-                'Update HushOS to do this. Reload the page to get the latest version.',
-            ),
+            create.getByText('Reload the page to update HushOS, then try again.'),
         ).toBeVisible({ timeout: 90_000 });
         expect(
             answers.filter((answer) => /\/api\/groups\/[0-9a-f-]+\/areas$/.test(answer.path)),
@@ -2182,7 +2180,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
 
         await billing.getByRole('button', { name: 'Add places' }).click();
         const dialog = maya.page.getByRole('dialog', { name: 'Add places' });
-        await expect(dialog).toContainText('Each place past the 4 included is $1.50 a month.');
+        await expect(dialog).toContainText('Each extra place is $1.50 a month.');
         await expect(dialog).toContainText('Charged now$0.96');
         await dialog.getByRole('button', { name: 'More' }).click();
         // Truncated once over the raise, not per place.
@@ -2212,7 +2210,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         await billing.getByRole('button', { name: 'Change plan' }).click({ timeout: 60_000 });
         await change.getByText('Family Plus · 800 GB').click();
         await expect(change.locator('[data-tier-over]')).toContainText(
-            'Your family stores 900 GB, more than Family Plus’s 800 GB. Free at least 100 GB before changing to it.',
+            'Your family stores 900 GB. Free at least 100 GB to change to Family Plus.',
         );
         await expect(change.getByRole('button', { name: /^Change on / })).toBeDisabled();
         await change.getByRole('button', { name: 'Cancel' }).click();
@@ -2260,7 +2258,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
             await dialog.getByRole('button', { name: 'More' }).click();
             await dialog.getByRole('button', { name: 'Add 2 places' }).click();
             await expect(dialog).toContainText(
-                'Your bank wants you to confirm this payment. The places open once you do.',
+                'Confirm this payment with your bank. The places open then.',
             );
             // The card has caught up with the held raise, so this is after the summary changed.
             await expect(billing).toContainText('2 places wait for the bank');
@@ -2271,9 +2269,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         await expect(dialog).toContainText('Then$44 a month');
         // Only the raise the bank holds: no room left to offer, nor the limit it was made under.
         await expect(dialog).not.toContainText(/can add up to/i);
-        await expect(dialog).toContainText(
-            'Before any discount. Plus tax where it applies; Polar adds it to each charge.',
-        );
+        await expect(dialog).toContainText('Before any discount, plus tax where it applies.');
         await expect(dialog.getByRole('button', { name: 'Confirm with your bank' })).toBeVisible();
         await expect(dialog.getByRole('button', { name: /^Add / })).toHaveCount(0);
         await maya.page.screenshot({ path: test.info().outputPath('raise-to-limit-confirm.png') });
@@ -2322,12 +2318,12 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         await expect(dialog).toHaveCount(0);
         // The held charge is still findable: the page's notice sends the payer to the portal.
         await expect(maya.page.locator('[data-plan-notice="places-waiting"]')).toContainText(
-            'Your bank hasn’t confirmed the charge for 1 place yet',
+            '1 place opens once your bank confirms the charge.',
         );
 
         await billing.getByRole('button', { name: 'Add places' }).click();
         await expect(dialog.getByRole('button', { name: 'Add 1 place' })).toBeEnabled();
-        await expect(dialog).not.toContainText('Your bank wants you to confirm this payment.');
+        await expect(dialog).not.toContainText('Confirm this payment with your bank.');
         await expect(dialog.getByRole('button', { name: 'Confirm with your bank' })).toHaveCount(0);
         await expect(dialog.getByRole('button', { name: 'More' })).toBeEnabled();
         await dialog.getByRole('button', { name: 'Cancel' }).click();
@@ -2364,7 +2360,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
             await billing.getByRole('button', { name: 'Change plan' }).click({ timeout: 60_000 });
             await change.getByRole('button', { name: 'Change to Family Max' }).click();
             await expect(change).toContainText(
-                'Your bank wants you to confirm this payment. The plan changes once you do.',
+                'Confirm this payment with your bank. The plan changes then.',
             );
             // The page has caught up with the held upgrade, so this is after the summary changed.
             await expect(maya.page.locator('[data-plan-notice="upgrade-waiting"]')).toBeVisible();
@@ -2494,9 +2490,9 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         await expect(add).toContainText(bankStep);
         // Nobody has seen Polar apply a raise it refused this way once confirmed: no promise.
         await expect(add).toContainText(
-            'Your bank wants you to confirm this payment. If the places don’t open after you confirm, add them again.',
+            'Confirm this payment with your bank. If the places don’t open, add them again.',
         );
-        await expect(add).not.toContainText('The places open once you do.');
+        await expect(add).not.toContainText('The places open then.');
         const unrelated = oneMore(live());
         answer = unrelated;
         await refocus();
@@ -2726,7 +2722,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         const ending = maya.page.locator('[data-plan-notice="ending"]');
         await expect(ending).toContainText('The family’s plan ends on', { timeout: 60_000 });
         await expect(ending).toContainText(
-            'After that, nobody can upload to the family folders, and everyone’s own files count against their own storage again. Nothing is deleted.',
+            'After that, nobody can add to the family folders, and everyone uses their own storage. Nothing is deleted.',
         );
         const billing = maya.page.locator('[data-family-plan="billing"]');
         await expect(billing.getByRole('button', { name: 'Card and invoices' })).toBeVisible();
@@ -2818,7 +2814,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         // 2 TB less the 300 GB the family stores.
         await expect(usage.locator('[data-usage-free]')).toHaveText('Free1.71 TB');
         await expect(
-            maya.page.getByText('Each person’s own files, rounded up to the whole GB.'),
+            maya.page.getByText('Each person’s own files, rounded up to the GB.'),
         ).toBeVisible();
         // One format for a manager: no exact total beside the rounded rows.
         await expect(usage.locator('[data-usage-total]')).toHaveCount(0);
@@ -2846,7 +2842,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         );
         await expect(
             maya.page.getByText(
-                `The people who manage ${family} see only how much your files take, rounded up to the whole GB.`,
+                'Managers see only how much your files take, rounded up to the GB.',
             ),
         ).toBeVisible();
     });
@@ -3244,7 +3240,7 @@ test.describe.serial('deleting a family folder', () => {
         await ida.page.getByRole('menuitem', { name: 'Delete family folder' }).click();
         const confirm = ida.page.getByRole('alertdialog', { name: 'Delete “Photos”?' });
         await expect(confirm).toContainText('can’t be restored');
-        await expect(confirm).toContainText('anyone who kept copies or keys keeps them');
+        await expect(confirm).toContainText('Copies people kept stay with them.');
         const deleted = ida.page.waitForResponse(
             (response) =>
                 response.request().method() === 'POST' &&
@@ -3629,7 +3625,7 @@ test.describe.serial('one view for a family member, with one pool', () => {
         const dialog = rosa.page.getByRole('dialog', { name: 'Create a family' });
         const gib = Number(plus.quotaBytes) / 1024 ** 3;
         await expect(dialog).toContainText(
-            `You pay for ${tier}, ${gib >= 1024 ? `${gib / 1024} TB` : `${gib} GB`} for everyone’s own files and the family folders`,
+            `You pay for ${tier}, ${gib >= 1024 ? `${gib / 1024} TB` : `${gib} GB`} for the whole family`,
         );
         await dialog.getByLabel('Name').fill(family);
         await dialog.getByRole('button', { name: 'Create and pay' }).click();
@@ -3754,7 +3750,7 @@ test.describe.serial('one view for a family member, with one pool', () => {
         await theo.page.getByRole('menuitem', { name: 'Leave family' }).click();
         const leave = theo.page.getByRole('alertdialog', { name: `Leave ${family}?` });
         await expect(leave.locator('[data-leave-storage="fits"]')).toHaveText(
-            /^Your files take \S+ \S+\. After you leave they count against the \S+ \S+ you have of your own\.$/,
+            /^Your files take \S+ \S+ of your own \S+ \S+\.$/,
         );
         await leave.getByRole('button', { name: 'Cancel' }).click();
 

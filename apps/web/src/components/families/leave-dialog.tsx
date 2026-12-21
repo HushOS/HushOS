@@ -61,8 +61,8 @@ export function LeaveDialog({
     const ownLine = !own
         ? null
         : over
-          ? `Your files take ${formatSpace(own.usedBytes)}. After you leave you have ${formatQuota(own.allowanceBytes)} of your own: you’ll be able to open and download everything, but not upload, until you make room or choose a plan.`
-          : `Your files take ${formatSpace(own.usedBytes)}. After you leave they count against the ${formatQuota(own.allowanceBytes)} you have of your own.`;
+          ? `Your files take ${formatSpace(own.usedBytes)}, more than your own ${formatQuota(own.allowanceBytes)}. You can still open them, but not upload until you make room.`
+          : `Your files take ${formatSpace(own.usedBytes)} of your own ${formatQuota(own.allowanceBytes)}.`;
 
     async function leave() {
         setBusy(true);
@@ -82,15 +82,14 @@ export function LeaveDialog({
                     title: `You left ${family}`,
                     description:
                         own && over
-                            ? `Your files take more than the ${formatQuota(own.allowanceBytes)} you have of your own, so uploads are off until you make room or choose a plan.`
+                            ? `Your files take more than your own ${formatQuota(own.allowanceBytes)}. Make room or choose a plan to upload.`
                             : undefined,
                 });
             else
                 toast.add({
                     type: 'error',
                     title: `You left ${family}, but this device kept some of it`,
-                    description:
-                        'HushOS couldn’t clear the family’s keys and saved records on this device. Lock or sign out to clear them.',
+                    description: 'Lock or sign out to clear the rest from this device.',
                 });
             onOpenChange(false);
             await afterMembershipChange(queryClient, userId);
@@ -119,7 +118,7 @@ export function LeaveDialog({
                     <AlertDialogTitle>Leave {family}?</AlertDialogTitle>
                     <AlertDialogDescription>
                         {alone
-                            ? `You’re the only one in ${family}, so leaving ends it and you lose the family folders.`
+                            ? `You’re the only one in ${family}. Leaving ends it, and you lose the family folders.`
                             : 'You’ll lose the family folders.'}
                     </AlertDialogDescription>
                 </AlertDialogHeader>

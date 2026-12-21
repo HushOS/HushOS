@@ -58,12 +58,12 @@ export function joinInFamilyCopy(yours: string, invitedTo: string, expiresAt: st
         day: 'numeric',
         month: 'long',
     });
-    return `You’re in ${yours}. To join ${invitedTo}, leave yours first, from its page. This invitation stays open until ${until}.`;
+    return `You’re in ${yours}. Leave it first to join ${invitedTo}. This invitation stays open until ${until}.`;
 }
 
 /* Create a family, for someone waiting to join one (accepted, not let in yet). */
 export const createWhileWaitingCopy = (family: string | null) =>
-    `You’re joining ${family ?? 'a family'} already. Decline that invitation first, then you can create your own.`;
+    `You’re joining ${family ?? 'a family'} already. Decline that invitation to create your own.`;
 
 /* Create a family, for someone already in one. */
 export const createInFamilyCopy = (yours: string) =>
@@ -81,14 +81,18 @@ function numberField(data: unknown, key: string) {
  * clients do (plan steps 6 and 7), so a change waits until a manager has.
  */
 export function leftDueCopy(data: unknown, ctx: CopyContext = {}) {
+    return `${leftWho(data, ctx)} left the family. A manager must finish that before anyone joins or roles change.`;
+}
+
+/* The people a left-due names, joined: "Sam", "Sam and Someone". */
+export function leftWho(data: unknown, ctx: CopyContext = {}) {
     const ids = (data as { userIds?: unknown } | null)?.userIds;
     const names = Array.isArray(ids)
         ? ids
               .filter((id): id is string => typeof id === 'string')
               .map((id) => ctx.names?.[id] ?? 'Someone')
         : [];
-    const who = list(names.length ? names : ['Someone']);
-    return `${who} left the family. A manager needs to finish that before anyone can join or roles change.`;
+    return list(names.length ? names : ['Someone']);
 }
 
 /* A refusal's sentence: a definite 4xx with a code. */
@@ -120,15 +124,15 @@ export function refusalCopy(
                 case 'no-plan':
                     return `Choose a plan for ${ctx.family ?? 'this family'} before letting anyone in.`;
                 case 'payer':
-                    return `Every place in the plan for ${family} is taken. Ask the person who pays for it to add a place.`;
+                    return `Every place in ${family} is taken. Ask the person who pays to add one.`;
                 case 'cap':
                     return `The plan for ${family} allows no more members.`;
                 case 'canceling':
-                    return `The plan for ${family} is set to end, so nobody new can join. Resume it under Billing first.`;
+                    return `The plan for ${family} is ending, so nobody can join. Resume it first.`;
                 case 'declined':
-                    return 'Your bank declined the charge for another place. Nothing was charged and nobody was let in.';
+                    return 'Your bank declined the charge. Nothing was charged and nobody was let in.';
                 case 'confirm':
-                    return 'Your bank wants you to confirm the charge for another place. Confirm it, then let them in again.';
+                    return 'Confirm the charge for another place with your bank, then let them in again.';
                 case 'payment':
                     return 'The payment for another place didn’t go through. Nobody was let in.';
                 case 'busy':
@@ -136,7 +140,7 @@ export function refusalCopy(
                 case 'upgrade-waiting':
                     return 'Confirm the plan change with your bank first, then let them in.';
                 case 'changed':
-                    return 'The charge went through but the plan changed at the same time. Refresh to see your places.';
+                    return 'The charge went through, but the plan changed too. Refresh to see your places.';
             }
             const used = numberField(data, 'used');
             const limit = numberField(data, 'limit');
@@ -147,12 +151,12 @@ export function refusalCopy(
         case 'no-plan':
             // The invitee of a family whose plan lapsed, or a manager inviting or making a folder.
             return data && typeof data === 'object' && (data as { invitee?: unknown }).invitee
-                ? `Nobody new can join ${ctx.family ?? 'this family'} right now. Ask whoever invited you; this invitation works again once there’s a plan.`
-                : `Choose a plan for ${ctx.family ?? 'this family'} first. Until it has one, nobody can be invited and no family folders can be made.`;
+                ? `Nobody can join ${ctx.family ?? 'this family'} until it has a plan. Then this invitation works again.`
+                : `Choose a plan for ${ctx.family ?? 'this family'} first, to invite people and make family folders.`;
         case 'in-family': {
             // Let them in: the newcomer's other family is never named to this one.
             if (stringField(data, 'reason') === 'newcomer')
-                return 'They’ve joined another family since they accepted. They can join yours once they leave it.';
+                return 'They’ve joined another family. They can join yours once they leave it.';
             if (stringField(data, 'reason') === 'waiting')
                 return createWhileWaitingCopy(familyField(data)?.name ?? null);
             const yours = familyField(data);
@@ -162,19 +166,19 @@ export function refusalCopy(
         }
         case 'pool-full':
             // No figure: managers learn only that the newcomer's files are more than what's free.
-            return 'Their files don’t fit in the family’s free space. Free up space or move to a bigger plan, then let them in.';
+            return 'Their files don’t fit in the family’s free space. Free up space or choose a bigger plan first.';
         case 'organizer':
             return ORGANIZER_FIRST;
         // The payer of a live plan can't leave or be removed until it is cancelled, under Billing
         // on this page (through the billing portal). Removing them names them; leaving doesn't.
         case 'payer':
             return ctx.person
-                ? `${ctx.person} pays for the family’s plan. They can cancel it under Billing on this page; then you can remove them.`
-                : `You pay for the family’s plan. Cancel it under Billing on this page first; the family keeps it until the end of the period.`;
+                ? `${ctx.person} pays for the family’s plan. They must cancel it before you can remove them.`
+                : `You pay for the family’s plan. Cancel it first, under Plan and storage.`;
         case 'last-holder':
             return MANAGER_FIRST;
         case 'unsupported':
-            return 'Update HushOS to do this. Reload the page to get the latest version.';
+            return 'Reload the page to update HushOS, then try again.';
         case 'forbidden':
             return 'Only someone who manages the family can do that.';
         case 'email-mismatch':
@@ -191,12 +195,12 @@ export function refusalCopy(
         case 'document-stale':
             return 'A family folder was changing at the same time. Try again in a moment.';
         case 'root-mid-rotation':
-            return 'A family folder is in the middle of a key change this server can’t account for. Contact the server’s operator.';
+            return 'A family folder is stuck in a key change. Contact the server’s operator.';
         case 'not-rotating':
         case 'area-moved':
             return 'A family folder changed meanwhile. Reload and try again.';
         case 'no-seal':
-            return 'Another manager needs to open the family before you can change it. Try again later.';
+            return 'Another manager needs to open the family first. Try again later.';
         case 'area-limit': {
             const limit = numberField(data, 'limit');
             return limit !== null
@@ -210,7 +214,7 @@ export function refusalCopy(
                 : 'You’ve created as many families as this server allows.';
         }
         case 'grants-due':
-            return 'Someone in the family is still missing a folder’s keys. Try again in a moment.';
+            return 'A folder isn’t ready for everyone yet. Try again in a moment.';
         case 'exists':
             return 'That address already has an open invitation.';
         case 'already-member':
@@ -271,11 +275,11 @@ export function outcomeCopy(outcome: SendOutcome, ctx: CopyContext = {}): string
         case 'refused':
             return refusalCopy(outcome.code, outcome.data, ctx);
         case 'pending':
-            return 'HushOS couldn’t reach the server. This device keeps the change and sends it when it can.';
+            return 'HushOS couldn’t reach the server. It sends this change when it can.';
         case 'awaiting-check':
             return 'This wasn’t sent. Start again.';
         case 'other-keys':
-            return 'This was for keys you no longer have as checked, so it wasn’t sent. Let them in again.';
+            return 'Their account changed, so this wasn’t sent. Let them in again.';
         case 'wiped':
             return 'You’re not in this family any more.';
     }
@@ -302,21 +306,19 @@ export function noticeCopy(
             return [
                 `It names ${what}.`,
                 `HushOS ignored that, so nothing in ${them} was shared or changed.`,
-                `Someone who manages, or managed, ${family} signed it, and the server accepted it.`,
-                'A member list keeps everything it names, so this notice stays.',
-                `Tell the other members of ${family}.`,
+                `Someone who manages, or managed, ${family} signed it. Tell its other members.`,
             ].join(' ');
         }
         case 'admission-dropped':
-            return `An earlier admission of ${person(notice.userId) ?? 'someone waiting to join'} wasn’t sent; let them in again.`;
+            return `${person(notice.userId) ?? 'Someone waiting to join'} wasn’t let in earlier. Let them in again.`;
         case 'record-reset':
-            return `This device’s saved check of ${family} couldn’t be opened, so HushOS checked the family again from the start.`;
+            return `This device lost its saved check of ${family}, so HushOS checked it again.`;
         case 'changes-lost':
             return notice.count === 1
-                ? `A change to ${family} hadn’t reached the server and couldn’t be opened on this device. Make it again.`
-                : `${notice.count} changes to ${family} hadn’t reached the server and couldn’t be opened on this device. Make them again.`;
+                ? `A change to ${family} was lost before it was sent. Make it again.`
+                : `${notice.count} changes to ${family} were lost before they were sent. Make them again.`;
         case 'documents-cleared':
-            return `A family folder’s ${notice.document === 'tags' ? 'tags' : 'settings'} couldn’t be opened while its keys were replaced, and started again empty.`;
+            return `A family folder’s ${notice.document === 'tags' ? 'tags' : 'settings'} couldn’t be opened during a key change, and are now empty.`;
     }
 }
 

@@ -390,7 +390,7 @@ describe('the notice for accounts that changed', () => {
         expect(await screen.findByText('Sam’s account changed')).toBeTruthy();
         expect(
             screen.getByText(
-                'This happens when someone starts their HushOS account over. Continue to give Sam the family folders again.',
+                'This happens when someone starts their account over. Continue to give Sam the family folders again.',
             ),
         ).toBeTruthy();
     });
@@ -401,7 +401,7 @@ describe('the notice for accounts that changed', () => {
         expect(await screen.findByText('Sam’s and Ana’s accounts changed')).toBeTruthy();
         expect(
             screen.getByText(
-                'This happens when someone starts their HushOS account over. Continue to give Sam and Ana the family folders again.',
+                'This happens when someone starts their account over. Continue to give Sam and Ana the family folders again.',
             ),
         ).toBeTruthy();
         expect(screen.getAllByRole('button', { name: 'Continue' })).toHaveLength(1);
@@ -421,7 +421,7 @@ describe('the notice for accounts that changed', () => {
         expect(await screen.findByText('Sam’s, Ana’s and Lee’s accounts changed')).toBeTruthy();
         expect(
             screen.getByText(
-                'This happens when someone starts their HushOS account over. Continue to give Sam, Ana and Lee the family folders again.',
+                'This happens when someone starts their account over. Continue to give Sam, Ana and Lee the family folders again.',
             ),
         ).toBeTruthy();
         await user.click(screen.getByRole('button', { name: 'Continue' }));

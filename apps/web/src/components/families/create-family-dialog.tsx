@@ -190,7 +190,7 @@ export function CreateFamilyDialog({
                     type: 'info',
                     title: 'Saved on this device',
                     description:
-                        'HushOS couldn’t reach the server. It finishes creating the family when it can.',
+                        'HushOS couldn’t reach the server. It creates the family when it can.',
                 });
                 onOpenChange(false);
                 setPending(false);
@@ -217,7 +217,7 @@ export function CreateFamilyDialog({
                         <DialogDescription>
                             {refusal ||
                                 (plan
-                                    ? `You pay for ${familyTierName(plan.plan)}, ${formatQuota(plan.plan.quotaBytes)} for everyone’s own files and the family folders.`
+                                    ? `You pay for ${familyTierName(plan.plan)}, ${formatQuota(plan.plan.quotaBytes)} for the whole family.`
                                     : null)}
                         </DialogDescription>
                     )}
@@ -252,7 +252,7 @@ export function CreateFamilyDialog({
                             role={error ? 'alert' : undefined}
                             className={`text-[13px] ${error ? 'text-destructive' : 'text-muted-foreground'}`}
                         >
-                            {error || 'Everyone you invite sees this name, and so does the server.'}
+                            {error || 'The people you invite and the server see this name.'}
                         </p>
                     </div>
                     <div className="flex justify-end gap-2">

@@ -1,7 +1,6 @@
 import type { FamilyPlan } from '@hushos/billing/api';
 import {
     CANCELLATION_REASONS,
-    FAMILY_MAX_MEMBERS,
     cancellationReasonLabels,
     planTierName,
     spaceOf,
@@ -139,15 +138,7 @@ const roundedLabel = (bytes: string) => (bytes === '0' ? 'Under 1 GB' : formatQu
  * Nobody sees names, counts or types of anyone's files. Shown only while the family has a
  * pool to share (billing on, a live plan).
  */
-export function FamilyStorage({
-    userId,
-    groupId,
-    family,
-}: {
-    userId: string;
-    groupId: string;
-    family: string;
-}) {
+export function FamilyStorage({ userId, groupId }: { userId: string; groupId: string }) {
     const summary = useQuery(familyBillingQueryOptions(userId, groupId));
     const detail = useQuery(familyQueryOptions(userId, groupId));
     // What is free, as the sidebar says it: the server's figure for this pool, which counts
@@ -200,8 +191,8 @@ export function FamilyStorage({
             title="Storage"
             description={
                 usage.members
-                    ? 'Each person’s own files, rounded up to the whole GB.'
-                    : `The people who manage ${family} see only how much your files take, rounded up to the whole GB.`
+                    ? 'Each person’s own files, rounded up to the GB.'
+                    : `Managers see only how much your files take, rounded up to the GB.`
             }
         >
             {usage.members ? (
@@ -316,11 +307,9 @@ function GlanceTop({
                         {paused ? `${name} is paused` : `${name}’s payment didn’t go through`}
                     </AlertTitle>
                     <AlertDescription>
-                        {paused
-                            ? 'The plan is paused, so the family’s storage is empty until it resumes.'
-                            : 'The plan gives no storage until it’s paid or replaced.'}{' '}
-                        Nothing can be added to the family folders, nobody new can join, and your
-                        own files count against your own storage again. Nothing is deleted.{' '}
+                        {paused ? 'Until it resumes' : 'Until it’s paid or replaced'}, nobody can
+                        join or add to the family folders, and your files use your own storage.
+                        Nothing is deleted.{' '}
                         {who ? `${who} can sort it out.` : 'The organizer can sort it out.'}
                     </AlertDescription>
                 </Alert>
@@ -333,7 +322,7 @@ function GlanceTop({
                 <AlertTitle>No family plan right now</AlertTitle>
                 <AlertDescription>
                     {empty
-                        ? `Nobody new can join ${family}, and nothing can be added to the family folders, until there’s a plan.`
+                        ? `Until there’s a plan, nobody can join ${family} or add to the family folders.`
                         : `Nobody new can join ${family} until there’s a plan.`}{' '}
                     {who ? `${who} can choose one.` : 'The organizer can choose one.'}
                 </AlertDescription>
@@ -444,7 +433,7 @@ function PlanTop(props: Inner) {
                 <Alert variant={gaveUp ? 'warning' : 'info'}>
                     <AlertDescription>
                         {gaveUp
-                            ? 'Your payment is still being finished. Refresh in a minute; nothing is charged twice.'
+                            ? 'Your payment isn’t finished yet. Refresh in a minute; you’re not charged twice.'
                             : 'Finishing your payment…'}
                     </AlertDescription>
                 </Alert>
@@ -459,13 +448,11 @@ function PlanTop(props: Inner) {
             return (
                 <div data-plan-notice="overdue">
                     <Alert variant="destructive">
-                        <AlertTitle>
-                            The last payment for the family’s plan didn’t go through
-                        </AlertTitle>
+                        <AlertTitle>The family’s last payment didn’t go through</AlertTitle>
                         <AlertDescription>
                             {payerYou
-                                ? 'Update the card in Card and invoices, under Billing, to keep it.'
-                                : `${payerName ?? 'The person who pays for it'} needs to update the card to keep it.`}
+                                ? 'Update your card in Card and invoices, under Plan and storage, to keep the plan.'
+                                : `${payerName ?? 'The person who pays for it'} needs to update the card to keep the plan.`}
                         </AlertDescription>
                     </Alert>
                 </div>
@@ -476,10 +463,10 @@ function PlanTop(props: Inner) {
                     <Alert>
                         <AlertTitle>The family’s plan ends on {ends}</AlertTitle>
                         <AlertDescription>
-                            After that, nobody can upload to the family folders, and everyone’s own
-                            files count against their own storage again. Nothing is deleted.{' '}
+                            After that, nobody can add to the family folders, and everyone uses
+                            their own storage. Nothing is deleted.{' '}
                             {payerYou
-                                ? 'To keep it, choose Resume plan under Billing.'
+                                ? 'Resume it under Plan and storage.'
                                 : `${payerName ?? 'The person who pays for it'} can resume it before then.`}
                         </AlertDescription>
                     </Alert>
@@ -490,10 +477,8 @@ function PlanTop(props: Inner) {
                 <div data-plan-notice="upgrade-waiting">
                     <Alert variant="warning">
                         <AlertDescription>
-                            Your bank hasn’t confirmed the charge for{' '}
-                            {tierName({ name: live.productName })} yet. It starts once it does:
-                            confirm it in Card and invoices, under Billing. Until then the family
-                            keeps the storage it has.
+                            {tierName({ name: live.productName })} starts once your bank confirms
+                            the charge. Confirm it in Card and invoices, under Plan and storage.
                         </AlertDescription>
                     </Alert>
                 </div>
@@ -503,8 +488,9 @@ function PlanTop(props: Inner) {
                 <div data-plan-notice="places-waiting">
                     <Alert variant="warning">
                         <AlertDescription>
-                            Your bank hasn’t confirmed the charge for {places(waiting)} yet. They
-                            open once it does: confirm it in Card and invoices, under Billing.
+                            {places(waiting)} {waiting === 1 ? 'opens' : 'open'} once your bank
+                            confirms the charge. Confirm it in Card and invoices, under Plan and
+                            storage.
                         </AlertDescription>
                     </Alert>
                 </div>
@@ -523,11 +509,11 @@ function PlanTop(props: Inner) {
         const next = actions.choosePlan
             ? payerYou
                 ? paused
-                    ? `Resume it in Card and invoices, or choose a plan below, which ends ${name} first.`
-                    : `Choose a plan below; that ends ${name} first. If Card and invoices offers to retry the payment, that restores ${name}.`
+                    ? 'Resume it in Card and invoices, or choose a plan below.'
+                    : 'Retry the payment in Card and invoices, if it offers to, or choose a plan below.'
                 : paused
-                  ? `Choose a plan below; that ends ${name} first, and you pay for the family from then on. ${payer} can resume it instead.`
-                  : `Choose a plan below; that ends ${name} first, and you pay for the family from then on. ${payer} can instead retry the payment in Card and invoices, if it offers to.`
+                  ? `${payer} can resume it. Or choose a plan below, and you pay from then on.`
+                  : `${payer} can retry the payment. Or choose a plan below, and you pay from then on.`
             : payerYou
               ? paused
                   ? 'Resume it in Card and invoices.'
@@ -542,12 +528,9 @@ function PlanTop(props: Inner) {
                         {paused ? `${name} is paused` : `${name}’s payment didn’t go through`}
                     </AlertTitle>
                     <AlertDescription>
-                        {paused
-                            ? 'The plan is paused, so the family’s storage is empty until it resumes.'
-                            : 'The plan gives no storage until it’s paid or replaced.'}{' '}
-                        Nothing can be added to the family folders, nobody new can join, and
-                        everyone’s own files count against their own storage again. Nothing is
-                        deleted. {next}
+                        {paused ? 'Until it resumes' : 'Until it’s paid or replaced'}, nobody can
+                        join or add to the family folders, and everyone uses their own storage.
+                        Nothing is deleted. {next}
                     </AlertDescription>
                     {actions.portal && (
                         <AlertAction>
@@ -569,7 +552,7 @@ function PlanTop(props: Inner) {
                     <AlertTitle>The family’s plan ended on {formatDay(state.endedAt)}</AlertTitle>
                     <AlertDescription>
                         {emptyPool
-                            ? 'Nobody can upload to the family folders, and nobody new can join, until it’s renewed. Until then, everyone’s own files count against their own storage.'
+                            ? 'Until it’s renewed, nobody can join or add to the family folders, and everyone uses their own storage.'
                             : 'Nobody new can join until it’s renewed.'}{' '}
                         Nothing has been deleted.{' '}
                         {actions.choosePlan
@@ -591,7 +574,7 @@ function PlanTop(props: Inner) {
                 <AlertTitle>No family plan right now</AlertTitle>
                 <AlertDescription>
                     {emptyPool
-                        ? `Nobody new can join ${family}, and nothing can be added to the family folders, until there’s a plan.`
+                        ? `Until there’s a plan, nobody can join ${family} or add to the family folders.`
                         : `Nobody new can join ${family} until there’s a plan.`}{' '}
                     {roles.includes('billing')
                         ? 'No family plans are on sale right now.'
@@ -680,7 +663,7 @@ function ChoosePlan({ userId, groupId, summary, renewing }: Inner & { renewing?:
         if (!endLapsed && lapsed && lapsedName) {
             setConfirming({
                 plan,
-                words: `This ends ${lapsedName} now, even if you don’t finish the checkout. ${lapsed.standing === 'paused' ? 'It is paused.' : 'Its payment didn’t go through.'} Then Polar’s checkout opens.`,
+                words: `This ends ${lapsedName} now, even if you don’t finish the checkout.`,
             });
             return;
         }
@@ -913,7 +896,7 @@ function PlanSection(props: Inner) {
             cue('success');
             toast.add({
                 type: 'success',
-                title: `The family’s plan stays on ${tierName({ name: live.productName })}`,
+                title: `The family stays on ${tierName({ name: live.productName })}`,
             });
         } catch (cause) {
             cue('error');
@@ -962,9 +945,7 @@ function PlanSection(props: Inner) {
         <SettingsGroup
             title="Billing"
             description={
-                access === 'billing'
-                    ? 'Only the person who pays for the plan can change it.'
-                    : undefined
+                access === 'billing' ? 'Only the person who pays can change it.' : undefined
             }
         >
             <div data-family-plan="billing" id="billing" className="flex scroll-mt-4 flex-col">
@@ -1162,7 +1143,6 @@ function PlanSection(props: Inner) {
                     groupId={groupId}
                     family={family}
                     planName={tierName({ name: live.productName })}
-                    quotaBytes={live.quotaBytes}
                     ends={ends}
                     open={cancelling}
                     onOpenChange={setCancelling}
@@ -1191,7 +1171,6 @@ function CancelFamilyPlanDialog({
     groupId,
     family,
     planName,
-    quotaBytes,
     ends,
     open,
     onOpenChange,
@@ -1200,7 +1179,6 @@ function CancelFamilyPlanDialog({
     groupId: string;
     family: string;
     planName: string;
-    quotaBytes: string;
     ends: string;
     open: boolean;
     onOpenChange: (open: boolean) => void;
@@ -1234,10 +1212,8 @@ function CancelFamilyPlanDialog({
                 <DialogHeader>
                     <DialogTitle>Cancel the plan for {family}?</DialogTitle>
                     <DialogDescription>
-                        The family keeps {planName} and {formatQuota(quotaBytes)} until {ends}.
-                        After that, nothing new can be added to the family folders, and everyone’s
-                        own files count against their own storage again. Nothing is deleted, and you
-                        can resume the plan until then.
+                        The family keeps {planName} until {ends}. After that, nobody can add to the
+                        family folders, and everyone uses their own storage. Nothing is deleted.
                     </DialogDescription>
                 </DialogHeader>
                 <div className="flex flex-col gap-1.5">
@@ -1611,7 +1587,7 @@ function AddPlacesDialog({
                     <DialogTitle>Add places</DialogTitle>
                     <DialogDescription>
                         {price
-                            ? `Each place past the ${live.includedMembers} included is ${formatMoney(price.perMember, price.currency)} ${per[interval]}. You pay now for the rest of this period.`
+                            ? `Each extra place is ${formatMoney(price.perMember, price.currency)} ${per[interval]}. You pay now for the rest of this period.`
                             : 'You pay now for the rest of this period.'}
                     </DialogDescription>
                 </DialogHeader>
@@ -1639,16 +1615,14 @@ function AddPlacesDialog({
                 <p className="text-[13px] text-muted-foreground">
                     {TAX_ON_CHARGES}
                     {/* Once the bank holds the raise, the step says only what it holds. */}
-                    {!confirmUrl &&
-                        range &&
-                        ` A family has at most ${currentPlan(summary)?.maxMembers ?? FAMILY_MAX_MEMBERS} members, so you can add up to ${places(range.max)}.`}
+                    {!confirmUrl && range && ` You can add up to ${places(range.max)}.`}
                 </p>
                 {confirmUrl && (
                     <Alert variant="warning">
                         <AlertDescription>
                             {kept
-                                ? 'Your bank wants you to confirm this payment. The places open once you do.'
-                                : 'Your bank wants you to confirm this payment. If the places don’t open after you confirm, add them again.'}
+                                ? 'Confirm this payment with your bank. The places open then.'
+                                : 'Confirm this payment with your bank. If the places don’t open, add them again.'}
                         </AlertDescription>
                     </Alert>
                 )}
@@ -1804,8 +1778,7 @@ function ChangePlanDialog({
                 <DialogHeader>
                     <DialogTitle>Change plan</DialogTitle>
                     <DialogDescription>
-                        A bigger plan starts now. A smaller one starts when the plan renews on{' '}
-                        {ends}, and nothing is refunded. Places stay as they are.
+                        A bigger plan starts now. A smaller one starts on {ends}, with no refund.
                     </DialogDescription>
                 </DialogHeader>
                 <RadioGroup
@@ -1881,22 +1854,20 @@ function ChangePlanDialog({
                 {chosen.over > 0n && summary.storage && (
                     <Alert variant="warning" data-tier-over>
                         <AlertDescription>
-                            Your family stores {spaceOf(BigInt(summary.storage.usedBytes))}, more
-                            than {tierName(chosen.plan)}’s {spaceOf(BigInt(chosen.plan.quotaBytes))}
-                            . Free at least {spaceOf(chosen.over, 'up')} before changing to it.
+                            Your family stores {spaceOf(BigInt(summary.storage.usedBytes))}. Free at
+                            least {spaceOf(chosen.over, 'up')} to change to {tierName(chosen.plan)}.
                         </AlertDescription>
                     </Alert>
                 )}
                 <p className="text-[13px] text-muted-foreground">
                     {chosen.direction === 'up'
-                        ? `The difference for the rest of this period is charged to the family’s card now. ${TAX_ON_CHARGES}`
+                        ? `The family’s card is charged the difference for this period now. ${TAX_ON_CHARGES}`
                         : TAX_ON_CHARGES}
                 </p>
                 {confirmUrl && (
                     <Alert variant="warning">
                         <AlertDescription>
-                            Your bank wants you to confirm this payment. The plan changes once you
-                            do.
+                            Confirm this payment with your bank. The plan changes then.
                         </AlertDescription>
                     </Alert>
                 )}
@@ -1997,8 +1968,8 @@ function RemovePlacesDialog({ groupId, summary, open, onOpenChange, onDone }: Di
                 <DialogHeader>
                     <DialogTitle>Remove places at renewal</DialogTitle>
                     <DialogDescription>
-                        From {ends}, the family’s plan has fewer places. Nothing is refunded and
-                        nobody is removed. Nobody new can take the places you remove, starting now.
+                        The places go on {ends}, with no refund. Nobody new can take them from now
+                        on.
                     </DialogDescription>
                 </DialogHeader>
                 <Stepper
@@ -2064,10 +2035,10 @@ export function SeatNote({
     return (
         <p className="text-sm text-muted-foreground" data-seat-note={note.kind}>
             {note.kind === 'bank'
-                ? `Your bank hasn’t confirmed the charge for the last places yet. ${first} can be let in once it does.`
+                ? `${first} can be let in once your bank confirms the last places.`
                 : note.kind === 'keep'
-                  ? `Every place is taken. Letting ${first} in keeps one of the places you’re removing on ${formatDay(note.from)}, with nothing charged now.`
-                  : `Every place is taken. Letting ${first} in adds one: ${formatMoney(note.now.amount, note.now.currency)} now, then ${formatMoney(note.perMember, note.now.currency)} ${interval}, before any discount and plus tax where it applies.`}
+                  ? `Letting ${first} in keeps a place you’re removing on ${formatDay(note.from)}. Nothing is charged now.`
+                  : `Letting ${first} in adds a place: ${formatMoney(note.now.amount, note.now.currency)} now, then ${formatMoney(note.perMember, note.now.currency)} ${interval}, before any discount, plus tax where it applies.`}
         </p>
     );
 }
@@ -2129,7 +2100,7 @@ export function SeatHelp({
             <p>
                 {reason === 'canceling'
                     ? `${payer} pays for the family and can resume the plan.`
-                    : `${payer} pays for the family and can add a place under Billing.`}
+                    : `${payer} pays for the family and can add a place.`}
             </p>
         ) : null;
     else if ((reason === 'confirm' || reason === 'upgrade-waiting') && url)
@@ -2141,7 +2112,7 @@ export function SeatHelp({
         );
     // Set to end: the payer resumes it here first.
     else if (reason === 'canceling' && payerYou)
-        body = <p>Resume the plan under Billing first; then they can join.</p>;
+        body = <p>Resume the plan first, under Plan and storage.</p>;
     // A declined or unconfirmed charge, or an upgrade still to confirm, is fixed with the card:
     // the portal is the step, a button.
     else if (

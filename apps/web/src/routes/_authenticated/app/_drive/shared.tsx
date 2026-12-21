@@ -221,7 +221,7 @@ function WithMe() {
         return (
             <EmptyState
                 title="Nothing shared with you yet"
-                body="When someone shares a folder or file with you, it shows up here."
+                body="What people share with you shows up here."
             />
         );
     const files = shares.data.flatMap((share) =>
@@ -551,10 +551,7 @@ function ByMe() {
                 link,
                 window.location.origin,
             );
-            if (!url)
-                throw new Error(
-                    'This link was made before links could be shown again. Make a new one.',
-                );
+            if (!url) throw new Error('This older link can’t be shown again. Make a new one.');
             await copySecret(url);
             cue('success', { volume: 0.4 });
             toast.add({ type: 'success', title: 'Link copied' });
@@ -574,7 +571,7 @@ function ByMe() {
         return (
             <EmptyState
                 title="You haven’t shared anything yet"
-                body="Choose Share on any folder or file to let someone open it."
+                body="Choose Share on a file or folder."
             />
         );
     const items = outgoingItems(mine.data);
@@ -640,7 +637,7 @@ function ByMe() {
                             {stopping?.kind === 'link'
                                 ? `Anyone who has it can’t open “${displayName(stopping.link.node)}” any more.`
                                 : stopping
-                                  ? `${stopping.share.grantee.name} can’t open it in HushOS any more, but copies they downloaded stay with them.`
+                                  ? `${stopping.share.grantee.name} can’t open it in HushOS any more. Copies they downloaded stay with them.`
                                   : ''}
                         </AlertDialogDescription>
                     </AlertDialogHeader>

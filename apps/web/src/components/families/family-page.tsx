@@ -67,7 +67,7 @@ import { leaveBlocker } from '@/lib/families/family-leave';
 import { useFamilyWork } from '@/lib/families/family-work';
 import type { GroupSummary } from '@/lib/groups/api';
 import type { GroupNotice } from '@/lib/groups/context';
-import { errorCopy, leftDueCopy } from '@/lib/groups/copy';
+import { errorCopy, leftDueCopy, leftWho } from '@/lib/groups/copy';
 import { authError } from '@/lib/platform/form';
 
 /*
@@ -356,7 +356,7 @@ export function FamilyPage({
                         <Alert variant="warning">
                             <AlertTitle>You’re not in {family} any more</AlertTitle>
                             <AlertDescription>
-                                What this device kept of the family has been cleared.
+                                What this device kept of it is cleared.
                             </AlertDescription>
                         </Alert>
                     )}
@@ -364,16 +364,15 @@ export function FamilyPage({
                         <Alert variant="warning" data-own-entry="wrong">
                             <AlertTitle>{family} has your account wrong on this device</AlertTitle>
                             <AlertDescription>
-                                Ask someone who manages the family to check it’s you, from the
-                                family’s page.
+                                Ask someone who manages the family to check it’s you.
                             </AlertDescription>
                         </Alert>
                     )}
                     {!ownWrong && ownBehind && (
                         <Alert variant="info" data-own-entry="behind">
                             <AlertDescription>
-                                {family} still has your account as it was before you updated it. A
-                                manager’s device catches up the next time they open the family.
+                                {family} still has your old account. That updates the next time a
+                                manager opens the family.
                             </AlertDescription>
                         </Alert>
                     )}
@@ -390,13 +389,16 @@ export function FamilyPage({
                     )}
                     {markLeft.length > 0 && (
                         <Alert variant="warning" data-left-due>
-                            <AlertTitle>{leftDueCopy({ userIds: markLeft }, { names })}</AlertTitle>
+                            <AlertTitle>
+                                {leftWho({ userIds: markLeft }, { names })} left the family
+                            </AlertTitle>
                             <AlertDescription>
+                                Until that’s finished, nobody can join and roles can’t change.{' '}
                                 {manager
                                     ? work.running
-                                        ? 'HushOS is finishing it on this device now.'
-                                        : 'HushOS finishes it on this device the next time it checks the family.'
-                                    : 'A manager’s device finishes it the next time they open the family.'}
+                                        ? 'HushOS is finishing it now.'
+                                        : 'HushOS tries again by itself.'
+                                    : 'It finishes the next time a manager opens the family.'}
                             </AlertDescription>
                         </Alert>
                     )}
@@ -718,7 +720,7 @@ export function FamilyPlanTab() {
                 roles={summary.roles}
                 onCheckoutSeen={() => undefined}
             />
-            <FamilyStorage userId={userId} groupId={groupId} family={family} />
+            <FamilyStorage userId={userId} groupId={groupId} />
         </Sections>
     );
 }

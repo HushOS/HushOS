@@ -193,8 +193,8 @@ function JoinFamily() {
                     title={waiting}
                     body={
                         only
-                            ? `${only} lets you in from the family’s page. This page updates when you’re in.`
-                            : `Someone who manages ${family} lets you in from the family’s page. This page updates when you’re in.`
+                            ? `${only} needs to let you in. This page updates by itself.`
+                            : `Someone who manages ${family} needs to let you in. This page updates by itself.`
                     }
                     className="flex-1 justify-center"
                 >

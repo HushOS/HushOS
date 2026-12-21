@@ -619,9 +619,8 @@ function PendingRow({
                                     className="flex flex-col items-start gap-2 rounded-xl bg-warning-soft px-3.5 py-3 text-sm text-foreground"
                                 >
                                     <p>
-                                        An earlier Let them in for {first} hasn’t reached the
-                                        server, and it was made before {first}’s account changed.
-                                        Drop it and let {first} in again.
+                                        An earlier Let them in for {first} wasn’t sent, and {first}
+                                        ’s account has changed since. Drop it and start again.
                                     </p>
                                     <Button
                                         variant="outline"
@@ -1310,7 +1309,7 @@ export function ChangedMembers({
                 </AlertTitle>
                 <AlertDescription>
                     <p>
-                        This happens when someone starts their HushOS account over. Continue to give{' '}
+                        This happens when someone starts their account over. Continue to give{' '}
                         {namesInWords(whos)} the family folders again.
                     </p>
                     <div className="mt-3 flex flex-wrap gap-2">
@@ -1332,7 +1331,7 @@ export function stageFailure(staged: StageOutcome, ctx: Parameters<typeof outcom
             ? `${ctx?.family ?? 'The family'} looks different on this device.`
             : `Couldn’t check ${ctx?.family ?? 'the family'}. Try again.`;
     if (staged.status === 'nothing') return null;
-    return 'An earlier change to this person is still waiting to be sent. Try again from Let them in.';
+    return 'An earlier change to them hasn’t been sent yet. Try Let them in again.';
 }
 
 function RoleConfirm({
@@ -1356,7 +1355,7 @@ function RoleConfirm({
         },
         stop: {
             title: `Stop ${who} managing the family?`,
-            body: `${who} stays in ${family} and keeps the family folders, but can’t change who’s in it any more.`,
+            body: `${who} keeps the family folders, but can’t change who’s in ${family} any more.`,
             action: 'Stop managing',
         },
         organizer: {

@@ -184,9 +184,7 @@ export function FamilySpaceView({
             <div className="px-5 sm:px-8">
                 <Alert variant="warning">
                     <AlertTitle>You’re not in {family} any more</AlertTitle>
-                    <AlertDescription>
-                        What this device kept of the family has been cleared.
-                    </AlertDescription>
+                    <AlertDescription>What this device kept of it is cleared.</AlertDescription>
                 </Alert>
             </div>
         );

@@ -141,7 +141,7 @@ function People() {
         <div className="flex flex-1 flex-col">
             <PageHeader
                 title="Contacts"
-                description="People you share with. Add someone by the email they use for HushOS."
+                description="Add someone by the email they use for HushOS."
                 back={
                     // Up to Shared, whose button leads here.
                     <Link
