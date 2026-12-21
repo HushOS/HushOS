@@ -227,7 +227,7 @@ fun SheetRow(label: String, icon: ImageVector, danger: Boolean = false, enabled:
 }
 
 @Composable
-private fun SheetDivider() = HorizontalDivider(Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S1), color = Alpine.colors.divider)
+internal fun SheetDivider() = HorizontalDivider(Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S1), color = Alpine.colors.divider)
 
 /*
  * The item sheet, from a row's ⋮ or a long press on a tile: the same items, in the same order and words, as
@@ -992,7 +992,7 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
                     value = query, onValueChange = { query = it }, placeholder = "Find or add a tag",
                     leadingIcon = { Icon(Icons.Outlined.Search, null, tint = alpine.inkMuted) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { add() }),
-                    modifier = Modifier.weight(1f),
+                    fill = alpine.fill, modifier = Modifier.weight(1f),
                 )
                 FilledTonalButton(enabled = typed.isNotEmpty() && read != null, onClick = add, modifier = Modifier.padding(start = AlpineSpace.S2).height(FieldHeight)) { Text("Add") }
             }

@@ -190,7 +190,7 @@ private struct UploadFlow: ViewModifier {
         guard let folderId else { return }
         // Hidden files and folders stay behind, as they do inside a pick: say so rather than add nothing silently.
         if FolderPick.hidden(url.lastPathComponent) {
-            store.notify("“\(url.lastPathComponent)” is a hidden folder, and hidden folders aren’t uploaded.")
+            store.notify("“\(url.lastPathComponent)” is hidden, so it wasn’t uploaded.")
             return
         }
         let ticket = store.begin(.upload, url.lastPathComponent)
@@ -443,11 +443,6 @@ private struct ClashSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {} header: {
-                    Text("A file with this name is already here. What should happen to the one you’re adding?")
-                        .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity).textCase(nil)
-                }
                 Section {
                     option(.replace, "Replace", "Keeps the old one as an earlier version")
                     option(.keepBoth, "Keep both", "Adds this one as “\(free)”")
@@ -545,8 +540,6 @@ struct KeepBothSheet: View {
                         }
                     } header: {
                         SectionTitle(folders.count == 1 ? "New names" : "In “\(here.first?.folderName ?? "")”")
-                    } footer: {
-                        if folder == folders.last { Text("Each file is added under its new name. The ones already here don’t change.") }
                     }
                 }
             }

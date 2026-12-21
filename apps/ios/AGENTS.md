@@ -216,7 +216,8 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 
 ### Home
 
-- Search pill, tags row with a manager, recent files, an Offline section.
+- Tags row whose last chip is Manage, recent files, and On this phone once something is kept.
+- A row leads with where it is (`DriveStore.location`, search's words), asked for in the row itself, so Home doesn't redraw as folder names arrive.
 - No type chips. Search's kind words (`ItemKind` in HushOSKit, the web's split) find "photos", "videos", "documents" and "folders".
 
 ### Files

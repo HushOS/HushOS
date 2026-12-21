@@ -4,6 +4,7 @@ import androidx.compose.runtime.retain.retain
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,13 +24,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Folder
@@ -42,14 +42,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -62,10 +59,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -100,11 +99,12 @@ enum class TypeFilter(val label: String, val kind: ItemKind?) {
 }
 
 /*
- * Where a search hit says it is: for a family folder's item, its family, the family folder and each folder below it down
- * to its own (`family`, top down); otherwise its own folder's name, "Files" for the top.
+ * Where a search hit or a row of Home says it is: for a family folder's item, its family, the family folder and each
+ * folder below it down to its own (`family`, top down); otherwise its own folder's name, "Files" for the top. Null for a
+ * folder whose name isn't known here yet, never "Files" for it.
  */
-fun placeLine(parentId: String?, rootId: String?, family: List<String>?, nameOf: (String) -> String?): String =
-    family?.joinToString(" › ") ?: parentId?.let { if (it == rootId) "Files" else nameOf(it) } ?: "Files"
+fun placeLine(parentId: String?, rootId: String?, family: List<String>?, nameOf: (String) -> String?): String? =
+    family?.joinToString(" › ") ?: if (parentId == null || parentId == rootId) "Files" else nameOf(parentId)
 
 /*
  * Home's page for a folder opened from Recent (`screen`, "folder:<id>"): a family folder's names its workspace too
@@ -152,7 +152,7 @@ private fun TypeChips(value: TypeFilter, onChange: (TypeFilter) -> Unit) {
 }
 
 /*
- * Home: the header, the search bar under it; then what is on this phone, and
+ * Home: the header, the search bar under it; then what is on this phone (once something is), and
  * Recent with the tags under its title (once there is one). Search finds things
  * by kind ("photos"). The + adds into Files, as Files' own does.
  * `screen` is which page of Home is showing: "home", "search", "phone", or
@@ -184,11 +184,6 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
     // Adding from Home goes into Files, with Files' menu, questions and dialogs.
     val add = addInto(model, state, state.rootId, "Files")
     var fabOpen by rememberSaveable { mutableStateOf(false) }
-    DisposableEffect(fabOpen) {
-        model.addMenu(fabOpen)
-        onDispose { if (fabOpen) model.addMenu(false) }
-    }
-    BackHandler(enabled = fabOpen) { fabOpen = false }
     // New folder and the same-name questions look at what is in Files: fetched once the menu opens, if not yet.
     val rootMissing = needsLoad(state.rootId, state.folders, state.loading, state.failedFolders)
     LaunchedEffect(fabOpen, rootMissing) { if (fabOpen && rootMissing) state.rootId?.let { model.refresh(it) } }
@@ -220,7 +215,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
     LaunchedEffect(rows.isNotEmpty()) { if (rows.isNotEmpty()) OpenMarks.firstRows("Recent") }
     val loading = "recents" in state.loading
     val looking = filterTag != null && tagged == null
-    // A brand-new account: nothing anywhere yet, so Home offers the two ways to start instead of an empty Recent.
+    // A brand-new account: nothing anywhere yet, so Home offers the way to start instead of an empty Recent.
     val firstRun = !loading && state.recents.isEmpty() && model.searchesEverything() && model.searchable().isEmpty()
     val heading = filterTag?.name ?: "Recent"
     Scaffold(
@@ -241,18 +236,15 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 88.dp + LocalFootBars.current)) {
                     if (firstRun) {
                         item(key = "first") {
-                            EmptyState("Nothing here yet", "Files you add or change show up here.", modifier = Modifier.padding(top = 40.dp)) {
+                            EmptyState("Nothing here yet", modifier = Modifier.padding(top = 40.dp)) {
                                 Button(onClick = add.pickFiles, modifier = Modifier.fillMaxWidth()) {
                                     Icon(Icons.Outlined.UploadFile, null, modifier = Modifier.padding(end = AlpineSpace.S2)); Text("Upload files")
-                                }
-                                OutlinedButton(onClick = add.pickPhotos, modifier = Modifier.fillMaxWidth()) {
-                                    Icon(Icons.Outlined.PhotoLibrary, null, modifier = Modifier.padding(end = AlpineSpace.S2)); Text("Upload photos")
                                 }
                             }
                         }
                         return@LazyColumn
                     }
-                    item(key = "phone") { OnThisPhoneRow(state) { go("phone") } }
+                    if (state.offline.isNotEmpty() || state.keptFolders.isNotEmpty()) item(key = "phone") { OnThisPhoneRow(state) { go("phone") } }
                     // Recent is the page's section, at the Title size; its tags sit under it.
                     item(key = "heading") {
                         Text(heading, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = alpine.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -261,12 +253,11 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                     // The tags row stays away until there is a tag to show.
                     val placesWithTags = tagPlaces.filter { state.tagsIn(it.workspaceId)?.tags?.isNotEmpty() == true }
                     if (state.tags.tags.isNotEmpty() || placesWithTags.isNotEmpty()) item(key = "tags") {
-                        // One row that scrolls to the screen's edges, label and Manage included, as the board draws it.
+                        // One row that scrolls to the screen's edges, Manage its last chip.
                         Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S4),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2),
                         ) {
-                            Text("Tags", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(end = AlpineSpace.S1))
                             // My files' tags, then each family folder's under its place's name: two lists, never merged.
                             val chip = @Composable { place: String?, tag: com.hushos.app.data.drive.Tag ->
                                 val value = "${place.orEmpty()}|${tag.id}"
@@ -277,7 +268,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                                 Text(place.name, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, modifier = Modifier.padding(start = AlpineSpace.S2, end = AlpineSpace.S1))
                                 for (tag in state.tagsIn(place.workspaceId)?.tags.orEmpty()) chip(place.workspaceId, tag)
                             }
-                            TextButton(onClick = { managingTags = true }) { Text("Manage") }
+                            ManageChip { managingTags = true }
                         }
                     }
                     if ((loading || looking) && rows.isEmpty()) item(key = "loading") { SkeletonRows(4) }
@@ -285,7 +276,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                     if (rows.isEmpty() && !loading && !looking) item(key = "empty") {
                         val name = filterTag?.name
                         if (name != null) EmptyState("Nothing tagged $name", modifier = Modifier.padding(top = AlpineSpace.S6))
-                        else EmptyState("No recent files yet", "Files you add or change show up here.", modifier = Modifier.padding(top = AlpineSpace.S6))
+                        else EmptyState("No recent files yet", modifier = Modifier.padding(top = AlpineSpace.S6))
                     }
                     items(rows, key = { it.id }) { item ->
                         // Offline, a file that isn't on this phone can't open: it dims and says so.
@@ -314,26 +305,39 @@ internal fun rememberTagged(tag: String?, carrying: Set<String>?, find: suspend 
     return found?.filter { carrying?.contains(it.id) == true }
 }
 
-/* The way into the files kept on this phone: always there, with how many and how much room. */
+/* The tags row's last chip: the manager, in the action colour, so it never reads as a tag. */
+@Composable
+private fun ManageChip(onClick: () -> Unit) {
+    val alpine = Alpine.colors
+    val shape = RoundedCornerShape(8.dp)
+    Box(
+        Modifier.heightIn(min = 32.dp).clip(shape).border(1.dp, alpine.field, shape)
+            .clickable(onClickLabel = "Manage tags", role = Role.Button, onClick = onClick).padding(horizontal = AlpineSpace.S3),
+        contentAlignment = Alignment.Center,
+    ) { Text("Manage", style = MaterialTheme.typography.labelLarge, color = alpine.primary, maxLines = 1) }
+}
+
+private fun files(count: Int) = if (count == 1) "1 file" else "$count files"
+
+private fun folders(count: Int) = if (count == 1) "1 folder" else "$count folders"
+
+/* The way into the files kept on this phone, once there are any: how many. What they add up to is on its page (`keptTotal`). */
 @Composable
 private fun OnThisPhoneRow(state: DriveState, onClick: () -> Unit) {
     val alpine = Alpine.colors
-    val entries = state.offline
-    val folders = state.keptFolders.size
-    val detail = if (entries.isEmpty() && folders == 0) "Files you keep here open without a connection" else {
-        val count = if (entries.size == 1) "1 file" else "${entries.size} files"
-        val sizes = entries.mapNotNull { it.size }
-        // The size is left out when an entry never recorded one, rather than understated.
-        listOfNotNull(if (folders == 0) null else if (folders == 1) "1 folder" else "$folders folders", count,
-            if (sizes.size == entries.size) formatBytes(sizes.sum()) else null, "open without a connection").joinToString(" · ")
+    val count = if (state.offline.isEmpty()) folders(state.keptFolders.size) else files(state.offline.size)
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onClick, role = Role.Button).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(36.dp).background(alpine.tint, CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Smartphone, null, tint = alpine.onTint, modifier = Modifier.size(20.dp)) }
+        Text("On this phone", style = MaterialTheme.typography.bodyLarge, color = alpine.ink, modifier = Modifier.weight(1f).padding(horizontal = AlpineSpace.S4))
+        Text(count, style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted)
     }
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(48.dp).background(alpine.tint, CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Smartphone, null, tint = alpine.onTint) }
-        Column(Modifier.weight(1f).padding(start = AlpineSpace.S4)) {
-            Text("On this phone", style = MaterialTheme.typography.bodyLarge, color = alpine.ink)
-            Text(detail, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 2)
-        }
-    }
+}
+
+/* "1 folder · 3 files · 1.2 GB", everything kept here, the size left out when an entry never recorded one rather than understated. */
+private fun keptTotal(state: DriveState): String {
+    val sizes = state.offline.mapNotNull { it.size }
+    return listOfNotNull(state.keptFolders.size.takeIf { it > 0 }?.let(::folders), files(state.offline.size).takeIf { state.offline.isNotEmpty() },
+        if (sizes.size == state.offline.size && sizes.isNotEmpty()) formatBytes(sizes.sum()) else null).joinToString(" · ")
 }
 
 /*
@@ -394,13 +398,13 @@ fun SearchScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) {
             if (words.isNotEmpty() && hits.isEmpty()) item(key = "none") {
                 EmptyState(
                     "No results for “${query.trim()}”",
-                    if (model.searchesEverything()) "Search looks at names, tags and file types in every folder. Check the spelling, or try fewer words."
-                    else "Search looks in folders you’ve opened on this phone. Check the spelling, or try fewer words.",
+                    if (model.searchesEverything()) "Check the spelling, or try fewer words."
+                    else "Only folders you’ve opened on this phone were searched.",
                     modifier = Modifier.padding(top = 64.dp),
                 ) { if (filter != TypeFilter.ALL) TextButton(onClick = { filter = TypeFilter.ALL }) { Text("Search all types") } }
             }
             items(hits, key = { it.id }) { item ->
-                NodeRow(model, state, item, note = "In ${model.placeOf(item)}",
+                NodeRow(model, state, item, note = model.placeOf(item)?.let { "In $it" },
                     onClick = {
                         model.rememberSearch(query)
                         if (item.isFolder) folder = item else if (!model.showArchive(item) && !model.showViewer(item, hits)) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } }
@@ -447,12 +451,12 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
         DestinationBar(held?.name ?: "On this phone", onBack = { if (held != null) holding = null else onBack() })
         if (state.unreachable) OfflineCapsule()
         if (state.offline.isEmpty() && state.keptFolders.isEmpty()) {
-            EmptyState("Nothing on this phone yet", "Choose Keep on this phone on any file or folder to open it without a connection.", modifier = Modifier.padding(top = 120.dp))
+            EmptyState("Nothing on this phone yet", "Choose Keep on this phone in a file’s menu.", modifier = Modifier.padding(top = 120.dp))
             return@Column
         }
         LazyColumn(Modifier.fillMaxSize()) {
             if (held == null) item(key = "about") {
-                Text("These open without a connection. When one changes somewhere else, the copy here updates. Long-press to remove one.",
+                Text("${keptTotal(state)}\nThese open without a connection.",
                     style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(start = AlpineSpace.S4, end = AlpineSpace.S4, bottom = AlpineSpace.S2))
             }
             if (held == null) items(state.keptFolders, key = { "folder-" + it.key.text }) { kept ->
@@ -467,10 +471,11 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Folder, null, tint = alpine.inkMuted) }
-                    Column(Modifier.padding(start = AlpineSpace.S4)) {
+                    Column(Modifier.weight(1f).padding(start = AlpineSpace.S4)) {
                         Text(kept.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(note, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
                     }
+                    RemoveKept(kept.name) { removingFolder = kept }
                 }
             }
             items(looseFiles, key = { it.key.text }) { entry ->
@@ -485,11 +490,11 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Smartphone, null, tint = alpine.inkMuted) }
-                    Column(Modifier.padding(start = AlpineSpace.S4)) {
+                    Column(Modifier.weight(1f).padding(start = AlpineSpace.S4)) {
                         Text(entry.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         size?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted) }
                     }
-                    Spacer(Modifier.weight(1f))
+                    RemoveKept(entry.name, remove)
                 }
             }
         }
@@ -513,4 +518,10 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
         )
     }
+}
+
+/* A kept row with no file menu yet: letting go of it (which asks first) still shows on the row. */
+@Composable
+private fun RemoveKept(name: String, onClick: () -> Unit) {
+    Labelled("Remove from this phone") { IconButton(onClick = onClick) { Icon(Icons.Outlined.Close, "Remove $name from this phone", tint = Alpine.colors.inkMuted) } }
 }

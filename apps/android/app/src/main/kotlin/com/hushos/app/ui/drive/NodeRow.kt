@@ -127,8 +127,8 @@ fun mimeFor(name: String, recorded: String?): String? =
         ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
         ?: recorded
 
-/* When something changed, as people say it: "Today, 14:02", "Yesterday", "3 Sept", "3 Sept 2024". */
-fun whenText(millis: Long?): String? {
+/* When something changed, as people say it: "Today, 14:02" ("Today" without `time`), "Yesterday", "3 Sept", "3 Sept 2024". */
+fun whenText(millis: Long?, time: Boolean = true): String? {
     millis ?: return null
     val zone = ZoneId.systemDefault()
     val at = Instant.ofEpochMilli(millis).atZone(zone)
@@ -137,6 +137,7 @@ fun whenText(millis: Long?): String? {
     // Day and month the en-GB way on every client ("29 Sept"), as the web writes them; the time keeps the phone's own clock.
     val pattern = { skeleton: String -> DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(Locale.UK, skeleton), Locale.UK) }
     return when {
+        day == today && !time -> "Today"
         day == today -> "Today, " + DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(at)
         day == today.minusDays(1) -> "Yesterday"
         day.year == today.year -> pattern("dMMM").format(at)
@@ -167,7 +168,10 @@ fun NodeRow(
     away: Boolean = false,
     /* The note says something went wrong (the trash's "Couldn’t be restored"): it reads in red. */
     noteIsProblem: Boolean = false,
-    /* In Recent: the date is when it changed in HushOS, which Recent is ordered by, not the file's own. */
+    /*
+     * In Recent, where files from every folder meet: the line leads with where it is, in search's words, and leaves the size
+     * and the time of day to Info. The date is when it changed in HushOS, which Recent is ordered by, not the file's own.
+     */
     recent: Boolean = false,
 ) {
     val alpine = Alpine.colors
@@ -176,7 +180,13 @@ fun NodeRow(
     val bitmap = remember(thumbnail) { thumbnail?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
     // Who can open it only when that differs from its folder: an item shared on its own. Otherwise the date, and a file's size.
     val who = shownWho(model, state, item, note)
-    val time = if (away) "Not on this phone" else note ?: listOfNotNull(whenText(if (recent) item.recentMillis ?: item.changedMillis else item.modifiedMillis), item.size?.let { formatBytes(it) }).joinToString(" · ").ifEmpty { null }
+    val time = when {
+        away -> "Not on this phone"
+        note != null -> note
+        recent -> whenText(item.recentMillis ?: item.changedMillis, time = false)
+        else -> listOfNotNull(whenText(item.modifiedMillis), item.size?.let { formatBytes(it) }).joinToString(" · ").ifEmpty { null }
+    }
+    val place = if (recent) model.placeOf(item)?.let { "In $it" } else null
     val keepProblem = keepProblemOf(model, state, item, note)
     val restored = if (note == null || note.startsWith("In ")) model.restoredLine(item, state) else null
     val showingInfo = LocalInfoShown.current == (item.node.workspaceId to item.id)
@@ -197,7 +207,7 @@ fun NodeRow(
             // A long name gets a second line at large font sizes before it is cut; one line at the usual size.
             val nameLines = if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) 2 else 1
             Text(item.name, style = MaterialTheme.typography.bodyLarge, color = alpine.ink, maxLines = nameLines, overflow = TextOverflow.Ellipsis)
-            ItemLine(model, state, item, who, time, keepProblem, maxLines = 3, color = if (noteIsProblem) alpine.danger else alpine.inkMuted,
+            ItemLine(model, state, item, who, time, keepProblem, maxLines = 3, color = if (noteIsProblem) alpine.danger else alpine.inkMuted, place = place,
                 restored = restored)
         }
         when {
@@ -321,17 +331,18 @@ fun keepProblemOf(model: DriveViewModel, state: DriveState, item: Opened, note: 
 
 /*
  * The muted line under a name, for a row and a tile alike. While a file is fetched to open, it says so.
+ * Where it is (`place`, on Home) leads it.
  * The link icon (Hush blue) first when anyone with the link can open it, then who can open it, then a small phone
  * (kept on this phone, as Home's row) before `time`, all in the muted colour. One line when it fits;
  * otherwise it wraps up to `maxLines` (large font sizes), breaking only between the "·" parts: each part stays whole.
  * A record this account can't verify the writer of starts the line with the small Unverified mark.
  */
 @Composable
-fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCanOpen?, time: String?, keepProblem: String?, maxLines: Int, color: Color,
+fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCanOpen?, time: String?, keepProblem: String?, maxLines: Int, color: Color, place: String? = null,
              /* Put right here after someone's move or rename: said first, whole, on as many lines as that takes. */
              restored: String? = null) {
     val alpine = Alpine.colors
-    val line = state.opening[item.id]?.let { "Opening · ${(it * 100).toInt()}%" } ?: listOfNotNull(who?.label(), time).joinToString(" · ")
+    val line = state.opening[item.id]?.let { "Opening · ${(it * 100).toInt()}%" } ?: listOfNotNull(place, who?.label(), time).joinToString(" · ")
     val kept = model.keptMark(item, state)
     val opening = state.opening[item.id] != null
     val linked = who == WhoCanOpen.AnyoneWithLink && !opening
@@ -344,6 +355,8 @@ fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCan
         val parts = { part: String -> part.split(" · ").joinToString(" · ") { whole(it) } }
         if (opening) append(line) else {
             if (restored != null) { append(restored); if (line.isNotEmpty() || kept) append(" · ") }
+            // Where it is comes next. A short one stays whole; a long one ("In Lindqvist family › Holiday photos") may wrap at its spaces.
+            place?.let { append(if (it.length <= WHOLE_PLACE) whole(it) else it); if (who != null || time != null || kept) append(" · ") }
             if (linked) { appendInlineContent("link", "\u200B"); append("\u00A0") }
             who?.label()?.let { append(whole(it)); if (time != null || kept) append(" · ") }
             if (kept) { appendInlineContent("phone", "Kept on this phone, "); append("\u00A0") }
@@ -368,6 +381,9 @@ fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCan
         ) { tags.take(3).forEach { TagDot(it.colour, dark = alpine.dark) } }
     }
 }
+
+/* The longest place kept on one line of its own; past this it wraps like any text. */
+private const val WHOLE_PLACE = 24
 
 private val folderBack = PathParser().parsePathString("M0 6a6 6 0 0 1 6-6h14l6 6h24a6 6 0 0 1 6 6v28a6 6 0 0 1-6 6H6a6 6 0 0 1-6-6V6Z").toPath()
 private val folderFront = PathParser().parsePathString("M0 14a6 6 0 0 1 6-6h44a6 6 0 0 1 6 6v26a6 6 0 0 1-6 6H6a6 6 0 0 1-6-6V14Z").toPath()

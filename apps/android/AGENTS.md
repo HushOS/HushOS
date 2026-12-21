@@ -174,12 +174,14 @@ The same four tabs as iOS: Home, Files, Shared and Account.
 
 ### Home and Files
 
-- Home has search and a tags row, with a tag manager offering presets plus any hex colour.
+- Home has search and a tags row (Manage is its last chip), with a tag manager offering presets plus any hex colour.
+    - A row leads with where it is (`DriveViewModel.placeOf`, search's words) and says nothing of it until the folder's name is known, never "In Files" for a folder it can't name.
+    - On this phone is there once something is kept.
 - Tags come from two kinds of list (`data/drive/Tags.kt`): this account's, under its workspace key and kept sealed in the mirror, and each family folder's own, the family's, sealed and opened only by the area ledger (`seal_document`, `open_document`: the folder's write and read key versions, never an older key) and never kept on the phone.
     - A family tag write is a family write (`writing`, `familyTarget`, the final gate): refused before any request while the folder can't be written here. One that meets a key change this phone hasn't caught up with throws `TagKeysMoved`; `DriveViewModel.editTags` syncs the family once and tries once more.
     - Home's tags row and the tag manager group the lists by place ("My files", "<family> › <folder>"); same-named tags in two places stay two tags. Tests: `FamilyTagsTest`.
 - There are no type chips. Search's kind words (`data/drive/ItemKind.kt`, the web's split) find "photos", "videos", "documents" and "folders".
-- Files has search, tag filters and a floating add menu.
+- Files has search, tag filters and a + button. Its menu is a sheet (`AddButton`), in the iPhone's order, Paste last.
 - Names are listed as the phone's language sorts them, numbers by their value (`data/drive/NameOrder.kt`, ICU's numeric collation, as the web's), the one order every list of rows uses. Lists sort as they are drawn, so a row's collation key is made once, where the row is opened (`Opened.nameKey`), and `sortItems` asks the core for a kind once per type of file. 20,000 names in a debug build on a busy emulator: 100 to 500 ms for the keys, then about 5 ms for a list already in order and 20 to 55 ms by kind.
 - A selection is the picked rows the list shows, search hits included, each judged by its own place. What takes a folder whole (Copy, Move, Trash, Compress, Save a copy) leaves out what is picked inside it (`withoutInside`), and the Move picker keeps the rows it was opened for (`standing`), closing once none is left.
 - Long press opens the item sheet, whose first row is Select. The FAB also offers "Select items".

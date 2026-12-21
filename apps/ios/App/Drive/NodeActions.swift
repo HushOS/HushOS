@@ -52,12 +52,13 @@ extension View {
      * Long-press for the menu; one swipe action at each edge, as Mail draws them: Send a copy from the
      * leading edge for a file, Move to Trash from the trailing edge (a full swipe trashes). Move and Rename,
      * which the trailing edge offered before (can.change, list.move), are in the long-press menu on the same terms.
+     * `inFolder`: the row is in a folder's own list, whose paste bar says what was copied.
      */
-    func nodeActions(_ item: Opened, action: Binding<NodeAction?>, store: DriveStore, select: (() -> Void)? = nil) -> some View {
+    func nodeActions(_ item: Opened, action: Binding<NodeAction?>, store: DriveStore, inFolder: Bool = false) -> some View {
         let list = store.listCapabilities(of: item), can = list.item
         return self
             .contextMenu {
-                NodeMenu(item: item, action: action, select: select).menuItems()
+                NodeMenu(item: item, action: action, inFolder: inFolder).menuItems()
             }
             // From the leading edge, a file goes out as a plain copy through the system share sheet.
             .swipeActions(edge: .leading) {
@@ -172,14 +173,14 @@ struct NodeMenu: View {
     @Environment(DriveStore.self) private var store
     let item: Opened
     @Binding var action: NodeAction?
-    /* In a folder list, Select starts picking with this item. */
-    var select: (() -> Void)? = nil
+    /* In a folder's list: its paste bar says what was copied, so no notice does. */
+    var inFolder = false
 
     var body: some View {
         let list = store.listCapabilities(of: item), can = list.item
-        if let select, can.select {
-            Section { Button("Select", systemImage: "checkmark.circle", action: select) }
-        }
+        // The three most used share one line at the top (iOS draws the group as a row of icons over their words), so the rest
+        // of the menu, Move to Trash included, fits a phone. Select is in the page's own menu.
+        if can.change || list.copy { ControlGroup { organise(list) }.controlGroupStyle(.menu) }
         Section {
             if can.share { Button("Share", systemImage: "person.badge.plus") { action = .share(item) } }
             if item.isFolder {
@@ -227,17 +228,6 @@ struct NodeMenu: View {
             }
         }
         Section {
-            if can.change {
-                Button("Rename", systemImage: "pencil") { Rename.ask(item, store: store) }
-                if list.move { Button("Move", systemImage: "folder") { action = .move([item]) } }
-            }
-            if list.copy {
-                Button("Copy", systemImage: "doc.on.doc") {
-                    store.copy([item])
-                    // In a folder the paste bar says it; elsewhere (Home, Search) nothing would.
-                    if select == nil { store.notify("Copied “\(item.name)”. Open a folder to paste.") }
-                }
-            }
             if can.tags { Button("Tags", systemImage: "tag") { action = .tags(item) } }
             if can.change && item.isFolder { Button("Colour", systemImage: "paintpalette") { action = .colour([item]) } }
         }
@@ -251,6 +241,20 @@ struct NodeMenu: View {
         if list.trash {
             Section {
                 Button("Move to Trash", systemImage: "trash", role: .destructive) { Task { await store.trash(item) } }
+            }
+        }
+    }
+
+    @ViewBuilder private func organise(_ list: ListCapabilities) -> some View {
+        if list.item.change {
+            Button("Rename", systemImage: "pencil") { Rename.ask(item, store: store) }
+            if list.move { Button("Move", systemImage: "folder") { action = .move([item]) } }
+        }
+        if list.copy {
+            Button("Copy", systemImage: "doc.on.doc") {
+                store.copy([item])
+                // In a folder the paste bar says it; elsewhere (Home, Search) nothing would.
+                if !inFolder { store.notify("Copied “\(item.name)”. Open a folder to paste.") }
             }
         }
     }

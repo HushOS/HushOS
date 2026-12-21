@@ -507,7 +507,7 @@ struct VersionsSheet: View {
     }
 
     private func earlierBanner(_ version: VersionListView) -> String {
-        let replaced = parseDate(version.supersededAt).flatMap(changedLabel).map { "Replaced \($0)" } ?? "Replaced"
+        let replaced = parseDate(version.supersededAt).flatMap({ changedLabel($0) }).map { "Replaced \($0)" } ?? "Replaced"
         let days = daysLeft(version).map { "; it stays \($0) more \($0 == 1 ? "day" : "days")." } ?? "."
         return replaced + days
     }

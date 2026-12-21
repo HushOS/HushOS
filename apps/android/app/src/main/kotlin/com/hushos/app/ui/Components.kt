@@ -91,7 +91,8 @@ val FieldHeight = 56.dp
 
 /*
  * The app's text field: filled, fully round, no underline, a placeholder rather than a floating label, as Home's
- * search and a folder's search are. In high contrast the fill alone hardly shows against the ground, so the field's
+ * search and a folder's search are. It is the surface, white in the light, so it stands off the ground; on a sheet,
+ * which is the surface itself, pass the quiet `fill`. In high contrast a fill alone hardly shows, so the field's
  * outline marks it. A button beside it takes Modifier.height(FieldHeight) so the two line up on one row.
  */
 @Composable
@@ -104,6 +105,7 @@ fun PillField(
     trailingIcon: (@Composable () -> Unit)? = null,
     keyboardOptions: androidx.compose.foundation.text.KeyboardOptions = androidx.compose.foundation.text.KeyboardOptions.Default,
     keyboardActions: androidx.compose.foundation.text.KeyboardActions = androidx.compose.foundation.text.KeyboardActions.Default,
+    fill: Color = Alpine.colors.surface,
 ) {
     val alpine = Alpine.colors
     androidx.compose.material3.TextField(
@@ -113,7 +115,7 @@ fun PillField(
         keyboardOptions = keyboardOptions, keyboardActions = keyboardActions,
         shape = CircleShape,
         colors = androidx.compose.material3.TextFieldDefaults.colors(
-            focusedContainerColor = alpine.fill, unfocusedContainerColor = alpine.fill, disabledContainerColor = alpine.fill,
+            focusedContainerColor = fill, unfocusedContainerColor = fill, disabledContainerColor = fill,
             focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent,
             unfocusedPlaceholderColor = alpine.inkMuted, focusedPlaceholderColor = alpine.inkMuted,
         ),
@@ -121,12 +123,12 @@ fun PillField(
     )
 }
 
-/* Home's header: a pill that opens search. */
+/* Home's header: a pill that opens search, white in the light as PillField is. */
 @Composable
 fun SearchPill(placeholder: String, onClick: () -> Unit, trailing: (@Composable () -> Unit)? = null) {
     val alpine = Alpine.colors
     Row(
-        Modifier.padding(horizontal = AlpineSpace.S4).fillMaxWidth().height(FieldHeight).clip(CircleShape).background(alpine.fill)
+        Modifier.padding(horizontal = AlpineSpace.S4).fillMaxWidth().height(FieldHeight).clip(CircleShape).background(alpine.surface)
             // In high contrast the fill alone hardly shows against the ground; the field's outline marks it.
             .then(if (alpine.high) Modifier.border(1.dp, alpine.field, CircleShape) else Modifier)
             .clickable(onClick = onClick, role = Role.Button).padding(start = AlpineSpace.S4, end = AlpineSpace.S1),
@@ -358,7 +360,8 @@ fun DestinationBar(
         title = {
             Text(
                 title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = if (onBack == null) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleLarge,
+                // Bold on a pushed page too, so it holds its own beside a tab's large title.
+                style = if (onBack == null) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
             )
         },
         navigationIcon = { onBack?.let { IconButton(onClick = it) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") } } },

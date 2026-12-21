@@ -89,7 +89,9 @@ struct FieldLabel: View {
 extension View {
     /* A grouped list or form on the ground colour; rows sit on the surface. */
     func alpineGrouped() -> some View {
-        self.scrollContentBackground(.hidden)
+        // The second level is what a footer takes when it names no colour of its own: the muted ink, not the system's paler grey.
+        self.foregroundStyle(.primary, Alpine.inkMuted)
+            .scrollContentBackground(.hidden)
             .background(Alpine.ground)
             .listRowBackground(Alpine.surface)
             .listRowSeparatorTint(Theme.divider)
@@ -309,10 +311,10 @@ extension Locale {
     static let dayMonth = Locale(identifier: "en_GB")
 }
 
-func changedLabel(_ date: Date?) -> String? {
+func changedLabel(_ date: Date?, time: Bool = true) -> String? {
     guard let date else { return nil }
     let calendar = Calendar.current
-    if calendar.isDateInToday(date) { return "Today, " + date.formatted(date: .omitted, time: .shortened) }
+    if calendar.isDateInToday(date) { return time ? "Today, " + date.formatted(date: .omitted, time: .shortened) : "Today" }
     if calendar.isDateInYesterday(date) { return "Yesterday" }
     if calendar.isDate(date, equalTo: .now, toGranularity: .year) { return date.formatted(.dateTime.day().month(.abbreviated).locale(.dayMonth)) }
     return date.formatted(.dateTime.day().month(.abbreviated).year().locale(.dayMonth))

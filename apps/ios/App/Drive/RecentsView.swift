@@ -3,7 +3,7 @@ import QuickLook
 import SwiftUI
 
 /*
- * Home: the title with Add (into the top folder), what is on this phone, then
+ * Home: the title with Add (into the top folder), what is on this phone (once something is), then
  * Recent with, once a tag exists, the tags row. A folder in Recent opens on top
  * of Home. Search (which finds things by kind: "photos") and Account have their own tabs.
  */
@@ -89,14 +89,10 @@ struct HomeView: View {
                 }
                 if firstRun {
                     Section {
-                        EmptyStateView(title: "Nothing here yet", message: "Files you add or change show up here.") {
-                            VStack(spacing: Alpine.Space.s2) {
-                                Button { showingImporter = true } label: { Label("Upload files", systemImage: "doc.badge.plus").frame(maxWidth: .infinity) }
-                                    .buttonStyle(PrimaryCapsuleStyle())
-                                Button { showingPhotos = true } label: { Label("Upload photos", systemImage: "photo").frame(maxWidth: .infinity) }
-                                    .buttonStyle(SecondaryCapsuleStyle())
-                            }
-                            .frame(maxWidth: 280)
+                        EmptyStateView(title: "Nothing here yet") {
+                            Button { showingImporter = true } label: { Label("Upload files", systemImage: "doc.badge.plus").frame(maxWidth: .infinity) }
+                                .buttonStyle(PrimaryCapsuleStyle())
+                                .frame(maxWidth: 280)
                         }
                         .bareRow(top: Alpine.Space.s8)
                     } header: {
@@ -105,18 +101,26 @@ struct HomeView: View {
                         if store.offline { top }
                     }
                 } else {
-                    Section {
-                        NavigationLink { OnThisPhoneView() } label: { onThisPhone }.itemRow()
-                    } header: {
-                        // Only with something in it: an empty header would push the first card down past the
-                        // list's own first-section margin, which Files, Shared and Account start at.
-                        if store.offline { top }
+                    let anyKept = !kept.isEmpty || !Offline.keptFolders().isEmpty
+                    if anyKept {
+                        Section {
+                            NavigationLink { OnThisPhoneView() } label: { onThisPhone }.itemRow()
+                        } header: {
+                            // Only with something in it: an empty header would push the first card down past the
+                            // list's own first-section margin, which Files, Shared and Account start at.
+                            if store.offline { top }
+                        }
                     }
                     Section {
                         ForEach(rows) { item in row(item) }
                         if loaded && rows.isEmpty { emptyRecent.bareRow(top: Alpine.Space.s4) }
                     } header: {
-                        recentHeader
+                        VStack(alignment: .leading, spacing: Alpine.Space.s3) {
+                            if store.offline && !anyKept { OfflineCapsule() }
+                            recentHeader
+                        }
+                        .textCase(nil)
+                        .listRowInsets(EdgeInsets(top: Alpine.Space.s2, leading: 0, bottom: Alpine.Space.s3, trailing: 0))
                     }
                 }
             }
@@ -207,64 +211,67 @@ struct HomeView: View {
                 .accessibilityAddTraits(.isHeader)
             if !placesWithTags.isEmpty { tagsRow }
         }
-        .textCase(nil)
-        .listRowInsets(EdgeInsets(top: Alpine.Space.s2, leading: 0, bottom: Alpine.Space.s3, trailing: 0))
     }
 
+    /* One row that scrolls to the screen's edges, Manage its last chip. */
     private var tagsRow: some View {
-        HStack(spacing: Alpine.Space.s2) {
-            Text("Tags").font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    let places = placesWithTags
-                    // Each place's tags together; named by place once there is more than one (same names stay apart).
-                    ForEach(places) { place in
-                        if places.count > 1 {
-                            Text(place.title).font(Theme.Text.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
-                                .padding(.leading, place == places.first ? 0 : Alpine.Space.s2)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                let places = placesWithTags
+                // Each place's tags together; named by place once there is more than one (same names stay apart).
+                ForEach(places) { place in
+                    if places.count > 1 {
+                        Text(place.title).font(Theme.Text.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
+                            .padding(.leading, place == places.first ? 0 : Alpine.Space.s2)
+                    }
+                    ForEach(store.registry(in: place.workspace).tags) { tag in
+                        let key = TagKey(workspace: place.workspace, tagId: tag.id)
+                        Button {
+                            tagFilter = tagFilter == key ? nil : key
+                            tagged = []
+                            if let tagFilter { lookUp(tagFilter) }
+                        } label: {
+                            TagPill(tag: tag, selected: tagFilter == key)
                         }
-                        ForEach(store.registry(in: place.workspace).tags) { tag in
-                            let key = TagKey(workspace: place.workspace, tagId: tag.id)
-                            Button {
-                                tagFilter = tagFilter == key ? nil : key
-                                tagged = []
-                                if let tagFilter { lookUp(tagFilter) }
-                            } label: {
-                                TagPill(tag: tag, selected: tagFilter == key)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(places.count > 1 ? "\(tag.name), \(place.title)" : tag.name)
-                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(places.count > 1 ? "\(tag.name), \(place.title)" : tag.name)
                     }
                 }
-                .padding(.vertical, 1)
+                // In the action colour, so it never reads as a tag.
+                Button { managingTags = true } label: {
+                    Text("Manage").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.primary)
+                        .padding(.horizontal, 10).frame(height: 28)
+                        .background(Alpine.surface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Alpine.rule, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Manage tags")
             }
-            .chipRowClip()
-            Button("Manage") { managingTags = true }.font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary)
-                .buttonStyle(.borderless)
+            .padding(.vertical, 1)
         }
+        .chipRowClip()
         .padding(.horizontal, Alpine.Space.s1)
     }
 
-    /* Always there: how many files are on this phone, how much room they take, and why that matters. */
+    /* Once something is kept here: how many files. What they add up to is on its page (`OnThisPhoneView.total`). */
     private var onThisPhone: some View {
         HStack(spacing: Alpine.Space.s3) {
             Image(systemName: "iphone").font(.body.weight(.medium)).foregroundStyle(Alpine.onTint)
                 .frame(width: Theme.mark, height: Theme.mark).background(Alpine.tint, in: Circle())
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("On this phone").font(Theme.Text.body).foregroundStyle(Alpine.ink)
-                Text(OnThisPhoneView.summary(kept, folders: Offline.keptFolders().count)).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1)
-            }
+            Text("On this phone").font(Theme.Text.body).foregroundStyle(Alpine.ink)
+            Spacer(minLength: Alpine.Space.s2)
+            Text(kept.isEmpty ? OnThisPhoneView.folders(Offline.keptFolders().count) : OnThisPhoneView.files(kept.count))
+                .font(Theme.Text.body).foregroundStyle(Alpine.inkMuted)
         }
         .frame(minHeight: Theme.row)
     }
 
     @ViewBuilder private var emptyRecent: some View {
         if let tag = filteredTag {
-            EmptyStateView(title: "Nothing tagged \(tag.name)", message: "Nothing carries this tag yet.")
+            EmptyStateView(title: "Nothing tagged \(tag.name)")
         } else {
-            EmptyStateView(title: "No recent files yet", message: "Files you add or change show up here.")
+            EmptyStateView(title: "No recent files yet")
         }
     }
 
@@ -784,16 +791,23 @@ struct OnThisPhoneView: View {
     @State private var closed: Set<Offline.KeptID> = []
     @Environment(\.dismiss) private var dismissView
 
-    /* "1 folder · 3 files · 1.2 GB · open without a connection", the size left out when an entry never recorded one. */
-    static func summary(_ entries: [Offline.Entry], folders: Int = 0) -> String {
-        guard !entries.isEmpty || folders > 0 else { return "Nothing yet · files kept here open without a connection" }
+    static func files(_ count: Int) -> String { count == 1 ? "1 file" : "\(count) files" }
+    static func folders(_ count: Int) -> String { count == 1 ? "1 folder" : "\(count) folders" }
+
+    /* "1 folder · 3 files · 1.2 GB" (Android's words): everything kept here, the files kept with a folder too, the size left out when an entry never recorded one. */
+    private var total: String {
+        _ = store.offlineVersion
+        let all = Offline.entries(), sizes = all.compactMap(\.size)
         var parts: [String] = []
-        if folders > 0 { parts.append(folders == 1 ? "1 folder" : "\(folders) folders") }
-        // Every kept file, those kept with a folder too: "1 folder · 2 files · 28.8 MB" (Android's words).
-        if !entries.isEmpty || folders == 0 { parts.append(entries.count == 1 ? "1 file" : "\(entries.count) files") }
-        let sizes = entries.compactMap(\.size)
-        if sizes.count == entries.count, !entries.isEmpty { parts.append(formatBytes(Int64(sizes.reduce(0, +)))) }
-        return (parts + ["open without a connection"]).joined(separator: " · ")
+        if !keptFolders.isEmpty { parts.append(Self.folders(keptFolders.count)) }
+        if !all.isEmpty { parts.append(Self.files(all.count)) }
+        if sizes.count == all.count, !all.isEmpty { parts.append(formatBytes(Int64(sizes.reduce(0, +)))) }
+        return parts.joined(separator: " · ")
+    }
+
+    private var note: some View {
+        Text("\(total)\nThese open without a connection.")
+            .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
     }
 
     /* Files kept on their own; those kept with a folder are counted on the folder's row, and reached through it while it opens. */
@@ -828,7 +842,7 @@ struct OnThisPhoneView: View {
         List {
             if entries.isEmpty && keptFolders.isEmpty {
                 EmptyStateView(title: "Nothing on this phone yet",
-                               message: "Choose Keep on this phone on any file or folder to open it without a connection.")
+                               message: "Choose Keep on this phone in a file’s menu.")
                     .bareRow(top: Alpine.Space.s20)
             } else {
                 if !keptFolders.isEmpty {
@@ -861,6 +875,8 @@ struct OnThisPhoneView: View {
                         }
                     } header: {
                         SectionTitle("Folders")
+                    } footer: {
+                        if entries.isEmpty { note }
                     }
                 }
                 if !entries.isEmpty {
@@ -889,8 +905,7 @@ struct OnThisPhoneView: View {
                 } header: {
                     if !keptFolders.isEmpty { SectionTitle("Files") }
                 } footer: {
-                    Text("These open without a connection. When one changes somewhere else, the copy here updates. Touch and hold to remove one.")
-                        .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                    note
                 }
                 }
             }

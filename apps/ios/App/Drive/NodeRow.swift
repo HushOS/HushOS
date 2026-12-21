@@ -22,17 +22,24 @@ struct NodeRow: View {
     var access = true
     /* The note says something went wrong ("Couldn’t be restored"): it is drawn in the danger colour. */
     var noteIsProblem = false
-    /* In Recent: the date is when it changed in HushOS, which Recent is ordered by (a folder's newest change within), not the file's own. */
+    /*
+     * In Recent, where files from every folder meet: the line leads with where it is, in search's words, and leaves the
+     * size and the time of day to Info. The date is when it changed in HushOS, which Recent is ordered by (a folder's newest
+     * change within), not the file's own.
+     */
     var recent = false
     /* A share from a family folder: whether its maker's record checked out here. It takes the writer mark's place (false: Unverified). */
     var familyVerified: Bool? = nil
+
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(spacing: Alpine.Space.s3) {
             if let selected { SelectCheck(on: selected) }
             FileMark(item: item)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.name).font(Theme.Text.body).foregroundStyle(Alpine.ink).lineLimit(1)
+                // A long name gets a second line at the largest text sizes before it is cut, as on Android.
+                Text(item.name).font(Theme.Text.body).foregroundStyle(Alpine.ink).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 HStack(spacing: 6) {
                     subtitleView.font(Theme.Text.footnote)
                     let tags = store.tagRegistry(of: item).tags(of: item.id)
@@ -96,15 +103,16 @@ struct NodeRow: View {
         return joined
     }
 
-    /* The lead (where it is, or who can open it) and the rest (kept mark, date, size). */
+    /* The lead (where it is, or who can open it) and the rest (on Home who can open it, then the kept mark, date and size). */
     private var subtitleParts: (Text?, Text?) {
         let muted = Alpine.inkMuted
         var lead: Text?
         var parts: [Text] = []
-        if let location {
-            lead = Text(location).foregroundStyle(muted)
-        } else if access, let line = store.accessLine(for: item) {
-            lead = AccessText.line(line.link ?? line.text, link: line.link != nil)
+        let place = location ?? (recent ? store.location(of: item) : nil)
+        if let place { lead = Text(place).foregroundStyle(muted) }
+        if location == nil, access, let line = store.accessLine(for: item) {
+            let who = AccessText.line(line.link ?? line.text, link: line.link != nil)
+            if place == nil { lead = who } else { parts.append(who) }
         }
         // Put right here after someone's move or rename: said first, in the words' own colour, until it is looked at.
         if access, let restored = store.restoredLine(for: item) {
@@ -116,7 +124,7 @@ struct NodeRow: View {
             when = Text("Couldn’t be kept").foregroundStyle(Alpine.danger).fontWeight(.semibold)
         } else if let note, noteIsProblem {
             when = Text(note).foregroundStyle(Alpine.danger).fontWeight(.semibold)
-        } else if let label = note ?? changedLabel(recent ? item.recentAt ?? item.changed : item.modified) {
+        } else if let label = note ?? (recent ? changedLabel(item.recentAt ?? item.changed, time: false) : changedLabel(item.modified)) {
             when = Text(label).foregroundStyle(muted)
         }
         // Kept on this phone (a file, a folder, or a file kept with its folder): the phone mark leads the date, as on Android.
@@ -126,7 +134,7 @@ struct NodeRow: View {
             parts.append(when)
         }
         // A file's size after its date; a note (a kept size, "Trashed …") already says what matters.
-        if note == nil, location == nil, let size = item.size { parts.append(Text(formatBytes(Int64(size))).foregroundStyle(muted)) }
+        if note == nil, location == nil, !recent, let size = item.size { parts.append(Text(formatBytes(Int64(size))).foregroundStyle(muted)) }
         return (lead, parts.isEmpty ? nil : Self.join(parts))
     }
 

@@ -120,7 +120,7 @@ struct BrowseView: View {
         Opener.open(file, store: store) { store.deepFile = $0 }
     }
 
-    private func gone() { store.notify("This isn’t available any more. It may have been moved to the Trash, or it isn’t shared with you.") }
+    private func gone() { store.notify("This isn’t available any more.") }
 }
 
 /*
@@ -492,12 +492,12 @@ struct FolderView: View {
         switch store.folderProblems[folderId] {
         case .failed:
             EmptyStateView(title: "This folder couldn’t be opened",
-                           message: "Something went wrong while it was loading. Nothing in it has changed.") {
+                           message: "Check your connection.") {
                 Button("Try again") { Task { await store.refresh(folder: folderId) } }.buttonStyle(PrimaryCapsuleStyle())
             }
         case .notOnPhone:
             EmptyStateView(title: "Not opened on this phone yet",
-                           message: "“\(title)” hasn’t been opened here before, so there’s nothing to show offline. It opens when you’re back online.")
+                           message: "It opens when you’re back online.")
         case .family(let words):
             EmptyStateView(title: "This folder couldn’t be opened", message: words) {
                 Button("Try again") { Task { await store.reopenFamilyFolder(folderId) } }.buttonStyle(PrimaryCapsuleStyle())
@@ -513,14 +513,13 @@ struct FolderView: View {
     @ViewBuilder private var emptyState: some View {
         if searching {
             EmptyStateView(title: "No results for “\(query)”",
-                           message: "Search looks in “\(title)” and the folders inside it. Check the spelling, or try fewer words.")
+                           message: "Check the spelling, or try fewer words.")
         } else if let tag = filteredOutTag {
-            EmptyStateView(title: "Nothing tagged \(tag.name)", message: "Nothing in this folder carries this tag.")
+            EmptyStateView(title: "Nothing tagged \(tag.name)")
         } else if !can.upload {
             EmptyStateView(title: "Nothing here yet")
         } else {
-            EmptyStateView(title: "Nothing here yet",
-                           message: "Use + to add files, or save to HushOS from the Files app.") {
+            EmptyStateView(title: "Nothing here yet") {
                 Button("Add files") { showingImporter = true }.buttonStyle(PrimaryCapsuleStyle())
             }
         }
@@ -561,14 +560,14 @@ struct FolderView: View {
             NavigationLink(value: item) { NodeTile(item: item) }
                 .buttonStyle(.plain)
                 .tilePreview()
-                .nodeActions(item, action: $action, store: store, select: { startSelecting(item) })
+                .nodeActions(item, action: $action, store: store, inFolder: true)
         } else {
             // Offline, a file that isn't on this phone won't open: it dims.
             let away = store.offline && !store.isKept(item)
             Button { open(item) } label: { NodeTile(item: item).opacity(away ? 0.5 : 1) }
                 .buttonStyle(.plain)
                 .tilePreview()
-                .nodeActions(item, action: $action, store: store, select: { startSelecting(item) })
+                .nodeActions(item, action: $action, store: store, inFolder: true)
         }
     }
 
@@ -587,14 +586,14 @@ struct FolderView: View {
             .itemRow(selected: picked)
         } else if item.isFolder {
             NavigationLink(value: item) { NodeRow(item: item, location: searching ? store.location(of: item) : nil) }
-                .nodeActions(item, action: $action, store: store, select: { startSelecting(item) })
+                .nodeActions(item, action: $action, store: store, inFolder: true)
                 .itemRow(item: item)
         } else {
             // Offline, a file that isn't on this phone won't open: it dims.
             let away = store.offline && !store.isKept(item)
             Button { open(item) } label: { NodeRow(item: item, location: searching ? store.location(of: item) : nil).opacity(away ? 0.5 : 1) }
                 .buttonStyle(.plain)
-                .nodeActions(item, action: $action, store: store, select: { startSelecting(item) })
+                .nodeActions(item, action: $action, store: store, inFolder: true)
                 .itemRow(item: item)
         }
     }
@@ -679,11 +678,6 @@ struct FolderView: View {
 
     /* This selection's Move to Trash is under way (only its own ids count, not another tab's single trash). */
     private var trashingSelection: Bool { !selection.isDisjoint(with: store.trashingIds) }
-
-    private func startSelecting(_ item: Opened) {
-        selecting = true
-        selection = [item.id]
-    }
 
     private func open(_ item: Opened) {
         store.sawRestored(item)

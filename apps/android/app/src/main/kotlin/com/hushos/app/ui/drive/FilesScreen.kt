@@ -8,7 +8,6 @@ import androidx.compose.material.icons.outlined.Transform
 import androidx.compose.runtime.retain.retain
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +21,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,15 +30,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.LibraryAdd
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
@@ -51,7 +46,6 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapVert
-import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -59,19 +53,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -102,6 +91,7 @@ import com.hushos.app.ui.LocalFootBars
 import com.hushos.app.ui.OfflineCapsule
 import com.hushos.app.ui.OpeningScreen
 import com.hushos.app.ui.PasteBar
+import com.hushos.app.ui.PillField
 import com.hushos.app.ui.SkeletonRows
 import com.hushos.app.ui.TagDot
 import com.hushos.app.ui.families.FamilyFolderScreen
@@ -213,10 +203,6 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     val familyProblem = folderId?.let { model.families.problems[it] }
     val removed = familyProblem == FamilyProblem.Removed
     var fabOpen by rememberSaveable { mutableStateOf(false) }
-    DisposableEffect(fabOpen) {
-        model.addMenu(fabOpen)
-        onDispose { if (fabOpen) model.addMenu(false) }
-    }
     // An open item sheet, saved as the item's id and which sheet, and found again after a restore.
     var savedSheet by rememberSaveable { mutableStateOf<String?>(null) }
     var sheetFor by remember { mutableStateOf(savedSheet?.split('|')?.let { (id, sheet) -> found(id)?.let { it to ItemSheet.valueOf(sheet) } }) }
@@ -309,7 +295,6 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
     BackHandler(enabled = stack.size > floor || onLeave != null) { if (stack.size > floor) stack.removeAt(stack.lastIndex) else onLeave?.invoke() }
     BackHandler(enabled = selecting) { clearSelection() }
     // Declared last so it wins: Back closes the add menu before it leaves a folder or the app.
-    BackHandler(enabled = fabOpen) { fabOpen = false }
 
     // How this drive's lists are ordered, kept across launches; folders always come first.
     val prefs = context.getSharedPreferences("files", android.content.Context.MODE_PRIVATE)
@@ -465,19 +450,11 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                 if (state.unreachable) OfflineCapsule()
                                 // Over the sort button, which orders only what is below it.
                                 for (place in places) FamilyPlaceRow(model, place, enabled = !selecting) { openFamily?.invoke(place.id) }
-                                if (!isTop && !removed) TextField(
-                                    value = query, onValueChange = { query = it }, singleLine = true,
-                                    placeholder = { Text("Search in $folderName", maxLines = 1) },
+                                if (!isTop && !removed) PillField(
+                                    value = query, onValueChange = { query = it }, placeholder = "Search in $folderName",
                                     leadingIcon = { Icon(Icons.Outlined.Search, null, tint = alpine.ink) },
                                     trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Close, "Clear search") } },
-                                    shape = CircleShape,
-                                    colors = TextFieldDefaults.colors(
-                                        focusedContainerColor = alpine.fill, unfocusedContainerColor = alpine.fill,
-                                        focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent,
-                                        unfocusedPlaceholderColor = alpine.inkMuted, focusedPlaceholderColor = alpine.inkMuted,
-                                    ),
-                                    modifier = Modifier.fillMaxWidth().padding(start = AlpineSpace.S4, end = AlpineSpace.S4, bottom = AlpineSpace.S3)
-                                        .then(if (alpine.high) Modifier.border(1.dp, alpine.field, CircleShape) else Modifier),
+                                    modifier = Modifier.fillMaxWidth().padding(start = AlpineSpace.S4, end = AlpineSpace.S4, bottom = AlpineSpace.S3),
                                 )
                                 // Who can open everything here, once, for a folder this account shared (or one inside it).
                                 val access = state.access
@@ -543,22 +520,21 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                 EmptyState("No results for “${query.trim()}”", "Check the spelling, or try fewer words.", modifier = Modifier.padding(top = 48.dp))
                             }
                             folderId != null && folderId in state.failedFolders && !loaded -> item(key = "failed") {
-                                EmptyState("This folder couldn’t be opened", "The connection dropped while it was loading. Nothing in it has changed.", modifier = Modifier.padding(top = 96.dp)) {
+                                EmptyState("This folder couldn’t be opened", "Check your connection.", modifier = Modifier.padding(top = 96.dp)) {
                                     Button(onClick = { model.refresh(folderId) }) { Text("Try again") }
                                 }
                             }
                             !loaded && state.unreachable && (folderId == null || folderId !in state.loading) -> item(key = "offline") {
                                 // Nothing on this phone for this folder and no network to fetch it: say so instead of a blank list.
-                                EmptyState("Not opened on this phone yet", "“$folderName” hasn’t been opened here before, so there’s nothing to show offline. It opens when you’re back online.", modifier = Modifier.padding(top = 96.dp))
+                                EmptyState("Not opened on this phone yet", "It opens when you’re back online.", modifier = Modifier.padding(top = 96.dp))
                             }
                             !loaded -> item(key = "loading") { if (grid) SkeletonTiles(columns) else SkeletonRows() }
                             items.isEmpty() && tagFilter != null -> item(key = "untagged") {
                                 val name = tagList.tags.firstOrNull { it.id == tagFilter }?.name ?: ""
-                                EmptyState("Nothing tagged $name", "Nothing in this folder carries this tag.", modifier = Modifier.padding(top = 64.dp))
+                                EmptyState("Nothing tagged $name", modifier = Modifier.padding(top = 64.dp))
                             }
                             items.isEmpty() && ((unread.isEmpty() && pending.isEmpty()) || words.isNotEmpty()) -> item(key = "empty") {
-                                if (family || !can.add) EmptyState("Nothing here yet", modifier = Modifier.padding(top = 64.dp, bottom = 32.dp))
-                                else EmptyState("Nothing here yet", "Use + to add files, or save to HushOS from the Files app.", modifier = Modifier.padding(top = 64.dp, bottom = 32.dp))
+                                EmptyState("Nothing here yet", modifier = Modifier.padding(top = 64.dp, bottom = 32.dp))
                             }
                         }
                         fun open(item: Opened) {

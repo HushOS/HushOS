@@ -260,7 +260,6 @@ data class DriveState(
     /* Uploads and keeps in the background queue (see TransferQueue), as the panel shows them. */
     val queued: List<TransferItem> = emptyList(),
     /* The add menu is open: the transfer panel steps aside, since it would cover the menu's items. */
-    val addMenuOpen: Boolean = false,
     /* Files being fetched to open, by node id, with progress: a ring on the row, not a banner. */
     val opening: Map<String, Float> = emptyMap(),
     val notice: Notice? = null,
@@ -901,8 +900,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val mine = vault.item(root)?.node?.workspaceId ?: return false
         return folderId == root || vault.item(folderId)?.node?.workspaceId == mine
     }
-
-    fun addMenu(open: Boolean) = _state.update { it.copy(addMenuOpen = open) }
 
     fun setOrigin(origin: String) = _state.update { it.copy(origin = origin.trim().trimEnd('/')) }
 
@@ -2097,12 +2094,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /*
-     * Where search says an item is (`placeLine`): its folder, or for a family folder's item the family, the family folder
-     * and the folders below it.
+     * Where search and Home say an item is (`placeLine`): its folder, or for a family folder's item the family, the family
+     * folder and the folders below it. Null while this phone can't say: a family's row whose folders aren't indexed yet
+     * never reads as one's own.
      */
-    fun placeOf(item: Opened): String {
+    fun placeOf(item: Opened): String? {
         val vault = vault
         val family = vault?.areaGroup(item)?.let { group -> vault.areaPath(item)?.let { listOf(families.name(group)) + it } }
+        if (family == null && families.isFamilyItem(item)) return null
         return placeLine(item.node.parentId, state.value.rootId, family) { id -> item(id)?.name }
     }
 
@@ -4991,7 +4990,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val picked = withContext(Dispatchers.IO) { runCatching { com.hushos.app.data.drive.FolderPick.read(context.contentResolver, tree) }.getOrNull() }
         if (picked == null) { notify("Couldn’t open that folder. Try choosing it again."); return@launch }
         // Hidden files and folders stay behind, as they do inside a pick: say so rather than add nothing silently.
-        if (com.hushos.app.data.drive.FolderPick.hidden(picked.top)) { notify("“${picked.top}” is a hidden folder, and hidden folders aren’t uploaded."); return@launch }
+        if (com.hushos.app.data.drive.FolderPick.hidden(picked.top)) { notify("“${picked.top}” is hidden, so it wasn’t uploaded."); return@launch }
         val files = picked.files
         val folders = picked.folders
         val ticket = begin("upload", picked.top, waiting = true)

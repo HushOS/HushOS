@@ -166,7 +166,7 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         if (flow.step != DriveViewModel.SignupStep.PHRASE) { Noticed(model, state) { SignupScreen(model, state) }; return }
         if (state.gate == Gate.SIGNED_IN) {
             BackHandler {}
-            Noticed(model, state) { PhraseScreen(model, fresh = true, firstKit = true) { model.leaveSignup(); model.openRequest("files::") } }
+            Noticed(model, state) { PhraseScreen(model, fresh = true, firstKit = true) { model.leaveSignup(); model.openRequest("home") } }
             return
         }
     }
@@ -285,7 +285,6 @@ private fun Main(model: DriveViewModel, state: DriveState) {
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     // Which page of Home is up ("home", "search", "phone", "folder:<id>"), kept here so a notice can open one.
     var home by rememberSaveable { mutableStateOf("home") }
-    // Here rather than in the panel, which leaves the screen while the add menu is open.
     var transfersOpen by rememberSaveable { mutableStateOf(false) }
     // Not enough room for an upload: the three ways out, from the transfers sheet's Make room.
     var makingRoom by rememberSaveable { mutableStateOf(false) }

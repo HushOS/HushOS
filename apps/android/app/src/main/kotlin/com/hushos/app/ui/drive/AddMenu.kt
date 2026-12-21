@@ -7,24 +7,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DocumentScanner
@@ -34,9 +29,8 @@ import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FloatingActionButtonMenu
-import androidx.compose.material3.FloatingActionButtonMenuItem
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -44,8 +38,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.ToggleFloatingActionButton
-import androidx.compose.material3.ToggleFloatingActionButtonDefaults.animateIcon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,7 +46,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -67,7 +58,9 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.LocalFootBars
+import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.sharing.names
+import com.hushos.tokens.AlpineSpace
 import java.io.File
 
 /* What the + menu does in a folder: each starts its picker, the camera, the scanner or the New folder dialog. */
@@ -133,7 +126,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
     // camera app to an app that holds it but hasn't been granted it: so Take photo asks first.
     lateinit var takePhotoAfterAsking: () -> Unit
     val cameraAllowed = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) takePhotoAfterAsking() else model.notify("Allow HushOS to use the camera to take a photo.")
+        if (granted) takePhotoAfterAsking() else model.notify("Allow camera access to take a photo.")
     }
     fun takePhoto() {
         if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -144,7 +137,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
         val file = File(context.cacheDir, "camera/Photo $stamp.jpg").also { it.parentFile?.mkdirs() }
         photoFile = file.path
         runCatching { camera.launch(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file)) }
-            .onFailure { photoFile = null; file.delete(); model.notify("No camera app is available on this phone.") }
+            .onFailure { photoFile = null; file.delete(); model.notify("This phone has no camera app.") }
     }
     takePhotoAfterAsking = ::takePhoto
     // Scan document: Google's scanner (Play services draws it and needs no camera permission of
@@ -165,7 +158,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
         if (activity == null || folderId == null) return
         // Phones without Google's services (some de-Googled ones) have no scanner to open.
         if (GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) != ConnectionResult.SUCCESS) {
-            model.notify("Scanning needs Google Play services, which this phone doesn’t have. Choose Take photo instead.")
+            model.notify("This phone can’t scan. Choose Take photo instead.")
             return
         }
         val options = GmsDocumentScannerOptions.Builder()
@@ -179,9 +172,9 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
                 if (!shown.get()) return@addOnSuccessListener
                 scanInto = folderId
                 runCatching { scanner.launch(IntentSenderRequest.Builder(sender).build()) }
-                    .onFailure { model.notify("Couldn’t open the scanner. Try again in a moment.") }
+                    .onFailure { model.notify("Couldn’t open the scanner. Try again.") }
             }
-            .addOnFailureListener { if (shown.get()) model.notify("Couldn’t open the scanner. Try again in a moment.") }
+            .addOnFailureListener { if (shown.get()) model.notify("Couldn’t open the scanner. Try again.") }
     }
 
     clashes.firstOrNull { it.uri !in answers }?.let { asked ->
@@ -253,41 +246,38 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
 }
 
 /*
- * The + button and its menu, Files' and Home's: Paste (when the clipboard can go here), New
- * folder, Scan document, Take photo, Upload photos, Upload folder, and Upload files nearest the button. `lift` raises it over
- * a paste bar; it also rises over the notice and transfer bars at the foot.
+ * The + button, Files' and Home's, and its menu: a sheet like a file's own, in the iPhone's order (Upload files, Upload
+ * folder, Upload photos, Take photo, Scan document, New folder), then Paste when the clipboard can go here. `lift` raises
+ * the button over a paste bar; it also rises over the notice and transfer bars at the foot.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AddButton(open: Boolean, onOpen: (Boolean) -> Unit, add: Adder, paste: Pair<String, () -> Unit>? = null, lift: Dp = 0.dp, newFolder: Boolean = true) {
     val alpine = Alpine.colors
+    val shape = RoundedCornerShape(16.dp)
     // Over the paste bar and over the notice and transfer bars at the foot, moving as they come and go.
     val rise by androidx.compose.animation.core.animateDpAsState(lift + LocalFootBars.current, label = "fab lift")
-    FloatingActionButtonMenu(
-        // The menu pads its button a second time; pull it back to the usual 16dp, and lift it.
-        modifier = Modifier.offset(x = 16.dp, y = 16.dp).padding(bottom = rise),
-        expanded = open,
-        horizontalAlignment = Alignment.End,
-        button = {
-            // High contrast has no shadows: the button gets a solid edge instead.
-            if (alpine.high) HighContrastFab(open, onOpen)
-            else ToggleFloatingActionButton(checked = open, onCheckedChange = onOpen) {
-                val icon = if (checkedProgress > 0.5f) Icons.Outlined.Close else Icons.Outlined.Add
-                Icon(icon, contentDescription = if (open) "Close" else "Add", modifier = Modifier.animateIcon({ checkedProgress }))
+    FloatingActionButton(
+        onClick = { onOpen(true) }, shape = shape, containerColor = alpine.tint, contentColor = alpine.onTint,
+        // High contrast has no shadows: the button gets a solid edge instead.
+        elevation = if (alpine.high) FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp) else FloatingActionButtonDefaults.elevation(),
+        modifier = Modifier.padding(bottom = rise).then(if (alpine.high) Modifier.border(2.dp, alpine.edge, shape) else Modifier),
+    ) { Icon(Icons.Outlined.Add, "Add") }
+    if (!open) return
+    val pick = { action: () -> Unit -> { onOpen(false); action() } }
+    Sheet(onDismissRequest = { onOpen(false) }) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S4)) {
+            SheetRow("Upload files", Icons.Outlined.UploadFile, onClick = pick(add.pickFiles))
+            // Upload folder and New folder make folders: only where the folder's capabilities take one (`newFolder`).
+            if (newFolder) SheetRow("Upload folder", Icons.Outlined.DriveFolderUpload, onClick = pick(add.pickFolder))
+            SheetRow("Upload photos", Icons.Outlined.PhotoLibrary, onClick = pick(add.pickPhotos))
+            SheetRow("Take photo", Icons.Outlined.PhotoCamera, onClick = pick(add.takePhoto))
+            SheetRow("Scan document", Icons.Outlined.DocumentScanner, onClick = pick(add.scan))
+            if (newFolder) SheetRow("New folder", Icons.Outlined.CreateNewFolder, onClick = pick(add.newFolder))
+            paste?.let { (text, onPaste) ->
+                SheetDivider()
+                SheetRow(text, Icons.Outlined.ContentPaste, onClick = pick(onPaste))
             }
-        },
-    ) {
-        paste?.let { (text, onPaste) ->
-            FloatingActionButtonMenuItem(containerColor = alpine.primary, contentColor = alpine.onPrimary, onClick = { onOpen(false); onPaste() }, icon = { Icon(Icons.Outlined.ContentPaste, null) }, text = { Text(text) })
         }
-        // New folder and Upload folder make folders: only where the folder's capabilities take one (`newFolder`).
-        if (newFolder) FloatingActionButtonMenuItem(containerColor = alpine.primary, contentColor = alpine.onPrimary, onClick = { onOpen(false); add.newFolder() }, icon = { Icon(Icons.Outlined.CreateNewFolder, null) }, text = { Text("New folder") })
-        FloatingActionButtonMenuItem(containerColor = alpine.primary, contentColor = alpine.onPrimary, onClick = { onOpen(false); add.scan() }, icon = { Icon(Icons.Outlined.DocumentScanner, null) }, text = { Text("Scan document") })
-        FloatingActionButtonMenuItem(containerColor = alpine.primary, contentColor = alpine.onPrimary, onClick = { onOpen(false); add.takePhoto() }, icon = { Icon(Icons.Outlined.PhotoCamera, null) }, text = { Text("Take photo") })
-        FloatingActionButtonMenuItem(containerColor = alpine.primary, contentColor = alpine.onPrimary, onClick = { onOpen(false); add.pickPhotos() }, icon = { Icon(Icons.Outlined.PhotoLibrary, null) }, text = { Text("Upload photos") })
-        if (newFolder) FloatingActionButtonMenuItem(containerColor = alpine.primary, contentColor = alpine.onPrimary, onClick = { onOpen(false); add.pickFolder() }, icon = { Icon(Icons.Outlined.DriveFolderUpload, null) }, text = { Text("Upload folder") })
-        // The most used, nearest the button.
-        FloatingActionButtonMenuItem(containerColor = alpine.primary, contentColor = alpine.onPrimary, onClick = { onOpen(false); add.pickFiles() }, icon = { Icon(Icons.Outlined.UploadFile, null) }, text = { Text("Upload files") })
     }
 }
 
@@ -317,7 +307,6 @@ private fun KeepBothDialog(entries: List<KeepEntry>, names: Map<Uri, String>, ta
         title = { Text("Keep both") },
         text = {
             Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
-                Text("Each file is added under its new name. The ones already here don’t change.")
                 for (entry in entries) {
                     val problem = problem(entry)
                     OutlinedTextField(
@@ -350,7 +339,7 @@ private fun ClashDialog(clash: DriveViewModel.Clash, others: List<DriveViewModel
         text = {
             Column {
                 // Which folder, as the web says it: a folder upload asks about files at every depth.
-                Text("“$folderName” already has a file with this name. What should happen to the one you’re adding?", modifier = Modifier.padding(bottom = 8.dp))
+                Text("In “$folderName”", modifier = Modifier.padding(bottom = 8.dp))
                 for ((value, label, detail) in options) Row(
                     Modifier.fillMaxWidth().selectable(selected = choice == value, role = Role.RadioButton) { choice = value }.padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -376,16 +365,4 @@ private fun ClashDialog(clash: DriveViewModel.Clash, others: List<DriveViewModel
         confirmButton = { TextButton(onClick = { decide(choice, others.isNotEmpty() && same) }) { Text("Continue") } },
         dismissButton = { TextButton(onClick = cancel) { Text("Cancel") } },
     )
-}
-
-/* The add button for high contrast: the same place and icons, no shadow, a solid edge. */
-@Composable
-private fun HighContrastFab(open: Boolean, onChange: (Boolean) -> Unit) {
-    val alpine = Alpine.colors
-    val shape = if (open) CircleShape else RoundedCornerShape(16.dp)
-    Box(
-        Modifier.size(56.dp).clip(shape).background(if (open) alpine.primary else alpine.tint).border(2.dp, alpine.edge, shape)
-            .clickable(role = Role.Button, onClickLabel = if (open) "Close" else "Add") { onChange(!open) },
-        contentAlignment = Alignment.Center,
-    ) { Icon(if (open) Icons.Outlined.Close else Icons.Outlined.Add, if (open) "Close" else "Add", tint = if (open) alpine.onPrimary else alpine.onTint) }
 }
