@@ -1,0 +1,35 @@
+apps/web/src/content/blog/black-out-a-number-so-it-stays-blacked-out.mdx
+  s_4677cab5ae2f49::t_1223d555e9d2f0 4-5
+apps/web/src/content/blog/family-plans.mdx
+  s_4677cab5ae2f49::t_dbbf430a39981d 5
+apps/web/src/content/blog/how-to-send-tax-papers-to-your-accountant.mdx
+  s_4677cab5ae2f49::t_dddd5e6ed0c67a 4-5
+apps/web/src/content/blog/hushos-1-0.mdx
+  s_4677cab5ae2f49::t_97151c4d08c75e 5
+apps/web/src/content/blog/is-it-safe-to-email-your-passport.mdx
+  s_4677cab5ae2f49::t_9e0a4be2749448 5
+apps/web/src/content/blog/is-it-safe-to-keep-tax-returns-in-google-drive.mdx
+  s_4677cab5ae2f49::t_22de365a54d169 4-5
+apps/web/src/content/blog/post-quantum-sharing.mdx
+  s_4677cab5ae2f49::t_21a5d821080cd2 5
+apps/web/src/content/blog/scan-documents.mdx
+  s_4677cab5ae2f49::t_c387282ea82020 5
+apps/web/src/content/blog/take-the-location-out-of-a-photo.mdx
+  s_4677cab5ae2f49::t_6e7d764c24808a 4-5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "233bb8bdb9185f6a68cd791b6d23613a342267f2",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
