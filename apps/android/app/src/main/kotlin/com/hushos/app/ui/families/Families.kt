@@ -371,7 +371,9 @@ private fun KeyChanges(model: DriveViewModel, groupId: String, family: String, v
         val done = walks.values.sumOf { it.done }
         val what = if (running.size == 1) "${nameOf(running[0].workspaceId)} is getting new keys." else "${running.size} folders are getting new keys."
         val progress = if (done > 0) " $done ${if (done == 1) "item" else "items"} done so far." else ""
-        Info("Replacing keys in the family folders", "$what$progress Everything stays readable meanwhile; an upload to a folder waits until its new keys reach it.")
+        // Items with a share or link wait for the folder's list: said with the walk, as what comes next.
+        val waiting = walks.entries.sortedBy { it.key }.firstNotNullOfOrNull { it.value.waiting }?.let { " $it" } ?: ""
+        Info("Replacing keys in the family folders", "$what$progress Everything stays readable meanwhile; an upload to a folder waits until its new keys reach it.$waiting")
     }
     for ((workspaceId, walk) in walks) {
         val error = walk.error ?: continue

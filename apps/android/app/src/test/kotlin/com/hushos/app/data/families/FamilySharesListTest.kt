@@ -31,17 +31,23 @@ class FamilySharesListTest {
         /* Run before a write is judged: another device's write landing first. */
         var before: (() -> Unit)? = null
         var checked = 0
+        /* What the next checks refuse with, oldest first; and what each repair asked answers (none left: false). */
+        val refusals = ArrayDeque<String>()
+        val repairAnswers = ArrayDeque<Boolean>()
+        var repairsAsked = 0
+        override fun repair(document: String, version: Int): Boolean { repairsAsked++; return repairAnswers.removeFirstOrNull() ?: false }
 
         override fun read() = if (version == 0) null else JSONObject().put("digests", JSONArray(digests)).toString() to version
         override fun open(version: Int, envelope: String) = envelope
-        override fun check(document: String?, mark: FamilySharesMark?): FamilySharesChecked {
+        override fun check(document: String?, number: ULong?, mark: FamilySharesMark?): FamilySharesChecked {
             checked++
+            refusals.removeFirstOrNull()?.let { throw com.hushos.core.CoreException.Input(it) }
             val listed = document?.let { JSONObject(it).getJSONArray("digests") }?.let { a -> (0 until a.length()).map(a::getString) }
             return FamilySharesChecked(listed?.let { FamilySharesView(version.toULong(), it.map(::entry), "d$version") },
                 FamilySharesMark(listOf(SeenList(1uL, version.toULong(), "d$version"))))
         }
         /* The mark a signature hands back: what this writer will have seen once its write lands (listed records included). */
-        override fun sign(current: String?, entries: List<FamilyListEntry>, mark: FamilySharesMark?): com.hushos.core.FamilySharesSigned {
+        override fun sign(current: String?, number: ULong?, entries: List<FamilyListEntry>, mark: FamilySharesMark?): com.hushos.core.FamilySharesSigned {
             val digests = entries.map { it.digest }
             // Each entry as this fake lists it: a digest for its own item and recipient, unless the test gave it another's.
             entries.forEach { given[it.digest] = it }
@@ -228,8 +234,10 @@ class FamilySharesListTest {
         }
     }
 
+    private var storeFolder: java.io.File? = null
     private fun withStore(body: (FamilySharesStore) -> Unit) {
         val folder = java.nio.file.Files.createTempDirectory("family-marks").toFile()
+        storeFolder = folder
         try { body(FamilySharesStore(folder)) } finally { folder.listFiles()?.forEach { it.delete() }; folder.delete() }
     }
     private val markUser = "0a0a0a0a-0000-4000-8000-000000000001"
@@ -366,5 +374,99 @@ class FamilySharesListTest {
         assertEquals(listOf("1 share kept.", "1 was made by people no longer in the family. Check them in Shared outside the family.", "2 shares ended."),
             CarryTally(carried = 1, ended = 2, fromRemoved = 1).lines())
         assertEquals("2 were made by people no longer in the family. Check them in Shared outside the family.", CarryTally(carried = 2, fromRemoved = 2).lines()[1])
+    }
+
+    /*
+     * A list someone wrote out of turn is written again by a manager's device, then read again and the change made over it.
+     * Only that: an older copy is never repaired, a device that can't repair it goes no further, and repairs stop at three.
+     * Fails if a repairable refusal is thrown without a repair, an older one is repaired, or a device repairs for ever.
+     */
+    @Test
+    fun aListWrittenOutOfTurnIsRepairedBeforeTheChange() {
+        val unlinked = REPAIRABLE_LISTS.first()
+        val repaired = Folder(1, listOf("a"))
+        repaired.refusals.addAll(REPAIRABLE_LISTS)
+        repaired.repairAnswers.addAll(listOf(true, true))
+        update(repaired, add = "b")
+        assertEquals(2, repaired.repairsAsked)
+        assertEquals(setOf("a", "b"), repaired.digests.toSet())
+
+        val member = Folder(1, listOf("a"))
+        member.refusals.add(unlinked)
+        assertThrows(com.hushos.core.CoreException::class.java) { update(member, add = "b") }
+        assertTrue(member.writes.isEmpty())
+
+        val replayed = Folder(1, listOf("a"))
+        replayed.refusals.add(OLDER_LIST)
+        replayed.repairAnswers.add(true)
+        assertThrows(com.hushos.core.CoreException::class.java) { update(replayed, add = "b") }
+        assertEquals(0, replayed.repairsAsked)
+
+        val losing = Folder(1, listOf("a"))
+        repeat(5) { losing.refusals.add(unlinked); losing.repairAnswers.add(true) }
+        assertThrows(com.hushos.core.CoreException::class.java) { update(losing, add = "b") }
+        assertEquals(LIST_REPAIRS, losing.repairsAsked)
+    }
+
+    /*
+     * The mark's document number is kept in a file of its own: a build from before it reads the folder's file and writes it back
+     * with what it knows, and the number still stands, only ever raised. Held marks of a roster call keep theirs too. Fails if the
+     * number is kept where such a build drops it (this phone could no longer tell a list written out of turn from an older copy),
+     * or a lower one replaces it.
+     */
+    @Test
+    fun theNumberOutlivesAnOlderBuildRewritingTheMarks() = withStore { store ->
+        store.keepMark(markUser, markFolder, FamilySharesMark(listOf(SeenList(3uL, 4uL, "four", listOf("r"))), 9uL))
+        // The folder's file as 1.15.1 writes it back: `seen`, `pending` and `runs`, and nothing else.
+        val file = java.io.File(storeFolder!!, "${markUser}_$markFolder.shares")
+        val old = JSONObject(file.readText())
+        old.getJSONArray("seen").put(JSONArray().put(4).put(5).put("five"))
+        file.writeText(JSONObject().put("seen", old.getJSONArray("seen")).put("pending", JSONArray()).put("runs", JSONArray()).toString())
+        val read = store.read(markUser, markFolder).mark!!
+        assertEquals(9uL, read.documentVersion)
+        assertEquals(listOf("four", "five"), read.seen.map { it.digest })
+        store.keepMark(markUser, markFolder, FamilySharesMark(listOf(SeenList(4uL, 6uL, "six")), 4uL))
+        assertEquals(9uL, store.read(markUser, markFolder).mark!!.documentVersion)
+        store.keepSeen(markUser, markFolder, SeenList(4uL, 7uL, "seven"), 12uL)
+        assertEquals(12uL, store.read(markUser, markFolder).mark!!.documentVersion)
+        // Not even where the rows are gone (a file that didn't survive): the number outlives them.
+        file.delete()
+        store.keepMark(markUser, markFolder, FamilySharesMark(listOf(SeenList(4uL, 8uL, "eight")), 3uL))
+        assertEquals(12uL, store.read(markUser, markFolder).mark!!.documentVersion)
+        store.hold(markUser, "0c0c0c0c-0000-4000-8000-000000000003", mapOf(markFolder to FamilySharesMark(listOf(SeenList(5uL, 8uL, "eight")), 14uL)))
+        assertEquals(14uL, store.take(markUser, "0c0c0c0c-0000-4000-8000-000000000003").getValue(markFolder).documentVersion)
+    }
+
+    /*
+     * A row no list could have (more than 2^32 versions above the document number it is measured from: its own mark's, or the
+     * merged one for a mark kept without) goes when marks merge, as the web's mergeMarks drops it. Fails if it stays: it would
+     * be the newest for good, and every list after it refused.
+     */
+    @Test
+    fun aRowNoListCouldHaveGoesWhenMarksMerge() {
+        val numbered = mergeMarks(FamilySharesMark(listOf(SeenList(3uL, 5uL + LIST_VERSIONS_AHEAD + 1uL, "planted"), SeenList(4uL, 5uL + LIST_VERSIONS_AHEAD, "edge")), 5uL),
+            FamilySharesMark(emptyList()))
+        assertEquals(listOf("edge"), numbered.seen.map { it.digest })
+        assertEquals(5uL, numbered.documentVersion)
+        // A mark kept without the number is measured from the other's.
+        val unnumbered = mergeMarks(FamilySharesMark(listOf(SeenList(3uL, 7uL + LIST_VERSIONS_AHEAD + 1uL, "planted"))), FamilySharesMark(listOf(SeenList(4uL, 6uL, "six")), 7uL))
+        assertEquals(listOf("six"), unnumbered.seen.map { it.digest })
+        // With no number on either, nothing is out of reach, as before.
+        assertEquals(listOf("far"), mergeMarks(FamilySharesMark(listOf(SeenList(3uL, LIST_VERSIONS_AHEAD * 4uL, "far"))), FamilySharesMark(emptyList())).seen.map { it.digest })
+    }
+
+    /* What a manager is told of shares a repair left off (the web's endingWords). Fails on any word that differs. */
+    @Test
+    fun theEndingWordsNameTheItemsOrSaySome() {
+        val again = "Share them again if you still need them."
+        assertEquals(null, endingWords("Family", emptyList()))
+        assertEquals("The shares of “Beach” in “Family” will end. $again", endingWords("Family", listOf("Beach")))
+        assertEquals("The shares of “Beach” and “Tax” in “Family” will end. $again", endingWords("Family", listOf("Beach", "Tax", "Beach")))
+        assertEquals("The shares of “A”, “B” and “C” will end. $again", endingWords(null, listOf("A", "B", "C")))
+        assertEquals("Some shares in “Family” will end. $again", endingWords("Family", listOf("A", "B", "C", "D")))
+        assertEquals("Some shares in “Family” will end. $again", endingWords("Family", listOf("Beach", null)))
+        assertEquals("Some shares will end. $again", endingWords(null, listOf(null)))
+        assertEquals("A manager’s device gives the shared items their new keys. Until the family’s list of shares is written again, this device can’t share from this folder or end a share in it. A manager can, from their device.", WalkWaits(false).message)
+        assertEquals("HushOS finishes it on this device the next time it checks the family.", WalkWaits(true).message)
     }
 }

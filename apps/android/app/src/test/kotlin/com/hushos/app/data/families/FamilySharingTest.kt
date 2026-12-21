@@ -320,7 +320,7 @@ class FamilySharingTest {
         val (version, envelope) = family.documents[FAMILY_SHARES_KIND] ?: return emptyList()
         val document = phone.vault.areaLedger.openDocument(family.workspaceId, FAMILY_SHARES_KIND, version.toULong(), com.hushos.core.base64urlDecode(envelope))
         val rosters = phone.sync.servedRosters(family.groupId)
-        return phone.vault.areaLedger.familySharesCheck(family.workspaceId, document, rosters, null).list?.entries.orEmpty().map { it.digest }
+        return phone.vault.areaLedger.familySharesCheck(family.workspaceId, document, null, rosters, null).list?.entries.orEmpty().map { it.digest }
     }
 
     /*
@@ -823,10 +823,10 @@ class FamilySharingTest {
         assertEquals("the next session's own, untouched", setOf("a|b"), FamilySharesStore.of(org.robolectric.RuntimeEnvironment.getApplication()).read(family.member.id, family.workspaceId).pending)
     }
 
-    /* This phone as one that never read the folder's list: its file gone (the mark itself only ever moves forward). */
+    /* This phone as one that never read the folder's list: its files gone, the number's too (the mark itself only ever moves forward). */
     private fun forgetMarks() {
         java.io.File(org.robolectric.RuntimeEnvironment.getApplication().noBackupFilesDir, FamilyRecords.FOLDER).listFiles().orEmpty()
-            .filter { it.name.endsWith(".shares") }.forEach { it.delete() }
+            .filter { it.name.endsWith(".shares") || it.name.endsWith(".shares-number") }.forEach { it.delete() }
     }
 
     private fun mark() = FamilySharesStore.of(org.robolectric.RuntimeEnvironment.getApplication()).read(family.member.id, family.workspaceId).mark
@@ -840,8 +840,8 @@ class FamilySharingTest {
     private fun listedElsewhere(phone: FamilyFixture.Phone, add: com.hushos.core.FamilyListEntry) {
         val rosters = phone.sync.servedRosters(family.groupId)
         val current = listText(phone)
-        val entries = phone.vault.areaLedger.familySharesCheck(family.workspaceId, current, rosters, null).list!!.entries
-        val signed = phone.vault.areaLedger.familySharesSign(family.workspaceId, current, rosters, entries + add, phone.vault.identityKeys(), null)
+        val entries = phone.vault.areaLedger.familySharesCheck(family.workspaceId, current, null, rosters, null).list!!.entries
+        val signed = phone.vault.areaLedger.familySharesSign(family.workspaceId, current, null, rosters, entries + add, phone.vault.identityKeys(), null)
         val version = family.documents.getValue(FAMILY_SHARES_KIND).first + 1
         val sealed = phone.vault.areaLedger.sealDocument(family.workspaceId, FAMILY_SHARES_KIND, version.toULong(), signed.document)
         family.documents[FAMILY_SHARES_KIND] = version to com.hushos.core.base64urlEncode(sealed.envelope)
@@ -900,7 +900,7 @@ class FamilySharingTest {
         accepted(phone)
         val (_, first, second) = twoFiles(phone)
         val mine = phone.vault.share(first, grace, "viewer")
-        val seen = phone.vault.areaLedger.familySharesCheck(family.workspaceId, listText(phone), phone.sync.servedRosters(family.groupId), null).mark.seen.single()
+        val seen = phone.vault.areaLedger.familySharesCheck(family.workspaceId, listText(phone), null, phone.sync.servedRosters(family.groupId), null).mark.seen.single()
         val leos = signedBy(leo, phone.vault.areaLedger.familyShareRecord(family.workspaceId, second.id, com.hushos.core.ShareGrantee.User(server.grace.id.lowercase(),
             com.hushos.core.base64urlDecode(server.grace.keys.encryptionPublicKey), com.hushos.core.base64urlDecode(server.grace.keys.kemPublicKey!!)), com.hushos.core.ShareRole.VIEWER, phone.vault.identityKeys()))
         listedElsewhere(phone, com.hushos.core.FamilyListEntry(com.hushos.core.shareRecordDigest(leos), second.id, server.grace.id.lowercase()))
@@ -1032,7 +1032,7 @@ class FamilySharingTest {
         }
         assertEquals(Rekey.REKEYED, phone.vault.rekeyFamilyItem(family.workspaceId, sub))
         server.beforeAnswer = null
-        val taken = phone.vault.areaLedger.familySharesCheck(family.workspaceId, listText(phone), phone.sync.servedRosters(family.groupId), before!!)
+        val taken = phone.vault.areaLedger.familySharesCheck(family.workspaceId, listText(phone), null, phone.sync.servedRosters(family.groupId), before!!)
         assertEquals(emptyList<Any>(), taken.list!!.entries)
     }
 
@@ -1093,6 +1093,389 @@ class FamilySharingTest {
         phone.vault.walkFamilyFolder(WalkTarget(family.workspaceId, family.run!!.first, family.rootId, target.toULong()), carried = { report = it })
         assertEquals("Bob's share carried", 1, sent().getValue(second.id))
         assertEquals("seen while he was in: nothing to look at again", CarryTally(carried = 1), report)
+    }
+
+    /* The next version of the served list holding `entries`, as `writer`, a member of the family, signs it on their own device. */
+    private fun writtenBy(phone: FamilyFixture.Phone, writer: FakeDrive.Person, entries: List<com.hushos.core.FamilyListEntry>) {
+        val me = phone.vault.identityKeys()
+        val signed = phone.vault.areaLedger.familySharesSign(family.workspaceId, listText(phone), null, phone.sync.servedRosters(family.groupId), entries, me, null)
+        val document = JSONObject(signed.document)
+        val text = String(com.hushos.core.base64urlDecode(document.getString("statement")))
+        val mine = "\"${family.member.id.lowercase()}\",${me.keyVersion},"
+        assertTrue("the writer's place in the statement", mine in text)
+        val theirs = text.replace(mine, "\"${writer.id.lowercase()}\",${writer.keys.keyVersion},").toByteArray()
+        document.put("statement", com.hushos.core.base64urlEncode(theirs))
+            .put("signature", com.hushos.core.base64urlEncode(com.hushos.core.hybridSign(writer.keys.signingSeed, writer.keys.mlDsaSeed, theirs)))
+            .put("mlDsaPublicKey", writer.keys.mlDsaPublicKey!!)
+        val version = family.documents.getValue(FAMILY_SHARES_KIND).first + 1
+        val sealed = phone.vault.areaLedger.sealDocument(family.workspaceId, FAMILY_SHARES_KIND, version.toULong(), document.toString())
+        family.documents[FAMILY_SHARES_KIND] = version to com.hushos.core.base64urlEncode(sealed.envelope)
+    }
+
+    /* Another list at the version this phone saw, signed over none (another first version), stored after it: written out of turn. */
+    private fun rivalList(phone: FamilyFixture.Phone, entries: List<com.hushos.core.FamilyListEntry>) {
+        val phantom = com.hushos.core.FamilyListEntry(com.hushos.core.base64urlEncode(com.hushos.core.randomBytes(32u)), family.rootId.lowercase(),
+            com.hushos.core.linkGrantee(java.util.UUID.randomUUID().toString()))
+        val signed = phone.vault.areaLedger.familySharesSign(family.workspaceId, null, null, phone.sync.servedRosters(family.groupId), entries + phantom,
+            phone.vault.identityKeys(), null)
+        val version = family.documents.getValue(FAMILY_SHARES_KIND).first + 1
+        val sealed = phone.vault.areaLedger.sealDocument(family.workspaceId, FAMILY_SHARES_KIND, version.toULong(), signed.document)
+        family.documents[FAMILY_SHARES_KIND] = version to com.hushos.core.base64urlEncode(sealed.envelope)
+    }
+
+    /* The managers' list (GET /groups/:id/shares) serving `rows`, or refused (a member asks). */
+    private fun serveLive(refused: Boolean = false, rows: () -> List<JSONObject> = { emptyList() }) {
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments.joinToString("/") == "groups/${family.groupId}/shares") {
+                if (refused) 403 to JSONObject().put("code", "forbidden").put("message", "Only the family’s managers can see this.")
+                else 200 to JSONObject().put("shares", JSONArray(rows())).put("links", JSONArray())
+            } else served?.invoke(method, segments, query, body)
+        }
+    }
+
+    private fun liveRow(shareId: String, nodeId: String, record: com.hushos.core.SignedShareRecord) = JSONObject().put("id", shareId).put("workspaceId", family.workspaceId)
+        .put("nodeId", nodeId).put("createdAt", "2026-12-01T10:00:00.000Z").put("grantee", JSONObject().put("id", server.grace.id.lowercase()).put("name", "Grace"))
+        .put("record", recordJson(record))
+
+    /* What this phone's repairs told its manager of this folder (FamilySharesEnding): the items, each time. */
+    private class Told(workspaceId: String) {
+        val heard = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
+        val stop = FamilySharesEnding.listen { _, ws, nodeIds -> if (ws.equals(workspaceId, ignoreCase = true)) heard.add(nodeIds) }
+    }
+
+    /*
+     * The Bob case (#676). Bob, a member, shares while this manager's phone is away: two versions of the folder's list it never
+     * sees. Then he is removed. The key change his removal starts finishes here: his list, past versions this phone never saw
+     * by someone no longer in the family, is written again from what this phone saw and the server still serves, so his unseen
+     * share ends, and the manager is told which. Fails if the walk stops on his list (until #676, for good), carries his share,
+     * or says nothing of it.
+     */
+    @Test
+    fun aListBobWrotePastWhatThisPhoneSawIsRepairedAndTheWalkFinishes() {
+        val (phone, _, grace) = sharing()
+        val bob = bobIn(phone)
+        val (_, first, second) = twoFiles(phone)
+        val mine = phone.vault.share(first, grace, "viewer")
+        val bobs = bobsShare(phone, bob, second.id)
+        val entries = listOf(entryOf(mine.share.id, first.id), entryFor(bobs, second.id))
+        writtenBy(phone, bob, entries)
+        writtenBy(phone, bob, entries)
+        family.replaceKeys(resealDocuments = true, leaving = bob)
+        accepted(phone)
+        val bobsRow = rotating(mine.share.id).put("id", java.util.UUID.randomUUID().toString()).put("record", recordJson(bobs))
+        server.rotationShares[first.id] = mutableListOf(rotating(mine.share.id))
+        server.rotationShares[second.id] = mutableListOf(bobsRow)
+        serveLive { listOf(liveRow(mine.share.id, first.id, liveRecord(mine.share.id)), liveRow(bobsRow.getString("id"), second.id, bobs)) }
+        val told = Told(family.workspaceId)
+        val sent = carriedByNode()
+        var report = CarryTally()
+        val run = family.run!!
+        try {
+            phone.vault.walkFamilyFolder(WalkTarget(family.workspaceId, run.first, run.second, run.third.toULong()), carried = { report = it })
+        } finally { told.stop() }
+        assertEquals("mine carried, his ended", listOf(1, 0), listOf(first.id, second.id).map(sent()::getValue))
+        assertEquals(CarryTally(carried = 1, ended = 1), report)
+        assertEquals(listOf(entryOf(mine.share.id, first.id).digest), listed(phone))
+        assertEquals(listOf(listOf(second.id.lowercase())), told.heard.toList())
+    }
+
+    /*
+     * Another list at the version this phone saw, stored after it: no older copy (its document's number is higher) but a list
+     * written out of turn. This manager's phone writes the next version from what it saw (its share stays, an entry it never saw
+     * goes), and the item's key change carries the share. Fails if the walk waits, or stops, on that list.
+     */
+    @Test
+    fun anotherListAtTheVersionSeenIsRepairedAndTheWalkCarriesWhatItSaw() {
+        val (phone, file, grace) = sharing()
+        val shared = phone.vault.share(file, grace, "viewer")
+        // Any read keeps the number of the document it read with its rows.
+        forgetMarks()
+        phone.vault.familyShares.keepMark(family.member.id, family.workspaceId, phone.vault.familySharesDoc(family.workspaceId) { phone.sync.servedRosters(family.groupId) }
+            .let { readCheckedList(it) { null }.checked.mark })
+        assertEquals(family.documents.getValue(FAMILY_SHARES_KIND).first.toULong(), mark()!!.documentVersion)
+        val entry = entryOf(shared.share.id, file.id)
+        rivalList(phone, listOf(entry))
+        serveLive { listOf(liveRow(shared.share.id, file.id, liveRecord(shared.share.id))) }
+        server.rotationShares[file.id] = mutableListOf(rotating(shared.share.id))
+        val told = Told(family.workspaceId)
+        val sent = carriedByNode()
+        try {
+            assertEquals(Rekey.REKEYED, phone.vault.rekeyFamilyItem(family.workspaceId, file.id))
+        } finally { told.stop() }
+        assertEquals(mapOf(file.id to 1), sent())
+        assertEquals(listOf(entry.digest), listed(phone))
+        assertTrue("nothing live was left off", told.heard.isEmpty())
+    }
+
+    /*
+     * The same list where the server refuses this device the managers' list (a member's): nothing can be written again here, so
+     * the item with a share waits, everything else gets its new keys, and the key change is left running, nothing ended. Its walk
+     * says so in the web's words. Fails if the whole walk stops, the shared item is re-keyed or its share ended, or it fails.
+     */
+    @Test
+    fun whileTheListWaitsForAManagerOnlyTheSharedItemsWait() {
+        val (phone, _, grace) = sharing()
+        val (sub, first, second) = twoFiles(phone)
+        val one = phone.vault.share(first, grace, "viewer")
+        rivalList(phone, listOf(entryOf(one.share.id, first.id)))
+        val stored = family.documents.getValue(FAMILY_SHARES_KIND)
+        serveLive(refused = true)
+        server.rotationShares[first.id] = mutableListOf(rotating(one.share.id))
+        val sent = carriedByNode()
+        assertEquals(Rekey.BUSY, phone.vault.rekeyFamilyItem(family.workspaceId, sub))
+        assertEquals(setOf(sub, second.id), sent().keys)
+        assertEquals("a member wrote the list", stored, family.documents.getValue(FAMILY_SHARES_KIND))
+        val again = runCatching { phone.vault.walkFamilyFolder(WalkTarget(family.workspaceId, null, sub, server.node(sub).keyEpoch.toULong())) }.exceptionOrNull()
+        assertEquals(LIST_WAITS, (again as WalkWaits).message)
+        assertEquals(setOf(sub, second.id), sent().keys)
+    }
+
+    /*
+     * A manager's phone whose every repair loses to someone else's write, itself out of turn: three repairs a read and no more,
+     * then the shared item waits, said as this device's to finish. Fails if one person writing without end keeps the walk
+     * repairing without end, or the wait is said as another device's.
+     */
+    @Test
+    fun aManagersPhoneWhoseRepairsKeepLosingWaitsAfterThree() {
+        val (phone, file, grace) = sharing()
+        val shared = phone.vault.share(file, grace, "viewer")
+        val seen = family.documents.getValue(FAMILY_SHARES_KIND)
+        // Each of them stored in its turn, right before this phone's repair arrives.
+        val rivals = ArrayDeque((1..60).map {
+            rivalList(phone, listOf(entryOf(shared.share.id, file.id)))
+            family.documents.getValue(FAMILY_SHARES_KIND)
+        })
+        assertEquals(seen.first + 1, rivals.first().first)
+        family.documents[FAMILY_SHARES_KIND] = rivals.removeFirst()
+        serveLive { listOf(liveRow(shared.share.id, file.id, liveRecord(shared.share.id))) }
+        server.rotationShares[file.id] = mutableListOf(rotating(shared.share.id))
+        var puts = 0
+        var pages = 0
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments.takeLast(2) == listOf("rotation", "work")) pages++
+            if (method == "PUT" && segments.takeLast(2) == listOf("documents", FAMILY_SHARES_KIND) && rivals.isNotEmpty()) {
+                puts++
+                family.documents[FAMILY_SHARES_KIND] = rivals.removeFirst()
+            }
+            served?.invoke(method, segments, query, body)
+        }
+        assertEquals(Rekey.BUSY, phone.vault.rekeyFamilyItem(family.workspaceId, file.id))
+        val target = WalkTarget(family.workspaceId, null, file.id, server.rotationTarget(file.id)!!.toULong())
+        val stopped = runCatching { phone.vault.walkFamilyFolder(target) }.exceptionOrNull()
+        assertEquals("$stopped", LIST_WAITS_HERE, (stopped as? WalkWaits)?.message)
+        assertEquals(3 * pages, puts)
+    }
+
+    /*
+     * The list is read again for every page while the walk waits: once another device wrote one that follows, the item that
+     * waited takes its new key in the same walk, its share with it. Fails if an item that waited once is passed over for the
+     * rest of the walk.
+     */
+    @Test
+    fun aListWrittenAgainWhileTheWalkWaitsLetsItFinish() {
+        val (phone, file, grace) = sharing()
+        val shared = phone.vault.share(file, grace, "viewer")
+        val (before, _) = family.documents.getValue(FAMILY_SHARES_KIND)
+        val follows = phone.vault.areaLedger.familySharesSign(family.workspaceId, listText(phone), before.toULong(), phone.sync.servedRosters(family.groupId),
+            listOf(entryOf(shared.share.id, file.id)), phone.vault.identityKeys(), null)
+        val again = com.hushos.core.base64urlEncode(phone.vault.areaLedger.sealDocument(family.workspaceId, FAMILY_SHARES_KIND, before.toULong() + 2uL, follows.document).envelope)
+        rivalList(phone, listOf(entryOf(shared.share.id, file.id)))
+        serveLive(refused = true)
+        server.rotationShares[file.id] = mutableListOf(rotating(shared.share.id))
+        val sent = carriedByNode()
+        val served = server.extraRoutes
+        var pages = 0
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments.takeLast(2) == listOf("rotation", "work") && ++pages == 3) family.documents[FAMILY_SHARES_KIND] = (before + 2) to again
+            served?.invoke(method, segments, query, body)
+        }
+        assertEquals(Rekey.REKEYED, phone.vault.rekeyFamilyItem(family.workspaceId, file.id))
+        assertEquals(mapOf(file.id to 1), sent())
+    }
+
+    /*
+     * What is below a folder that waits for the list waits with it, on its page of the work or a later one, and counts as
+     * nothing else: here a folder moved into the waiting one once it had its new keys, which the core would refuse as added under
+     * a key the change replaces. The rest gets its keys, and the walk ends as the wait alone. Fails if what is below is tried
+     * (the walk then ends as stuck on an item only a manager can delete, an attempt counted).
+     */
+    @Test
+    fun whatIsBelowAWaitingFolderWaitsWithItOnItsPage() = belowAWaitingFolder(page = null)
+
+    @Test
+    fun whatIsBelowAWaitingFolderWaitsWithItOnALaterPage() = belowAWaitingFolder(page = 1)
+
+    private fun belowAWaitingFolder(page: Int?) {
+        val (phone, _, grace) = sharing()
+        val inner = server.folder(family.rootId, "Inner")
+        val below = server.folder(inner, "Below")
+        val plain = server.folder(family.rootId, "Plain")
+        val row = phone.vault.listChildren(family.rootId, family.workspaceId).single { it.id == inner }
+        phone.vault.listChildren(inner, family.workspaceId)
+        val shared = phone.vault.share(row, grace, "viewer")
+        family.replaceKeys(resealDocuments = true)
+        accepted(phone)
+        // At the change's target already, under the waiting folder's key from before it.
+        val node = server.node(below)
+        val key = server.keyOf(below)
+        node.keyEnvelope = com.hushos.core.base64urlEncode(com.hushos.core.nodeWrap(com.hushos.core.NodeKeyContext(family.workspaceId, below, inner, node.parentKeyEpoch.toULong(), 100uL),
+            server.keyOf(inner), key))
+        node.keyEpoch = 100L
+        server.touch(below)
+        rivalList(phone, listOf(entryOf(shared.share.id, inner)))
+        serveLive(refused = true)
+        server.rotationShares[inner] = mutableListOf(rotating(shared.share.id))
+        server.rotationBatch = page
+        val sent = carriedByNode()
+        val run = family.run!!
+        val stopped = runCatching { phone.vault.walkFamilyFolder(WalkTarget(family.workspaceId, run.first, run.second, run.third.toULong())) }.exceptionOrNull()
+        assertEquals("$stopped", LIST_WAITS, (stopped as? WalkWaits)?.message)
+        assertTrue("the rest waited too", plain in sent().keys && family.fileId in sent().keys)
+        assertTrue("$inner $below ${sent().keys}", inner !in sent().keys && below !in sent().keys)
+    }
+
+    /*
+     * A phone whose marks a build from before the number kept can't tell a list written out of turn from an older copy, and
+     * repairs neither: its shared items wait for another device, the rest get their new keys. Fails if the walk stops on the list
+     * for good, as it did before #676 for every list behind the mark.
+     */
+    @Test
+    fun aMarkKeptWithoutTheNumberWaitsRatherThanStops() {
+        val (phone, file, grace) = sharing()
+        val shared = phone.vault.share(file, grace, "viewer")
+        java.io.File(org.robolectric.RuntimeEnvironment.getApplication().noBackupFilesDir, FamilyRecords.FOLDER).listFiles().orEmpty()
+            .filter { it.name.endsWith(".shares-number") }.forEach { it.delete() }
+        assertEquals(null, mark()!!.documentVersion)
+        rivalList(phone, listOf(entryOf(shared.share.id, file.id)))
+        val stored = family.documents.getValue(FAMILY_SHARES_KIND)
+        serveLive { listOf(liveRow(shared.share.id, file.id, liveRecord(shared.share.id))) }
+        server.rotationShares[file.id] = mutableListOf(rotating(shared.share.id))
+        val sent = carriedByNode()
+        assertEquals(Rekey.BUSY, phone.vault.rekeyFamilyItem(family.workspaceId, file.id))
+        assertTrue(sent().isEmpty())
+        assertEquals("a list it can't judge was written again", stored, family.documents.getValue(FAMILY_SHARES_KIND))
+        // The next check finds it running, and leaves it so for the one after, as no failure.
+        family.run = Triple("run-item", family.fileId, server.rotationTarget(family.fileId)!!)
+        assertEquals(listOf(family.fileId to Rekey.BUSY), phone.sync.rekeyDue(family.summary, accepted(phone)))
+        assertTrue(sent().isEmpty())
+    }
+
+    /*
+     * A share this phone ended and whose removal from the list it still owes stays off the list it writes again, and the manager
+     * isn't told it ends: they ended it. Fails if the repair keeps it listed, or says it will end.
+     */
+    @Test
+    fun aRemovalThisPhoneStillOwesStaysOffTheRepairedListUnsaid() {
+        val (phone, file, grace) = sharing()
+        val shared = phone.vault.share(file, grace, "viewer")
+        phone.vault.familyShares.owe(family.member.id, family.workspaceId, Grant(file.id.lowercase(), server.grace.id.lowercase()).key)
+        rivalList(phone, listOf(entryOf(shared.share.id, file.id)))
+        serveLive { listOf(liveRow(shared.share.id, file.id, liveRecord(shared.share.id))) }
+        server.rotationShares[file.id] = mutableListOf(rotating(shared.share.id))
+        val told = Told(family.workspaceId)
+        val sent = carriedByNode()
+        try {
+            assertEquals(Rekey.REKEYED, phone.vault.rekeyFamilyItem(family.workspaceId, file.id))
+        } finally { told.stop() }
+        assertEquals(mapOf(file.id to 0), sent())
+        assertTrue(listed(phone).isEmpty())
+        assertTrue(told.heard.isEmpty())
+    }
+
+    /*
+     * A family check's read keeps the number of the document it read with what it saw, in the file of its own. Fails if the
+     * check keeps its rows without it: this phone could then no longer tell a list written out of turn from an older copy.
+     */
+    @Test
+    fun aFamilyCheckKeepsTheDocumentsNumber() {
+        val (phone, file, grace) = sharing()
+        phone.vault.share(file, grace, "viewer")
+        phone.vault.share(twoFiles(phone).second, grace, "viewer")
+        // This phone's own writes keep the number they were stored at: else a list written out of turn next would pass for an older copy.
+        assertEquals(family.documents.getValue(FAMILY_SHARES_KIND).first.toULong(), mark()!!.documentVersion)
+        java.io.File(org.robolectric.RuntimeEnvironment.getApplication().noBackupFilesDir, FamilyRecords.FOLDER).listFiles().orEmpty()
+            .filter { it.name.endsWith(".shares") || it.name.endsWith(".shares-number") }.forEach { it.delete() }
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments.joinToString("/") == "drive/workspaces/${family.workspaceId}/rekeys") 200 to JSONObject().put("nodes", JSONArray())
+            else served?.invoke(method, segments, query, body)
+        }
+        phone.sync.runDue(family.summary)
+        assertEquals(family.documents.getValue(FAMILY_SHARES_KIND).first.toULong(), mark()!!.documentVersion)
+    }
+
+    /*
+     * A removal can't land while a key change it has to finish runs, and that walk's list waits for a manager's device that
+     * can't write it (the server refuses this one the managers' list): the walk goes again ending what the list can't vouch
+     * for, leaving the list as it is, and the removal lands. Fails if the removal is held up (or refused) over the list: the
+     * person being removed would keep the folder's keys.
+     */
+    @Test
+    fun aRemovalFinishesAWalkTheListHoldsUpEndingWhatItCantVouchFor() {
+        val (phone, file, grace) = sharing()
+        val bob = bobIn(phone)
+        val shared = phone.vault.share(file, grace, "viewer")
+        // A key change of the file that another device started and left.
+        server.failRotationSend = true
+        assertTrue(runCatching { phone.vault.rekeyFamilyItem(family.workspaceId, family.fileId) }.isFailure)
+        server.failRotationSend = false
+        family.run = Triple("run-item", family.fileId, server.rotationTarget(family.fileId)!!)
+        rivalList(phone, listOf(entryOf(shared.share.id, file.id)))
+        serveLive(refused = true)
+        server.rotationShares[file.id] = mutableListOf(rotating(shared.share.id))
+        val sent = carriedByNode()
+        server.requests.clear()
+        assertEquals(RemovalEnd.Removed, remove(phone, bob))
+        assertEquals("ended, not carried", mapOf(file.id to 0), sent())
+        assertTrue("the list left as it is", server.requests.none { it.startsWith("PUT ") && it.endsWith("/documents/$FAMILY_SHARES_KIND") })
+    }
+
+    /*
+     * Replace keys over a list written out of turn: the list is written again first, so the call vouches for the top folder's
+     * share by it and seals it again. And over an older copy than this phone saw, which nothing writes again: the call still
+     * lands, ending the share it can't vouch for. Fails if the call is refused over the list (the folder would keep a removed
+     * member's key), or ends a share the repaired list holds.
+     */
+    @Test
+    fun replaceKeysOverAListWrittenOutOfTurnRepairsItAndCarriesTheShare() = replaceKeysOver(older = false)
+
+    @Test
+    fun replaceKeysOverAnOlderListStillLandsEndingTheShare() = replaceKeysOver(older = true)
+
+    private fun replaceKeysOver(older: Boolean) {
+        run {
+            val (phone, file, grace) = sharing()
+            phone.vault.share(file, grace, "viewer")
+            val bob = bobIn(phone)
+            val bobs = bobsShare(phone, bob, family.rootId)
+            listedElsewhere(phone, entryFor(bobs, family.rootId))
+            // A family check's read: the top folder's share is one this phone saw listed.
+            val rosters = phone.sync.servedRosters(family.groupId)
+            val number = family.documents.getValue(FAMILY_SHARES_KIND).first.toULong()
+            phone.vault.familyShares.keepSeen(family.member.id, family.workspaceId,
+                phone.vault.areaLedger.familySharesCheck(family.workspaceId, listText(phone), number, rosters, null).mark.seen.single(), number)
+            val seen = phone.vault.areaLedger.familySharesCheck(family.workspaceId, listText(phone), number, rosters, null).list!!.entries
+            if (older) {
+                val before = family.documents.getValue(FAMILY_SHARES_KIND)
+                listedElsewhere(phone, com.hushos.core.FamilyListEntry(com.hushos.core.base64urlEncode(com.hushos.core.randomBytes(32u)), family.rootId.lowercase(),
+                    com.hushos.core.linkGrantee(java.util.UUID.randomUUID().toString())))
+                val next = family.documents.getValue(FAMILY_SHARES_KIND).first.toULong()
+                phone.vault.familyShares.keepMark(family.member.id, family.workspaceId, phone.vault.areaLedger.familySharesCheck(family.workspaceId, listText(phone), next, rosters, mark()).mark)
+                family.documents[FAMILY_SHARES_KIND] = before
+            } else rivalList(phone, seen)
+            val bobsRow = JSONObject().put("id", java.util.UUID.randomUUID().toString()).put("granteeUserId", server.grace.id.lowercase())
+                .put("grantee", server.grace.served.toJson()).put("record", recordJson(bobs))
+            family.rootShares = { JSONArray().put(bobsRow) }
+            serveLive { listOf(liveRow(bobsRow.getString("id"), family.rootId, bobs)) + server.liveShares.map { (node, share) ->
+                liveRow(share.getString("id"), node, shareRecordOf(share.optJSONObject("record"))!!) } }
+            val calls = family.rotatingCalls.size
+            val sent = phone.sync.replaceKeys(family.summary, family.workspaceId)
+            assertEquals("older: $older", CallEnd.Landed, (sent as Rotated.Sent).end)
+            val call = family.rotatingCalls.drop(calls).last().second
+            assertEquals("older: $older", !older, "shareEnvelope" in call)
+        }
     }
 
     /*
@@ -1194,7 +1577,9 @@ class FamilySharingTest {
         phone.sync.runDue(family.summary)
         assertEquals("still on the member list", listOf(bob.id.lowercase()), family.dueMarkLeft)
         background()
-        assertEquals("not seen while he is", 3uL, seen())
+        // A roster call's read may move the version on (the list settled before its folders are gathered), never what counts as seen.
+        assertFalse("not seen while he is", mark()!!.seen.any { listed(3).digest in it.records.orEmpty() })
+        assertTrue("what was seen before stays", mark()!!.seen.any { listed(2).digest in it.records.orEmpty() })
     }
 
     /* ImageClean's drive over the real vault and save path, its conversion (Android's decoder) standing in. */

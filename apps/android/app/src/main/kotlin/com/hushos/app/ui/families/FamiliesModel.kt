@@ -245,7 +245,8 @@ data class NewFolderAsk(val groupId: String, val name: String = "", val busy: Bo
 data class LeaveAsk(val groupId: String, val busy: Boolean = false, val plans: List<com.hushos.app.data.families.FamilyLapsedPlan> = emptyList(), val error: String? = null)
 
 /* A family folder's key change as its family's page shows it: how many items this phone re-keyed, and why it stopped. */
-data class WalkShown(val groupId: String, val done: Int, val error: String?)
+/* `waiting`: no failure, but items with a share or link wait for the folder's list of shares, said as what comes next. */
+data class WalkShown(val groupId: String, val done: Int, val error: String?, val waiting: String? = null)
 
 /* Sharing on the family page: the setting being changed (and, narrowing it, asked first), and a share or link being ended. */
 data class SharingAsk(val groupId: String, val to: com.hushos.core.SharingPolicy, val busy: Boolean = false)
@@ -264,6 +265,9 @@ typealias FamilySession = SessionToken<Vault>
  */
 class FamiliesModel(private val model: FamilyHost, private val now: () -> Long = System::currentTimeMillis) {
     private val gate = SessionGate { model.currentVault }
+    /* What this session's repairs of a folder's list of shares left off, told to the manager whose device did it. */
+    @Suppress("unused")
+    private val endingHeard = com.hushos.app.data.families.FamilySharesEnding.listen { userId, workspaceId, nodeIds -> sayEnding(userId, workspaceId, nodeIds) }
     var list by mutableStateOf<List<GroupSummary>?>(null)
         private set
     /* Whether this server serves families: null until route 2 answers, false once it said it has none (404/501). */
@@ -1144,6 +1148,21 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     var endAsk by mutableStateOf<EndAsk?>(null)
         private set
 
+    /*
+     * Shares this device left off a folder's list as it wrote it again, still live (FamilySharesEnding): said once, until
+     * read, to the manager of this session whose device did it, by item name where this device can open them.
+     */
+    private fun sayEnding(userId: String, workspaceId: String, nodeIds: List<String>) = model.familyScope.launch {
+        val s = begin() ?: return@launch
+        val names = gate.run(s) {
+            if (!s.owner.api.session.userId.equals(userId, ignoreCase = true)) null
+            else nodeIds.map { runCatching { s.owner.familyItemNamed(workspaceId, it)?.name }.getOrNull() }
+        }?.getOrNull() ?: return@launch
+        if (!gate.current(s)) return@launch
+        val folder = shown.values.flatMap { it.areas }.firstOrNull { it.workspaceId.equals(workspaceId, ignoreCase = true) }?.name
+        com.hushos.app.data.families.endingWords(folder, names)?.let { model.notice(it, untilRead = true) }
+    }
+
     fun loadOutside(groupId: String, session: FamilySession? = null) = model.familyScope.launch {
         val s = session ?: begin() ?: return@launch
         if (!manages(groupId)) return@launch
@@ -1891,7 +1910,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             val key = "$ws:" + (target.rotationId ?: "${target.nodeId}@${target.targetEpoch}")
             if (ws in walking || now() < (walkEnded[key]?.second ?: 0L)) continue
             walking.add(ws)
-            walks[ws] = WalkShown(summary.id, 0, walks[ws]?.error)
+            walks[ws] = WalkShown(summary.id, 0, walks[ws]?.error, walks[ws]?.waiting)
             model.familyScope.launch {
                 var done = 0
                 var tally = com.hushos.app.data.families.CarryTally()
@@ -1913,6 +1932,13 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 }.onFailure { error ->
                     error.rethrowIfCancelled()
                     if (error is NotAuthenticated) { model.lostSession(); return@launch }
+                    if (error is com.hushos.app.data.families.WalkWaits) {
+                        // Nothing failed: its shared items wait for the folder's list. Two minutes, no attempt counted (the web's walks.ts).
+                        walkEnded[key] = (attempts - 1) to now() + LIST_WAIT_MS
+                        walks[ws] = WalkShown(summary.id, done, null, error.message)
+                        model.walkSoon()
+                        return@launch
+                    }
                     walks[ws] = WalkShown(summary.id, done, walkWords(error))
                     model.walkSoon()
                 }
@@ -2301,6 +2327,9 @@ fun searchableRows(base: List<Opened>, folders: Map<String, List<Opened>>, index
  * each time, never more than ten minutes.
  */
 fun walkWait(attempts: Int): Long = minOf(10 * 60_000L, 30_000L * (1L shl (attempts - 1).coerceIn(0, 10)))
+
+/* How long a walk whose shared items wait for a family folder's list of shares is left before this screen walks it again. */
+const val LIST_WAIT_MS = 2 * 60_000L
 
 /* Why a walk stopped, said as the family page says it. */
 fun walkWords(error: Throwable): String = when (error) {

@@ -96,7 +96,24 @@ data class CarryTally(val carried: Int = 0, val ended: Int = 0, val fromRemoved:
 const val LIST_UNREADABLE_WORDS = "This folder’s list of shares couldn’t be checked, so its shares ended."
 
 /* A walk that stopped short of its end, in the web's words for why. */
-class WalkStopped(message: String) : Exception(message)
+open class WalkStopped(message: String) : Exception(message)
+
+/*
+ * A walk that gave new keys to everything but items with a share or link, which wait for the folder's list of shares to be
+ * written again (the web's RotationWaitsError): no failure, nothing of it ended, tried again in two minutes with no attempt
+ * counted. `here`: this device can write it, but someone else's writes kept coming first.
+ */
+class WalkWaits(val here: Boolean) : WalkStopped(if (here) LIST_WAITS_HERE else LIST_WAITS)
+
+/*
+ * A walk a change has to finish before it lands (a removal): walked as any, and where it ends waiting for the folder's list,
+ * walked again ending what the list can't vouch for rather than waiting (the web's `endUnvouched`).
+ */
+fun FamilySync.walkToFinish(groupId: String, target: WalkTarget): WalkEnd = try {
+    walk(groupId, target)
+} catch (_: WalkWaits) {
+    walk(groupId, target, endUnvouched = true)
+}
 
 /* How a walk ended: walked to its end here, or ended by another device meanwhile (route 25 no longer runs it). */
 enum class WalkEnd { WALKED, ENDED_ELSEWHERE }
@@ -153,12 +170,12 @@ fun stillRunning(spaces: Map<String, List<SpaceArea>>, groupId: String, run: Wal
  * runs is the walk failing.
  */
 fun FamilySync.walk(groupId: String, target: WalkTarget, progress: (Int) -> Unit = {}, checkStop: () -> Unit = {},
-    carried: (CarryTally) -> Unit = {}): WalkEnd = try {
+    carried: (CarryTally) -> Unit = {}, endUnvouched: Boolean = false): WalkEnd = try {
     FamilyWalkLocks.hold(target.workspaceId) {
         checkStop()
         if (!stillRunning(api.spaces(), groupId, target)) return@hold WalkEnd.ENDED_ELSEWHERE
         try {
-            vault.walkFamilyFolder(target, progress, checkStop, carried)
+            vault.walkFamilyFolder(target, progress, checkStop, carried, endUnvouched)
             WalkEnd.WALKED
         } catch (error: NotFound) {
             if (!stillRunning(api.spaces(), groupId, target)) WalkEnd.ENDED_ELSEWHERE else throw error
@@ -186,7 +203,7 @@ fun FamilySync.walk(groupId: String, target: WalkTarget, progress: (Int) -> Unit
  * every fresh key committed (what the server took) or dropped.
  */
 internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit = {}, checkStop: () -> Unit = {},
-    carried: (CarryTally) -> Unit = {}): Int = writing {
+    carried: (CarryTally) -> Unit = {}, endUnvouched: Boolean = false): Int = writing {
     val ws = target.workspaceId
     val rootId = target.nodeId
     val epoch = target.targetEpoch
@@ -203,12 +220,9 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
     val startMark = familyShares.read(api.session.userId, ws).mark
     // An unreadable list's replacement, written once per walk after the server took a node the carry judged.
     var replaced = false
-    fun carryFor(): com.hushos.core.FamilyCarry = walkCarry?.carry ?: try {
-        familyCarryFor(ws, groupId ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS), startMark).also { walkCarry = it }.carry
-    } catch (refused: CoreException) {
-        // Not one node's refusal: the folder's list itself didn't check, so nothing of it may be carried. Said, not skipped.
-        throw WalkStopped(FamilyWords.keyChangeWords(refused.message.orEmpty()))
-    }
+    // While the folder's list waits to be written again, its items with a share or link wait (ListWait).
+    val listWait = ListWait()
+    fun carryFor(): com.hushos.core.FamilyCarry? = walkCarry?.carry ?: listWait.carry(this, ws, groupId, startMark, endUnvouched)?.also { walkCarry = it }?.carry
     var tally = CarryTally()
     // The top folder's own listing through the ledger: what its children are wrapped under, at the target.
     // The run's top, listed through the ledger when it is a folder (what its children are wrapped under, at the target); a
@@ -239,13 +253,14 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         // Each batch judges by the folder's list as it is once its page of work is fetched (the first's too), read when its
         // first node with a share or link comes: one listed while the walk runs is carried, never ended as not listed.
         walkCarry = null
+        listWait.batch()
         val work = api.rotationWork(ws, rootId, cursor)
         if (work.done) break
         // Another run than the one this walk was given (a newer key change): left to the sync that names it.
         if (work.targetEpoch != epoch) throw WalkStopped("The rotation could not finish. Try again.")
         if (work.nodes.isEmpty()) {
             cursor = null
-            if (++idle > 3) throw WalkStopped("The rotation could not finish. Try again.")
+            if (++idle > 3) throw listWait.stop(shared || notCarried) ?: WalkStopped("The rotation could not finish. Try again.")
             continue
         }
         if (work.nodes.any { !it.node.workspaceId.equals(ws, ignoreCase = true) }) throw ApiError(502, "HushOS answered with nodes of another drive.")
@@ -279,7 +294,9 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
                     if (entry.shares.isEmpty() && entry.links.isEmpty()) areaLedger.rotateNode(ws, rotating(entry, rootId, epoch, ws), epoch, seed)
                     else {
                         // Its shares and links whole, with their records: only the verified, listed ones are sealed again.
-                        val carrying = areaLedger.rotateNodeCarrying(ws, rotating(entry, rootId, epoch, ws, whole = true), epoch, keys, carryFor())
+                        // The folder's list waits to be written again: the item waits with it, and what is below it.
+                        val judge = carryFor() ?: run { refusedNow.add(entry.node.id); null } ?: continue
+                        val carrying = areaLedger.rotateNodeCarrying(ws, rotating(entry, rootId, epoch, ws, whole = true), epoch, keys, judge)
                         tallies[entry.node.id] = CarryTally.of(carrying, unsealedFromRemoved(carrying, entry.links, groupId?.let(::acceptedChainOf)?.roster(), startMark))
                         carrying.node
                     }
@@ -320,7 +337,10 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         // The server took a node the carry judged: this device has now read the folder's list it judged by, so its mark
         // moves on as a check's would (a device that only walks never checks), kept only after that confirmation.
         val judged = walkCarry?.takeIf { tallies.keys.any { it in kept } }
-        if (judged != null && judged.carry.unreadable()) {
+        listWait.batched(walkCarry != null)
+        if (judged != null && listWait.unvouched) {
+            // Judged as a list that doesn't read by a walk that can't wait: the list is left as it is.
+        } else if (judged != null && judged.carry.unreadable()) {
             // Its grants all ended with these nodes: a fresh empty list in its place, once (a failure is the next walk's).
             if (!replaced) replaced = runCatching { replaceUnreadableList(ws, judged) }.onFailure { if (it is NotAuthenticated) throw it }.getOrDefault(false)
         } else judged?.mark?.let { familyShares.keepMark(api.session.userId, ws, it) }
@@ -331,7 +351,7 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         cursor = if (work.nodes.all { it.node.id in kept || it.node.id in refusedNow }) work.nextCursor?.takeIf { it != cursor } else null
         if (cursor == null) refusedNow.clear()
         idle = if (kept.isNotEmpty()) 0 else if (cursor != null) idle else idle + 1
-        if (idle > 3) throw if (newer && !shared && !notCarried) NewerFormat() else WalkStopped(
+        if (idle > 3) throw listWait.stop(shared || notCarried) ?: if (newer && !shared && !notCarried) NewerFormat() else WalkStopped(
             when {
                 shared -> "An item in this family folder has shares or links the key change can’t judge, so its keys weren’t changed. The key change can finish once they’re ended."
                 notCarried -> "One item in this folder can’t take the new keys. A manager can move it to Trash and delete it forever, then the key change finishes."
@@ -476,4 +496,41 @@ private fun wire(node: NodeView, rotated: RotatedNode, rootId: String, target: U
             JSONObject().put("id", it.id).put("linkEnvelope", base64urlEncode(it.linkEnvelope)).put("secretEnvelope", base64urlEncode(it.secretEnvelope))
         }))
         .put("unsealableLinks", JSONArray(rotated.unsealableLinks)))
+}
+
+/*
+ * A walk's view of the folder's list of shares while it waits to be written again (Vault.standingCarry), batch by batch:
+ * whether this batch's items with a share or link wait, whether the walk as it stands ends as a wait (`waits`, by whom), and
+ * whether the carry ends what the list can't vouch for (`unvouched`, a walk a removal has to finish).
+ */
+internal class ListWait {
+    private var batch: Boolean? = null
+    private var waits: Boolean? = null
+    var unvouched = false
+        private set
+
+    /* A new batch: its list is read again. */
+    fun batch() { batch = null }
+
+    /* This batch's carry, read once; null while the list waits (the item waits with it). */
+    fun carry(vault: Vault, workspaceId: String, groupId: String?, start: com.hushos.core.FamilySharesMark?, endUnvouched: Boolean): WalkCarry? {
+        if (batch != null) return null
+        return when (val standing = try {
+            vault.standingCarry(workspaceId, groupId ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS), start, endUnvouched)
+        } catch (refused: CoreException) {
+            // Not one node's refusal: the folder's list itself didn't check, so nothing of it may be carried. Said, not skipped.
+            throw WalkStopped(FamilyWords.keyChangeWords(refused.message.orEmpty()))
+        }) {
+            is CarryStanding.Waits -> { batch = standing.here; null }
+            is CarryStanding.Carries -> { unvouched = standing.unvouched; standing.walk }
+        }
+    }
+
+    /* After a batch: one that waited keeps the walk waiting, one whose list stood (`carried`) ends the wait. */
+    fun batched(carried: Boolean) {
+        batch?.let { waits = it } ?: run { if (carried) waits = null }
+    }
+
+    /* The wait a walk that can go no further ends as, unless something else holds it (`other`: a share it couldn't judge, an item it couldn't carry). */
+    fun stop(other: Boolean): WalkWaits? = waits?.takeIf { !other }?.let(::WalkWaits)
 }
