@@ -213,6 +213,35 @@ describe('deleting an account', () => {
         expect(await db.select().from(users)).toHaveLength(0);
     }, 60_000);
 
+    test('a deletion the database refuses leaves the plan as it was, and the code unspent', async () => {
+        const maya = await account();
+        const secret = await turnOnWithApp(maya.userId, maya.sessionToken);
+        const billing = vi.fn(async () => undefined);
+        const code = await totpCode(secret, totpStep());
+        const remove = async () => {
+            const step = await auth.startStepChallenge(maya.sessionToken, 'delete');
+            return deleteWithPassword(maya.sessionToken, billing, {
+                token: step.token,
+                proof: { kind: 'totp', code },
+            });
+        };
+        // A row that can't lose the account, as an invited friend's once couldn't.
+        await db.execute('create table held_account (user_id uuid references users (id))');
+        try {
+            await db.execute(`insert into held_account values ('${maya.userId}')`);
+            await expect(remove()).rejects.toThrow();
+        } finally {
+            await db.execute('drop table held_account');
+        }
+        expect(billing).not.toHaveBeenCalled();
+        expect(await db.select().from(users)).toHaveLength(1);
+        expect(await auth.getSessionUser(maya.sessionToken)).toMatchObject({ id: maya.userId });
+        // The same code still answers, once nothing is in the way.
+        expect(await remove()).toEqual({ success: true });
+        expect(billing).toHaveBeenCalledExactlyOnceWith(maya.userId);
+        expect(await db.select().from(users)).toHaveLength(0);
+    }, 60_000);
+
     test('a code already used to sign in does not delete the account, and billing is never asked to stop', async () => {
         const maya = await account();
         const secret = await turnOnWithApp(maya.userId, maya.sessionToken);

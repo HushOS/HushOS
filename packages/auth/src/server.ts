@@ -2024,16 +2024,30 @@ export async function finishAccountDeletion(
         purpose: 'delete',
         step: input.twoStep,
     });
-    // Anything billed to the account stops before the account goes; an outage there
-    // leaves the account in place rather than a subscription without an owner. The step's
-    // answer was right and is not spent yet: its budget goes back if billing stops the deletion.
-    await beforeSpending(step, async () => beforeDelete?.(user.id));
-    const deleted = await authRepository.deleteAccount({
+    const deletion = {
         userId: user.id,
         credentialVersion: user.credentialVersion,
         sessionTokenHash: hash(token),
         twoStep: step?.proof,
-    });
+    };
+    /*
+     * Anything billed to the account stops before the account goes; an outage there leaves the
+     * account in place rather than a subscription without an owner. A stopped plan can't be
+     * brought back, so the whole deletion is rehearsed first: whatever would refuse or fail it
+     * does so with the plan as it was. The step's answer was right and is not spent yet: its
+     * budget goes back if either stops the deletion.
+     */
+    if (beforeDelete) {
+        const rehearsed = await beforeSpending(step, () =>
+            authRepository.deleteAccount({ ...deletion, rehearse: true }),
+        );
+        if (rehearsed !== true) {
+            await settleChangeStep(step, rehearsed, false);
+            throw notDeleted(rehearsed, 'Your') ?? failure();
+        }
+        await beforeSpending(step, () => beforeDelete(user.id));
+    }
+    const deleted = await authRepository.deleteAccount(deletion);
     // A step the repository refused after all (its code was used meanwhile, or the step was
     // turned on since the check above) is answered as the step's own refusal. Billing has
     // already stopped by then: the refusal says so rather than pretend nothing happened.
@@ -2048,31 +2062,44 @@ export async function finishAccountDeletion(
             );
         throw error;
     }
-    // Another holder left between the check above and here (docs/groups-server.md 3). Billing
+    // Another holder left between the rehearsal and here (docs/groups-server.md 3). Billing
     // has already stopped; say so rather than pretend nothing happened.
-    const stopped = beforeDelete ? 'Your plan was stopped, but your' : 'Your';
-    if (deleted === 'group-holder')
-        throw new AuthError(
-            `${stopped} account was not deleted: another member just left your family, and it needs someone else as its organizer or to manage it first. Hand that over, then delete your account.`,
-            409,
+    if (deleted !== true)
+        throw (
+            notDeleted(deleted, beforeDelete ? 'Your plan was stopped, but your' : 'Your') ??
+            failure()
         );
-    if (deleted === 'unavailable')
-        throw new AuthError(`${stopped} account could not be deleted just now. Try again.`, 503);
-    // A change to the family plan they pay for was under way: the departure waits for it.
-    // They became the payer of a renewing family plan after billing was checked (a resume landed).
-    if (deleted === 'pays')
-        throw new AuthError(
-            `${stopped} account was not deleted: you pay for a family plan. Hand its billing to another member, or cancel the family plan under Billing on the family’s page at hushos.com, then delete your account.`,
-            409,
-        );
-    if (deleted === 'busy')
-        throw new AuthError(
-            `${stopped} account was not deleted: another change to your family’s plan is in progress. Try again in a moment.`,
-            409,
-        );
-    if (typeof deleted === 'object') throw failure();
-    if (!deleted) throw failure();
     return { success: true };
+}
+
+/* Why the repository left the account in place, after `your`; null for what the password's failure says. */
+function notDeleted(
+    result: Awaited<ReturnType<typeof authRepository.deleteAccount>>,
+    your: 'Your' | 'Your plan was stopped, but your',
+) {
+    switch (result) {
+        case 'group-holder':
+            return new AuthError(
+                `${your} account was not deleted: another member just left your family, and it needs someone else as its organizer or to manage it first. Hand that over, then delete your account.`,
+                409,
+            );
+        case 'unavailable':
+            return new AuthError(`${your} account could not be deleted just now. Try again.`, 503);
+        // They became the payer of a renewing family plan after billing was checked (a resume landed).
+        case 'pays':
+            return new AuthError(
+                `${your} account was not deleted: you pay for a family plan. Hand its billing to another member, or cancel the family plan under Billing on the family’s page at hushos.com, then delete your account.`,
+                409,
+            );
+        // A change to the family plan they pay for was under way: the departure waits for it.
+        case 'busy':
+            return new AuthError(
+                `${your} account was not deleted: another change to your family’s plan is in progress. Try again in a moment.`,
+                409,
+            );
+        default:
+            return null;
+    }
 }
 
 export async function getAccountSetup(sessionToken: string | null) {
