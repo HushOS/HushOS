@@ -284,26 +284,48 @@ export async function activeRotation(tx: Tx | typeof db, workspaceId: string) {
 }
 
 /*
- * How long after a device last asked for a key change's work, or sent a batch of it, the change
- * counts as being walked. A walk asks before each batch and seals the batch in seconds; one that
- * stopped (a device gone, an item that never opens) is asked for again by whichever device resumes
- * it, and counts from then.
+ * How long a key change counts as being walked after it started, a batch of it landed, or a device
+ * asked for its work. A walk asks before each batch and seals the batch in seconds. One that stopped
+ * (a device gone, an item that never opens) holds nothing up once that time is past, and is asked for
+ * again by whichever device resumes it.
  */
 export const ROTATION_WALKED_MS = 10 * 60_000;
+/*
+ * How many asks since the start or the last landed batch move `walked_at`. A walk stuck on an item
+ * that never opens asks again at every opening of the app and lands nothing: its asks stop holding
+ * anything up after these. A walk whose last ask led to a batch asks with the count at zero.
+ */
+export const ROTATION_WALK_ASKS = 3;
+/* An ask moves `walked_at` no more often than this: the row it locks is held only to the commit. */
+const ROTATION_ASK_STAMP_MS = 30_000;
 
-/* A key change is being walked: what a device asks or sends for it moves `walked_at`. */
-export async function rotationWalked(tx: Tx, workspaceId: string, rootId: string) {
+/* A device asked for a key change's work. Last in the ask's transaction, so the row is locked briefly. */
+export async function rotationAsked(tx: Tx, workspaceId: string, rootId: string) {
+    const now = new Date();
+    const stale = new Date(now.getTime() - ROTATION_ASK_STAMP_MS);
     await tx
         .update(driveRotations)
-        .set({ walkedAt: new Date() })
-        .where(
-            and(
-                eq(driveRotations.workspaceId, workspaceId),
-                eq(driveRotations.nodeId, rootId),
-                isNull(driveRotations.finishedAt),
-            ),
-        );
+        .set({
+            walkAsks: sql`least(${driveRotations.walkAsks} + 1, 32767)`,
+            walkedAt: sql`case when ${driveRotations.walkAsks} < ${ROTATION_WALK_ASKS}
+                                and ${driveRotations.walkedAt} < ${stale}
+                           then ${now}::timestamptz else ${driveRotations.walkedAt} end`,
+        })
+        .where(rotationOf(workspaceId, rootId));
 }
+/* A batch of a key change landed: it is being walked, and asks count from here. */
+export async function rotationLanded(tx: Tx, workspaceId: string, rootId: string) {
+    await tx
+        .update(driveRotations)
+        .set({ walkedAt: new Date(), walkAsks: 0 })
+        .where(rotationOf(workspaceId, rootId));
+}
+const rotationOf = (workspaceId: string, rootId: string) =>
+    and(
+        eq(driveRotations.workspaceId, workspaceId),
+        eq(driveRotations.nodeId, rootId),
+        isNull(driveRotations.finishedAt),
+    );
 
 /*
  * While a rotation runs: whether `parent` (or, for a new version, the file

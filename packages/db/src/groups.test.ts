@@ -1528,7 +1528,12 @@ describe('departures', () => {
         });
         if (started.status !== 'ok') throw new Error(started.status);
         const target = started.rotation.targetEpoch;
-        // Not reached yet: what is made in it waits.
+        // Not reached yet: what is made in it waits, walked or not (a personal drive's rule is the walked one).
+        expect(await made(folder)).toMatchObject({ status: 'rotating' });
+        await db
+            .update(driveRotations)
+            .set({ walkedAt: new Date(Date.now() - drive.ROTATION_WALKED_MS - 1_000) })
+            .where(eq(driveRotations.workspaceId, group.areaId));
         expect(await made(folder)).toMatchObject({ status: 'rotating' });
         const [row] = await db.select().from(driveNodes).where(eq(driveNodes.id, folder.id));
         expect(

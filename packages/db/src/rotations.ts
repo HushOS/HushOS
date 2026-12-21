@@ -8,7 +8,8 @@ import {
     currentSigningKey,
     lockWorkspace,
     nextChangeSeq,
-    rotationWalked,
+    rotationAsked,
+    rotationLanded,
     selectNodes,
     signerOf,
     walk,
@@ -114,6 +115,8 @@ export async function startRotationIn(tx: Tx, input: StartRotationInput) {
             nodeId: input.nodeId,
             targetEpoch,
             startedBy: input.startedBy,
+            // By this server's clock, as every later stamp is.
+            walkedAt: new Date(),
         })
         .returning({
             id: driveRotations.id,
@@ -376,8 +379,6 @@ export async function listRotationWork(input: RotationWorkInput) {
 }
 
 async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
-    // Asked for before every batch: the change is being walked (underUnrotatedParent).
-    await rotationWalked(tx, input.workspaceId, input.rootId);
     const limit = Math.min(input.limit ?? ROTATION_BATCH, ROTATION_BATCH);
     const after = input.after;
     // A node made after the rotation began has a fresh key. Wrapped under the current key of a
@@ -437,8 +438,11 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
     `);
     const page = result.rows.slice(0, limit);
     const last = page.at(-1);
+    const nodes = await workNodes(tx, page);
+    // Asked for before every batch: the change is being walked (underUnrotatedParent).
+    await rotationAsked(tx, input.workspaceId, input.rootId);
     return {
-        nodes: await workNodes(tx, page),
+        nodes,
         nextCursor: result.rows.length > limit && last ? { depth: last.depth, id: last.id } : null,
     };
 }
@@ -712,7 +716,6 @@ export async function rotateNodeIn(
     const rotation = await activeRotation(tx, input.workspaceId);
     if (!rotation || rotation.nodeId !== input.rootId || rotation.targetEpoch !== input.targetEpoch)
         return 'not-found';
-    await rotationWalked(tx, input.workspaceId, input.rootId);
     const [node] = await tx
         .select()
         .from(driveNodes)
@@ -768,6 +771,7 @@ export async function rotateNodeIn(
                 changeSeq,
             })
             .where(eq(driveNodes.id, item.id));
+        await rotationLanded(tx, input.workspaceId, input.rootId);
         return 'ok';
     }
     const rotated = item.rotated!;
@@ -1107,6 +1111,7 @@ export async function rotateNodeIn(
                 sql`${driveLinks.keyEpoch} < ${input.targetEpoch}`,
             ),
         );
+    await rotationLanded(tx, input.workspaceId, input.rootId);
     return 'ok';
 }
 

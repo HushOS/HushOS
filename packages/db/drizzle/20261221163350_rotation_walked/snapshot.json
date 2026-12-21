@@ -2,7 +2,7 @@
     "type": "diff",
     "version": "10",
     "dialect": "postgres",
-    "id": "548f2284-5fda-450d-a9de-7afba991536c",
+    "id": "4e0dde43-f492-442f-81b2-b1da0be268ca",
     "prevIds": ["616ac336-d0e1-468d-82d5-7c53707f3777"],
     "footprints": [
         {
@@ -12,6 +12,16 @@
                 "s|col|public.drive_rotations.walked_at",
                 "n|col|public.drive_rotations.walked_at",
                 "e|col|public.drive_rotations.walked_at"
+            ],
+            "reads": ["n|tbl|public.drive_rotations", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_rotations", "walk_asks"],
+            "writes": [
+                "s|col|public.drive_rotations.walk_asks",
+                "n|col|public.drive_rotations.walk_asks",
+                "e|col|public.drive_rotations.walk_asks"
             ],
             "reads": ["n|tbl|public.drive_rotations", "n|sch|public"]
         }
@@ -28,6 +38,22 @@
                 "notNull": true,
                 "dimensions": 0,
                 "default": "now()",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_rotations",
+                "name": "walk_asks",
+                "type": "smallint",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "0",
                 "generated": null,
                 "identity": null,
                 "entityType": "columns"

@@ -1709,6 +1709,76 @@ describe('writes while a key change is walked, in a personal drive', () => {
         expect(await writes['a new file']!(await now(at))).toBe('rotating');
     });
 
+    /* A walk stuck on an item that never opens asks at every opening of the app, and lands nothing. */
+    test('a walk that only asks holds writes up for a while after its last progress, then no more', async () => {
+        const at = await scene();
+        const ask = () => rotations.listRotationWork(at.ws);
+        // Each of the first asks moves the hold on, one that comes after a while.
+        for (let asked = 0; asked < drive.ROTATION_WALK_ASKS; asked++) {
+            await stalled();
+            await ask();
+            expect(await writes['a new file']!(await now(at))).toBe('rotating');
+        }
+        await stalled();
+        await ask();
+        expect(done).toContain(await writes['a new file']!(await now(at)));
+        // Progress again: a batch lands, and the asks count from there.
+        const project = await current(at.project.id);
+        await signed.rotateNodes({ ...at.ws, nodes: [rotated(project, rootEpoch)] });
+        await stalled();
+        await ask();
+        expect(await writes['a new file']!(await now(at))).toBe('rotating');
+    });
+
+    test('an ask moves the hold on only when its stamp is a while old, and never back', async () => {
+        const at = await scene();
+        const stampAt = async (ago: number) => {
+            const stamp = new Date(Date.now() - ago);
+            await db
+                .update(driveRotations)
+                .set({ walkedAt: stamp })
+                .where(eq(driveRotations.workspaceId, owner.workspaceId));
+            await rotations.listRotationWork(at.ws);
+            const [row] = await db.select().from(driveRotations);
+            return row!.walkedAt.getTime() === stamp.getTime();
+        };
+        expect(await stampAt(5_000)).toBe(true);
+        expect(await stampAt(60_000)).toBe(false);
+    });
+
+    /* An upload the server found conflicted, put in place again: under the album, or as the photo's version. */
+    test('an upload attached under a folder it hasn’t reached waits while it is walked, and goes once nobody walks it', async () => {
+        const project = await folder(rootId, rootEpoch);
+        const album = await folder(project.id, project.keyEpoch);
+        const photo = await file(album.id, album.keyEpoch);
+        const beside = await beginFile(album.id, album.keyEpoch);
+        const onto = await beginVersion({ ...photo, currentVersionId: photo.currentVersionId });
+        await db
+            .update(driveUploads)
+            .set({ status: 'conflicted' })
+            .where(eq(driveUploads.workspaceId, owner.workspaceId));
+        const started = await rotations.startRotation({
+            workspaceId: owner.workspaceId,
+            nodeId: project.id,
+            startedBy: owner.userId,
+        });
+        if (started.status !== 'ok') throw new Error(started.status);
+        const attach = async () => [
+            (await besideUnder(beside.uploadId, album.id, album.keyEpoch)).status,
+            (
+                await signed.attachUpload(owner.workspaceId, onto.uploadId, {
+                    mode: 'same-node',
+                    userId: owner.userId,
+                    keyEpoch: photo.keyEpoch,
+                    contentKeyEnvelope: randomBytes(84),
+                })
+            ).status,
+        ];
+        expect(await attach()).toEqual(['rotating', 'rotating']);
+        await stalled();
+        expect(await attach()).toEqual(['published', 'published']);
+    });
+
     test('a batch that lands counts as being walked too', async () => {
         const at = await scene();
         await stalled();
@@ -1739,7 +1809,7 @@ describe('writes while a key change is walked, in a personal drive', () => {
         }
         expect(done).toContain(await writes['a new file']!(await now(at)));
         // Under the number it had before, it is refused for good.
-        expect(await writes['a new file']!({ ...(await now(at)), album })).not.toBe('ok');
+        expect(await writes['a new file']!({ ...(await now(at)), album })).toBe('stale');
     });
 
     test('a restore to the top folder waits while the whole drive’s change is walked', async () => {
