@@ -53,6 +53,7 @@ export const downloads = createDownloadManager({
     openSinkEarly: serviceWorkerUnavailable,
     listFolder: (folderId) => clientOfNode(folderId).listFolder(folderId),
     ensureOpen,
+    versionNow: (node) => clientFor(node.workspaceId).versionNow(node),
     current: (node) => (maybeBeforeSave(node) ? fileNow(node) : node),
     zip,
 });

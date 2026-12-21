@@ -20,12 +20,12 @@ vi.mock('@/lib/drive/drive-api', () => ({
 vi.mock('@/lib/viewers/previews', () => ({ previewKind: () => 'image' }));
 const { forgetThumbnails, requestThumbnail } = await import('./thumbnails');
 
-const photo = (version: string, workspaceId = 'ws') =>
+const photo = (version: string, workspaceId = 'ws', contentKeyEnvelope = 'sealed') =>
     ({
         id: `node-${version}`,
         workspaceId,
         kind: 'file',
-        currentVersion: { id: version, contentNonce: 'n' },
+        currentVersion: { id: version, contentNonce: 'n', contentKeyEnvelope },
         content: { plaintextSize: 10, thumbnailBytes: 5 },
     }) as unknown as DriveNode;
 
@@ -93,4 +93,22 @@ test('a family folder’s picture that comes back once the folder was let go of 
     expect(pictures.size).toBe(3);
     forgetThumbnails();
     expect(pictures.size).toBe(0);
+});
+
+test('a picture that didn’t open is asked for again only once its row brings another key', async () => {
+    let asked = 0;
+    worker.fetch = async () => {
+        asked++;
+        throw new Error('Sealed under the key from before.');
+    };
+    requestThumbnail(photo('behind'));
+    await vi.waitFor(() => expect(asked).toBe(1));
+    await onceKept('another');
+    // Every draw of the row asks: the key it failed with isn't tried again, though it would open now.
+    requestThumbnail(photo('behind'));
+    await onceKept('one-more');
+    expect(pictures.size).toBe(2);
+    requestThumbnail(photo('behind', 'ws', 'sealed again'));
+    await vi.waitFor(() => expect(pictures.size).toBe(3));
+    forgetThumbnails();
 });

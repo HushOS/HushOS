@@ -8,6 +8,7 @@ import {
     type FolderListing,
     type Rpc,
 } from './client';
+import { fromRowNow } from './row-now';
 import { backoffDelay, isOffline, onlineAgain } from './transfers';
 
 /*
@@ -102,6 +103,8 @@ export type DownloadManagerOptions = {
     listFolder: (folderId: string) => Promise<FolderListing>;
     /* Makes sure a file node's key is in the worker (its folder was listed). */
     ensureOpen: (node: DriveNode) => Promise<void>;
+    /* The version a row names as the server has it now, its file's key opened again (row-now.ts). */
+    versionNow?: (node: DriveNode) => Promise<DriveNode | undefined>;
     /*
      * The files picked as they are now, for an app that knows a row to be behind: asked before
      * anything else of a download that wants the file, not a version of it (`asPicked`). Answers the
@@ -383,13 +386,20 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                 // Closed while the folder opened: the key is never asked for, so nothing is
                 // left open under a reader no one will close.
                 if (closed) throw new Error('Cancelled.');
-                const opened = await rpc('driveDownloadOpen', {
-                    reader,
-                    workspaceId: node.workspaceId,
-                    nodeId: node.id,
-                    version: versionEnvelopeOf(version!),
-                    contentNonce: version!.contentNonce,
-                });
+                const opened = await fromRowNow(
+                    node,
+                    async (row) => options.versionNow?.(row),
+                    ({ currentVersion }) => {
+                        if (closed) throw new Error('Cancelled.');
+                        return rpc('driveDownloadOpen', {
+                            reader,
+                            workspaceId: node.workspaceId,
+                            nodeId: node.id,
+                            version: versionEnvelopeOf(currentVersion!),
+                            contentNonce: currentVersion!.contentNonce,
+                        });
+                    },
+                );
                 if (opened.plaintextSize !== plaintextSize || opened.chunkCount !== total) {
                     await rpc('driveDownloadClose', { reader }).catch(() => {});
                     throw new Error(`“${node.name}” changed while it was being opened.`);
