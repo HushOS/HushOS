@@ -90,6 +90,13 @@ export const accountKeys = pgTable(
             .references(() => users.id, { onDelete: 'cascade' }),
         keyVersion: integer('key_version').notNull().default(1),
         credentialVersion: integer('credential_version').notNull().default(1),
+        /*
+         * How the row is stored, not the client's envelope version, which is always 1
+         * (docs/opaque-auth-design.md, "The password envelope at rest"). 1: `encrypted_key` is
+         * the client's 48 bytes. 2: it may be sealed under the server's own key, 97 bytes. A
+         * release from before the seal refuses to serve a 2, and never sets the column, so what
+         * it writes over a sealed row is 2 with 48 bytes: plain. The length decides.
+         */
         envelopeVersion: smallint('envelope_version').notNull(),
         wrappingSalt: bytea('wrapping_salt').notNull(),
         wrappingNonce: bytea('wrapping_nonce').notNull(),
@@ -104,7 +111,7 @@ export const accountKeys = pgTable(
         ),
         check(
             'account_keys_envelope_supported',
-            sql`${table.envelopeVersion} = 1 and octet_length(${table.wrappingSalt}) = 32 and octet_length(${table.wrappingNonce}) = 24 and octet_length(${table.encryptedKey}) = 48`,
+            sql`octet_length(${table.wrappingSalt}) = 32 and octet_length(${table.wrappingNonce}) = 24 and ((${table.envelopeVersion} in (1, 2) and octet_length(${table.encryptedKey}) = 48) or (${table.envelopeVersion} = 2 and octet_length(${table.encryptedKey}) = 97))`,
         ),
     ],
 );

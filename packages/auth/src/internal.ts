@@ -1,8 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { authRepository } from '@hushos/db';
+import { accountKeysRepository } from '@hushos/db';
 import { authEnv } from '@hushos/env/auth';
 import { ready, server } from '@hushos/crypto/server';
-import { ENVELOPE_VERSION } from '@hushos/crypto';
 import { AuthError } from './tokens';
 
 /*
@@ -26,9 +25,24 @@ export function serverSetup() {
                 'OPAQUE_SERVER_SETUP is not set, so the server setup lives in the database beside the password records. Move it to the environment (see docs/self-hosting.md).',
             );
         await ready;
-        return authRepository.ensureServerSecret(
+        const stored = await accountKeysRepository.ensureServerSetup(
             `opaque-setup:${authEnv.OPAQUE_SERVER_SETUP_ID}`,
             () => server.createSetup(),
+        );
+        if (stored !== null) return stored;
+        // Not made anew: every password and sealed account key here needs the one that is missing.
+        console.error(
+            'OPAQUE_SERVER_SETUP is missing: this database has accounts and no setup of its own. Put back the setup they were made under (see docs/self-hosting.md).',
+        );
+        throw new AuthError(
+            'Sign-in is unavailable until the server configuration is fixed.',
+            503,
+            {
+                cause: Object.assign(new Error('OPAQUE setup missing'), {
+                    name: 'ConfigurationError',
+                    code: 'OPAQUE_SETUP_MISSING',
+                }),
+            },
         );
     })().catch((error: unknown) => {
         setup = undefined;
@@ -56,10 +70,3 @@ const noticeTime = new Intl.DateTimeFormat('en-GB', {
 });
 /* When something happened, as every notice to an account's email says it. */
 export const noticeWhen = (at: Date = new Date()) => `${noticeTime.format(at)} UTC`;
-
-/* The one account-key envelope version this server writes and reads. */
-export function supportedEnvelope(version: number): typeof ENVELOPE_VERSION {
-    if (version !== ENVELOPE_VERSION)
-        throw new AuthError('This account-key envelope is not supported.', 503);
-    return ENVELOPE_VERSION;
-}

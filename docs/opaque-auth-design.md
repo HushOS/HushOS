@@ -58,6 +58,34 @@ Use the full decoded export key, not its Base64 text or a truncated prefix. The 
 
 OPAQUE's export key is client-only; its separate session key is shared with the server and must never encrypt the account root or content. Export-key stability applies to repeated logins of the same registration, not fresh registration or a password change. [Serenity interface](https://opaque-auth.com/docs), [HKDF specification](https://datatracker.ietf.org/doc/html/rfc5869#section-3), [XChaCha20-Poly1305](https://doc.libsodium.org/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction).
 
+## The password envelope at rest
+
+The server seals the 48 bytes of `encryptedKey` once more before storing them, and opens them before answering. Clients send and receive the envelope above, unchanged.
+
+```text
+sealKey = HKDF-SHA-256(opaqueServerSetup, "", UTF8("hushos/account-key/server-seal/v1"), 32)
+keyId = SHA-256(sealKey)[0..8]
+aad = UTF8(JSON.stringify([
+    "hushos/account-key/server-seal", 1, lowercase(userId), base64url(keyId)
+]))
+stored = 0x01 || keyId || nonce(24) || XChaCha20-Poly1305-IETF(encryptedKey, sealKey, nonce, aad)
+```
+
+**What it adds.** Someone with a copy of the database who also learns a password (it was reused, or phished) can ask the running server for one sign-in reply, work out the export key from it, and open the account key from the copy, without passing two-step sign-in. With the seal they also need the OPAQUE server setup.
+
+**What it doesn't.** With the setup kept in the database, the copy holds the seal's key too, and the seal adds nothing. It adds nothing against someone who has both the database and the server's environment, or who controls the running server. The recovery envelope is not sealed: it is wrapped under 256 random bits. Copies of the database made before a row was sealed hold it unsealed.
+
+**The row's form.** `account_keys.envelope_version` says how the row is stored, not the client's envelope version. The length of `encrypted_key` decides: 48 bytes are plain, 97 are sealed, and only version 2 may hold 97. The release before the seal refuses to serve version 2 (a 503, not a wrong password), and it never sets the column when it writes, so what it writes over a sealed row is version 2 with 48 bytes, read as plain.
+
+**When sealing starts.** Nothing is sealed until a password sign-in has proved the setup:
+
+- on a web process that has been up for 30 minutes, so a rolling update has ended and one taken back at once leaves nothing sealed;
+- by an account whose credential is at least as old as half of them. With a wrong setup pasted in, the accounts made since do sign in, and they are the newest. Taking their word would seal everyone's key under a setup that will be taken away again.
+
+The proof is a row in `server_secrets` named after the key id (`account-key-seal:<id>`; no secret). From then on every process seals what it stores. The web service seals the older rows at its readiness checks, 100 a minute, under an advisory lock, each only if it still holds the bytes that were read. The worker takes no part: it doesn't need the setup.
+
+**A setup lost or wrong.** A row under another key, or one that doesn't open, is answered 503 and left as it is. At start each web process logs how many accounts are sealed under a setup it doesn't have. A process that finds no setup, in its environment or the database, in a database that has accounts, refuses to make one.
+
 ## Workspace key and grant
 
 The client generates the personal workspace's UUID and a random 32-byte workspace key at registration, because the grant is bound to the workspace id. The server inserts the workspace under that id and refuses a collision.

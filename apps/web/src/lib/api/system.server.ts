@@ -73,6 +73,20 @@ function settleDeviceApprovals() {
     );
 }
 
+/*
+ * At its readiness checks this process also seals the stored account keys that are not sealed
+ * yet, a page a minute, and says when some are sealed under a setup it does not have
+ * (docs/opaque-auth-design.md, "The password envelope at rest"). It keeps its own pace.
+ */
+function tendAccountKeys() {
+    auth.afterReply(auth.tendAccountKeys(), (error: unknown) =>
+        serverLog.error({
+            message: 'Stored account keys could not be looked after.',
+            failure: error instanceof Error ? error.name : typeof error,
+        }),
+    );
+}
+
 /* Health and readiness (/api/health, /api/ready). */
 export const systemApi = new Elysia()
     .use(requestContext)
@@ -90,6 +104,7 @@ export const systemApi = new Elysia()
                 await db.execute('select 1');
                 reportTwoStepKeys();
                 settleDeviceApprovals();
+                tendAccountKeys();
                 return { status: 'ok' as const };
             } catch (error) {
                 if (error instanceof Error) log.error(error);

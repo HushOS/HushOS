@@ -1097,7 +1097,9 @@ export async function resetAccountPassword(input: {
     envelope: Pick<
         typeof accountKeys.$inferInsert,
         'keyVersion' | 'wrappingSalt' | 'wrappingNonce' | 'encryptedKey'
-    >;
+    > &
+        // How `encryptedKey` is stored; left as it is when the caller does not say.
+        Partial<Pick<typeof accountKeys.$inferInsert, 'envelopeVersion'>>;
     recovery: Omit<typeof accountRecoveryKeys.$inferInsert, 'userId'>;
 }) {
     return db.transaction(async (tx) => {
@@ -1550,7 +1552,9 @@ export async function changeAccountSecurity(input: {
     envelope: Pick<
         typeof accountKeys.$inferInsert,
         'keyVersion' | 'wrappingSalt' | 'wrappingNonce' | 'encryptedKey'
-    >;
+    > &
+        // How `encryptedKey` is stored; left as it is when the caller does not say.
+        Partial<Pick<typeof accountKeys.$inferInsert, 'envelopeVersion'>>;
     recovery?: Omit<typeof accountRecoveryKeys.$inferInsert, 'userId'>;
     identity?: Omit<typeof accountIdentities.$inferInsert, 'userId'>;
     /* Every earlier identity, re-wrapped under the new root at its own key version. */

@@ -1,5 +1,6 @@
 export { db, endPools } from './client';
 export * as adminRepository from './admin';
+export * as accountKeysRepository from './account-keys';
 export * as authRepository from './auth';
 export * as billingRepository from './billing';
 export * as driveRepository from './drive';
