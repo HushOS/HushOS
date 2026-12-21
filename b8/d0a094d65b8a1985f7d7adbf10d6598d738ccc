@@ -1,0 +1,19 @@
+packages/drive/src/server.reports.test.ts
+  s_1cb2a2a647e8bd::t_4b75c91a86617b 3-4,37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b8d0a094d65b8a1985f7d7adbf10d6598d738ccc",
+  "prompts": {},
+  "sessions": {
+    "s_1cb2a2a647e8bd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29afe-0161-7231-8b3b-3a3dc14b60a9",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
