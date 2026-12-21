@@ -5,6 +5,7 @@ import { parseShareRecord, shareRecordStatement } from '@hushos/crypto/family-sh
 import { verifyHybrid, digest } from '@hushos/crypto/signatures';
 import { db } from './client';
 import type { Tx } from './drive';
+import { inFrozen } from './kept';
 import {
     driveLinks,
     driveNodes,
@@ -261,14 +262,20 @@ export async function rekeyDue(tx: Tx, items: readonly { workspaceId: string; no
         .onConflictDoNothing();
 }
 
-/* The items of a family folder still due for new keys, oldest first; any member may ask. */
+/*
+ * The items of a family folder still due for new keys, oldest first; any member may ask. One that is
+ * frozen, or in something that is, stays due and isn't named: a change started for it has nothing to do.
+ */
 export async function listRekeysDue(workspaceId: string) {
-    return db
+    const due = await db
         .select({ nodeId: familyRekeysDue.nodeId })
         .from(familyRekeysDue)
         .innerJoin(driveNodes, eq(driveNodes.id, familyRekeysDue.nodeId))
         .where(and(eq(familyRekeysDue.workspaceId, workspaceId), isNull(driveNodes.purgedAt)))
         .orderBy(familyRekeysDue.dueSince);
+    const open: typeof due = [];
+    for (const item of due) if (!(await inFrozen(db, item.nodeId))) open.push(item);
+    return open;
 }
 
 /* Whether `nodeId` is due for new keys in `workspaceId`: a member may start its key change. */

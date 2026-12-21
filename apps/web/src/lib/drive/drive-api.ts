@@ -283,8 +283,12 @@ const serverApi: DriveApi = {
     rekeysDue: (workspaceId) => unwrapDrive(api().workspaces({ id: workspaceId }).rekeys.get()),
     workspaceGrants: (workspaceId) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).grants.get()),
-    startRotation: (workspaceId, nodeId) =>
-        unwrapDrive(api().nodes({ id: nodeId }).rotation.post({ workspaceId })),
+    startRotation: (workspaceId, nodeId, options = {}) =>
+        unwrapDrive(
+            api()
+                .nodes({ id: nodeId })
+                .rotation.post({ workspaceId, ...options }),
+        ),
     rotationWork: (workspaceId, nodeId, after) =>
         unwrapDrive(
             api()
@@ -293,6 +297,10 @@ const serverApi: DriveApi = {
         ),
     rotateNodes: (workspaceId, nodeId, nodes) =>
         unwrapDrive(api().nodes({ id: nodeId }).rotation.nodes.post({ workspaceId, nodes })),
+    freezeNodes: (workspaceId, nodeId, nodes) =>
+        unwrapDrive(api().nodes({ id: nodeId }).rotation.freeze.post({ workspaceId, nodes })),
+    lookAt: (workspaceId, ask) =>
+        unwrapDrive(api().workspaces({ id: workspaceId }).kept.look.post(ask)),
     reportOperators: () => unwrapDrive(api().reports.operators.get()),
     report: (input) => unwrapDrive(api().reports.post(input)),
 };

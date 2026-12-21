@@ -145,6 +145,8 @@ export type DriveErrorCode =
      * manager), of an item with as many of other people's waiting as may (KeptPage in api.ts).
      */
     | 'owner-first'
+    /* In something set aside as a key change went by, or that itself (NodeView `frozen`). */
+    | 'frozen'
     | 'forbidden'
     /*
      * A family manager paused this person's changes for now (a hold): writes are refused until it

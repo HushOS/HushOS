@@ -22,6 +22,8 @@ import {
     foldersResponse,
     keptConfirmedResponse,
     keptResponse,
+    lookResponse,
+    freezeNodesResponse,
     linkDownloadUrlResponse,
     linkListingResponse,
     linkResponse,
@@ -123,6 +125,7 @@ function versionRow(overrides: Partial<VersionRow> = {}): VersionRow {
         rekeySignature: null,
         droppedSignerId: null,
         originDroppedBy: null,
+        unopened: false,
         status: 'ready',
         plaintextSize: null,
         ciphertextSize: 1_048_640n,
@@ -163,6 +166,8 @@ function nodeRow(
         metadataRekeySignature: null,
         metadataDroppedSignerId: null,
         metadataOriginDroppedBy: null,
+        metadataUnopened: false,
+        frozen: false,
         currentVersionId: null,
         currentVersion: null,
         trashedAt: null,
@@ -346,6 +351,7 @@ const workRow: rotationsRepository.RotationWorkNode = {
             originSignerId: owner,
             originSignature: bytes(64, 6),
             rekeySignature: bytes(64, 8),
+            unopened: false,
         },
         {
             id: shareId,
@@ -360,6 +366,7 @@ const workRow: rotationsRepository.RotationWorkNode = {
             originSignerId: null,
             originSignature: null,
             rekeySignature: null,
+            unopened: true,
         },
     ],
     shares: [
@@ -814,6 +821,62 @@ const cases: Record<string, Case> = {
             ...v.items.concat(v.above).flatMap((i: any) => [i, ...i.keys, ...i.names]),
         ],
         required: ['page', (v) => delete v.steps[0].previous],
+    },
+    'POST /drive/workspaces/:id/kept/look': {
+        schema: lookResponse,
+        samples: {
+            page: {
+                items: [
+                    {
+                        node: nodes.file,
+                        needsNewKeys: true,
+                        keys: [],
+                        names: [
+                            {
+                                keyEpoch: 2,
+                                metadataVersion: 4,
+                                metadataEnvelope: b64(296),
+                                metadataSigner: { id: owner },
+                                metadataSignature: null,
+                                metadataRekey: null,
+                                unopened: true,
+                            },
+                        ],
+                        versions: [
+                            {
+                                id: versionId,
+                                objectId,
+                                contentSuite: 3,
+                                contentKeyEnvelope: b64(84),
+                                origin: b64(84),
+                                unopened: true,
+                            },
+                        ],
+                    },
+                ],
+                above: [{ node: nodes.folder, needsNewKeys: false, keys: [], names: [] }],
+                cut: true,
+                steps: [],
+                left: [folderId],
+            } satisfies Reply<typeof drive.lookAt>,
+        },
+        stray: (v) => v.items.flatMap((i: any) => [i, ...i.versions, ...i.names]),
+        required: ['page', (v) => delete v.items[0].versions[0].origin],
+    },
+    'POST /drive/nodes/:id/rotation/freeze': {
+        schema: freezeNodesResponse,
+        samples: {
+            results: {
+                results: [
+                    { id: folderId, status: 'ok' },
+                    { id: fileId, status: 'stale' },
+                    { id: rootId, status: 'not-found' },
+                    { id: versionId, status: 'parent-not-ready' },
+                ],
+            } satisfies Reply<typeof drive.freezeNodes>,
+        },
+        stray: (v) => v.results,
+        required: ['results', (v) => delete v.results[0].status],
     },
     'POST /drive/workspaces/:id/kept/confirm': {
         schema: keptConfirmedResponse,
@@ -1448,6 +1511,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'GET /api/drive/workspaces/:id/changes': changesResponse,
     'GET /api/drive/workspaces/:id/kept': keptResponse,
     'POST /api/drive/workspaces/:id/kept/confirm': keptConfirmedResponse,
+    'POST /api/drive/workspaces/:id/kept/look': lookResponse,
     'GET /api/drive/shares/:id/changes': shareChangesResponse,
     'GET /api/drive/nodes/:id/rotation/work': rotationWorkResponse,
     'GET /api/drive/links/open': openLinkResponse,
@@ -1494,6 +1558,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'PUT /api/drive/workspaces/:id/documents/:kind': putDocumentResponse,
     'POST /api/drive/nodes/:id/rotation': startRotationResponse,
     'POST /api/drive/nodes/:id/rotation/nodes': rotateNodesResponse,
+    'POST /api/drive/nodes/:id/rotation/freeze': freezeNodesResponse,
     'GET /api/drive/workspaces/:id/storage': storageResponse,
     'POST /api/drive/workspaces/:id/versions/discard-superseded': drainResponse,
     'POST /api/drive/workspaces/:id/trash/empty': drainResponse,

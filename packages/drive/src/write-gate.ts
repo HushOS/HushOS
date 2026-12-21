@@ -163,6 +163,8 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     workspaceGrants: read,
     reportOperators: read,
     kept: read,
+    // Sent by POST for the length of its list.
+    lookAt: read,
     downloadUrl: read,
     // Sent by POST for the length of its list; signs URLs and stores nothing.
     downloadUrls: read,
@@ -202,6 +204,7 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     putDocument: whole,
     startRotation: whole,
     rotateNodes: whole,
+    freezeNodes: whole,
     // A GET, but its first empty page finishes the rotation on the server (rotationWork ->
     // finishRotation), clearing the previous envelopes: a key-management write.
     rotationWork: whole,

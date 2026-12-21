@@ -1,0 +1,994 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { generateKey } from '@hushos/crypto/drive';
+import { and, eq, isNull } from 'drizzle-orm';
+import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { judgeKept } from '../../crypto/src/drive/kept';
+import { judgeLook, type LookInput, type LookVerdict } from '../../crypto/src/drive/look';
+import { closeDatabase, createTestFamily, resetDatabase } from '../test/helpers';
+import {
+    account,
+    driveOf,
+    garbage,
+    holdKey,
+    rowOf,
+    type Account,
+    type Item,
+} from '../test/kept-device';
+import * as signed from '../test/signed';
+import { db } from './client';
+import * as drive from './drive';
+import { listRekeysDue, rekeyDue } from './family-shares';
+import * as keptRepair from './kept-repair';
+import * as rotations from './rotations';
+import {
+    driveKeptKeys,
+    driveKeptNames,
+    driveKeptSteps,
+    driveLinks,
+    driveNodes,
+    driveShares,
+    driveUploads,
+    fileVersions,
+} from './schema';
+
+/*
+ * Items that don't open in a key change (docs/drive-design.md): what the server lets a device do about
+ * them, what it refuses from then on, and that the change ends. The envelopes are real ones, and what a
+ * device makes of the server's look at them is the clients' own judgement (judgeLook).
+ */
+let owner: Account;
+let carol: Account;
+let my: ReturnType<typeof driveOf>;
+let root: Item;
+let shared: Item;
+
+beforeEach(async () => {
+    await resetDatabase();
+    owner = await account();
+    carol = await account();
+    await holdKey(owner.workspaceId, owner.userId);
+    my = driveOf(owner.workspaceId, owner.userId);
+    root = await my.root();
+    shared = await my.folder(root, 'Shared');
+});
+afterAll(closeDatabase);
+
+type Device = ReturnType<typeof driveOf>;
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+const seqOf = async (id: string) => (await rowOf(id)).changeSeq!;
+const statusOf = async (done: Promise<{ status: string }>) => (await done).status;
+async function family() {
+    const { areaIds } = await createTestFamily({
+        organizerId: owner.userId,
+        members: [{ userId: carol.userId }],
+    });
+    for (const person of [owner, carol]) await holdKey(areaIds[0]!, person.userId);
+    const folder = driveOf(areaIds[0]!, owner.userId);
+    return { folder, top: await folder.root() };
+}
+
+/* What the server has for a device about these items, as the device is sent it. */
+async function look(
+    on: Device,
+    items: readonly Item[],
+    options: {
+        by?: string;
+        had?: { item: Item; keys: Uint8Array[]; whole?: boolean; changeSeq?: number }[];
+        topKey?: Uint8Array;
+    } = {},
+) {
+    const page = await keptRepair.lookAt({
+        workspaceId: on.workspaceId,
+        userId: options.by ?? on.owner,
+        items: items.map(({ id }) => id),
+        had: await Promise.all(
+            (options.had ?? []).map(async ({ item, changeSeq }) => ({
+                nodeId: item.id,
+                keyEpoch: item.epoch,
+                changeSeq: changeSeq ?? (await seqOf(item.id)),
+            })),
+        ),
+    });
+    if (page.status !== 'ok') throw new Error(page.status);
+    const signer = (id: string | null) => (id ? { id } : null);
+    const view = ({ node, needsNewKeys, keys, names }: (typeof page.above)[number]) => ({
+        node: {
+            id: node.id,
+            parentId: node.parentId,
+            keyEpoch: node.keyEpoch,
+            parentKeyEpoch: node.parentKeyEpoch,
+            keyEnvelope: b64(node.keyEnvelope!),
+            prevKeyEnvelope: node.prevKeyEnvelope && b64(node.prevKeyEnvelope),
+            prevKeyEpoch: node.prevKeyEpoch,
+            prevParentKeyEpoch: node.prevParentKeyEpoch,
+            metadataVersion: node.metadataVersion,
+            metadataEnvelope: b64(node.metadataEnvelope!),
+            metadataSigner: signer(node.metadataSignerId),
+            metadataUnopened: node.metadataUnopened,
+            origin: node.metadataOriginEnvelope && b64(node.metadataOriginEnvelope),
+            trashedAt: node.trashedAt?.toISOString() ?? null,
+            changeSeq: Number(node.changeSeq),
+            envelopeSuite: 1,
+        },
+        needsNewKeys,
+        keys: keys.map((key) => ({
+            keyEpoch: key.key_epoch,
+            keyEnvelope: b64(key.key_envelope),
+            parentId: key.parent_id,
+            parentKeyEpoch: key.parent_key_epoch,
+            replacedBy: signer(key.replaced_by),
+        })),
+        names: names.map((name) => ({
+            keyEpoch: name.key_epoch,
+            metadataVersion: name.metadata_version,
+            metadataEnvelope: b64(name.metadata_envelope),
+            unopened: name.unopened,
+        })),
+    });
+    const input: LookInput = {
+        workspaceId: on.workspaceId,
+        workspaceKeys: [{ version: 1, key: on.top }],
+        family: options.topKey ? { version: 1, topKey: options.topKey } : null,
+        known: (options.had ?? []).map(({ item, keys, whole = true }) => ({
+            nodeId: item.id,
+            keyEpoch: item.epoch,
+            keys,
+            whole,
+        })),
+        page: {
+            items: page.items.map((item) => ({
+                ...view(item),
+                versions: item.versions.map((version) => ({
+                    id: version.id,
+                    objectId: version.object_id,
+                    contentSuite: version.content_suite,
+                    contentKeyEnvelope: b64(version.content_key_envelope),
+                    origin: version.origin_envelope && b64(version.origin_envelope),
+                    unopened: version.unopened,
+                })),
+            })),
+            above: page.above.map(view),
+            steps: page.steps.map((step) => ({
+                nodeId: step.node_id,
+                keyEpoch: step.key_epoch,
+                keyEnvelope: b64(step.key_envelope),
+                parentId: step.parent_id,
+                parentKeyEpoch: step.parent_key_epoch,
+                previous: step.previous,
+            })),
+            cut: page.cut,
+        },
+    };
+    const { looks } = await judgeLook(input);
+    return { page, input, looks };
+}
+/* A verdict without the item's id and number. */
+const verdict = ({ id: _id, changeSeq: _seq, ...what }: LookVerdict) => what;
+const judged = async (...args: Parameters<typeof look>) => (await look(...args)).looks.map(verdict);
+
+/* A key change of `item` by one of `on`'s people. */
+async function start(on: Device, item: Item, options: { by?: string; thaw?: boolean } = {}) {
+    const userId = options.by ?? on.owner;
+    const started = await rotations.startRotation({
+        workspaceId: on.workspaceId,
+        nodeId: item.id,
+        startedBy: userId,
+        frozen: options.thaw,
+    });
+    if (started.status !== 'ok') throw new Error(started.status);
+    const { targetEpoch } = started.rotation;
+    const run = { workspaceId: on.workspaceId, rootId: item.id, targetEpoch };
+    type Sent = Partial<NonNullable<rotations.RotatedNodeInput['rotated']>>;
+    /* One item's new key under its folder's, as sent; `epoch` for another than the target. */
+    async function send(
+        from: Item,
+        parent: Item,
+        options: { by?: string; epoch?: number; envelope?: Buffer; sent?: Sent } = {},
+    ) {
+        const key = generateKey();
+        const row = await rowOf(from.id);
+        const epoch = options.epoch ?? targetEpoch;
+        const [done] = await signed.rotateNodes({
+            ...run,
+            userId: options.by ?? userId,
+            nodes: [
+                {
+                    id: from.id,
+                    changeSeq: row.changeSeq!,
+                    parentKeyEpoch: parent.epoch,
+                    keyEnvelope:
+                        options.envelope ?? (await on.wrapped(from.id, key, epoch, parent)),
+                    rotated: {
+                        metadataEnvelope: await on.named(from.id, key, row.metadataVersion, 'Now'),
+                        metadataSignature: null,
+                        versions: await on
+                            .resealed(from, key)
+                            .then((all) => all.map((each) => ({ ...each, signature: null }))),
+                        shares: [],
+                        links: [],
+                        unsealableLinks: [],
+                        ...options.sent,
+                    },
+                },
+            ],
+        });
+        return { status: done!.status, now: { ...from, key, epoch } };
+    }
+    return {
+        ...run,
+        send,
+        async rekey(...args: Parameters<typeof send>) {
+            const { status, now } = await send(...args);
+            expect(status).toBe('ok');
+            return now;
+        },
+        async freeze(target: Item, by = userId, changeSeq?: number) {
+            const [done] = await rotations.freezeNodes({
+                ...run,
+                userId: by,
+                nodes: [{ id: target.id, changeSeq: changeSeq ?? (await seqOf(target.id)) }],
+            });
+            return done!.status;
+        },
+        work: async () => (await rotations.listRotationWork(run)).nodes.map(({ id }) => id),
+        finish: () => rotations.finishRotation(run),
+    };
+}
+/* A folder in `into` whose key opens for nobody, as an editor plants one. */
+async function planted(on: Device, into: Item, by: string): Promise<Item> {
+    const id = randomUUID();
+    const key = generateKey();
+    const epoch = (await drive.allocateKeyEpochs(on.workspaceId, 1))!.from;
+    const made = await signed.createFolders({
+        workspaceId: on.workspaceId,
+        userId: by,
+        folders: [
+            {
+                id,
+                parentId: into.id,
+                envelopes: {
+                    keyEpoch: epoch,
+                    parentKeyEpoch: into.epoch,
+                    keyEnvelope: garbage(),
+                    metadataEnvelope: await on.named(id, key, 1, 'Planted'),
+                },
+            },
+        ],
+    });
+    if (made.status !== 'created') throw new Error(made.status);
+    return { id, key, epoch };
+}
+/* The shared folder re-keyed, and what nothing opens in it frozen, to the end of that change. */
+async function frozenIn(on: Device, folder: Item, above: Item, item: Item) {
+    const run = await start(on, folder);
+    const now = await run.rekey(folder, above);
+    expect(await run.freeze(item)).toBe('ok');
+    return { run, now };
+}
+const sure = { do: 'freeze', sure: true };
+const rekey = { do: 'rekey', again: false, name: 'own', carried: [], partial: false };
+
+describe('an item whose key opens for nobody', () => {
+    test('is frozen, and the key change closes around it and what is in it', async () => {
+        const item = await planted(my, shared, carol.userId);
+        await planted(my, item, carol.userId);
+        const other = await my.folder(shared, 'Other');
+        const run = await start(my, shared);
+        const now = await run.rekey(shared, root);
+        await run.rekey(other, now);
+        expect(await judged(my, [item])).toEqual([sure]);
+        expect(await run.finish()).toBe(false);
+        const before = await seqOf(item.id);
+        expect(await run.freeze(item)).toBe('ok');
+        expect(await seqOf(item.id)).toBeGreaterThan(before);
+        expect(await run.work()).toEqual([]);
+        expect(await run.finish()).toBe(true);
+        expect(await drive.activeRotation(db, my.workspaceId)).toBeNull();
+        const { children } = (await drive.listChildren({
+            workspaceId: my.workspaceId,
+            parentId: shared.id,
+        })) as { children: drive.NodeRow[] };
+        expect(children.filter((child) => child.frozen).map(({ id }) => id)).toEqual([item.id]);
+
+        // The next change is free to run, and any app's walk is spared the item.
+        const next = await start(my, shared);
+        const again = await next.rekey(now, root);
+        expect(await next.work()).toEqual([other.id]);
+        await next.rekey({ ...other, ...(await opened(other, now)) }, again);
+        expect(await next.finish()).toBe(true);
+        // The key its envelope names went with the first. The path kept with it still leads there.
+        expect(await judged(my, [item])).toEqual([sure]);
+    });
+
+    test('only the owner’s device says so, of the item as it is, in a folder that has its keys', async () => {
+        const { folder, top } = await family();
+        const from = await folder.folder(top, 'From');
+        const item = await planted(folder, from, carol.userId);
+        const elsewhere = await planted(folder, top, carol.userId);
+        const run = await start(folder, from);
+        expect(await run.freeze(item)).toBe('parent-not-ready');
+        await run.rekey(from, top);
+        expect(await run.freeze(item, carol.userId)).toBe('forbidden');
+        expect(await run.freeze(item, owner.userId, (await seqOf(item.id)) - 1)).toBe('stale');
+        expect(await run.freeze(elsewhere)).toBe('not-found');
+        expect(await run.freeze(top)).toBe('not-found');
+        await expect(look(folder, [item], { by: carol.userId })).rejects.toThrow('not-holder');
+        expect(await run.freeze(item)).toBe('ok');
+        expect(await run.finish()).toBe(true);
+        const late = await rotations.freezeNodes({
+            ...run,
+            userId: owner.userId,
+            nodes: [{ id: elsewhere.id, changeSeq: await seqOf(elsewhere.id) }],
+        });
+        expect(late[0]!.status).toBe('not-found');
+    });
+
+    test('a batch from a page read before finds it, and what is in it, stale', async () => {
+        const item = await my.folder(shared, 'Good after all');
+        const inner = await my.folder(item, 'Inner');
+        const run = await start(my, shared);
+        const now = await run.rekey(shared, root);
+        expect(await run.freeze(item)).toBe('ok');
+        expect((await run.send(item, now)).status).toBe('stale');
+        // Its own number never moved; what is above it did.
+        expect((await run.send(inner, { ...item, epoch: run.targetEpoch })).status).not.toBe('ok');
+        expect((await rowOf(inner.id)).keyEpoch).toBe(inner.epoch);
+        expect(await run.freeze(inner)).toBe('parent-not-ready');
+    });
+});
+
+/* The key an item has under its folder's. */
+async function opened(item: Item, parent: Item) {
+    const key = await my.opens(item.id, parent.key);
+    return { key: key!, epoch: (await rowOf(item.id)).keyEpoch };
+}
+
+describe('a frozen item', () => {
+    test('moved with a wrap that opens is still frozen, isn’t confirmed, and gets new keys', async () => {
+        const item = await planted(my, shared, carol.userId);
+        const { run, now } = await frozenIn(my, shared, root, item);
+        expect(await run.finish()).toBe(true);
+
+        // Carol, let back in, has the key she planted, and sends it wrapped as it should be.
+        const hers = await my.move(item, now, carol.userId);
+        expect(hers).toMatchObject({ status: 'ok', node: { frozen: true } });
+        expect(await my.opens(item.id, now.key)).toEqual(item.key);
+        // The owner's device finds every key of it the same, and still may not call it settled.
+        const { page } = await look(my, [item]);
+        expect(page.items[0]!.needsNewKeys).toBe(true);
+        expect(await my.confirm(item.id, await seqOf(item.id))).toBe('needs-new-keys');
+        expect((await db.select().from(driveKeptKeys)).length).toBe(2);
+        expect(await statusOf(my.rename(item, owner.userId, 'Mine'))).toBe('frozen');
+        expect(await judged(my, [item])).toEqual([rekey]);
+
+        const thaw = await start(my, item, { thaw: true });
+        expect(await thaw.work()).toEqual([item.id]);
+        const rekeyed = await thaw.rekey(item, now);
+        expect(await thaw.finish()).toBe(true);
+        expect((await drive.selectNodes(db as never, [item.id]))[0]).toMatchObject({
+            frozen: false,
+            keyEpoch: thaw.targetEpoch,
+        });
+        expect(await db.select().from(driveKeptKeys)).toEqual([]);
+        expect(await db.select().from(driveKeptSteps)).toEqual([]);
+        expect(await statusOf(my.rename(rekeyed, owner.userId, 'Mine'))).toBe('ok');
+    });
+
+    test('a kept row alone, with no freeze on it, is confirmed as ever', async () => {
+        const item = await my.folder(shared);
+        expect(await statusOf(my.move(item, shared, carol.userId))).toBe('ok');
+        expect(await my.confirm(item.id, await seqOf(item.id))).toBe('confirmed');
+    });
+
+    test('moved with garbage, or to the top folder, it stays frozen wherever it goes', async () => {
+        const item = await planted(my, shared, carol.userId);
+        const { run, now } = await frozenIn(my, shared, root, item);
+        expect(await run.finish()).toBe(true);
+        expect(await statusOf(my.move(item, now, carol.userId, { envelope: garbage() }))).toBe(
+            'ok',
+        );
+        expect(await statusOf(my.move(item, root, owner.userId))).toBe('ok');
+        expect(await statusOf(tryFolder(my, item))).toBe('frozen');
+        const next = await start(my, root);
+        await next.rekey(root, { id: my.workspaceId, key: my.top, epoch: 1 });
+        expect(await next.work()).toEqual([shared.id]);
+    });
+
+    test('a change started on it, or in it, by an app that can’t tell has nothing to do', async () => {
+        const item = await planted(my, shared, carol.userId);
+        const inner = await planted(my, item, carol.userId);
+        const { run } = await frozenIn(my, shared, root, item);
+        expect(await run.finish()).toBe(true);
+        for (const at of [item, inner]) {
+            const started = await start(my, at);
+            expect(await started.work()).toEqual([]);
+            expect(await started.finish()).toBe(true);
+        }
+        expect(await statusOf(tryFolder(my, inner))).toBe('frozen');
+    });
+
+    test('a thaw is a holder’s to start, and ends where the item doesn’t open after all', async () => {
+        const { folder, top } = await family();
+        const from = await folder.folder(top, 'From');
+        const item = await planted(folder, from, carol.userId);
+        const { run } = await frozenIn(folder, from, top, item);
+        expect(await run.finish()).toBe(true);
+        // A member who ended a share on it may start a change on it, and no more.
+        await db.transaction((tx) =>
+            rekeyDue(tx, [{ workspaceId: folder.workspaceId, nodeId: item.id }]),
+        );
+        const theirs = await start(folder, item, { by: carol.userId, thaw: true });
+        expect(await theirs.work()).toEqual([]);
+        expect(await theirs.finish()).toBe(true);
+
+        const thaw = await start(folder, item, { thaw: true });
+        expect(await thaw.work()).toEqual([item.id]);
+        expect(await thaw.freeze(item)).toBe('ok');
+        expect(await thaw.work()).toEqual([]);
+        expect(await thaw.finish()).toBe(true);
+        expect((await drive.selectNodes(db as never, [item.id]))[0]!.frozen).toBe(true);
+    });
+
+    test('stays due in a family, and isn’t named as work for anyone', async () => {
+        const { folder, top } = await family();
+        const from = await folder.folder(top, 'From');
+        const item = await planted(folder, from, carol.userId);
+        const inner = await planted(folder, item, carol.userId);
+        const due = [item, inner, from].map(({ id: nodeId }) => ({
+            workspaceId: folder.workspaceId,
+            nodeId,
+        }));
+        const { run } = await frozenIn(folder, from, top, item);
+        expect(await run.finish()).toBe(true);
+        await db.transaction((tx) => rekeyDue(tx, due));
+        expect(await listRekeysDue(folder.workspaceId)).toEqual([{ nodeId: from.id }]);
+    });
+
+    test('deleted forever, it takes its rows along', async () => {
+        const item = await planted(my, shared, carol.userId);
+        const { run } = await frozenIn(my, shared, root, item);
+        expect(await run.finish()).toBe(true);
+        const at = { workspaceId: my.workspaceId, nodeId: item.id, writer: owner.userId };
+        expect(await statusOf(drive.trashNode(at))).toBe('ok');
+        expect(await statusOf(drive.restoreNode(at))).toBe('ok');
+        expect(await statusOf(drive.trashNode(at))).toBe('ok');
+        expect(await statusOf(drive.purgeNode(at))).toBe('ok');
+        expect(await db.select().from(driveKeptKeys)).toEqual([]);
+        expect(await db.select().from(driveKeptSteps)).toEqual([]);
+    });
+});
+
+const tryFolder = async (on: Device, into: Item, by = on.owner) => {
+    const id = randomUUID();
+    const key = generateKey();
+    const epoch = (await drive.allocateKeyEpochs(on.workspaceId, 1))!.from;
+    return signed.createFolders({
+        workspaceId: on.workspaceId,
+        userId: by,
+        folders: [
+            {
+                id,
+                parentId: into.id,
+                envelopes: {
+                    keyEpoch: epoch,
+                    parentKeyEpoch: into.epoch,
+                    keyEnvelope: await on.wrapped(id, key, epoch, into),
+                    metadataEnvelope: await on.named(id, key, 1, 'New'),
+                },
+            },
+        ],
+    });
+};
+
+describe('in a frozen folder', () => {
+    /* A frozen folder whose keys this device has all the same, so nothing but the freeze refuses it. */
+    async function scene() {
+        const item = await my.folder(shared, 'Frozen');
+        const inner = await my.folder(item, 'Inner');
+        const file = await my.file(inner, 'report');
+        const open = await my.folder(root, 'Open');
+        const loose = await my.file(open, 'loose');
+        return { item, inner, file, open, loose };
+    }
+    async function freeze(item: Item) {
+        const { run, now } = await frozenIn(my, shared, root, item);
+        expect(await run.finish()).toBe(true);
+        return now;
+    }
+
+    test('nothing is made, put, renamed, shared or moved out, by anyone', async () => {
+        const { item, inner, file, open, loose } = await scene();
+        await freeze(item);
+        const ws = my.workspaceId;
+        expect(await statusOf(tryFolder(my, item))).toBe('frozen');
+        expect(await statusOf(tryFolder(my, inner, carol.userId))).toBe('frozen');
+        await expect(my.upload({ into: inner })).rejects.toThrow('frozen');
+        await expect(my.upload({ onto: file })).rejects.toThrow('frozen');
+        expect(await statusOf(my.rename(inner, owner.userId, 'Renamed'))).toBe('frozen');
+        expect(await statusOf(my.move(loose, inner, owner.userId))).toBe('frozen');
+        // Dragged out, it would keep the key it had in there, and nothing would say so.
+        expect(await statusOf(my.move(file, open, carol.userId))).toBe('frozen');
+        expect(await statusOf(my.move(file, open, owner.userId, { changeSeq: 'seen' }))).toBe(
+            'frozen',
+        );
+        const grant = { workspaceId: ws, nodeId: file.id, granterUserId: owner.userId };
+        const shareEnvelope = randomBytes(4565);
+        expect(
+            await statusOf(
+                drive.createShare({
+                    ...grant,
+                    granteeUserId: carol.userId,
+                    role: 'viewer',
+                    keyEpoch: file.epoch,
+                    shareEnvelope,
+                }),
+            ),
+        ).toBe('frozen');
+        expect(await statusOf(drive.createLink(link(file)))).toBe('frozen');
+        // Where it isn't, all of it goes.
+        expect(await statusOf(tryFolder(my, open))).toBe('created');
+        expect(await statusOf(my.move(loose, root, owner.userId))).toBe('ok');
+        expect(await statusOf(drive.createLink(link(loose)))).toBe('ok');
+    });
+
+    const link = (item: Item) => ({
+        id: randomUUID(),
+        workspaceId: my.workspaceId,
+        nodeId: item.id,
+        granterUserId: owner.userId,
+        tokenHash: randomBytes(32),
+        keyEpoch: item.epoch,
+        linkEnvelope: randomBytes(72),
+        linkSalt: randomBytes(16),
+        secretEnvelope: randomBytes(136),
+        hasPassword: false,
+        expiresAt: null,
+    });
+
+    test('a share and a link it had stand, take no new seal, and can be stopped', async () => {
+        const { item, file } = await scene();
+        const share = await drive.createShare({
+            workspaceId: my.workspaceId,
+            nodeId: file.id,
+            granterUserId: owner.userId,
+            granteeUserId: carol.userId,
+            role: 'viewer',
+            keyEpoch: file.epoch,
+            shareEnvelope: randomBytes(4565),
+        });
+        if (share.status !== 'ok') throw new Error(share.status);
+        const made = link(file);
+        expect(await statusOf(drive.createLink(made))).toBe('ok');
+        await freeze(item);
+        const grants = { workspaceId: my.workspaceId, keyEpoch: file.epoch };
+        expect(
+            await statusOf(
+                drive.resealShare({
+                    ...grants,
+                    shareId: share.share.id,
+                    granterUserId: owner.userId,
+                    shareEnvelope: randomBytes(4565),
+                }),
+            ),
+        ).toBe('frozen');
+        expect(
+            await statusOf(
+                drive.updateLink({
+                    ...grants,
+                    linkId: made.id,
+                    userId: owner.userId,
+                    expiresAt: new Date(Date.now() + 1000),
+                }),
+            ),
+        ).toBe('frozen');
+        expect(
+            await db
+                .select()
+                .from(driveShares)
+                .where(and(eq(driveShares.nodeId, file.id), isNull(driveShares.revokedAt))),
+        ).toHaveLength(1);
+        const { workspaceId } = my;
+        expect(await drive.revokeShare(workspaceId, share.share.id, owner.userId)).toBeTruthy();
+        expect(await drive.revokeLink(workspaceId, made.id, owner.userId)).toBeTruthy();
+        expect(await db.select().from(driveLinks).where(isNull(driveLinks.revokedAt))).toEqual([]);
+    });
+
+    test('an upload begun before is let go of as it finishes, its space with it', async () => {
+        const { item, inner, file } = await scene();
+        const used = (await drive.getStorage(my.workspaceId))!;
+        const fresh = await my.upload({ into: inner });
+        const version = await my.upload({ onto: file });
+        await freeze(item);
+        await expect(fresh.finish()).rejects.toThrow('frozen');
+        await expect(version.finish()).rejects.toThrow('frozen');
+        expect(new Set((await db.select().from(driveUploads)).map((row) => row.status))).toEqual(
+            new Set(['completed', 'aborted']),
+        );
+        const after = (await drive.getStorage(my.workspaceId))!;
+        expect([after.used, after.reserved]).toEqual([used.used, used.reserved]);
+        expect((await drive.listVersions(my.workspaceId, file.id))!.versions).toHaveLength(1);
+    });
+
+    test('an earlier version isn’t brought back; the Trash and back in place go', async () => {
+        const { item, inner, file } = await scene();
+        const first = (await rowOf(file.id)).currentVersionId!;
+        await (await my.upload({ onto: file })).finish();
+        await freeze(item);
+        const ws = my.workspaceId;
+        expect(await statusOf(drive.restoreVersion(ws, first, owner.userId))).toBe('frozen');
+        const at = { workspaceId: ws, nodeId: inner.id, writer: owner.userId };
+        expect(await statusOf(drive.trashNode(at))).toBe('ok');
+        expect(await statusOf(drive.restoreNode(at))).toBe('ok');
+    });
+
+    test('a kept item comes out by the repair alone, and then needs new keys', async () => {
+        const item = await planted(my, shared, carol.userId);
+        const photos = await my.folder(root, 'Photos');
+        const good = await my.folder(photos, 'Good');
+        expect(await statusOf(my.move(good, item, carol.userId, { envelope: garbage() }))).toBe(
+            'ok',
+        );
+        const { run } = await frozenIn(my, shared, root, item);
+        // Not before the change is over: nothing leaves it while it runs.
+        const seen = { changeSeq: 'seen' as const };
+        expect(await statusOf(my.move(good, root, owner.userId, seen))).toBe('rotating');
+        expect(await run.finish()).toBe(true);
+        expect(await statusOf(my.move(good, root, carol.userId))).toBe('frozen');
+        expect(await statusOf(my.move(good, root, carol.userId, seen))).toBe('frozen');
+        expect(await statusOf(my.move(good, root, owner.userId))).toBe('frozen');
+        expect(await statusOf(my.move(good, root, owner.userId, { ...seen, sameKey: true }))).toBe(
+            'frozen',
+        );
+        expect(await statusOf(my.move(good, root, owner.userId, seen))).toBe('ok');
+        expect(await my.confirm(good.id, await seqOf(good.id))).toBe('needs-new-keys');
+        expect(await my.opens(good.id, root.key)).toEqual(good.key);
+    });
+});
+
+describe('a part that opens under no key', () => {
+    test('a name goes along as it is, its writer’s still, and is marked until there is a new one', async () => {
+        const item = await my.folder(shared, 'Plans');
+        // As it was from the start, so there is none to put in its place.
+        const noise = garbage(296);
+        await db
+            .update(driveNodes)
+            .set({ metadataEnvelope: noise })
+            .where(eq(driveNodes.id, item.id));
+        const inner = await my.folder(item, 'Inner');
+        const run = await start(my, shared);
+        const now = await run.rekey(shared, root);
+        expect(await judged(my, [item])).toEqual([{ ...rekey, name: 'carried' }]);
+        const before = await rowOf(item.id);
+        const carried = { metadataEnvelope: null };
+        const plans = await run.rekey(item, now, { sent: carried });
+        await run.rekey(inner, plans);
+        expect(await run.finish()).toBe(true);
+        const { metadataEnvelope, metadataSignerId, metadataSignature, metadataVersion } = before;
+        expect(await rowOf(item.id)).toMatchObject({
+            keyEpoch: run.targetEpoch,
+            metadataUnopened: true,
+            metadataEnvelope,
+            metadataSignerId,
+            metadataSignature,
+            metadataVersion,
+        });
+        expect(await statusOf(my.rename(plans, owner.userId, 'Plans again'))).toBe('ok');
+        expect((await rowOf(item.id)).metadataUnopened).toBe(false);
+    });
+
+    test('only a holder says so of one that isn’t marked; anyone’s walk takes one that is', async () => {
+        const { folder, top } = await family();
+        const item = await folder.folder(top, 'From');
+        const carried = { by: carol.userId, sent: { metadataEnvelope: null } };
+        await db.transaction((tx) =>
+            rekeyDue(tx, [{ workspaceId: folder.workspaceId, nodeId: item.id }]),
+        );
+        const run = await start(folder, item, { by: carol.userId });
+        expect((await run.send(item, top, carried)).status).toBe('unsupported');
+        expect((await run.send(item, top, { by: carol.userId, sent: { hold: true } })).status).toBe(
+            'unsupported',
+        );
+        await db
+            .update(driveNodes)
+            .set({ metadataUnopened: true })
+            .where(eq(driveNodes.id, item.id));
+        expect((await run.send(item, top, carried)).status).toBe('ok');
+    });
+
+    test('a version goes along by itself, the one before it sealed again', async () => {
+        const file = await my.file(shared, 'report');
+        await (await my.upload({ onto: file })).finish();
+        const { currentVersionId: broken } = await rowOf(file.id);
+        await db
+            .update(fileVersions)
+            .set({ contentKeyEnvelope: garbage(84) })
+            .where(eq(fileVersions.id, broken!));
+        const run = await start(my, shared);
+        const now = await run.rekey(shared, root);
+        expect(await judged(my, [file])).toEqual([{ ...rekey, carried: [broken] }]);
+        const all = (await drive.listVersions(my.workspaceId, file.id))!;
+        const earlier = all.versions.find((version) => version.id !== broken)!;
+        const versions = [
+            { id: broken!, contentKeyEnvelope: null, signature: null },
+            { id: earlier.id, contentKeyEnvelope: garbage(84), signature: null },
+        ];
+        await run.rekey(file, now, { sent: { versions } });
+        const rows = await db.select().from(fileVersions).where(eq(fileVersions.nodeId, file.id));
+        expect(Object.fromEntries(rows.map((row) => [row.id, row.unopened]))).toEqual({
+            [broken!]: true,
+            [earlier.id]: false,
+        });
+        expect(await run.finish()).toBe(true);
+    });
+
+    test('noise over a name, or junk sealed under the item’s own key: the kept one goes back', async () => {
+        for (const junk of [false, true]) {
+            const item = await my.folder(shared, 'Plans');
+            const at = { workspaceId: my.workspaceId, nodeId: item.id, metadataVersion: 2 };
+            const over = junk ? await sealedText(at, item.key, 'no name at all') : garbage(296);
+            expect(await statusOf(my.rename(item, carol.userId, over))).toBe('ok');
+            const run = await start(my, item);
+            expect(await judged(my, [item])).toEqual([{ ...rekey, name: 1 }]);
+            const key = generateKey();
+            const epoch = run.targetEpoch;
+            const sent = {
+                metadataFromKept: 1,
+                metadataEnvelope: await my.named(item.id, key, 3, 'Plans'),
+            };
+            const envelope = await my.wrapped(item.id, key, epoch, shared);
+            const wrong = { ...sent, metadataFromKept: 2 };
+            expect((await run.send(item, shared, { envelope, sent: wrong })).status).toBe('stale');
+            await run.rekey(item, shared, { envelope, sent });
+            const row = await rowOf(item.id);
+            expect(row).toMatchObject({ metadataVersion: 3, metadataSignerId: owner.userId });
+            expect(await my.name(row.metadataEnvelope!, item.id, 3, key)).toBe('Plans');
+            expect(await db.select().from(driveKeptNames)).toEqual([]);
+            expect(await run.finish()).toBe(true);
+        }
+    });
+
+    test('what is kept stays while something out of reach may open it, and goes with that part', async () => {
+        const item = await my.folder(shared, 'Plans');
+        expect(await statusOf(my.move(item, shared, carol.userId))).toBe('ok');
+        expect(await statusOf(my.rename(item, carol.userId, garbage(296)))).toBe('ok');
+        const run = await start(my, item);
+        const sent = { metadataEnvelope: null, hold: true };
+        const now = await run.rekey(item, shared, { sent });
+        expect(await run.finish()).toBe(true);
+        const counts = async () =>
+            Promise.all([driveKeptKeys, driveKeptNames].map(async (t) => await db.$count(t)));
+        expect(await counts()).toEqual([1, 1]);
+        expect(await my.confirm(item.id, await seqOf(item.id))).toBe('confirmed');
+        expect(await counts()).toEqual([1, 1]);
+        expect(await statusOf(my.rename(now, owner.userId, 'Plans', 'seen'))).toBe('ok');
+        const next = await start(my, item);
+        await next.rekey(now, shared);
+        expect(await next.finish()).toBe(true);
+        expect(await counts()).toEqual([0, 0]);
+    });
+});
+async function sealedText(
+    at: { workspaceId: string; nodeId: string; metadataVersion: number },
+    key: Uint8Array,
+    text: string,
+) {
+    const { metadataContext } = await import('../../crypto/src/drive/drive');
+    const { encryptKey } = await import('../../crypto/src/primitives/aead');
+    const nonce = randomBytes(24);
+    const body = await encryptKey(Buffer.from(text.padEnd(256)), key, nonce, metadataContext(at));
+    return Buffer.concat([nonce, body]);
+}
+
+describe('a folder given a dead key by a batch', () => {
+    /* In a family, a member's batch leaves a folder at the target with a key nobody has. */
+    async function dead() {
+        const { folder, top } = await family();
+        const from = await folder.folder(top, 'From');
+        const child = await folder.folder(from, 'Child');
+        const run = await start(folder, from);
+        const theirs = await run.send(from, top, { by: carol.userId, envelope: garbage() });
+        expect(theirs.status).toBe('ok');
+        return { folder, top, from, child, run };
+    }
+    const next = async (on: Device) => (await drive.allocateKeyEpochs(on.workspaceId, 1))!.from;
+
+    test('holds the change up for every released app, until a manager’s gives it another at a fresh epoch', async () => {
+        const { folder, top, from, child, run } = await dead();
+        // It is at the target, so it is no work; what is in it is, and can't be wrapped.
+        expect(await run.work()).toEqual([child.id]);
+        expect(await run.finish()).toBe(false);
+        expect(await judged(folder, [from], { topKey: top.key })).toEqual([
+            // Its name opens with the key before: the batch kept what its writer sealed beside its own.
+            { ...rekey, again: true },
+        ]);
+        const epoch = await next(folder);
+        expect(epoch).toBeGreaterThan(run.targetEpoch);
+        const sent = { againAt: epoch, metadataEnvelope: null };
+        const now = await run.rekey(from, top, { epoch, sent });
+
+        // A released app wraps what is in a folder at the target, whatever epoch the folder has.
+        const released = { ...now, epoch: run.targetEpoch };
+        expect((await run.send(child, released)).status).toBe('stale');
+        expect(await run.work()).toEqual([child.id]);
+        expect(await run.finish()).toBe(false);
+        // One that goes by the folder's own finishes, with the folder above the target.
+        const moved = await run.rekey(child, now);
+        expect(await run.finish()).toBe(true);
+        expect(await drive.activeRotation(db, folder.workspaceId)).toBeNull();
+        expect(await rowOf(from.id)).toMatchObject({ keyEpoch: epoch, prevKeyEnvelope: null });
+        expect(await folder.opens(from.id, top.key)).toEqual(now.key);
+        // As any app reads it: by the epochs its rows name.
+        expect(await folder.opens(child.id, now.key)).toEqual(moved.key);
+
+        // The next change, by a released app, takes both at its own target as it always did.
+        const later = await start(folder, from);
+        const again = await later.rekey({ ...now }, top);
+        await later.rekey(moved, again);
+        expect(await later.finish()).toBe(true);
+    });
+
+    test('only a manager, only for a fresh epoch, and only while the key before it is held', async () => {
+        const { folder, top, from, child, run } = await dead();
+        const at = async (by: string, epoch: number) =>
+            (await run.send(from, top, { by, epoch, sent: { againAt: epoch } })).status;
+        const fresh = await next(folder);
+        expect(await at(carol.userId, fresh)).toBe('unsupported');
+        expect(await at(owner.userId, run.targetEpoch)).toBe('stale');
+        expect(await at(owner.userId, fresh + 1)).toBe('stale');
+        // Something the change hasn't reached is re-keyed the ordinary way.
+        const other = await run.send(child, from, { epoch: fresh, sent: { againAt: fresh } });
+        expect(other.status).not.toBe('ok');
+        await db
+            .update(driveNodes)
+            .set({ prevKeyEnvelope: null, prevKeyEpoch: null, prevParentKeyEpoch: null })
+            .where(eq(driveNodes.id, from.id));
+        expect(await at(owner.userId, fresh)).toBe('unsupported');
+    });
+
+    test('a share the dead key was sealed to falls behind, and ends', async () => {
+        const { folder, top } = await family();
+        const from = await folder.folder(top, 'From');
+        const guest = await account();
+        const [share] = await db
+            .insert(driveShares)
+            .values({
+                workspaceId: folder.workspaceId,
+                nodeId: from.id,
+                granterUserId: owner.userId,
+                granteeUserId: guest.userId,
+                role: 'viewer',
+                keyEpoch: from.epoch,
+                shareEnvelope: randomBytes(4565),
+            })
+            .returning();
+        const run = await start(folder, from);
+        const shares = [{ id: share!.id, shareEnvelope: randomBytes(4565) }];
+        const sent = { by: carol.userId, envelope: garbage(), sent: { shares } };
+        expect((await run.send(from, top, sent)).status).toBe('ok');
+        const live = async () =>
+            (await db.select().from(driveShares).where(eq(driveShares.id, share!.id)))[0]!;
+        expect(await live()).toMatchObject({ keyEpoch: run.targetEpoch, revokedAt: null });
+        const epoch = await next(folder);
+        await run.rekey(from, top, { epoch, sent: { againAt: epoch } });
+        expect((await live()).revokedAt).not.toBeNull();
+    });
+
+    test('is never the way in a personal drive, where only the owner sends batches', async () => {
+        const run = await start(my, shared);
+        expect((await run.send(shared, root, { envelope: garbage() })).status).toBe('ok');
+        const epoch = run.targetEpoch + 1;
+        const sent = { againAt: epoch };
+        expect((await run.send(shared, root, { epoch, sent })).status).toBe('unsupported');
+    });
+});
+
+describe('a target', () => {
+    test('is above every epoch a new node may name, so what is made meanwhile gets new keys', async () => {
+        const inner = await my.folder(shared, 'Inner');
+        const run = await start(my, shared);
+        expect(run.targetEpoch).toBe(drive.LOW_EPOCH_MAX + 1);
+        const high = await my.folder(inner, 'High', carol.userId, drive.LOW_EPOCH_MAX);
+        const child = await my.folder(high, 'In it', carol.userId);
+        let parent = await run.rekey(shared, root);
+        for (const item of [inner, high, child]) {
+            expect(await run.work()).toContain(item.id);
+            parent = await run.rekey(item, parent);
+        }
+        expect(await run.finish()).toBe(true);
+        expect((await rowOf(child.id)).keyEpoch).toBe(run.targetEpoch);
+        // One more each time from there, and a new node is made as low as ever.
+        expect((await start(my, shared)).targetEpoch).toBe(run.targetEpoch + 1);
+        expect((await drive.allocateKeyEpochs(my.workspaceId, 1))!.from).toBe(1);
+    });
+});
+
+describe('a look', () => {
+    test('has what is kept and the folders above, in the Trash or not, and nothing of a stranger’s', async () => {
+        const item = await my.folder(shared, 'Plans');
+        expect(await statusOf(my.move(item, shared, carol.userId, { envelope: garbage() }))).toBe(
+            'ok',
+        );
+        const at = { workspaceId: my.workspaceId, nodeId: shared.id, writer: owner.userId };
+        expect(await statusOf(drive.trashNode(at))).toBe('ok');
+        const theirs = driveOf(carol.workspaceId, carol.userId);
+        await holdKey(carol.workspaceId, carol.userId);
+        const elsewhere = await theirs.root();
+        const { page, looks } = await look(my, [item, elsewhere]);
+        expect(page.above.map(({ node }) => node.id).sort()).toEqual([root.id, shared.id].sort());
+        expect(looks.map(verdict)).toEqual([rekey]);
+        await expect(look(my, [item], { by: carol.userId })).rejects.toThrow('not-holder');
+    });
+
+    test('leaves out the folders whose keys the device has, until something above changes', async () => {
+        const item = await planted(my, shared, carol.userId);
+        const had = { item: shared, keys: [shared.key] };
+        const { page, looks } = await look(my, [item], { had: [had] });
+        expect([page.above, page.steps]).toEqual([[], []]);
+        expect(looks.map(verdict)).toEqual([sure]);
+        const from = await look(my, [item], { had: [{ ...had, whole: false }] });
+        expect(from.looks.map(verdict)).toEqual([{ do: 'freeze', sure: false }]);
+
+        // The folder's key swapped since: what the device has may not be all of them.
+        const changeSeq = await seqOf(shared.id);
+        const other = generateKey();
+        expect(await statusOf(my.move(shared, root, carol.userId, { key: other }))).toBe('ok');
+        const under = { ...shared, key: other };
+        const named = await my.folder(under, 'Under the other');
+        const again = await look(my, [named], { had: [{ ...had, changeSeq }] });
+        expect(again.page.above).not.toEqual([]);
+        expect(again.looks.map(verdict)).toEqual([rekey]);
+    });
+
+    test('200 garbage items under one buried path are one look, and say nothing is certain', async () => {
+        const deep = await my.folder(shared, 'Deep');
+        const items: Item[] = [];
+        for (let n = 0; n < 200; n++) items.push(await planted(my, deep, carol.userId));
+        await db.insert(driveKeptKeys).values(
+            Array.from({ length: 5_000 }, (_, n) => ({
+                nodeId: deep.id,
+                replacedSeq: 1_000_000 + n,
+                workspaceId: my.workspaceId,
+                keyEnvelope: garbage(),
+                keyEpoch: deep.epoch,
+                parentId: shared.id,
+                parentKeyEpoch: shared.epoch,
+                replacedBy: carol.userId,
+                byOther: true,
+                repaired: false,
+            })),
+        );
+        // Four such folders above one another are more than a page of one path has room for.
+        let above = deep;
+        for (let n = 0; n < 4; n++) {
+            above = await my.folder(above, `Deeper ${n}`);
+            await db.execute(
+                (await import('drizzle-orm')).sql`
+                    insert into drive_kept_keys
+                        (node_id, replaced_seq, workspace_id, key_envelope, key_epoch, parent_id,
+                         parent_key_epoch, replaced_by, by_other, repaired)
+                    select ${above.id}::uuid, replaced_seq, workspace_id, key_envelope,
+                           ${above.epoch}, parent_id, parent_key_epoch, replaced_by, by_other, repaired
+                    from drive_kept_keys where node_id = ${deep.id}::uuid`,
+            );
+        }
+        const buried: Item[] = [];
+        for (let n = 0; n < 200; n++) buried.push(await planted(my, above, carol.userId));
+        const cut = await look(my, buried);
+        expect(cut.page.cut).toBe(true);
+        expect(cut.page.left).toEqual([]);
+        expect(cut.looks).toHaveLength(200);
+        expect(cut.looks.every((each) => each.do === 'freeze' && !each.sure)).toBe(true);
+        // Beside items under another folder, those are answered for and the others named.
+        const both = await look(my, [...items.slice(0, 2), ...buried.slice(0, 2)]);
+        expect(both.looks.length + both.page.left.length).toBe(4);
+        expect(both.page.left.length).toBeGreaterThan(0);
+    });
+
+    test('judgeKept and the look agree on an item that was put right', async () => {
+        const item = await my.folder(shared, 'Plans');
+        expect(await statusOf(my.move(item, shared, carol.userId))).toBe('ok');
+        const { input } = await look(my, [item]);
+        const { verdicts } = await judgeKept({ ...input, known: [] });
+        expect(verdicts.map((each) => each.do)).toEqual(['confirm']);
+    });
+});

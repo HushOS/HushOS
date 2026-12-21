@@ -19,7 +19,14 @@ import {
     partLength,
     validObjectSize,
 } from '@hushos/crypto/drive';
-import type { KeptConfirmation, KeptPage, MadeNode, MoveOf, ShareRecordView } from './api';
+import type {
+    KeptConfirmation,
+    KeptPage,
+    LookPage,
+    MadeNode,
+    MoveOf,
+    ShareRecordView,
+} from './api';
 import { objectKey, primaryStore } from './storage';
 import { groupsEnv } from '@hushos/env/groups';
 import { storageEnv } from '@hushos/env/storage';
@@ -124,6 +131,8 @@ export type VersionView = {
     rekey: RekeyView | null;
     /* A rotation dropped the version's kept origin: who the server says dropped it. */
     originDropped: DroppedView | null;
+    /* A key change carried its envelope as it was: it doesn't open, and no reader tries. */
+    unopened?: true;
 };
 /*
  * A rotation dropped the record's kept origin: who the server says dropped it.
@@ -178,6 +187,10 @@ export type NodeView = {
     /* What a rotation kept of the metadata's writer; null if none did. */
     metadataRekey: RekeyView | null;
     metadataOriginDropped: DroppedView | null;
+    /* The same of its name. */
+    metadataUnopened?: true;
+    /* Nothing opened its key as the keys around it changed (isFrozen). A member's alone to see. */
+    frozen?: true;
 };
 function droppedView(signerId: string | null, by: string | null): DroppedView | null {
     return signerId && by ? { by: { id: by } } : null;
@@ -244,6 +257,7 @@ function versionView(version: VersionRow | null | undefined): VersionView | null
         signature: version.signature ? b64(version.signature) : null,
         rekey: versionRekey(version),
         originDropped: droppedView(version.droppedSignerId, version.originDroppedBy),
+        ...(version.unopened ? { unopened: true as const } : {}),
     };
 }
 export function nodeView(node: NodeRow & { currentVersion?: VersionRow | null }): NodeView {
@@ -281,15 +295,18 @@ export function nodeView(node: NodeRow & { currentVersion?: VersionRow | null })
             node.metadataDroppedSignerId,
             node.metadataOriginDroppedBy,
         ),
+        ...(node.metadataUnopened ? { metadataUnopened: true as const } : {}),
+        ...(node.frozen ? { frozen: true as const } : {}),
     };
 }
 
 /*
  * A node as anyone but a member of its workspace sees it: without the owner's
  * change sequence, which would let a grantee count the owner's changes
- * elsewhere in the drive by watching it climb.
+ * elsewhere in the drive by watching it climb. Nor is it told that an item was set aside as the keys
+ * around it changed.
  */
-export function granteeView(node: NodeView): NodeView {
+export function granteeView({ frozen: _frozen, ...node }: NodeView): NodeView {
     return { ...node, changeSeq: null };
 }
 
@@ -482,6 +499,13 @@ const ownerFirst = () =>
     new DriveError(
         'owner-first',
         'This can’t be moved or renamed again until its owner or a family manager opens the latest HushOS.',
+        409,
+    );
+/* In something set aside as a key change went by, since nothing opened its key (isFrozen in packages/db/src/kept.ts). */
+const frozen = () =>
+    new DriveError(
+        'frozen',
+        'Nothing can be changed or added here until its owner or a family manager fixes a problem.',
         409,
     );
 const notFound = () => new DriveError('not-found', 'This item no longer exists.', 404);
@@ -737,6 +761,8 @@ export async function createFolders(
                 : { nodes: result.nodes.map(nodeView), changeSeq: result.changeSeq };
         case 'not-found':
             throw notFound();
+        case 'frozen':
+            throw frozen();
         case 'rotating':
             // A family folder's key change has not reached the folder yet: the client waits.
             throw rotating();
@@ -786,6 +812,7 @@ export async function renameNode(
     if (result.status === 'not-found') throw notFound();
     if (result.status === 'trashed') throw trashed();
     if (result.status === 'not-manager') throw notManagerToName();
+    if (result.status === 'frozen') throw frozen();
     if (result.status === 'bad-signature') throw badSignature();
     if (result.status === 'stale') throw stale({ node: view(result.node) });
     return { node: view(result.node) };
@@ -842,6 +869,8 @@ export async function moveNode(
             throw ownerFirst();
         case 'too-deep':
             throw tooDeep();
+        case 'frozen':
+            throw frozen();
         case 'rotating':
             throw rotating();
         case 'stale':
@@ -1061,6 +1090,8 @@ export async function restoreNode(
             throw notTrashed();
         case 'parent-trashed':
             throw parentTrashedOnRestore();
+        case 'frozen':
+            throw frozen();
         case 'rotating':
             // Back to a family folder's top folder that a key change has not re-keyed yet.
             throw rotating();
@@ -1172,6 +1203,8 @@ export async function copyNode(
             throw notFound();
         case 'trashed':
             throw trashed();
+        case 'frozen':
+            throw frozen();
         case 'rotating':
             // A family folder's key change has not reached the folder yet: the client waits.
             throw rotating();
@@ -1211,6 +1244,8 @@ export async function restoreVersion(userId: string, workspaceId: string, versio
             return { node: view(result.node) };
         case 'not-found':
             throw new DriveError('not-found', 'This version no longer exists.', 404);
+        case 'frozen':
+            throw frozen();
         case 'trashed':
             throw trashed();
         case 'not-superseded':
@@ -1363,6 +1398,8 @@ export async function shareNode(
             throw badRecord();
         case 'not-found':
             throw notFound();
+        case 'frozen':
+            throw frozen();
         case 'trashed':
             throw trashed();
         case 'stale':
@@ -1426,6 +1463,7 @@ export async function resealShare(
     });
     if (result.status === 'not-found')
         throw new DriveError('not-found', 'This share no longer exists.', 404);
+    if (result.status === 'frozen') throw frozen();
     if (result.status === 'stale') throw stale();
     if (result.status === 'unsupported')
         throw new DriveError('unsupported', 'Update HushOS to share.', 409);
@@ -1858,6 +1896,8 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
                 throw new driveRepository.AccessEndedError('held');
             case 'trashed':
                 throw trashed();
+            case 'frozen':
+                throw frozen();
             case 'rotating':
                 // A family folder's key change has not reached the folder yet: the client waits.
                 throw rotating();
@@ -2016,6 +2056,8 @@ export async function completeUpload(
             throw moveStale();
         case 'move-busy':
             throw moveBusy();
+        case 'frozen':
+            throw frozen();
         case 'parent-trashed':
             throw parentTrashed();
         case 'forbidden':
@@ -2104,6 +2146,8 @@ export async function attachUpload(
                 'The folder this was going to no longer exists.',
                 404,
             );
+        case 'frozen':
+            throw frozen();
         case 'rotating':
             // A family folder's key change has not reached the folder yet: the client waits.
             throw rotating();
@@ -2330,6 +2374,8 @@ export async function createLink(
             throw badRecord();
         case 'not-found':
             throw notFound();
+        case 'frozen':
+            throw frozen();
         case 'trashed':
             throw trashed();
         case 'stale':
@@ -2400,6 +2446,8 @@ export async function updateLink(
     switch (result.status) {
         case 'not-found':
             throw new DriveError('not-found', 'This link no longer exists.', 404);
+        case 'frozen':
+            throw frozen();
         case 'stale':
             throw stale();
         case 'family-sharing':
@@ -2486,6 +2534,7 @@ function visitorView(node: NodeView): VisitorNodeView {
         metadataSignature: _signature,
         metadataRekey: _rekey,
         metadataOriginDropped: _dropped,
+        frozen: _frozen,
         currentVersion,
         ...rest
     } = node;
@@ -3099,6 +3148,7 @@ export function rotationWorkView(row: RotationWorkRow) {
             signature: v.signature ? b64(v.signature) : null,
             // The origin an earlier rotation kept: the client carries it, never sends it.
             rekey: versionRekey(v),
+            ...(v.unopened ? { unopened: true as const } : {}),
         })),
         shares: row.shares.map((share) => ({
             id: share.id,
@@ -3152,7 +3202,13 @@ export async function workspaceGrants(userId: string, workspaceId: string) {
     };
 }
 
-export async function startRotation(userId: string, workspaceId: string, nodeId: string) {
+export async function startRotation(
+    userId: string,
+    workspaceId: string,
+    nodeId: string,
+    /* The owner's device opened this frozen item, and gives it new keys (StartRotationInput). */
+    thaw = false,
+) {
     await requireMember(userId, workspaceId);
     // A group's area keys move through its rosters: only a `members` holder starts a rotation
     // there, or any member for an item whose family share ended (its new keys are owed).
@@ -3167,6 +3223,7 @@ export async function startRotation(userId: string, workspaceId: string, nodeId:
         workspaceId,
         nodeId,
         startedBy: userId,
+        frozen: thaw,
     });
     switch (result.status) {
         case 'not-found':
@@ -3242,7 +3299,10 @@ export type RotatedNodeWire = {
     parentKeyEpoch: number;
     keyEnvelope: string;
     rotated: {
-        metadataEnvelope: string;
+        /* Null or absent: carried as it is (RotatedNodeInput in packages/db/src/rotations.ts). */
+        metadataEnvelope?: string | null;
+        /* The kept name that goes in its place, by its metadata version: sealed at the next one. */
+        metadataFromKept?: number | null;
         /*
          * The rotating account's legacy signature over the node's unchanged metadata
          * version: optional beside a re-key, required without one.
@@ -3254,7 +3314,8 @@ export type RotatedNodeWire = {
         metadataDropOrigin?: boolean;
         versions: {
             id: string;
-            contentKeyEnvelope: string;
+            /* Null or absent: carried as it is. */
+            contentKeyEnvelope?: string | null;
             signature?: string | null;
             rekey?: RekeyWire | null;
             dropOrigin?: boolean;
@@ -3262,6 +3323,10 @@ export type RotatedNodeWire = {
         shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
         links: { id: string; linkEnvelope: string; secretEnvelope: string }[];
         unsealableLinks: string[];
+        /* Something carried may open with a kept key that was out of reach: what is kept stays. */
+        hold?: boolean;
+        /* A fresh epoch, for an item whose key at the target opens for nobody. */
+        againAt?: number | null;
     } | null;
 };
 export type RekeyWire = { originKeyEnvelope: string; signature: string };
@@ -3303,7 +3368,12 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
         keyEnvelope: keyEnvelope(node.keyEnvelope),
         rotated: node.rotated
             ? {
-                  metadataEnvelope: metadataEnvelope(node.rotated.metadataEnvelope),
+                  metadataEnvelope: node.rotated.metadataEnvelope
+                      ? metadataEnvelope(node.rotated.metadataEnvelope)
+                      : null,
+                  metadataFromKept: node.rotated.metadataFromKept ?? null,
+                  hold: node.rotated.hold === true,
+                  againAt: node.rotated.againAt ?? null,
                   metadataSignature: node.rotated.metadataSignature
                       ? signature(node.rotated.metadataSignature)
                       : null,
@@ -3312,7 +3382,9 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                   versions: node.rotated.versions.map((v) => ({
                       id: v.id,
                       // Resealed in the object's own suite: 72 bytes for suite 1, 84 for 2 and 3.
-                      contentKeyEnvelope: anyVersionEnvelope(v.contentKeyEnvelope),
+                      contentKeyEnvelope: v.contentKeyEnvelope
+                          ? anyVersionEnvelope(v.contentKeyEnvelope)
+                          : null,
                       signature: v.signature ? signature(v.signature) : null,
                       rekey: rekeyInput(v.rekey),
                       dropOrigin: v.dropOrigin === true,
@@ -3368,6 +3440,34 @@ export async function rotateNodes(
     return { results };
 }
 
+/*
+ * Sets aside items of a running change whose key opens under nothing (freezeNodes in
+ * packages/db/src/rotations.ts), on the word of the owner's device or a manager's.
+ */
+export async function freezeNodes(
+    userId: string,
+    workspaceId: string,
+    nodeId: string,
+    nodes: readonly { id: string; changeSeq: number }[],
+) {
+    await requireMember(userId, workspaceId);
+    const rotation = await rotationsRepository.getRotation(workspaceId, nodeId);
+    if (!rotation) throw noRotation();
+    const results = await rotationsRepository.freezeNodes({
+        workspaceId,
+        rootId: nodeId,
+        targetEpoch: rotation.targetEpoch,
+        userId,
+        nodes,
+    });
+    return {
+        results: results.map(({ id, status }) => {
+            if (status === 'forbidden') throw notKeptHolder();
+            return { id, status };
+        }),
+    };
+}
+
 /* ------------------------------------------------------------------------- */
 /* Change feeds                                                               */
 /* ------------------------------------------------------------------------- */
@@ -3418,7 +3518,7 @@ export async function changes(userId: string, workspaceId: string, since: number
  */
 const notKeptHolder = () => forbidden('Only someone who manages the family can check these items.');
 
-async function limitKept(what: 'read' | 'confirm', userId: string, most: number) {
+async function limitKept(what: 'read' | 'confirm' | 'look', userId: string, most: number) {
     const key = hashToken(`drive:kept-${what}:user:${userId}`);
     if (!(await authRepository.consumeRateLimit(key, most, 60_000)))
         throw new DriveError('conflict', 'Too many requests. Please try again shortly.', 429);
@@ -3434,7 +3534,11 @@ export async function kept(
     await limitKept('read', userId, KEPT_READS_PER_MINUTE);
     const page = await keptRepository.listKept({ workspaceId, userId, ...ask });
     if (page.status === 'not-holder') throw notKeptHolder();
-    const itemView = (item: (typeof page.items)[number]) => ({
+    return { ...keptPageView(page), nextCursor: page.nextCursor } satisfies KeptPage;
+}
+type KeptRows = Extract<Awaited<ReturnType<typeof keptRepository.listKept>>, { status: 'ok' }>;
+function keptItemView(item: KeptRows['items'][number]) {
+    return {
         node: nodeView(item.node),
         needsNewKeys: item.needsNewKeys,
         keys: item.keys.map((key) => ({
@@ -3457,11 +3561,14 @@ export async function kept(
                 signature: name.metadata_origin_signature,
                 rekeySignature: name.metadata_rekey_signature,
             }),
+            ...(name.unopened ? { unopened: true as const } : {}),
         })),
-    });
+    };
+}
+function keptPageView(page: Pick<KeptRows, 'items' | 'above' | 'cut' | 'steps'>) {
     return {
-        items: page.items.map(itemView),
-        above: page.above.map(itemView),
+        items: page.items.map(keptItemView),
+        above: page.above.map(keptItemView),
         cut: page.cut,
         steps: page.steps.map((step) => ({
             nodeId: step.node_id,
@@ -3471,8 +3578,43 @@ export async function kept(
             parentKeyEpoch: step.parent_key_epoch,
             previous: step.previous,
         })),
-        nextCursor: page.nextCursor,
-    } satisfies KeptPage;
+    };
+}
+
+/*
+ * A look at items a key change could not re-key, for the owner's device or a manager's to decide about
+ * (LookPage in api.ts; lookAt in packages/db/src/kept-repair.ts).
+ */
+export async function lookAt(
+    userId: string,
+    workspaceId: string,
+    ask: { items: string[]; had?: keptRepository.HadPath[] },
+) {
+    await requireMember(userId, workspaceId);
+    await limitKept('look', userId, KEPT_READS_PER_MINUTE);
+    const page = await keptRepository.lookAt({
+        workspaceId,
+        userId,
+        items: ask.items,
+        had: ask.had ?? [],
+    });
+    if (page.status === 'not-holder') throw notKeptHolder();
+    const view = keptPageView(page);
+    return {
+        ...view,
+        items: view.items.map((item, at) => ({
+            ...item,
+            versions: page.items[at]!.versions.map((version) => ({
+                id: version.id,
+                objectId: version.object_id,
+                contentSuite: version.content_suite,
+                contentKeyEnvelope: b64(version.content_key_envelope),
+                origin: version.origin_envelope ? b64(version.origin_envelope) : null,
+                ...(version.unopened ? { unopened: true as const } : {}),
+            })),
+        })),
+        left: page.left,
+    } satisfies LookPage;
 }
 
 /* The owner's device checked these items and nothing is lost: what was kept for them goes. */
