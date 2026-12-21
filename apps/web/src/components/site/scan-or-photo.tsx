@@ -49,7 +49,8 @@ export function ScanOrPhoto() {
                         aria-pressed={picked === index}
                         onClick={() => setPicked(index)}
                         className={cn(
-                            'min-h-12 cursor-pointer rounded-md px-3 py-2 text-[15px] leading-snug outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring',
+                            // Two lines tall on a phone from the start: picked, the name is bold and may wrap.
+                            'min-h-[3.75rem] cursor-pointer sm:min-h-12 rounded-md px-3 py-2 text-[15px] leading-snug outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring',
                             picked === index
                                 ? 'bg-primary font-bold text-primary-foreground'
                                 : 'bg-background text-foreground hover:bg-accent',
