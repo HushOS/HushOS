@@ -874,7 +874,7 @@ extension OnFakeDrive {
          * device, or here between two turns): the file's work lists it, and the ledger the walk read at the folder doesn't hold it.
          * The server ends what a key change doesn't carry, as rotateNodeIn does. `saved`: whether that share reached the ledger.
          */
-        func shareBetweenBatches(saved: Bool) async throws -> (sent: Sent, ended: Sent, outcome: Result<RotationOutcome, any Error>, keys: IdentityKeys, workspace: String, fileId: String, keyOf: (String) throws -> Data) {
+        func shareBetweenBatches(saved: Bool) async throws -> (sent: Sent, ended: Sent, outcome: Result<RotationOutcome, any Error>, keys: IdentityKeys, workspace: String, fileId: String, keyOf: (String) throws -> Data, later: (TimeInterval) async throws -> RotationOutcome) {
             let identity = try makeIdentity(maya)
             let server = server(maya: identity.envelope)
             let phone = await phone(server)
@@ -963,8 +963,15 @@ extension OnFakeDrive {
                 }
             }
             await phone.vault.adopt(signers: try TrustedSigners(userId: me, identities: [try identityOpen(userId: me, accountKey: root, envelope: own)], pins: []))
+            let clock = KeptClock()
+            await phone.vault.setGrantClock { clock.now }
             var outcome: Result<RotationOutcome, any Error>
             do { outcome = .success(try await phone.vault.rotate(folderItem)) } catch { outcome = .failure(error) }
+            // The same change tried again `seconds` later, as the next opening does.
+            let later = { (seconds: TimeInterval) async throws -> RotationOutcome in
+                clock.pass(seconds)
+                return try await phone.vault.rotate(folderItem)
+            }
             let keyOf = { (id: String) throws -> Data in
                 let folderNow = try nodeOpen(ctx: NodeKeyContext(workspaceId: workspace, nodeId: folderId, parentId: workspace, parentKeyEpoch: 1, keyEpoch: 2),
                                              parentKey: workspaceKey, keyEnvelope: try base64urlDecode(value: applied.wires[folderId]?["keyEnvelope"] as? String ?? ""))
@@ -972,7 +979,7 @@ extension OnFakeDrive {
                 return try nodeOpen(ctx: NodeKeyContext(workspaceId: workspace, nodeId: fileId, parentId: folderId, parentKeyEpoch: 2, keyEpoch: 2),
                                     parentKey: folderNow, keyEnvelope: try base64urlDecode(value: applied.wires[fileId]?["keyEnvelope"] as? String ?? ""))
             }
-            return (sent, ended, outcome, identity.keys, workspace, fileId, keyOf)
+            return (sent, ended, outcome, identity.keys, workspace, fileId, keyOf, later)
         }
 
         /*
@@ -981,7 +988,7 @@ extension OnFakeDrive {
          */
         @Test func aShareMadeBetweenBatchesIsSealedAgainAndOpensForItsGrantee() async throws {
             defer { done() }
-            let (sent, ended, outcome, keys, workspace, fileId, keyOf) = try await shareBetweenBatches(saved: true)
+            let (sent, ended, outcome, keys, workspace, fileId, keyOf, _) = try await shareBetweenBatches(saved: true)
             _ = try outcome.get()
             #expect(ended.nodes.isEmpty)
             let wire = try #require(sent.nodes.last { $0["id"] as? String == fileId })
@@ -999,10 +1006,25 @@ extension OnFakeDrive {
          */
         @Test func aShareTheLedgerDoesntHoldYetKeepsItsNodeUnsent() async throws {
             defer { done() }
-            let (sent, ended, outcome, _, _, _, _) = try await shareBetweenBatches(saved: false)
+            let (sent, ended, outcome, _, _, _, _, later) = try await shareBetweenBatches(saved: false)
             #expect(throws: (any Error).self) { try outcome.get() }
             #expect(ended.nodes.isEmpty)
             #expect(sent.nodes.count == 1)
+            // Still not saved half the wait later: the change waits on.
+            await #expect(throws: (any Error).self) { _ = try await later(unknownGrantWait / 2) }
+            #expect(sent.nodes.count == 1 && ended.nodes.isEmpty)
+            // Its maker stopped before the ledger's save and nothing else records it: past the wait the change goes on as before,
+            // and the server ends what it doesn't carry. Fails if such a grant holds the item's key changes up for good.
+            _ = try await later(unknownGrantWait)
+            #expect(sent.nodes.count == 2 && ended.nodes.map { $0["id"] as? String } == ["share-2"])
+        }
+
+        /* A clock the tests move. */
+        final class KeptClock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var at = Date(timeIntervalSince1970: 1_800_000_000)
+            var now: Date { lock.withLock { at } }
+            func pass(_ seconds: TimeInterval) { lock.withLock { at += seconds } }
         }
 
         @Test func aRotationWhoseSendFailsStillListsTheFileInItsFolder() async throws {

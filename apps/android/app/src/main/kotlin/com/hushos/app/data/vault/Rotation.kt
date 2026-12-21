@@ -227,6 +227,15 @@ private fun recovered(entry: RotationWorkNode, present: ByteArray, target: ULong
     null
 }
 
+/* How long a grant the ledger doesn't hold keeps its node waiting, from when this device first met it in a key change. */
+internal const val UNKNOWN_GRANT_WAIT_MS = 10 * 60_000L
+
+/* Whether every one of these grants has been unknown to the ledger for longer than that; each first met now is noted. */
+internal fun Vault.grantsLongUnknown(ids: List<String>): Boolean {
+    val now = grantClock()
+    return ids.map { unknownGrants.getOrPut(it.lowercase()) { now } }.all { now - it > UNKNOWN_GRANT_WAIT_MS }
+}
+
 /* A node a rotation on this device re-keyed: its applied epoch, and the key its unreached children are wrapped under. */
 internal class RotatedKey(val root: String, val epoch: ULong, val previousEpoch: ULong, val previousKey: ByteArray)
 
@@ -413,8 +422,12 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
                     ledger = settings.ledger
                     sealTo = granteeSealer(settings)
                     // Still not in it: its maker may not have saved it yet (the ledger goes after the grant). Left for a later page,
-                    // and past the walk's rounds the change waits, as for any node it can't send.
-                    if (unknown()) continue
+                    // and past the walk's rounds the change waits, as for any node it can't send. Not for ever: a maker stopped between
+                    // the two never saves it, and nothing else records it, so ten minutes after this device first met it, it is left
+                    // out as any grant the ledger doesn't hold, and the server ends it.
+                    val strangers = entry.shares.filter { !ledger.hasShare(node.id, it.getString("granteeUserId")) }.map { it.getString("id") } +
+                        entry.links.map { it.getString("id") }.filter { !ledger.hasLink(it, node.id) }
+                    if (strangers.isNotEmpty() && !grantsLongUnknown(strangers)) continue
                 }
                 val plan = planReseal(node.id, entry.shares, entry.links, ledger, sealTo)
                 skipped.addAll(plan.skipped)

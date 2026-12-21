@@ -285,6 +285,21 @@ extension DriveAPI {
     }
 }
 
+/* How long a grant the ledger doesn't hold keeps its node waiting, from when this device first met it in a key change. */
+let unknownGrantWait: TimeInterval = 10 * 60
+
+extension Vault {
+    /* Whether every one of these grants has been unknown to the ledger for longer than that; each first met now is noted. */
+    func grantsLongUnknown(_ ids: [String]) -> Bool {
+        let now = grantClock()
+        return ids.map { id in unknownGrants[id.lowercased()] ?? { unknownGrants[id.lowercased()] = now; return now }() }
+            .allSatisfy { now.timeIntervalSince($0) > unknownGrantWait }
+    }
+
+    /* For tests: the clock grants are timed by. */
+    func setGrantClock(_ clock: @escaping @Sendable () -> Date) { grantClock = clock }
+}
+
 extension Vault {
     /*
      * Whether a grantee is left out of a rotation for `error`: only a verdict on them (their account changed, they're
@@ -580,7 +595,11 @@ extension Vault {
                     sharing = (try await identityKeys(), settings.contacts, settings.ledger)
                     // Still not in it: its maker (another device) may not have saved it yet, as the ledger goes after the grant. Left
                     // for a later page, and past the walk's rounds the change waits, as for any node it can't send.
-                    if !entry.holdsAll(settings.ledger) { continue }
+                    // Not for ever: a maker stopped between the two never saves it, and nothing else records it, so ten minutes after this
+                    // device first met it, it is left out as any grant the ledger doesn't hold, and the server ends it.
+                    let strangers = entry.shares.filter { !settings.ledger.holdsShare(node: node.id, grantee: $0.granteeUserId) }.map(\.id)
+                        + entry.links.filter { !settings.ledger.holdsLink($0.id, node: node.id) }.map(\.id)
+                    if !strangers.isEmpty, !grantsLongUnknown(strangers) { continue }
                 }
                 for share in sharing.map({ entry.ledgerShares($0.ledger) }) ?? [] {
                     // Sealed only to the pinned keys: a grantee whose served keys moved on is left out until this person checks again.

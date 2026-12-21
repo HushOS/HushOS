@@ -198,6 +198,28 @@ class WalkWritesTest {
         assertFalse(server.rotationBatches.any { plansId in it })
     }
 
+    /*
+     * The same link, its maker stopped between the server taking it and the ledger's save (the app killed, the network gone):
+     * nothing records it later. Ten minutes after this phone first met it, the change goes on without it, as before the wait,
+     * and the server ends it. Fails if such a grant holds the item's key changes up for good.
+     */
+    @Test
+    fun aLinkTheLedgerNeverLearnsOfStopsWaitingAfterAWhile() {
+        folder()
+        var now = 1_800_000_000_000L
+        vault.grantClock = { now }
+        server.rotationLinks[plansId] = mutableListOf(JSONObject().put("id", UUID.randomUUID().toString()).put("secretEnvelope", base64urlEncode(randomBytes(80u)))
+            .put("hasPassword", false).put("kdfVersion", JSONObject.NULL))
+        assertThrows(RotationStuck::class.java) { vault.rotate(vault.item(plansId)!!) }
+        now += UNKNOWN_GRANT_WAIT_MS / 2
+        assertThrows(RotationStuck::class.java) { vault.rotate(vault.item(plansId)!!) }
+        assertFalse(server.rotationBatches.any { plansId in it })
+        now += UNKNOWN_GRANT_WAIT_MS
+        vault.rotate(vault.item(plansId)!!)
+        assertTrue(server.rotationBatches.any { plansId in it })
+        assertEquals("Plans", server.record(plansId).name)
+    }
+
     /* The change stops with Plans at its new key and plan.md not yet reached: the folder's previous epoch, and its key now. */
     private fun stoppedAfterTheFolder(): Long {
         folder()
