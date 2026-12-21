@@ -951,7 +951,7 @@ export const comparisons: Comparison[] = [
         ours: [
             'The whole thing is open source, server included, and you can run it yourself.',
             'A family plan for up to 20 people, with everyone’s own files private to them. Tresorit has none.',
-            'Sharing between accounts is post-quantum, sealed with ML-KEM-768 beside X25519. Tresorit said in February 2026 that it is adding ML-KEM-1024 step by step, and doesn’t say what is live yet.',
+            'Sharing between accounts is post-quantum, sealed with ML-KEM-768 beside X25519. Tresorit said on 10 December 2026 that it shares keys with RSA-4096 today and plans to add ML-KEM-1024.',
         ],
         switching: [
             'Download your folders from Tresorit, or copy them out of a synced folder on your computer.',
