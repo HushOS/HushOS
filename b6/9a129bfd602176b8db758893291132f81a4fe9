@@ -1,0 +1,33 @@
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_95934753ef1649 64
+crates/hushos-core/examples/family_sharing_fixtures.rs
+  s_4677cab5ae2f49::t_06516ab79a7a82 119,494,567
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_0ffdba8dfa38f9 4349,4352-4354,4362,4373,4381,4390-4450,4533,4554-4556,4565,4568
+crates/hushos-core/src/groups/family_shares.rs
+  s_4677cab5ae2f49::t_386087c384a188 51-62,535-538,543,625,651-654,716-721,781,785,834-836,846-847,867,901-908,938-940,944-976,980-985,992,999-1015,1020,1049-1056,1081-1167,1406-1415,1474,1479-1482,1484-1489,1582,1587-1594,1623,1628,1637-1644,1665,1670-1729,2192,2315,2463-2469,2473,2504,2506
+crates/hushos-core/src/groups/roster_calls/removal.rs
+  s_4677cab5ae2f49::t_3a559306ea9b48 32,248-254,280-286,308-309,311,346-356
+crates/hushos-core/src/groups/roster_calls/tests.rs
+  s_4677cab5ae2f49::t_8bc4599d2821f2 2519-2538
+crates/hushos-core/tests/family_share_repair.rs
+  s_4677cab5ae2f49::t_46d1e712091ad3 1-199
+crates/hushos-core/tests/family_sharing_fixtures.rs
+  s_4677cab5ae2f49::t_912e764277eb85 122,248-254,293,365
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b69a129bfd602176b8db758893291132f81a4fe9",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
