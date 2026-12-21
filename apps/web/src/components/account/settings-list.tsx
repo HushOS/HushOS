@@ -117,7 +117,9 @@ export function SettingsList({
                     ROW,
                     PHONE_ROW,
                     'md:h-10 md:rounded-md md:px-3 md:pointer-coarse:h-11',
-                    active && 'md:bg-accent md:font-semibold md:text-accent-foreground',
+                    // Under the pointer the open section keeps its tint, as the sidebar's places do.
+                    active &&
+                        'md:bg-accent md:font-semibold md:text-accent-foreground md:hover:bg-accent',
                 )}
             >
                 {children}
