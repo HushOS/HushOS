@@ -111,7 +111,7 @@ export function CreateFamilyDialog({
         }
         setPending(true);
         setError('');
-        // Where the dialog is: the page and the tier chosen by address (Account → Family's
+        // Where the dialog is: the page and the tier chosen by address (the Family page's
         // `create`). Other parameters may go meanwhile (Plans drops a personal checkout's
         // `checkout_id`) without the person having gone anywhere.
         const place = () =>
@@ -139,7 +139,7 @@ export function CreateFamilyDialog({
                             toast.add({
                                 type: 'info',
                                 title: `${trimmed} created`,
-                                description: 'Choose its plan on its page, under Account → Family.',
+                                description: 'Choose its plan on the family’s page, under People.',
                             });
                             if (mounted.current) {
                                 setPending(false);
