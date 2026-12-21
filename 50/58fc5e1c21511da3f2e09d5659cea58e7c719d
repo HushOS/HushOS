@@ -1,0 +1,23 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyShares.kt
+  s_9d96995f4f0998::t_2bc0586d45da08 1025-1030
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharingTest.kt
+  s_9d96995f4f0998::t_9de412eb709f19 1234-1270,1359-1362,1395-1397
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/FamilyWorkScheduleTest.kt
+  s_9d96995f4f0998::t_21375c06968428 109-178
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5058fc5e1c21511da3f2e09d5659cea58e7c719d",
+  "prompts": {},
+  "sessions": {
+    "s_9d96995f4f0998": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a839763d5aa95b56d",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
