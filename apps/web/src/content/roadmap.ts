@@ -312,14 +312,6 @@ export const sections: RoadmapSection[] = [
         summary: 'Being built, or built and being finished.',
         items: [
             {
-                id: 'companies',
-                status: 'now',
-                area: 'Teams',
-                title: 'HushOS for companies',
-                body: 'Folders that belong to the company, admins who add and remove people, with policies and an audit log, your own domain and single sign-on, and a choice of where files are kept, including your own storage bucket. Admins of a company plan will be able to open the company’s folders, through a key the company holds.',
-                links: [{ kind: 'page', to: '/teams', label: 'HushOS for teams today' }],
-            },
-            {
                 id: 'desktop-apps',
                 status: 'now',
                 area: 'Apps',
@@ -376,6 +368,14 @@ export const sections: RoadmapSection[] = [
                 title: 'Messages',
                 body: 'Messages with the people already in your contacts, locked on your device the way your files are.',
                 links: [{ kind: 'blog', slug: 'hushos-1-0', label: 'Where it fits' }],
+            },
+            {
+                id: 'companies',
+                status: 'later',
+                area: 'Teams',
+                title: 'HushOS for companies',
+                body: 'Folders that belong to the company, admins who add and remove people, with policies and an audit log, your own domain and single sign-on, and a choice of where files are kept, including your own storage bucket. Admins of a company plan will be able to open the company’s folders, through a key the company holds.',
+                links: [{ kind: 'page', to: '/teams', label: 'HushOS for teams today' }],
             },
         ],
     },

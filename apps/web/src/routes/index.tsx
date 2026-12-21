@@ -220,7 +220,7 @@ const faq = [
     },
     {
         q: 'Can my team use it?',
-        a: 'Yes, today: share a folder with each person, as someone who can view or someone who can edit. HushOS for companies, with folders the company owns, admins and one bill, is being built.',
+        a: 'Yes, today: share a folder with each person, as someone who can view or someone who can edit. HushOS for companies, with folders the company owns, admins and one bill, is planned for later.',
     },
     {
         q: FAMILY_QUESTION,
