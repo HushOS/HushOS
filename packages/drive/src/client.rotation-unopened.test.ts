@@ -170,8 +170,12 @@ async function plant(parent: Placed, count: number) {
     return ids;
 }
 
-/* The owner's browser: the real client over the server's functions, each request and operation noted. */
-async function browser(call: Call = mine) {
+/*
+ * The owner's browser: the real client over the server's functions, each request and operation noted.
+ * `look`: it may look at what fails (the owner's own may). Without, it walks as one that can't does: a
+ * family member's, or one against a server from before.
+ */
+async function browser(call: Call = mine, { look = false } = {}) {
     const ws = owner.workspaceId;
     const requests: { what: string; of: string }[] = [];
     const tried: string[] = [];
@@ -197,6 +201,16 @@ async function browser(call: Call = mine) {
             asked('kept', ws, server.kept(owner.userId, ws, ask)),
         rename: (_ws: string, id: string, input: Parameters<typeof server.renameNode>[3]) =>
             asked('rename', id, server.renameNode(owner.userId, ws, id, input)),
+        lookAt: (_ws: string, ask: { items: string[]; had: server.HadPathWire[] }) =>
+            look
+                ? asked('look', ws, server.lookAt(owner.userId, ws, ask))
+                : Promise.reject(new DriveApiError('Not found.', 'not-found', 404)),
+        freezeNodes: (_ws: string, id: string, nodes: { id: string; changeSeq: number }[]) =>
+            asked('freeze', id, server.freezeNodes(owner.userId, ws, id, nodes)),
+        rotationItem: (_ws: string, id: string, item: string) =>
+            asked('item', item, server.rotationItem(owner.userId, ws, id, item)),
+        allocateEpochs: (_ws: string, count: number) =>
+            asked('epochs', ws, server.allocateEpochs(owner.userId, ws, count)),
         rotateNodes: async (_ws: string, id: string, nodes: server.RotatedNodeWire[]) => {
             await hooks.beforeBatch(nodes.map((node) => node.id));
             return asked('rotate', id, server.rotateNodes(owner.userId, ws, id, nodes));
@@ -577,5 +591,85 @@ describe('a key change resumed among items that don’t open', () => {
         expect(await client.resumeRotation().catch((error: unknown) => error)).toMatchObject(stops);
         expect(await rekeyed(deep)).toEqual(['Deep']);
         if (what !== 'in the Trash') expect(tried).not.toContain(inPlans.id);
+    });
+});
+
+describe('a key change by the owner’s device, which looks at what fails', () => {
+    const looking = () => browser(mine, { look: true });
+    const running = async () => (await server.getWorkspace(owner.userId)).rotation;
+    const frozenIn = async (folderId: string) =>
+        (await server.listChildren(owner.userId, owner.workspaceId, folderId)).children
+            .filter((node) => node.frozen)
+            .map(({ id }) => id);
+
+    test('freezes 250 planted items, re-keys everything else, and finishes', async () => {
+        const planted = await plant(shared, 250);
+        const plans = await folder(shared, 'Plans');
+        const drafts = await folder(plans, 'Drafts');
+        const { client, requests } = await looking();
+        expect(await changeKeys(client)).toMatchObject({ rotated: 3 });
+        expect(await running()).toBeNull();
+        expect(await rekeyed(shared, plans, drafts)).toEqual([]);
+        expect((await frozenIn(shared.id)).sort()).toEqual([...planted].sort());
+        // A look for each page of them, and one freeze each.
+        expect(requests.filter(({ what }) => what === 'look').length).toBeLessThanOrEqual(4);
+        // The next change in the drive is free to run, and passes them by.
+        const next = await changeKeys((await looking()).client);
+        expect(next).toMatchObject({ rotated: 3 });
+    });
+
+    test('puts a name back that an editor overwrote with junk, and carries one nothing opens', async () => {
+        const junked = await folder(shared, 'Junked');
+        const inner = await folder(junked, 'Inner');
+        await server.renameNode(editor.userId, owner.workspaceId, junked.id, {
+            metadataVersion: 1,
+            keyEpoch: 1,
+            ...garbageName(junked.id, 2),
+        });
+        // Made by the editor with a key that opens and a name that never did: none is kept to go back.
+        const { id: noisy, seed } = minted('node', owner.workspaceId);
+        const sealed = await seal(noisy, 'Noisy', shared);
+        await server.createFolders(editor.userId, owner.workspaceId, [
+            { ...sealed, ...garbageName(noisy, 1), idSeed: seed, parentId: shared.id },
+        ]);
+        const [planted] = await plant(shared, 1);
+        const { client } = await looking();
+        expect(await changeKeys(client)).toMatchObject({ rotated: 4 });
+        expect(await running()).toBeNull();
+        const { client: later } = await browser(await unlocked());
+        const { folder: back, children } = await later.listFolder(junked.id);
+        expect([back.name, back.metadataVersion]).toEqual(['Junked', 3]);
+        expect(children.map((n) => n.name)).toEqual(['Inner']);
+        expect(inner.id).toBe(children[0]!.id);
+        expect(await frozenIn(shared.id)).toEqual([planted]);
+        const { children: top } = await later.listFolder(shared.id);
+        const carried = top.find((node) => node.id === noisy)!;
+        expect([carried.metadataUnopened, carried.openError !== null]).toEqual([true, true]);
+    });
+
+    test('resumed under a folder re-keyed and then put in the Trash, it finishes', async () => {
+        const plans = await folder(shared, 'Plans');
+        const inPlans = await folder(plans, 'In Plans');
+        const { client, hooks } = await looking();
+        let reached = false;
+        hooks.beforeBatch = async (ids) => {
+            if (reached) throw new TypeError('Failed to fetch');
+            reached = ids.includes(plans.id);
+        };
+        expect(await changeKeys(client)).toMatchObject({ message: 'Failed to fetch' });
+        await server.trashNode(owner.userId, owner.workspaceId, plans.id);
+        const { client: resumed } = await browser(await unlocked(), { look: true });
+        expect(await resumed.resumeRotation()).toMatchObject({ rotated: 1 });
+        expect(await running()).toBeNull();
+        expect(await rekeyed(inPlans)).toEqual([]);
+    });
+
+    test('a walk that can’t look ends as before, and the owner’s next one finishes it', async () => {
+        await plant(shared, 3);
+        const { client } = await browser();
+        expect(whatDoesNotOpen(await changeKeys(client))).toEqual({ key: 3 });
+        const { client: owners } = await browser(await unlocked(), { look: true });
+        expect(await owners.resumeRotation()).toMatchObject({ rotated: 0 });
+        expect(await running()).toBeNull();
     });
 });

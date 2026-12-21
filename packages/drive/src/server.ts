@@ -3600,10 +3600,11 @@ function keptPageView(page: Pick<KeptRows, 'items' | 'above' | 'cut' | 'steps'>)
  * A look at items a key change could not re-key, for the owner's device or a manager's to decide about
  * (LookPage in api.ts; lookAt in packages/db/src/kept-repair.ts).
  */
+export type HadPathWire = keptRepository.HadPath;
 export async function lookAt(
     userId: string,
     workspaceId: string,
-    ask: { items: string[]; had?: keptRepository.HadPath[] },
+    ask: { items: string[]; had?: HadPathWire[] },
 ) {
     await requireMember(userId, workspaceId);
     await limitKept('look', userId, KEPT_READS_PER_MINUTE);
