@@ -772,7 +772,7 @@ Every account has an invite link (`/r/<code>`, shown under Invite friends in Dri
 - When someone they invited first pays for a plan, the inviter earns `REFERRAL_PAID_BONUS_BYTES` more, up to `REFERRAL_PAID_CAP_BYTES`.
 - `0` turns a reward off.
 - Every reward is a storage entitlement, never money. Rewards are ordinary entitlements, granted when the new account finishes setting up or when Polar reports the first paid order.
-- When either person deletes their account, the other keeps the storage they were given. Nothing left names an inviter who has gone: not their account, nor their invite code.
+- When either person deletes their account, the other keeps the storage they were given. What an inviter keeps still counts toward their limits, and on their Invite friends page. Nothing left names an inviter who has gone: not their account, nor their invite code.
 
 ### Affiliates
 

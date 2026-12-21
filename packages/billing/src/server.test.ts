@@ -3747,6 +3747,19 @@ describe('referrals', () => {
             count: 1,
             bytes: (5n * GIB).toString(),
         });
+        // The plan ends: what it earned the inviter stays, and paying again earns no second bonus.
+        await billing.handleWebhook(
+            await signedWebhook({
+                type: 'subscription.revoked',
+                data: { id: 'sub_ref', customer: order.customer },
+            }),
+        );
+        await billing.handleWebhook(
+            await signedWebhook({ type: 'order.paid', data: { ...order, id: 'order_ref_3' } }),
+        );
+        expect((await authRepository.getStorageAllowance(inviter.userId))?.quotaBytes).toBe(
+            (7n * GIB).toString(),
+        );
         expect((await growth.getReferralLanding(summary.code))?.inviter).toBe('Test');
         expect(await growth.getReferralLanding('zzzzzzzz')).toBeNull();
         const nobody = await createTestAccount();
