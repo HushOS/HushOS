@@ -799,6 +799,8 @@ See `docs/identity-pq-design.md`.
     - Test: `RotationPartsTests`.
 - A parent another device re-keyed is read from the server (`adoptServedKey`) before its children are wrapped under it.
     - Test: `RotationTests.aFolderAnotherDeviceReKeysFirstNeverLeavesWhatItHoldsUnderAKeyNobodyKept`.
+- A child that doesn't open under its folder's key at the label it names is tried with the folder's present key at that label: what an Android phone up to 1.15.1 wrote while its own key change had the folder's batch out. Counted only when its name and every version open, and wrapped again under its true label; nothing else gets that try.
+    - Test: `RotationTests.aFileLeftUnderItsFoldersNewKeyWithTheOldLabelComesBack`.
 - Previous keys are kept for children wrapped under them.
 - It opens the item and the folders above it (`openFolderChain`), and nothing beside it: an editor's damaged row in the same folder once kept a file from getting new keys after its share ended.
 - Below it, a node that doesn't open is left out of the batch (`OpenedWork`) and the rest go on. The work lists it first for good, so a page nothing of which was applied is passed (`WorkCursor`), and the change ends as `RotationError.stuck` once only such are left. Family walks share the cursor.

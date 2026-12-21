@@ -105,6 +105,38 @@ extension OnFakeDrive {
     }
 
     /*
+     * What an Android phone up to 1.15.1 left when it wrote into a folder its own key change had a batch out for: a file wrapped
+     * under the folder's new key with the folder's old label. The change, finished here, opens it with the folder's present key
+     * and wraps it under the label it truly has, and another device reads it. Fails if the walk passes it over as broken.
+     */
+    @Test func aFileLeftUnderItsFoldersNewKeyWithTheOldLabelComesBack() async throws {
+        let server = try FakeDrive()
+        let vault = try await readyVault(server)
+        _ = try await vault.listChildren(of: server.root)
+        _ = try await vault.listChildren(of: server.a)
+        server.batchSize = 1
+        server.failRotationSends = [2]
+        await #expect(throws: (any Error).self) { try await vault.rotate(try #require(await vault.item(server.a))) }
+        #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[server.f]?.keyEpoch == 1)
+        try server.locked {
+            let f = try #require(server.nodes[server.f])
+            let envelope = try nodeWrap(ctx: NodeKeyContext(workspaceId: server.workspace, nodeId: server.f, parentId: server.a, parentKeyEpoch: 1, keyEpoch: f.keyEpoch),
+                                        parentKey: try #require(try? server.serverKeyForTests(server.a)), nodeKey: try #require(try? server.serverKeyForTests(server.f)))
+            var moved = NodeView(id: f.id, workspaceId: f.workspaceId, parentId: f.parentId, kind: f.kind, keyEpoch: f.keyEpoch, parentKeyEpoch: 1,
+                                 keyEnvelope: base64urlEncode(bytes: envelope), metadataVersion: f.metadataVersion, metadataEnvelope: f.metadataEnvelope,
+                                 currentVersion: f.currentVersion, trashedAt: f.trashedAt, changeSeq: f.changeSeq, createdAt: f.createdAt, updatedAt: f.updatedAt)
+            moved.metadataSigner = f.metadataSigner
+            moved.metadataSignature = f.metadataSignature
+            server.nodes[server.f] = moved
+        }
+        #expect(throws: (any Error).self) { try server.record(server.f) }
+        server.failRotationSends = []
+        _ = try await vault.rotate(try await vault.resolve(server.a))
+        #expect(try server.record(server.f) == "f.txt")
+        #expect(server.nodes[server.f]?.parentKeyEpoch == 2)
+    }
+
+    /*
      * A batch sent in parts (here one node each): F's part lands, F2's is lost on the way. What the server applied must
      * stay applied here, F's previous key kept beside A's for what still hangs under it, while F2 goes back to the key
      * the server holds. The retry finishes only F2, and every node opens.
@@ -520,6 +552,8 @@ final class FakeDrive: @unchecked Sendable {
 
     /* The key `id` has on the server now, unwrapped from the envelopes it holds (a rotation's from this device included). */
     func currentKey(_ id: String) -> Data? { locked { try? serverKey(id) } }
+    /* The same, for a test already holding the fake's lock. */
+    func serverKeyForTests(_ id: String) throws -> Data { try serverKey(id) }
 
     /* `id`'s name as another device reads it: its key unwrapped from the envelopes the server holds, from the workspace key down. */
     func record(_ id: String) throws -> String {
@@ -964,7 +998,8 @@ final class FakeDrive: @unchecked Sendable {
                     }
                 }
                 // Its key before, kept for what it holds that the walk hasn't reached: still wrapped under it.
-                if rotated != nil { previousKeys[nodeId, default: [:]][old.keyEpoch] = try serverKey(nodeId) }
+                // One whose envelope opens for nobody under its label has no key before to keep (the real server opens nothing).
+                if rotated != nil, let before = try? serverKey(nodeId) { previousKeys[nodeId, default: [:]][old.keyEpoch] = before }
                 nodes[nodeId] = NodeView(
                     id: old.id, workspaceId: old.workspaceId, parentId: old.parentId, kind: old.kind,
                     keyEpoch: rotated == nil ? old.keyEpoch : target, parentKeyEpoch: (wire["parentKeyEpoch"] as? NSNumber)?.uint64Value ?? old.parentKeyEpoch,

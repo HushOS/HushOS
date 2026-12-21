@@ -520,7 +520,15 @@ extension Vault {
                 // what it holds, as the web's does, and the rest get their keys (`WorkCursor` says when only such are left).
                 let held = epochs[node.id] == node.keyEpoch ? nodeKeys[ref(node.id)] : nil
                 let opens: OpenedWork
-                do { opens = try OpenedWork(entry, workspaceId: ws, under: wrappedUnder, held: held, metadata: node.keyEpoch < target) } catch { continue }
+                do { opens = try OpenedWork(entry, workspaceId: ws, under: wrappedUnder, held: held, metadata: node.keyEpoch < target) } catch {
+                    // Under an earlier label than its folder's present key, that key is tried too: what an Android phone up to 1.15.1
+                    // wrote while its own key change had the folder's batch out. Only a holder of the present key could have made
+                    // such a wrap. Counted once its name and every version open, whatever its epoch, and wrapped below under the
+                    // label it truly has; otherwise it waits as one that doesn't open.
+                    guard node.parentKeyEpoch < target, node.id.lowercased() != rootId, wrapUnder != wrappedUnder,
+                          let recovered = try? OpenedWork(entry, workspaceId: ws, under: wrapUnder, held: nil, metadata: true) else { continue }
+                    opens = recovered
+                }
                 let old = opens.key
                 var wire: [String: Any] = ["id": node.id, "changeSeq": node.changeSeq ?? 0, "parentKeyEpoch": newParentEpoch]
                 if node.keyEpoch >= target {
