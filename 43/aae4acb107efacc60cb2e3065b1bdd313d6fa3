@@ -1,0 +1,33 @@
+docs/drive-design.md
+  s_4677cab5ae2f49::t_215cfde0e65b3b 1517-1525,1550
+packages/db/drizzle/20261221161306_rotation_walked/migration.sql
+  s_4677cab5ae2f49::t_a878b396ab1461 1-7
+packages/db/drizzle/20261221161306_rotation_walked/snapshot.json
+  s_4677cab5ae2f49::t_fb82e61972cb64 1-37
+packages/db/src/drive.rotations.test.ts
+  s_4677cab5ae2f49::t_c58449fed77347 21,206-212,401-402,818-819,961-962,1014-1015,1105-1106,1165,1257-1258,1280,1471,1491-1771
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_cfb18b3a60d872 279,287-322,348,350-351
+packages/db/src/groups.test.ts
+  s_4677cab5ae2f49::t_6ecff4a1b19233 50,1563,1584-1588
+packages/db/src/rotations.ts
+  s_4677cab5ae2f49::t_f30bfb5ac0afa4 11,379-380,715
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_9290683852cf38 981-982
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "43aae4acb107efacc60cb2e3065b1bdd313d6fa3",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
