@@ -173,7 +173,7 @@ row.code_hash        = HMAC-SHA-256(K, JSON.stringify(
              ["hushos/signup-code/code", 1, Base64url(code_handle_hash), normalizedEmail, code]))
 ```
 
-`K` is the server hash key (`packages/db/src/hash-key.ts`): derived from `OPAQUE_SERVER_SETUP` when that is in the environment, otherwise random and kept in that process's memory. It is never in the database. The code goes only into the email; the handle goes only into the answer to the browser that asked, which keeps it in that tab's `sessionStorage` beside the address, never in a URL. A database check allows `code_*` only as a pair of 32-byte values on a `register` row.
+`K` is the server hash key (`packages/db/src/hash-key.ts`): derived from `OPAQUE_SERVER_SETUP` when that is in the environment, otherwise random and kept in that process's memory. It is never in the database. The code goes only into the email; the handle goes only into the answer to the browser that asked, which keeps it in that tab's `sessionStorage` beside the address, never in a URL. A database check allows them only on a `register` row, 32 bytes each, and never a code hash without its handle's. The handle hash stays alone once the code is used, which is how a second use is told from a wrong code.
 
 **A copy of the database.** A plain or salted hash of six digits is undone in a moment, so the hash is keyed with a key the database does not hold. Even the code itself would not be enough: the handle is needed too, and only the hash of its 128 random bits is stored.
 
@@ -187,14 +187,16 @@ A right code gives back the three shared budgets it took, and answers like the l
 
 **Tries.** Only wrong codes are spent.
 
-| Budget             | Wrong codes     | Then                                                                        |
-| ------------------ | --------------- | --------------------------------------------------------------------------- |
-| One emailed code   | 5               | That code is dead. Send a new one, or use the link.                         |
-| One client address | 20 in 24 hours  | No codes from there until then. So one client can't spend the server's 300. |
-| One email address  | 10 in 24 hours  | No codes for that address until then.                                       |
-| The whole server   | 300 in 24 hours | No codes for anyone until then; one warning in the log, with no address.    |
+| Budget            | Wrong codes     | Then                                                                        |
+| ----------------- | --------------- | --------------------------------------------------------------------------- |
+| One emailed code  | 5               | That code is dead. Send a new one, or use the link.                         |
+| One client        | 20 in 24 hours  | No codes from there until then. So one client can't spend the server's 300. |
+| One email address | 10 in 24 hours  | No codes for that address until then.                                       |
+| The whole server  | 300 in 24 hours | No codes for anyone until then; one warning in the log, with no address.    |
 
 The numbers are named constants in `packages/auth/src/signup-code.ts`. Honest typos count towards the server's 300. If one sign-up in ten types one wrong code, the budget runs out at about 3,000 sign-ups a day, and from there people use the link until the day is over. Raising it is a decision about the odds below: N wrong codes a day are N chances in a million a day. The log warning says both things to do: block whoever is guessing, or raise the number.
+
+A client is an IPv4 address or a whole IPv6 /64, since one host can take any address in its /64 (`client-network.ts`); the limit on emails counts the same way. A try refused because one of the shared budgets is spent still costs the emailed code one of its five, taken first.
 
 There is no account yet, so the email address stands for it. A spent budget stops codes, never links: a link is 256 random bits, and it gains a guesser nothing. While a budget for the address, the client or the server is spent, `register/email` sends the email without a code and answers without a handle, and the page asks for the link. Whoever spends a budget to be a nuisance puts sign-up back to what it was before codes. The limits on sending stay: 3 emails in 15 minutes for an address, 20 an hour for a client, 600 an hour for the server.
 
@@ -216,7 +218,7 @@ There is no account yet, so the email address stands for it. A spent budget stop
 
 **Logs.** The action `register/code` and its outcome (success, rejected, unavailable). Never the code, the handle or the address. With `EMAIL_ADAPTER=log` the whole message is in the log, code and link, as the link is today.
 
-**Time.** The handle's expiry and the row's are written and read by the web servers' clocks. A clock set forward ends codes and budgets early; set back, both last longer, and the five tries still hold. A server without `OPAQUE_SERVER_SETUP` in its environment forgets its codes and counts when it restarts, and a second process doesn't know the first one's: a handle it didn't make fails at step 1, nothing is counted, and the page says to open the link.
+**Time.** The handle's expiry and the row's are written and read by the web servers' clocks. A clock set forward ends codes and budgets early; set back, both last longer, and the five tries still hold: they are counted for twice the handle's 30 minutes, so two servers whose clocks differ don't start them over. A server without `OPAQUE_SERVER_SETUP` in its environment forgets its codes and counts when it restarts, and a second process doesn't know the first one's: a handle it didn't make fails at step 1, nothing is counted, and the page says to open the link.
 
 **Refusals a client acts on by code.** `code-wrong` (it can be tried again), `code-over` (used, out of time, or five wrong), `code-limited` (a shared budget is spent), `code-unavailable` (a handle this server did not make for this address). The last two point to the link.
 

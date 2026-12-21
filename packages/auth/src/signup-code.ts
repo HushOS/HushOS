@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { authRepository, serverHashKey } from '@hushos/db';
-import { log as serverLog } from '@hushos/logging';
+import { log as serverLog, sanitizeFailure } from '@hushos/logging';
+import { clientNetwork } from './client-network';
 import { hash } from './internal';
 import { ENROLLMENT_SECONDS } from './tokens';
 
@@ -18,7 +19,7 @@ const DAY = 24 * 60 * 60_000;
 export const SIGNUP_CODE_TRIES = 5;
 /* Wrong codes for one email address in a day, whoever types them: 1 in 100,000 for a chosen address. */
 export const SIGNUP_CODE_WRONG_PER_EMAIL = 10;
-/* Wrong codes from one client address in a day: one client can't spend the server's budget. */
+/* Wrong codes from one client in a day (client-network.ts): one can't spend the server's budget. */
 export const SIGNUP_CODE_WRONG_PER_CLIENT = 20;
 /*
  * Wrong codes on the whole server in a day. This is the number that bounds guessing spread
@@ -90,14 +91,18 @@ export function makeSignupCode(email: string) {
 }
 
 const perEmail = (email: string) => hash(`auth:signup-code:email:${email}`);
-const perClient = (address: string) => hash(`auth:signup-code:client:${address}`);
+const perClient = (address: string) => hash(`auth:signup-code:client:${clientNetwork(address)}`);
 const PER_SERVER = hash('auth:signup-code:server');
 const tries = (handleHash: Buffer) => hash(`auth:signup-code:tries:${handleHash.toString('hex')}`);
 
-/* Once a day at most, whichever request notices first. Counts only: no address, no code. */
+/*
+ * Once for each day's budget, whichever request notices first: named by when that budget ends,
+ * so the next one's warning is never held back by this one's. Counts only: no address, no code.
+ */
 async function warnPaused() {
-    if (!(await authRepository.consumeRateLimit(hash('auth:signup-code:paused-logged'), 1, DAY)))
-        return;
+    const until = (await authRepository.rateLimitEndsAt(PER_SERVER))?.getTime();
+    const logged = hash(`auth:signup-code:paused-logged:${until}`);
+    if (!(await authRepository.consumeRateLimit(logged, 1, DAY))) return;
     serverLog.warn({
         message:
             `Sign-up codes are paused for up to a day: this server counted ${SIGNUP_CODE_WRONG_PER_SERVER} wrong codes within one. ` +
@@ -124,14 +129,20 @@ export async function codesOpen(email: string, address: string) {
 }
 
 /*
+ * Twice as long as a handle lives. It starts at the first try, by the clock of the server that
+ * took it; the handle's expiry is by the clock of the one that made it. Were the two equal, a
+ * server behind the other would start the tries over while the handle still worked.
+ */
+const TRIES_WINDOW = 2 * ENROLLMENT_SECONDS * 1000;
+
+/*
  * Takes one try from every budget, before the code is looked at, so guesses sent at the same
  * moment can't share one. In this order, stopping at the first that is spent: a call that is
  * refused spends nothing of the budgets after it, the server's last of all.
  */
 export async function takeTry(handleHash: Buffer, email: string, address: string) {
     const { consumeRateLimit } = authRepository;
-    // Outlives the handle: its window starts at the first try, never before the handle was made.
-    if (!(await consumeRateLimit(tries(handleHash), SIGNUP_CODE_TRIES, ENROLLMENT_SECONDS * 1000)))
+    if (!(await consumeRateLimit(tries(handleHash), SIGNUP_CODE_TRIES, TRIES_WINDOW)))
         return 'over' as const;
     if (
         !(await consumeRateLimit(perClient(address), SIGNUP_CODE_WRONG_PER_CLIENT, DAY)) ||
@@ -150,9 +161,19 @@ export function triesLeft(handleHash: Buffer) {
     return authRepository.rateLimitHasRoom(tries(handleHash), SIGNUP_CODE_TRIES);
 }
 
-/* The code was right: the shared budgets count wrong ones only. */
+/*
+ * The code was right: the shared budgets count wrong ones only. It is spent by now and the
+ * address verified, so a failure here is the operator's to see and never the person's: each
+ * budget then counts one use too many until its day is over.
+ */
 export async function giveBack(email: string, address: string) {
-    await authRepository.releaseRateLimit(perClient(address));
-    await authRepository.releaseRateLimit(perEmail(email));
-    await authRepository.releaseRateLimit(PER_SERVER);
+    for (const bucket of [perClient(address), perEmail(email), PER_SERVER])
+        try {
+            await authRepository.releaseRateLimit(bucket);
+        } catch (error) {
+            serverLog.warn({
+                message: 'A right sign-up code could not be taken off the count of wrong ones.',
+                failure: sanitizeFailure(error),
+            });
+        }
 }

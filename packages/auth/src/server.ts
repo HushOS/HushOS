@@ -49,6 +49,7 @@ import {
 import { log as serverLog } from '@hushos/logging';
 import { boundAttemptHolds, type BoundPurpose } from './bound-attempt';
 import { hash, noticeWhen, randomToken, serverSetup, supportedEnvelope } from './internal';
+import { clientNetwork } from './client-network';
 import {
     codesOpen,
     giveBack,
@@ -115,11 +116,11 @@ export async function limitAuthMutation(address: string) {
         throw new AuthError('Too many requests. Please try again shortly.', 429);
 }
 
-// Outbound mail is the expensive, abusable resource: bound it per address and per hour.
+// Outbound mail is the expensive, abusable resource: bound it per client and per hour.
 async function limitEmailSend(address: string) {
     if (
         !(await authRepository.consumeRateLimit(
-            hash(`auth:email:address:${address}`),
+            hash(`auth:email:address:${clientNetwork(address)}`),
             20,
             60 * 60_000,
         )) ||

@@ -873,6 +873,15 @@ export async function rateLimitHasRoom(bucket: Buffer, limit: number) {
     return !row || row.count < limit;
 }
 
+/* When a bucket's current window ends: what tells one window of it from the next. */
+export async function rateLimitEndsAt(bucket: Buffer) {
+    const [row] = await db
+        .select({ expiresAt: authRateLimits.expiresAt })
+        .from(authRateLimits)
+        .where(eq(authRateLimits.keyHash, keyedHash(bucket)));
+    return row?.expiresAt ?? null;
+}
+
 /*
  * Takes one use back off a bucket, for a count of things that should have finished and
  * did (a password proof started, then completed). The row goes at zero. It is locked first:

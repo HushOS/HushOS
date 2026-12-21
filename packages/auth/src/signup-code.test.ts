@@ -115,11 +115,12 @@ async function spent(bucket: string) {
 }
 /* Leaves a budget with `count` uses counted, as that many wrong codes would. */
 async function setSpent(bucket: string, count: number) {
-    await db.insert(authRateLimits).values({
-        keyHash: keyedHash(sha(`auth:signup-code:${bucket}`)),
-        count,
-        expiresAt: new Date(Date.now() + 24 * 60 * MINUTE),
-    });
+    const keyHash = keyedHash(sha(`auth:signup-code:${bucket}`));
+    const expiresAt = new Date(Date.now() + 24 * 60 * MINUTE);
+    await db
+        .insert(authRateLimits)
+        .values({ keyHash, count, expiresAt })
+        .onConflictDoUpdate({ target: authRateLimits.keyHash, set: { count } });
 }
 const rows = () => db.select().from(accountEnrollments);
 
@@ -312,6 +313,38 @@ describe('guessing', () => {
         expect((await ask(MAYA)).code).toBeNull();
     });
 
+    test('one IPv6 network is one client: addresses in a /64 share the twenty', async () => {
+        const asked = await ask(NEW, { client: '2001:db8:1:2::1' });
+        for (let n = 1; n <= 4; n++)
+            await type(asked, wrong(asked, n), { client: `2001:db8:1:2::${n}` });
+        expect(await spent('client:2001:db8:1:2::/64')).toBe(4);
+        const second = await ask(MAYA, { client: '2001:db8:1:2:ffff::1' });
+        // A fifth address of that network has no tries left; the network beside it has its own.
+        await setSpent('client:2001:db8:1:2::/64', 20);
+        expect(await type(second, second.code!, { client: '2001:db8:1:2:bbbb::7' })).toBe(
+            'code-limited',
+        );
+        expect(await type(second, second.code!, { client: '2001:db8:1:3::1' })).toBe('ok');
+    });
+
+    test('and one client for the twenty emails an hour', async () => {
+        const answers = [];
+        for (let n = 0; n < 21; n++)
+            answers.push(
+                await auth
+                    .requestRegistrationEmail(
+                        `person-${n}@hush.example`,
+                        'register',
+                        `2001:db8:1:2::${n.toString(16)}`,
+                    )
+                    .then(
+                        () => 200,
+                        (error: InstanceType<typeof auth.AuthError>) => error.status,
+                    ),
+            );
+        expect(answers).toEqual([...Array<number>(20).fill(200), 429]);
+    });
+
     test('three hundred wrong codes on the server pause codes, not links, and the log says so once', async () => {
         const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
         await setSpent('server', codes.SIGNUP_CODE_WRONG_PER_SERVER - 1);
@@ -328,6 +361,45 @@ describe('guessing', () => {
         expect(said).toContain('raise SIGNUP_CODE_WRONG_PER_SERVER');
         for (const secret of [MAYA, NEW, '192.0.2', CLIENT, second.code!, second.handle])
             expect(said).not.toContain(secret);
+    });
+
+    test('the next day’s pause is logged too, though less than a day after the first', async () => {
+        const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+        vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+        await setSpent('server', codes.SIGNUP_CODE_WRONG_PER_SERVER);
+        // Noticed 23 hours into the day it counts, twice.
+        vi.setSystemTime(Date.now() + 23 * 60 * MINUTE);
+        await ask();
+        await ask(MAYA);
+        expect(warn).toHaveBeenCalledTimes(1);
+        // The next day's budget begins with a wrong code, and is spent within the hour.
+        vi.setSystemTime(Date.now() + 2 * 60 * MINUTE);
+        const asked = await ask('later@hush.example');
+        expect(await type(asked, wrong(asked))).toBe('code-wrong');
+        await setSpent('server', codes.SIGNUP_CODE_WRONG_PER_SERVER);
+        await ask('last@hush.example', { client: '192.0.2.44' });
+        expect(warn).toHaveBeenCalledTimes(2);
+    });
+
+    test('a right code stands when the count of wrong ones can’t be put right', async () => {
+        const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+        const asked = await ask();
+        await db.$client.query(`
+            create function refuse_release() returns trigger language plpgsql
+                as $$ begin raise exception 'no release'; end $$;
+            create trigger refuse_release before delete on auth_rate_limits
+                for each row execute function refuse_release();`);
+        try {
+            const { enrollmentToken } = await auth.verifySignupCode(
+                { email: NEW, handle: asked.handle, code: asked.code! },
+                CLIENT,
+            );
+            expect(await auth.getEnrollment(enrollmentToken)).toMatchObject({ email: NEW });
+        } finally {
+            await db.$client.query('drop function refuse_release cascade');
+        }
+        expect(warn).toHaveBeenCalledTimes(3);
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(NEW);
     });
 
     test('right codes spend nothing, however many sign up', async () => {
@@ -473,6 +545,18 @@ describe('two servers', () => {
         expect(guesses).not.toContain('ok');
         expect(await spent(`email:${MAYA}`)).toBe(5);
         expect(await type(guessed, guessed.code!, { server: other })).toBe('code-over');
+    });
+
+    test('with clocks apart: five tries, also when the one that counts them is behind', async () => {
+        vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+        const now = Date.now();
+        // Made by a server five minutes ahead, so good for five minutes more by this one's clock.
+        vi.setSystemTime(now + 5 * MINUTE);
+        const asked = await ask();
+        vi.setSystemTime(now);
+        for (let n = 1; n <= 5; n++) await type(asked, wrong(asked, n));
+        vi.setSystemTime(now + 31 * MINUTE);
+        expect(await type(asked, asked.code!)).toBe('code-over');
     });
 
     test('with none set, one can’t read the other’s: it says so, counts nothing, and the link works on both', async () => {

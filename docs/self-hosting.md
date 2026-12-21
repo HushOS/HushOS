@@ -416,6 +416,7 @@ The repository does not configure DNS, certificates, or Tailscale.
     - Without it, a code asked for before a restart, or from another web process, can't be checked. The person sees "Codes don’t work right now. Open the link in the email instead.", loses no try, and the link in the same email works. So does Send a new code.
     - The limits on wrong codes are then counted by each process on its own, and start over with it.
     - To make codes work across restarts and processes, set `OPAQUE_SERVER_SETUP`. An instance that already has accounts moves the one the database made, as above; never put a new one in its place.
+- **Behind a proxy, sign-up codes need `TRUSTED_PROXY_HEADER` too.** Without it every person has the proxy's address, and wrong codes are limited to 20 a day for each client: 20 typos in a day, all together, and emails go out with the link alone until the day is over.
 
 The startup plugin validates server environment with T3 Env and Zod. An invalid email adapter fails startup.
 

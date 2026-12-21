@@ -67,6 +67,16 @@ test.each([
     });
 });
 
+/*
+ * What lets a page and a server of different releases meet: a request for a code reaches a
+ * server from before codes as an ordinary one with a field it does not know.
+ */
+test('a field this server does not know is ignored, not refused', async () => {
+    const asked = await edge.call('POST', '/register/email', { email, later: true });
+    expect(asked).toMatchObject({ status: 200, body: { message: expect.any(String) } });
+    expect(edge.verifications).toHaveLength(1);
+});
+
 test('what is not six digits, or comes from another site, is refused before it is looked at', async () => {
     const asked = await edge.call('POST', '/register/email', { email, code: true });
     const code = codeIn(edge.verifications[0]!.text)!;
