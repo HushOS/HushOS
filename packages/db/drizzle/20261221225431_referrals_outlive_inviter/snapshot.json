@@ -1,68 +1,49 @@
 {
-  "type": "diff",
-  "version": "10",
-  "dialect": "postgres",
-  "id": "d3dbf408-323e-4896-9527-68c2fdc926dc",
-  "prevIds": [
-    "4e0dde43-f492-442f-81b2-b1da0be268ca"
-  ],
-  "footprints": [
-    {
-      "statementType": "alter_column",
-      "statementTarget": [
-        "column",
-        "public",
-        "referrals",
-        "code"
-      ],
-      "writes": [
-        "s|colprop|public.referrals.code.notNull"
-      ],
-      "reads": [
-        "n|tbl|public.referrals",
-        "n|sch|public",
-        "n|col|public.referrals.code"
-      ],
-      "sqlHash": "1aa17421fc9bd954"
-    },
-    {
-      "statementType": "alter_check",
-      "statementTarget": [
-        "table",
-        "public",
-        "referrals"
-      ],
-      "writes": [
-        "s|ck|public.referrals.referrals_kind"
-      ],
-      "reads": [
-        "n|tbl|public.referrals",
-        "n|sch|public",
-        "n|col|public.referrals.kind",
-        "n|col|public.referrals.affiliate_id",
-        "n|col|public.referrals.referrer_user_id",
-        "n|col|public.referrals.code",
-        "e|col|public.referrals.kind",
-        "e|col|public.referrals.referrer_user_id",
-        "e|col|public.referrals.affiliate_id"
-      ],
-      "sqlHash": "15bf0ff5094b5cea"
-    }
-  ],
-  "deltas": [
-    {
-      "op": "alter",
-      "key": "columns\u0000[\"public\",\"referrals\",\"code\"]",
-      "set": {
-        "notNull": false
-      }
-    },
-    {
-      "op": "alter",
-      "key": "checks\u0000[\"public\",\"referrals\",\"referrals_kind\"]",
-      "set": {
-        "value": "((\"kind\" = 'user' and \"affiliate_id\" is null) or (\"kind\" = 'affiliate' and \"referrer_user_id\" is null)) and (\"code\" is not null or (\"referrer_user_id\" is null and \"affiliate_id\" is null))"
-      }
-    }
-  ]
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "d3dbf408-323e-4896-9527-68c2fdc926dc",
+    "prevIds": ["4e0dde43-f492-442f-81b2-b1da0be268ca"],
+    "footprints": [
+        {
+            "statementType": "alter_column",
+            "statementTarget": ["column", "public", "referrals", "code"],
+            "writes": ["s|colprop|public.referrals.code.notNull"],
+            "reads": ["n|tbl|public.referrals", "n|sch|public", "n|col|public.referrals.code"],
+            "sqlHash": "1aa17421fc9bd954"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "referrals"],
+            "writes": ["s|ck|public.referrals.referrals_kind"],
+            "reads": [
+                "n|tbl|public.referrals",
+                "n|sch|public",
+                "n|col|public.referrals.kind",
+                "n|col|public.referrals.affiliate_id",
+                "n|col|public.referrals.referrer_user_id",
+                "n|col|public.referrals.code",
+                "e|col|public.referrals.kind",
+                "e|col|public.referrals.referrer_user_id",
+                "e|col|public.referrals.affiliate_id"
+            ],
+            "sqlHash": "15bf0ff5094b5cea"
+        }
+    ],
+    "deltas": [
+        {
+            "op": "alter",
+            "key": "columns\u0000[\"public\",\"referrals\",\"code\"]",
+            "set": {
+                "notNull": false
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"referrals\",\"referrals_kind\"]",
+            "set": {
+                "value": "((\"kind\" = 'user' and \"affiliate_id\" is null) or (\"kind\" = 'affiliate' and \"referrer_user_id\" is null)) and (\"code\" is not null or (\"referrer_user_id\" is null and \"affiliate_id\" is null))"
+            }
+        }
+    ]
 }
