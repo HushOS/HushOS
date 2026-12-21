@@ -1,0 +1,30 @@
+packages/tokens/src/contrast.test.ts
+  s_4677cab5ae2f49::t_577ceee2001ced 88,95-102,109,117-120
+  s_4677cab5ae2f49::t_47335ea988e7a2 87
+packages/tokens/src/index.ts
+  s_4677cab5ae2f49::t_409cc4a4f700f2 173-179,181-186,188-198
+DESIGN.md
+  s_4677cab5ae2f49::t_b0574a8469ea33 85,87-89,91-96
+packages/tokens/generated/Alpine.kt
+  s_4677cab5ae2f49::t_a60a4b9cf44f7c 29-31,69,106-108,144-146
+packages/tokens/generated/Alpine.swift
+  s_4677cab5ae2f49::t_b64f3375d725e4 51,53,55-56
+packages/tokens/generated/tokens.css
+  s_4677cab5ae2f49::t_95a161208e8199 29-31,75,119,161-163,205-207,248-250,292-294,335-337,377-379
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "17d4a377bfc2eac48cd9deeff09f2f7427389ee5",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
