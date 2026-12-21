@@ -844,7 +844,7 @@ export function TrashView({
                         <SelectionAction
                             icon={ListChecksIcon}
                             label="Select all"
-                            className="max-sm:hidden"
+                            secondary
                             disabled={working}
                             onClick={selectAll}
                         />
