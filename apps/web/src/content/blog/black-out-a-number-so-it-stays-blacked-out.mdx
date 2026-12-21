@@ -1,0 +1,89 @@
+---
+title: Black out a number so it stays blacked out
+description: A marker can be brightened away and a black box can be lifted off. How to cover a number in a photo or a PDF so nobody gets it back, and how to check.
+date: 2026-12-28
+author: HushOS
+cover: REDACT
+tone: graphite
+---
+
+import { BlackOut } from '../../components/site/black-out';
+import { Cta } from '../../components/site/mdx';
+
+Cover it with one solid colour, on the picture itself, and send a new copy. Then open that copy and try to get the number back, before somebody else does.
+
+What doesn't work is hiding it. A marker tool lets a little light through, and a black box in a document is often just a black box lying on top. Both look perfect. Both have embarrassed people with law degrees.
+
+## Try it yourself
+
+Here's the same customer number, blacked out twice. One of them isn't.
+
+<BlackOut />
+
+## Why the usual ways fail
+
+**The marker on your phone.** Most photo editors come with a highlighter, made so you can still read what's under it. Turned to black it looks solid, but a trace of the number is left in the picture: too dark for you to see, and not too dark for a computer. Going over it three times helps less than you'd hope.
+
+**The black box in a document.** A PDF or a Word file keeps its words as words. Draw a box over them and the file now holds the words and a box. A US federal court warns the lawyers who send it papers that [anyone can copy the box, paste it somewhere else, and read what was under it](https://www.uscfc.uscourts.gov/sites/cfc/files/pdf_file_redaction_best_practices.pdf). Another court's guide lists who has been caught out that way so far: [prosecutors, the Justice Department and a federal judge](https://www.tned.uscourts.gov/sites/tned/files/redaction_guidance.pdf).
+
+**Blur and mosaic.** They smear the number instead of removing it, and a smear of eight digits can sometimes be worked back to the eight digits. HushOS leaves blur out for that reason.
+
+## In a photo or a screenshot
+
+Pictures are the easy case. A picture is only coloured dots, so if you paint the dots black, the number isn't under the paint. It's gone.
+
+In HushOS, on the web and on your phone:
+
+1. Open the picture and choose **Edit**, then **Redact**.
+2. Drag over the number. Go a little past both ends, so the box doesn't show how long it was.
+3. Press **Save**, and keep **Save as a new file**.
+
+You get a second picture with "(redacted)" in its name. That's the one to send. Your original stays as it was, for you.
+
+It's a new file for a reason. Drives remember earlier versions, ours too. If the covered picture replaced the old one, the uncovered one could still be sitting in the file's history, for people you've shared it with to find. If you'd rather not keep the original at all, choose **Replace and delete the original**, and it goes for good along with its history.
+
+## In a PDF
+
+Redact works on pictures, so turn the page into one first. In HushOS, open the PDF's **Edit pages** and save the pages as **Images**. Black out what you need to on those. If they want a PDF back, select the pictures and choose **Convert**, then **One PDF**.
+
+It's a small detour, and it has a nice side effect: a page saved as a picture has no words left in it to copy.
+
+Two other ways that work:
+
+- **On a Mac,** Preview has a redaction tool of its own, and it's [permanent once you close the document](https://support.apple.com/guide/preview/annotate-a-pdf-prvw11580/mac). Work on a copy.
+- **On paper.** Print it, black it out with a real marker, and scan the page. Hold it up to a window first. The court above suggests this one for scans, and it has never needed an update.
+
+## Check it like a nosy person would
+
+Always check the copy you're about to send, not the one you've been working on.
+
+- **In a picture,** turn the brightness all the way up and zoom in on the box.
+- **In a PDF,** select the whole page, copy it, and paste it into an empty note. Then search for the number.
+- **Everywhere else on the page.** Account numbers like to appear twice: in the small print, in the payment slip, in the line of digits along the bottom. Bar codes and square codes often hold the same number, so cover those as well.
+- **The file's name.** "Statement 4417 0926" gives away what you've just spent five minutes hiding.
+
+If it's a photo, it may also say where it was taken. You can [take that out](/blog/take-the-location-out-of-a-photo) in the same go.
+
+## What to cover, and what to leave
+
+Leave enough for the page to do its job. Whoever asked for it usually needs to see your name, a date and one or two figures.
+
+- **Proof of address:** they need the name, the address, the date and who sent it. Cover the account number, and every line about money.
+- **Proof of income:** they need the totals. Cover the bank details and the national number.
+- **A screenshot for a helpdesk:** they need the error. Cover the rest of your life.
+
+If you're not sure, send the covered one first. They'll ask if they need more, and you can't un-send the other kind.
+
+## Questions people ask
+
+**Can someone remove the black box from a photo?** Not if it was painted in one solid colour and saved as a new picture. There's nothing under it. If it was a see-through marker, or a sticker the app still lets you move, assume they can.
+
+**Is cropping safer than blacking out?** For pictures, just as safe, and quicker when the number is near an edge. The same rule applies: save it as a new picture and send that.
+
+**Does HushOS see what I cover?** No. The picture is opened, painted and saved on your own phone or computer. We store the result locked, and we don't have the key.
+
+**I've already sent one that was only marked over.** Ask them to delete it, and send a proper one. If it was a card number, ask the bank for a new card. They do it all day.
+
+<Cta title="Cover it once, properly">
+    Make a free account, open the picture, and black out what isn't theirs to know.
+</Cta>
