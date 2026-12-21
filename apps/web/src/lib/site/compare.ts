@@ -12,6 +12,8 @@
  * detail (or the answer as it was first written) already says.
  */
 
+import { familyChecked, familyPlanPrice } from '@/lib/site/family-compare';
+
 export type Answer = {
     /* The answer at a glance: "Yes.", "Up to 15 GB.". */
     short: string;
@@ -27,6 +29,12 @@ export type Comparison = {
     /* One line under the title. */
     summary: string;
     checked: string;
+    /*
+     * What it costs in US dollars, paid yearly, and the day those prices were read on the maker's
+     * own pages, when that isn't `checked`. The page puts HushOS's own prices beside it, from the
+     * live catalogue, and leaves the row out on a server that sells nothing.
+     */
+    price?: Answer & { checked: string };
     rows: { topic: string; hushos: Answer; other: Answer }[];
     /* Where the other service is the better choice, plainly. */
     theirs: string[];
@@ -70,8 +78,8 @@ const HUSHOS = {
         detail: 'One plan’s storage, up to 4 TB, covers everyone’s own files and the family’s folders. Everyone’s own files stay private to them.',
     },
     editing: {
-        short: 'Text, code and Markdown.',
-        detail: 'Edited on your device, on the web, iPhone and Android, and saved as a new locked version. Word, Excel and PowerPoint files preview but don’t edit.',
+        short: 'Text, tables, images and PDF pages.',
+        detail: 'Code, Markdown and CSV tables too, on the web, iPhone and Android. PDF pages can be turned, moved, removed, split and merged. It all happens on your device. Word, Excel and PowerPoint files preview but don’t edit.',
     },
     twoStep: {
         short: 'Yes, five ways.',
@@ -204,6 +212,11 @@ export const comparisons: Comparison[] = [
         summary:
             'Proton Drive is the closest thing to HushOS: encrypted on your device by default, made by people who mean it. The differences are about openness and where it runs.',
         checked: '2026-12-01',
+        price: {
+            checked: familyChecked,
+            short: 'From $47.88 a year.',
+            detail: `Drive Plus is $47.88 for 200 GB and Proton Unlimited $119.88 for 500 GB. Proton Duo is ${familyPlanPrice('Proton Duo')} for 2 people and 2 TB, and Proton Family ${familyPlanPrice('Proton Family')} for 6 people and 3 TB. All but Drive Plus include Proton’s mail, VPN and password manager.`,
+        },
         rows: [
             {
                 topic: 'Can the company read your files?',
@@ -293,7 +306,7 @@ export const comparisons: Comparison[] = [
         ],
         theirs: [
             'You want a folder on your computer that stays in sync. Proton has desktop apps; HushOS has iPhone and Android apps and the web, and no desktop app yet.',
-            'You want to write documents and spreadsheets inside your encrypted drive. Proton Docs and Sheets do that; HushOS edits text, code and Markdown only.',
+            'You want to write documents and spreadsheets inside your encrypted drive. Proton Docs and Sheets do that; HushOS edits text, tables, images and PDF pages, and has no word processor or spreadsheet app.',
             'You already use Proton Mail, Calendar or Pass and want one account for all of it.',
             'You want a service with a long track record and published audits. HushOS 1.0 is new.',
         ],
@@ -838,6 +851,11 @@ export const comparisons: Comparison[] = [
         summary:
             'Tresorit is a long-running Swiss service that encrypts files and their names on your device, with folder sync on every computer. It is closed source, and has no family plan.',
         checked: '2026-12-01',
+        price: {
+            checked: '2026-12-22',
+            short: 'From $67.08 a year.',
+            detail: 'Personal Lite is $67.08 for 50 GB, Personal Essential $163.08 for 1 TB and Personal Pro $383.88 for 4 TB. Each is for one person.',
+        },
         rows: [
             {
                 topic: 'Can the company read your files?',
@@ -933,7 +951,7 @@ export const comparisons: Comparison[] = [
         ours: [
             'The whole thing is open source, server included, and you can run it yourself.',
             'A family plan for up to 20 people, with everyone’s own files private to them. Tresorit has none.',
-            'Sharing between accounts is post-quantum, sealed with ML-KEM-768 beside X25519. Tresorit claims nothing post-quantum.',
+            'Sharing between accounts is post-quantum, sealed with ML-KEM-768 beside X25519. Tresorit said in February 2026 that it is adding ML-KEM-1024 step by step, and doesn’t say what is live yet.',
         ],
         switching: [
             'Download your folders from Tresorit, or copy them out of a synced folder on your computer.',

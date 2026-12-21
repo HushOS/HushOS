@@ -1,7 +1,7 @@
 ---
 title: How HushOS protects your files
 heading: How HushOS protects your files.
-updated: 2026-12-01
+updated: 2026-12-22
 summary: How HushOS signs you in, makes and keeps your keys, locks your files, shares them, and handles reports, in plain words with the exact terms underneath so you can check each claim against the code.
 lede: What happens to a file from the moment you add it, in plain words. Each step keeps the exact terms underneath for anyone who wants to check them against the code. Where this page and the code disagree, the code is right and this page has a bug.
 ---
@@ -688,6 +688,8 @@ Every page carries a Content Security Policy: scripts run only from the app’s 
 <Section id="code" title="Check it yourself">
 
 The byte-level protocols live in the `@hushos/crypto` package and are specified in two design documents beside it: one for [accounts and keys](https://github.com/HushOS/HushOS/blob/main/docs/opaque-auth-design.md), including key rotation and remembered browser unlock, and one for [Drive](https://github.com/HushOS/HushOS/blob/main/docs/drive-design.md), including folder keys, uploads, sharing and rotation. The rest of the suite will be built on the same keys and rules, and documented here in the same detail when it ships.
+
+If you find a security problem, [our security policy](https://github.com/HushOS/HushOS/blob/main/SECURITY.md) says how to report it to us privately.
 
 <TextLink href="https://github.com/HushOS/HushOS" className="mt-6">
     {'Read the code on GitHub'}

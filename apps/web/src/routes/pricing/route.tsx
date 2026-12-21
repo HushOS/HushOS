@@ -32,7 +32,9 @@ import {
     catalogueQueryOptions,
     formatMoney,
     formatQuota,
+    formatSpace,
     localeHintQueryOptions,
+    maxFileQueryOptions,
 } from '@/lib/billing/queries';
 import { publicOrigin, salesContactQueryOptions } from '@/lib/site/social';
 import type { Catalogue, Plan } from '@hushos/billing/api';
@@ -98,6 +100,7 @@ export const Route = createFileRoute('/pricing')({
         return {
             origin: publicOrigin(),
             catalogue,
+            maxFileBytes: await context.queryClient.ensureQueryData(maxFileQueryOptions),
             currency,
             currencies: hint.trusted ? [] : currencies,
             detected,
@@ -213,8 +216,9 @@ type Interval = 'month' | 'year';
 type Place = 'card' | 'planner';
 type Audience = 'personal' | 'business';
 
-const included = [
+const included = (maxFileBytes: string) => [
     'Everything locked on your device, on every plan',
+    `Files up to ${formatSpace(maxFileBytes)} each`,
     'Share with people, or by link with a password and an end date',
     'Trash keeps things for 30 days',
     'Replacing a file keeps the one before',
@@ -249,7 +253,7 @@ const teamPlanned = [
 ];
 
 function PricingPage() {
-    const { catalogue, currency, currencies, detected } = Route.useLoaderData();
+    const { catalogue, maxFileBytes, currency, currencies, detected } = Route.useLoaderData();
     const { hasSession } = Route.useRouteContext();
     const navigate = useNavigate();
     const amount = (plan: Plan) => priceOf(plan, currency);
@@ -559,7 +563,7 @@ function PricingPage() {
                             <div className="id-edge flex flex-col gap-4 rounded-xl bg-[var(--id-raised,var(--card))] p-6">
                                 <h2 className="text-lg font-bold">Every plan, including Free</h2>
                                 <ul className="grid gap-x-8 gap-y-3 lg:grid-cols-3">
-                                    {included.map((line) => (
+                                    {included(maxFileBytes).map((line) => (
                                         <li
                                             key={line}
                                             className="flex gap-2.5 text-[15px] leading-snug"

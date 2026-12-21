@@ -2,6 +2,7 @@ import { readSessionToken } from '@hushos/auth/http';
 import { getSessionUser } from '@hushos/auth/server';
 import { appEnv } from '@hushos/env/app';
 import { groupsEnv } from '@hushos/env/groups';
+import { storageEnv } from '@hushos/env/storage';
 import type { BillingSummary } from '@hushos/billing/api';
 import { billingEnabled, getSummary, listCatalogue } from '@hushos/billing/server';
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
@@ -146,3 +147,18 @@ const freeQuotaQueryOptions = queryOptions({
 export function freeQuotaHint(queryClient: QueryClient) {
     return queryClient.ensureQueryData(freeQuotaQueryOptions);
 }
+
+/* The largest file this server takes (DRIVE_MAX_FILE_BYTES), as bytes in a string, for the pricing page. */
+const getMaxFileServerFn = createServerFn().handler(() =>
+    storageEnv.DRIVE_MAX_FILE_BYTES.toString(),
+);
+const readMaxFile = createIsomorphicFn()
+    .server(() => storageEnv.DRIVE_MAX_FILE_BYTES.toString())
+    .client(() => getMaxFileServerFn());
+
+export const maxFileQueryOptions = queryOptions({
+    queryKey: ['drive', 'max-file'],
+    queryFn: () => readMaxFile(),
+    staleTime: Infinity,
+    gcTime: Infinity,
+});

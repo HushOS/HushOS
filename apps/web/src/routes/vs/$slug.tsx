@@ -1,8 +1,12 @@
+import type { Catalogue } from '@hushos/billing/api';
 import { createFileRoute, Link, notFound } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { Cover } from '@/components/site/cover';
 import { container, H1, H2, Lede, SitePage, StartFree } from '@/components/site/site';
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
+import { catalogueQueryOptions } from '@/lib/billing/billing';
+import { familyPrice, priceOf, TAX_LINE, tiersOf } from '@/lib/billing/plans';
+import { formatMoney, formatQuota } from '@/lib/platform/format';
 import { type Answer, type Comparison, comparisons, findComparison } from '@/lib/site/compare';
 import { formatDate } from '@/lib/site/content';
 import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
@@ -15,11 +19,69 @@ import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
  * reader decides.
  */
 
+/*
+ * HushOS's yearly prices in US dollars, from the live catalogue so they never drift from what
+ * checkout charges. Null where there are none in dollars, or this server sells nothing.
+ */
+function hushosPrice(catalogue: Catalogue): Answer | null {
+    const dollars = (cents: number) => formatMoney(cents, 'usd');
+    const plans = tiersOf(catalogue.plans).flatMap(({ year }) => {
+        const price = year && priceOf(year, 'usd');
+        return price?.currency === 'usd'
+            ? [{ year: dollars(price.amount), storage: formatQuota(year!.quotaBytes) }]
+            : [];
+    });
+    const first = plans[0];
+    const each = plans.map((plan) => `${plan.year} for ${plan.storage}`);
+    if (!catalogue.enabled || !first) return null;
+    const family = catalogue.families.find((plan) => plan.interval === 'year');
+    const price = family && familyPrice(family, 'usd');
+    return {
+        short: `From ${first.year} a year.`,
+        detail: [
+            `${each.length > 1 ? `${each.slice(0, -1).join(', ')} and ${each.at(-1)}` : each[0]}.`,
+            family && price?.currency === 'usd'
+                ? `Family plans start at ${dollars(price.base)} for ${family.includedMembers} people and ${formatQuota(family.quotaBytes)}, and each person more is ${dollars(price.perMember)}, up to ${family.maxMembers}.`
+                : '',
+            TAX_LINE,
+        ]
+            .filter(Boolean)
+            .join(' '),
+    };
+}
+
+/* The comparison with its price row, after the free storage; without one if HushOS's prices can't be read. */
+function withPrices(comparison: Comparison, hushos: Answer | null): Comparison {
+    const { price } = comparison;
+    if (!price || !hushos) return comparison;
+    const at = comparison.rows.findIndex((row) => row.topic === 'Free storage') + 1;
+    const other = {
+        short: price.short,
+        detail: `${price.detail} Checked on ${formatDate(price.checked)}.`,
+    };
+    return {
+        ...comparison,
+        rows: [
+            ...comparison.rows.slice(0, at),
+            { topic: 'Price, in US dollars, paid yearly', hushos, other },
+            ...comparison.rows.slice(at),
+        ],
+    };
+}
+
 export const Route = createFileRoute('/vs/$slug')({
-    loader: ({ params }) => {
+    loader: async ({ params, context }) => {
         const comparison = findComparison(params.slug);
         if (!comparison) throw notFound();
-        return { origin: publicOrigin(), comparison };
+        // Billing that can't be read leaves the price out, never the page.
+        const catalogue =
+            comparison.price && context.billingEnabled
+                ? await context.queryClient.ensureQueryData(catalogueQueryOptions).catch(() => null)
+                : null;
+        return {
+            origin: publicOrigin(),
+            comparison: withPrices(comparison, catalogue && hushosPrice(catalogue)),
+        };
     },
     head: ({ loaderData }) =>
         loaderData
