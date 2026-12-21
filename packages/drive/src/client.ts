@@ -3368,8 +3368,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const { parentKeyEpoch, keyEnvelope } = node;
         return { parentId: parentRef(node), parentKeyEpoch, keyEnvelope };
     }
-    /* One item as the server has it now, its key opened again; undefined when it isn't there. */
-    async function lookAgain(node: DriveNode): Promise<DriveNode | undefined> {
+    /*
+     * One item as the server has it now, its key opened again; undefined when it isn't there. With
+     * `listings`, a folder already listed for it is taken from there (one listing for a download's files).
+     */
+    async function lookAgain(
+        node: DriveNode,
+        listings?: Map<string, Promise<FolderListing>>,
+    ): Promise<DriveNode | undefined> {
         // A file shared on its own has no folder here to list: its share says what it is now.
         const own = ownWorkspaceId();
         if (!options.view && own !== undefined && node.workspaceId !== own) {
@@ -3377,19 +3383,38 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             if (mount) return mount.node;
         }
         if (node.kind === 'folder') return (await listFolder(node.id)).folder;
-        return (await listFolder(node.parentId!)).children.find((child) => child.id === node.id);
+        const parent = node.parentId!;
+        let listing = listings?.get(parent);
+        if (!listing) {
+            listing = listFolder(parent);
+            listings?.set(parent, listing);
+            listing.catch(() => listings?.delete(parent));
+        }
+        return (await listing).children.find((child) => child.id === node.id);
     }
 
     /*
-     * The version of a file a row names as the server has it now, for one whose content key didn't open
-     * (row-now.ts): often the file's current one still, or an earlier one picked, or replaced since.
+     * The version of a file a row names as the server has it now, checked, for one whose content key
+     * didn't open (row-now.ts): often the file's current one still, or an earlier one picked, or one
+     * replaced since. An earlier one only as Versions lists and checks it.
      */
-    async function versionNow(node: DriveNode): Promise<DriveNode | undefined> {
+    async function versionNow(
+        node: DriveNode,
+        listings?: Map<string, Promise<FolderListing>>,
+    ): Promise<DriveNode | undefined> {
         const id = node.currentVersion?.id;
-        const now = await lookAgain(node);
-        if (!now || now.currentVersion?.id === id) return now;
-        const version = (await versionsNow(now)).find((each) => each.id === id);
-        return version && { ...now, currentVersion: version, content: node.content };
+        let now = await lookAgain(node, listings);
+        if (!now) return undefined;
+        if (now.currentVersion?.id !== id) {
+            const version = (await versions(now)).find((each) => each.id === id);
+            if (!version) return undefined;
+            const metadata = now.integrity === PENDING ? null : (now.integrity?.metadata ?? null);
+            const integrity = metadata && { metadata, version: version.integrity };
+            return { ...now, currentVersion: version, content: node.content, integrity };
+        }
+        if (now.integrity === PENDING)
+            now = { ...now, integrity: (await verify([now])).get(now.id) ?? null };
+        return now;
     }
 
     /*
@@ -3644,8 +3669,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             });
         };
         // The source's row is read again with no hold taken: a walk may be waiting for it.
-        const sealed = await fromRowNow(node, versionNow, (row) =>
-            holdFolder(worker, ws, destination, () => sealFrom(row)),
+        const sealed = await fromRowNow(
+            node,
+            (row) => versionNow(row),
+            (row) => holdFolder(worker, ws, destination, () => sealFrom(row)),
         );
         const result = await api.copy(ws, node.id, {
             sourceVersionId: version.id,
@@ -3737,10 +3764,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 })
             ).versions;
         let opened = await open();
-        // This device may hold the file's key from before a key change of another's: its row again first.
+        // This device may hold the file's key from before a key change, or the list from before it: both again.
         if (opened.some(({ error }) => error === KEY_UNOPENED)) {
-            const now = await lookAgain(node).catch(() => undefined);
-            if (now && now.keyEpoch !== node.keyEpoch) {
+            if (await lookAgain(node).catch(() => undefined)) {
                 listed = await versionsNow(node);
                 opened = await open();
             }

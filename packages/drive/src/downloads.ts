@@ -103,8 +103,14 @@ export type DownloadManagerOptions = {
     listFolder: (folderId: string) => Promise<FolderListing>;
     /* Makes sure a file node's key is in the worker (its folder was listed). */
     ensureOpen: (node: DriveNode) => Promise<void>;
-    /* The version a row names as the server has it now, its file's key opened again (row-now.ts). */
-    versionNow?: (node: DriveNode) => Promise<DriveNode | undefined>;
+    /*
+     * The version a row names as the server has it now, checked, its file's key opened again (row-now.ts).
+     * `listings`: the folders a download listed for it already, shared by its files.
+     */
+    versionNow?: (
+        node: DriveNode,
+        listings?: Map<string, Promise<FolderListing>>,
+    ) => Promise<DriveNode | undefined>;
     /*
      * The files picked as they are now, for an app that knows a row to be behind: asked before
      * anything else of a download that wants the file, not a version of it (`asPicked`). Answers the
@@ -198,6 +204,8 @@ type Internal = {
     open: Set<string>;
     /* Download URLs minted in one request for every file of a zip, by version id. */
     urls: Map<string, { url: string; expiresAt: number }>;
+    /* Folders listed again for files whose key didn't open, one listing each for the whole download. */
+    listings: Map<string, Promise<FolderListing>>;
     completedBytes: number;
     inFlight: Map<string, number>;
 };
@@ -388,7 +396,11 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                 if (closed) throw new Error('Cancelled.');
                 const opened = await fromRowNow(
                     node,
-                    async (row) => options.versionNow?.(row),
+                    // A second look lists afresh: the key change may have gone on since the first.
+                    async (row, look) =>
+                        closed
+                            ? undefined
+                            : options.versionNow?.(row, look === 0 ? track?.listings : undefined),
                     ({ currentVersion }) => {
                         if (closed) throw new Error('Cancelled.');
                         return rpc('driveDownloadOpen', {
@@ -906,6 +918,7 @@ export function createDownloadManager(options: DownloadManagerOptions) {
             sink: null,
             open: new Set(),
             urls: new Map(),
+            listings: new Map(),
             completedBytes: 0,
             inFlight: new Map(),
         };

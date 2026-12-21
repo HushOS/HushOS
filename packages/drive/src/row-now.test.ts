@@ -6,6 +6,7 @@ import {
     contentLength,
     encryptChunk,
     openVersion,
+    sealVersion,
 } from '@hushos/crypto/drive';
 import { createIdentity } from '@hushos/crypto/identity';
 import { ITEM_CHANGED, KEY_UNOPENED } from '@hushos/crypto/protocol';
@@ -13,6 +14,7 @@ import { driveRepository } from '@hushos/db';
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
 import { db } from '../../db/src/client';
+import { versionStatement } from '../../db/src/signatures';
 import {
     closeDatabase,
     createTestAccount,
@@ -62,11 +64,14 @@ let photos: NodeView;
 /* What the store holds, by object. */
 const store = new Map<string, Uint8Array>();
 let zipped: string[];
+/* The people this person trusts besides themselves: none, unless a test says. */
+let trusted: Record<string, { current: string; retired: string[] }>;
 
 beforeEach(async () => {
     await resetDatabase();
     store.clear();
     zipped = [];
+    trusted = {};
     owner = await createTestAccount();
     root = crypto.getRandomValues(new Uint8Array(32));
     identity = await createIdentity(root, owner.userId);
@@ -316,7 +321,7 @@ async function browser(asking: (what: string, input?: unknown) => unknown = () =
         }),
     } as unknown as DriveApi;
     const call = await unlocked();
-    const client = createDriveClient(call as unknown as Rpc, api, { signers: async () => ({}) });
+    const client = createDriveClient(call as unknown as Rpc, api, { signers: async () => trusted });
     await client.open(me);
     const downloads = createDownloadManager({
         rpc: call as unknown as Rpc,
@@ -341,7 +346,7 @@ async function browser(asking: (what: string, input?: unknown) => unknown = () =
         }),
         listFolder: (id) => client.listFolder(id),
         ensureOpen: async () => {},
-        versionNow: (node) => client.versionNow(node),
+        versionNow: (node, listings) => client.versionNow(node, listings),
     });
     async function read(node: DriveNode) {
         const reader = downloads.openReader(node);
@@ -425,24 +430,126 @@ describe.each(['ended', 'under way'] as const)('with the key change %s', (how) =
         expect(await finish()).toEqual({ 'photo.txt': 'Svolvær' });
     });
 
-    test('a zip of old rows has every file in it', async () => {
-        const other = await file(photos, 'other.txt', 'Svolvær');
-        const { downloads, row, finish } = await behind(how);
-        const listed = { ...row, ...other, name: 'other.txt', content: sizeOf('Svolvær') };
-        downloads.download([row, listed]);
-        await vi.waitFor(() => expect(zipped).toEqual(['Lofoten', 'Svolvær']), 20_000);
+    test('a zip of old rows has every file in it, their folder listed once', async () => {
+        const others = [
+            await file(photos, 'other.txt', 'Svolvær'),
+            await file(photos, 'more.txt', 'Moskenes'),
+        ];
+        const { downloads, row, asked, finish } = await behind(how);
+        const listed = others.map((other, at) => ({
+            ...row,
+            ...other,
+            name: other.id,
+            content: sizeOf(['Svolvær', 'Moskenes'][at]!),
+        }));
+        downloads.download([row, ...listed]);
+        await vi.waitFor(
+            () => expect(zipped.sort()).toEqual(['Lofoten', 'Moskenes', 'Svolvær']),
+            20_000,
+        );
+        expect(asked.filter((what) => what === 'children')).toHaveLength(1);
         await finish();
     });
 
-    test('one whose content key is broken says so, after one more look', async () => {
+    /*
+     * A server that serves the row from before the change, and then, read again, an envelope someone
+     * sealed under the file's present key over other bytes: its signature doesn't check, so it isn't
+     * shown under the mark the row has.
+     */
+    /*
+     * A server that serves the row from before the change, and then, read again, an envelope sealed
+     * under the file's present key over other bytes: by someone whose signature doesn't check, or by
+     * someone this person trusts who isn't who wrote the file. Neither is shown under the row's mark.
+     */
+    test.each(['nobody', 'someone trusted'] as const)(
+        'a row read again over other bytes, signed by %s, isn’t read from',
+        async (by) => {
+            const other = await file(top, 'other.txt', 'Narvik!');
+            const guest = await createTestAccount();
+            const signer = await createTestIdentity(guest.userId);
+            trusted = {
+                [guest.userId]: {
+                    current: Buffer.from(signer.publicKey).toString('base64url'),
+                    retired: [],
+                },
+            };
+            const { read, row, photo, call } = await behind(how);
+            const ws = owner.workspaceId;
+            expect(row.integrity).toMatchObject({ version: 'verified' });
+            const [{ nodeKey }, { nodeKey: theirs }] = await Promise.all([
+                call('driveExportKeys', { workspaceId: ws, nodeId: photo.id, version: null }),
+                mine('driveExportKeys', { workspaceId: ws, nodeId: other.id, version: null }),
+            ]);
+            const sealedAs = (version: { id: string; objectId: string }, of: string) => ({
+                workspaceId: ws,
+                nodeId: of,
+                versionId: version.id,
+                objectId: version.objectId,
+                suite: 3,
+            });
+            const { contentKey, plaintextSize, thumbnailBytes } = await openVersion(
+                raw(other.currentVersion!.contentKeyEnvelope),
+                raw(theirs),
+                sealedAs(other.currentVersion!, other.id),
+            );
+            const planted = {
+                id: photo.currentVersion!.id,
+                objectId: other.currentVersion!.objectId,
+            };
+            const envelope = Buffer.from(
+                await sealVersion(
+                    { contentKey, plaintextSize: plaintextSize!, thumbnailBytes },
+                    raw(nodeKey),
+                    sealedAs(planted, photo.id),
+                ),
+            );
+            const signature =
+                by === 'nobody'
+                    ? null
+                    : signer.sign(
+                          versionStatement({
+                              workspaceId: ws,
+                              nodeId: photo.id,
+                              versionId: planted.id,
+                              objectId: planted.objectId,
+                              contentSuite: 3,
+                              contentKeyEnvelope: envelope,
+                          }),
+                      );
+            await rows(
+                `update file_versions set content_key_envelope = $1, object_id = $2${
+                    signature ? ', signer = $4, signature = $5' : ''
+                } where id = $3`,
+                [
+                    envelope,
+                    planted.objectId,
+                    planted.id,
+                    ...(signature ? [guest.userId, signature] : []),
+                ],
+            );
+            if (signature) {
+                // What the server says of it now: it checks, as theirs.
+                const { client } = await browser();
+                await client.listFolder(top.id);
+                const now = (await client.listFolder(photos.id)).children[0]!;
+                expect([now.integrity, now.currentVersion?.signer?.id]).toMatchObject([
+                    { version: 'verified' },
+                    guest.userId,
+                ]);
+            }
+            await expect(read(row)).rejects.toThrow(KEY_UNOPENED);
+        },
+    );
+
+    test('one whose content key is broken says so, after one look at its row', async () => {
         const { read, row, rowIn, photo, asked } = await behind(how);
         await rows(
             'update file_versions set content_key_envelope = $1 where id = $2 returning id',
             [Buffer.alloc(84, 7), photo.currentVersion!.id],
         );
         await expect(read(row)).rejects.toThrow(KEY_UNOPENED);
-        // The old row, the broken one, and that once more: never round and round.
-        expect(asked).toEqual(['children', 'children']);
+        // The old row looked at once: the broken one's signature doesn't check, so it ends there.
+        expect(asked).toEqual(['children']);
         // From a row that says what the server does, one look is enough.
         const now = await rowIn(photos, photo.id);
         asked.length = 0;
