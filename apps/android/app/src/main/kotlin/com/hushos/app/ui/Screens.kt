@@ -292,17 +292,7 @@ fun ColourDialog(name: String, current: String, onPick: (String) -> Unit, onDism
             Column {
                 Text("For “$name”", modifier = Modifier.padding(bottom = 16.dp))
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    for (colour in OFFERED_TAG_COLOURS) {
-                        val on = colour == choice
-                        Box(
-                            Modifier.size(44.dp)
-                                .then(if (on) Modifier.border(2.dp, alpine.ink, CircleShape) else Modifier)
-                                .padding(4.dp).background(tagColour(colour), CircleShape).clip(CircleShape)
-                                .selectable(selected = on, role = androidx.compose.ui.semantics.Role.RadioButton) { choice = colour; hex = "" }
-                                .semantics { contentDescription = com.hushos.app.data.drive.TagRegistry.colourName(colour) },
-                            contentAlignment = Alignment.Center,
-                        ) { if (on) Icon(Icons.Outlined.Check, null, tint = onTagColour(colour), modifier = Modifier.size(20.dp)) }
-                    }
+                    for (colour in OFFERED_TAG_COLOURS) com.hushos.app.ui.drive.Swatch(colour, selected = colour == choice) { choice = colour; hex = "" }
                 }
                 OutlinedTextField(
                     value = hex, onValueChange = { hex = it.trim(); if (hexColour.matches(hex)) choice = hex.lowercase() },

@@ -137,6 +137,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -363,17 +364,8 @@ fun FolderColourDialog(folders: List<Opened>, onPick: (String?) -> Unit, onDismi
     val what = folders.singleOrNull()?.let { "“${it.name}”" } ?: "${folders.size} folders"
     val typedWrong = hex.isNotEmpty() && toColour(hex) == null
     @Composable
-    fun Swatch(value: String, name: String, fill: Color, check: Color) {
-        val on = value == choice
-        Box(
-            Modifier.size(44.dp)
-                .then(if (on) Modifier.border(2.dp, alpine.ink, CircleShape) else Modifier)
-                .padding(5.dp).background(fill, CircleShape).clip(CircleShape)
-                .selectable(selected = on, role = androidx.compose.ui.semantics.Role.RadioButton) { choice = value; hex = "" }
-                .semantics { contentDescription = name },
-            contentAlignment = Alignment.Center,
-        ) { if (on) Icon(Icons.Outlined.Check, null, tint = check, modifier = Modifier.size(18.dp)) }
-    }
+    fun Swatch(value: String, name: String, fill: Color, check: Color) =
+        ColourSwatch(fill, check, name, selected = value == choice) { choice = value; hex = "" }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Colour for $what") },
@@ -385,7 +377,7 @@ fun FolderColourDialog(folders: List<Opened>, onPick: (String?) -> Unit, onDismi
                 )
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Swatch("", "Default", alpine.folderFront, alpine.folderBack)
-                    for (swatch in swatches) Swatch(swatch.colour, swatch.name, Color(swatchArgb(swatch.colour).toInt()), Color.White)
+                    for (swatch in swatches) Color(swatchArgb(swatch.colour).toInt()).let { fill -> Swatch(swatch.colour, swatch.name, fill, inkOn(fill)) }
                 }
                 OutlinedTextField(
                     value = hex, onValueChange = { typed -> hex = typed.trim(); toColour(hex)?.let { choice = it } },
@@ -1001,8 +993,8 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
                 )
                 FilledTonalButton(enabled = typed.isNotEmpty() && read != null, onClick = add, modifier = Modifier.padding(start = AlpineSpace.S2).height(FieldHeight)) { Text("Add") }
             }
-            // The colour a new tag gets.
-            FlowRow(Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2), horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S1)) {
+            // The colour a new tag gets. The swatches' own 5dp inset spaces them, so eight 44dp targets fit one line on a phone.
+            FlowRow(Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2)) {
                 for (c in OFFERED_TAG_COLOURS) Swatch(c, selected = colour == c) { colour = c }
             }
             if (read == null) {
@@ -1051,14 +1043,36 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
 
 /* A round tag colour to choose, with a check on the chosen one. */
 @Composable
-fun Swatch(colour: String, selected: Boolean, size: androidx.compose.ui.unit.Dp = 36.dp, onClick: () -> Unit) {
+fun Swatch(colour: String, selected: Boolean, onClick: () -> Unit) =
+    ColourSwatch(tagColour(colour), onTagColour(colour), com.hushos.app.data.drive.TagRegistry.colourName(colour), selected, onClick)
+
+/*
+ * One round colour to choose, the same for tags and folders: a 44dp target, an ink ring round the chosen
+ * one and a check in `check`, which is whatever reads on `fill` (inkOn for a fixed colour).
+ */
+@Composable
+fun ColourSwatch(fill: Color, check: Color, name: String, selected: Boolean, onClick: () -> Unit) {
     val alpine = Alpine.colors
     Box(
-        Modifier.size(size).then(if (selected) Modifier.border(2.dp, alpine.ink, CircleShape) else Modifier).padding(4.dp)
-            .clip(CircleShape).background(tagColour(colour)).clickable(role = Role.RadioButton, onClick = onClick)
-            .semantics { contentDescription = com.hushos.app.data.drive.TagRegistry.colourName(colour); this.selected = selected },
+        Modifier.size(44.dp)
+            .then(if (selected) Modifier.border(2.dp, alpine.ink, CircleShape) else Modifier)
+            .padding(5.dp).background(fill, CircleShape).clip(CircleShape)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .semantics { contentDescription = name },
         contentAlignment = Alignment.Center,
-    ) { if (selected) Icon(Icons.Outlined.Check, null, tint = onTagColour(colour), modifier = Modifier.size(size * 0.45f)) }
+    ) { if (selected) Icon(Icons.Outlined.Check, null, tint = check, modifier = Modifier.size(18.dp)) }
+}
+
+/*
+ * What reads on a colour that is the same in both themes: the light theme's ink or white, whichever
+ * contrasts more (the web's inkOn in lib/drive/tags.ts). White on the pastel swatches was about 2.3:1.
+ */
+fun inkOn(fill: Color): Color {
+    val ink = com.hushos.tokens.AlpineLight.Ink
+    val l = fill.luminance()
+    val onInk = (l + 0.05f) / (ink.luminance() + 0.05f)
+    val onWhite = 1.05f / (l + 0.05f)
+    return if (onInk >= onWhite) ink else Color.White
 }
 
 /*
@@ -1080,11 +1094,19 @@ private object TagYellow {
     }
 }
 
-/* The ink for a mark drawn on a tag's colour: tag yellow has its own; the rest take the surface. */
+/*
+ * The ink for a mark drawn on a tag's colour: blue and ink are the theme's and take its own pair, tag
+ * yellow has its own, and a fixed colour takes inkOn, as on the web (tagInk).
+ */
 @Composable
 fun onTagColour(value: String): Color {
     val alpine = Alpine.colors
-    return if (value == "yellow") TagYellow.of(alpine.dark, alpine.high).second else alpine.surface
+    return when (value) {
+        "blue" -> alpine.onPrimary
+        "ink" -> alpine.surface
+        "yellow" -> TagYellow.of(alpine.dark, alpine.high).second
+        else -> inkOn(tagColour(value))
+    }
 }
 
 /*
