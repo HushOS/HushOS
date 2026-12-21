@@ -52,6 +52,11 @@ data class AlpineColors(
     val success: Color, val successSoft: Color, val danger: Color, val dangerSoft: Color,
     val snackbar: Color, val onSnackbar: Color, val snackbarAction: Color, val edge: Color, val scrim: Color,
     val avatars: List<Pair<Color, Color>>, val dark: Boolean, val high: Boolean,
+    /*
+     * Fills that hold white in every scheme: primary and danger are text colours and turn pale in the
+     * dark, so anything drawn white on a fill (a red confirm button) sits on these, with onFill.
+     */
+    val primaryFill: Color, val dangerFill: Color, val onFill: Color,
 ) {
     /* The search bar and other quiet fills: ink at 6% over the surface, as the board draws them. */
     val fill: Color get() = ink.copy(alpha = 0.06f).compositeOver(surface)
@@ -75,22 +80,26 @@ data class AlpineColors(
 private val Light = with(AlpineLight) {
     AlpineColors(Surface, Ground, Ink, InkMuted, Rule, Field, Primary, OnPrimary, Tint, OnTint, FolderBack, FolderFront, Warning, WarningSoft,
         Success, SuccessSoft, Danger, DangerSoft, Snackbar, OnSnackbar, SnackbarAction, Edge, Scrim,
-        listOf(Avatar1 to OnAvatar1, Avatar2 to OnAvatar2, Avatar3 to OnAvatar3, Avatar4 to OnAvatar4), dark = false, high = false)
+        listOf(Avatar1 to OnAvatar1, Avatar2 to OnAvatar2, Avatar3 to OnAvatar3, Avatar4 to OnAvatar4), dark = false, high = false,
+        primaryFill = PrimaryFill, dangerFill = DangerFill, onFill = OnFill)
 }
 private val Dark = with(AlpineDark) {
     AlpineColors(Surface, Ground, Ink, InkMuted, Rule, Field, Primary, OnPrimary, Tint, OnTint, FolderBack, FolderFront, Warning, WarningSoft,
         Success, SuccessSoft, Danger, DangerSoft, Snackbar, OnSnackbar, SnackbarAction, Edge, Scrim,
-        listOf(Avatar1 to OnAvatar1, Avatar2 to OnAvatar2, Avatar3 to OnAvatar3, Avatar4 to OnAvatar4), dark = true, high = false)
+        listOf(Avatar1 to OnAvatar1, Avatar2 to OnAvatar2, Avatar3 to OnAvatar3, Avatar4 to OnAvatar4), dark = true, high = false,
+        primaryFill = PrimaryFill, dangerFill = DangerFill, onFill = OnFill)
 }
 private val LightHigh = with(AlpineLightHigh) {
     AlpineColors(Surface, Ground, Ink, InkMuted, Rule, Field, Primary, OnPrimary, Tint, OnTint, FolderBack, FolderFront, Warning, WarningSoft,
         Success, SuccessSoft, Danger, DangerSoft, Snackbar, OnSnackbar, SnackbarAction, Edge, Scrim,
-        listOf(Avatar1 to OnAvatar1, Avatar2 to OnAvatar2, Avatar3 to OnAvatar3, Avatar4 to OnAvatar4), dark = false, high = true)
+        listOf(Avatar1 to OnAvatar1, Avatar2 to OnAvatar2, Avatar3 to OnAvatar3, Avatar4 to OnAvatar4), dark = false, high = true,
+        primaryFill = PrimaryFill, dangerFill = DangerFill, onFill = OnFill)
 }
 private val DarkHigh = with(AlpineDarkHigh) {
     AlpineColors(Surface, Ground, Ink, InkMuted, Rule, Field, Primary, OnPrimary, Tint, OnTint, FolderBack, FolderFront, Warning, WarningSoft,
         Success, SuccessSoft, Danger, DangerSoft, Snackbar, OnSnackbar, SnackbarAction, Edge, Scrim,
-        listOf(Avatar1 to OnAvatar1, Avatar2 to OnAvatar2, Avatar3 to OnAvatar3, Avatar4 to OnAvatar4), dark = true, high = true)
+        listOf(Avatar1 to OnAvatar1, Avatar2 to OnAvatar2, Avatar3 to OnAvatar3, Avatar4 to OnAvatar4), dark = true, high = true,
+        primaryFill = PrimaryFill, dangerFill = DangerFill, onFill = OnFill)
 }
 
 private val LocalAlpine = staticCompositionLocalOf { Light }
