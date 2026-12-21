@@ -96,6 +96,23 @@ describe('whoCanOpen', () => {
         );
     });
 
+    test('past four people it counts the rest, and still says there is a link', () => {
+        const shares = ['Sam Ek', 'Ana Ruiz', 'Mia Berg', 'Lee Park', 'Bo Lind'].map((name) =>
+            share('a', name, 1),
+        );
+        const links = [link('a', 1)];
+        expect(whoCanOpen({ shares, links })).toBe(
+            'Sam, Ana and 3 others can open it, and anyone with the link',
+        );
+        expect(whoCanOpen({ shares: shares.slice(1), links })).toBe(
+            'Ana, Mia, Lee and Bo can view, and anyone with the link',
+        );
+        // The whole of it, for whoever asks.
+        expect(whoCanOpen({ shares, links: [] }, Infinity)).toBe(
+            'Sam, Ana, Mia, Lee and Bo can view',
+        );
+    });
+
     test('two people with one first name are told apart', () => {
         expect(
             whoCanOpen({

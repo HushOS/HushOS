@@ -2052,7 +2052,12 @@ export function SeatNote({
     groupId: string;
     first: string;
 }) {
-    const summary = useQuery(familyBillingQueryOptions(userId, groupId)).data;
+    // The page's own reading of it: one that failed isn't asked again because a row appeared, which
+    // it does once that is known, or the two would ask in turns for as long as it fails.
+    const summary = useQuery({
+        ...familyBillingQueryOptions(userId, groupId),
+        retryOnMount: false,
+    }).data;
     const note = seatNoteFor(summary);
     if (!note || summary?.view !== 'manage' || !summary.subscription) return null;
     const interval = per[intervalOf(summary.subscription.recurringInterval)];

@@ -739,7 +739,7 @@ function OutgoingRow({
                         aria-hidden="true"
                     />
                 )}
-                <span className="line-clamp-2" title={sentence}>
+                <span className="line-clamp-2" title={whoCanOpen(item, Infinity)}>
                     {sentence}
                 </span>
             </span>

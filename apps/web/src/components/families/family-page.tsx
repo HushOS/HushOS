@@ -326,7 +326,13 @@ export function FamilyPage({
             <Tabs family={family} tab={tab} plan={planTab} />
 
             {/* Spaced by what is in it, so it takes no room when nothing is. */}
-            <div className="flex flex-col px-5 *:mt-6 sm:px-8">
+            <div
+                className={cn(
+                    'flex flex-col px-5 *:mt-6 sm:px-8',
+                    // The folders are a list from edge to edge, with no heading to space it off.
+                    tab === 'folders' && 'has-[>div:not(:empty)]:pb-5 has-[>section]:pb-5',
+                )}
+            >
                 <div className="flex flex-col gap-2 empty:hidden">
                     {sync.isPlaceholderData && result?.status === 'accepted' && (
                         <CheckingLine family={family} />
@@ -511,16 +517,22 @@ export function FamilyPage({
  * them are wider than a small phone: the row scrolls sideways, and the open one is brought into view.
  */
 function Tabs({ family, tab, plan }: { family: string; tab: FamilyTab; plan: boolean }) {
-    const current = useRef<HTMLAnchorElement>(null);
+    const row = useRef<HTMLDivElement>(null);
     useEffect(() => {
-        const link = current.current;
-        const row = link?.parentElement;
-        // The row alone: scrollIntoView would move the page too.
-        if (link && row)
-            row.scrollLeft = link.offsetLeft - (row.clientWidth - link.clientWidth) / 2;
+        const at = row.current;
+        if (!at) return;
+        // As it gets its width, too: the page is laid out only once the drive has opened. The row
+        // alone is moved: scrollIntoView would move the page with it.
+        const shown = new ResizeObserver(() => {
+            const open = at.querySelector<HTMLElement>('[aria-selected="true"]');
+            if (open) at.scrollLeft = open.offsetLeft - (at.clientWidth - open.clientWidth) / 2;
+        });
+        shown.observe(at);
+        return () => shown.disconnect();
     }, [tab, plan]);
     return (
         <div
+            ref={row}
             role="tablist"
             aria-label={family}
             className="relative -mt-3 flex shrink-0 gap-6 overflow-x-auto border-b border-rule px-5 [scrollbar-width:none] sm:gap-7 sm:px-8"
@@ -528,7 +540,6 @@ function Tabs({ family, tab, plan }: { family: string; tab: FamilyTab; plan: boo
             {TABS.filter((at) => at.tab !== 'plan' || plan || tab === 'plan').map((at) => (
                 <Link
                     key={at.tab}
-                    ref={at.tab === tab ? current : undefined}
                     to={at.to}
                     role="tab"
                     aria-selected={at.tab === tab}

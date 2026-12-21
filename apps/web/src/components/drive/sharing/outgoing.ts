@@ -45,15 +45,28 @@ export function shortName(share: OutgoingShare, shares: readonly OutgoingShare[]
 const inWords = (names: string[]) =>
     names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 
-/* "Sam and Ana can view, Lee can edit, and anyone with the link", or "Anyone with the link, until 31 Jan". */
-export function whoCanOpen({ shares, links }: Pick<Outgoing, 'shares' | 'links'>) {
-    const named = (role: ShareView['role']) =>
-        shares.filter((share) => share.role === role).map((share) => shortName(share, shares));
-    const [viewers, editors] = [named('viewer'), named('editor')];
-    const parts = [
-        ...(viewers.length ? [`${inWords(viewers)} can view`] : []),
-        ...(editors.length ? [`${inWords(editors)} can edit`] : []),
-    ];
+/*
+ * "Sam and Ana can view, Lee can edit, and anyone with the link", or "Anyone with the link, until
+ * 31 Jan". Past `most` people the first two are named and the rest counted, so the sentence still
+ * reaches its end, where the link is.
+ */
+export function whoCanOpen({ shares, links }: Pick<Outgoing, 'shares' | 'links'>, most = 4) {
+    const names = (list: readonly OutgoingShare[]) =>
+        inWords(list.map((share) => shortName(share, shares)));
+    const viewers = shares.filter((share) => share.role !== 'editor');
+    const editors = shares.filter((share) => share.role === 'editor');
+    const parts =
+        shares.length > most
+            ? [
+                  `${shares
+                      .slice(0, 2)
+                      .map((share) => shortName(share, shares))
+                      .join(', ')} and ${shares.length - 2} others can open it`,
+              ]
+            : [
+                  ...(viewers.length ? [`${names(viewers)} can view`] : []),
+                  ...(editors.length ? [`${names(editors)} can edit`] : []),
+              ];
     if (!links.length) return parts.join(', and ');
     // Open to anyone until the last of them ends; one with no end keeps it open.
     const ends = links.some((link) => !link.expiresAt)
