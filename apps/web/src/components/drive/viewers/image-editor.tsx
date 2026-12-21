@@ -144,6 +144,7 @@ import {
     type SaveQuestion,
     type WhoCanOpen,
 } from '@/lib/images/edit-save';
+import { mayReplaceOriginal } from '@/lib/images/clean-plan';
 import { cropOffset, snapCrop, textInk, textWidth } from '@/lib/images/edit-screen';
 import type { ConvertFormat } from '@/lib/images/limits';
 import type { EditOpenSummary } from '@/lib/images/protocol';
@@ -969,7 +970,7 @@ export function ImageEditor({
                         orUnknown(audienceNow(driveClient, file)),
                         // The new file leaves nothing behind it but the photo, which its name speaks of.
                         apart && startedFrom
-                            ? [{ id: startedFrom }]
+                            ? [{ id: startedFrom, mayDelete: false }]
                             : orUnknown(clientFor(file.workspaceId).versionsNow(file)),
                     ]),
                 )
@@ -986,11 +987,12 @@ export function ImageEditor({
             }
             const [who, listed] = told ?? [null, null];
             const decided = plan(behind(known.current, listed, onTopOf ?? startedFrom), who);
-            const next = nextStep(decided, retry?.attempt ?? null);
+            const mayReplace = !apart && mayReplaceOriginal(listed);
+            const next = nextStep(decided, retry?.attempt ?? null, mayReplace);
             if (next.do === 'save') return go(decided);
             askingNow.current = true;
             endSaving(false);
-            const asked = { reason: next.reason, onTopOf, edit, who };
+            const asked = { reason: next.reason, onTopOf, edit, who, mayReplace };
             if (next.do === 'confirm') setConfirming(asked);
             else setQuestion(asked);
         },
@@ -1627,15 +1629,17 @@ export function ImageEditor({
                     </AlertDialogHeader>
                     <AlertDialogFooter className="sm:flex-wrap">
                         <AlertDialogCancel>{imageEditorWords.cancel}</AlertDialogCancel>
-                        <Button
-                            variant="outline"
-                            onClick={() => {
-                                if (question) setConfirming(question);
-                                setQuestion(null);
-                            }}
-                        >
-                            {imageEditorWords.replace}
-                        </Button>
+                        {question?.mayReplace && (
+                            <Button
+                                variant="outline"
+                                onClick={() => {
+                                    setConfirming(question);
+                                    setQuestion(null);
+                                }}
+                            >
+                                {imageEditorWords.replace}
+                            </Button>
+                        )}
                         <Button
                             onClick={() => {
                                 if (!question) return;
@@ -1779,13 +1783,15 @@ export function ImageEditor({
 
 /*
  * What a save asks, and the exact edit it asks about. `onTopOf`: whose version a Replace and delete goes
- * on top of (after a stale save); `who` could have opened the original, as asked for this question.
+ * on top of (after a stale save); `who` could have opened the original, as asked for this question;
+ * `mayReplace`: every version the file has is this person's to delete.
  */
 type Asked = {
     reason: Exclude<SaveQuestion, null>;
     onTopOf: string | undefined;
     edit: Edit;
     who: WhoCanOpen | null;
+    mayReplace: boolean;
 };
 
 /* What a refused save was, for its stale choices. */

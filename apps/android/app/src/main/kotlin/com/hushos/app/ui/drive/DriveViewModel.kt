@@ -13,6 +13,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.hushos.app.BuildConfig
+import com.hushos.app.data.transfers.ImageClean
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.account.Auth
 import com.hushos.app.data.vault.familyEpoch
@@ -4631,6 +4632,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun reportsGoTo(state: DriveState): String = if (state.origin.removePrefix("https://").removePrefix("www.").startsWith("hushos.com")) "the HushOS team" else "the people who run this server"
 
     suspend fun versions(item: Opened): List<VersionListView> = io { it.versions(item) } ?: emptyList()
+
+    /* Whether the server says every version of `item` is this person's to delete; no without an answer. */
+    suspend fun mayReplaceOriginal(item: Opened): Boolean = quietly { ImageClean.mayReplaceOriginal(it.versions(item)) } ?: false
 
     /* Each version's size, from its sealed envelope; a version that will not open here is left out. */
     suspend fun versionSizes(item: Opened, versions: List<VersionListView>): Map<String, Long> = quietly { vault ->

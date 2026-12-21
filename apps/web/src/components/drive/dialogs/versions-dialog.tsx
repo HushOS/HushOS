@@ -295,7 +295,7 @@ function VersionList({
                                 >
                                     <DownloadIcon />
                                 </Button>
-                                {writable && (
+                                {writable && earlier.mayDelete && (
                                     <Button
                                         variant="ghost"
                                         size="icon-sm"

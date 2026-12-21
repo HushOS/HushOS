@@ -20,6 +20,8 @@ import {
     COPY_CHANGED,
     COPY_LEFT,
     CopyKept,
+    mayReplaceOriginal,
+    NOT_YOURS_TO_REPLACE,
     sourceForCopy,
     type CleanMode,
 } from './clean-plan';
@@ -127,7 +129,12 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
     // said it is a photo, with its version still the same.
     const plan = cleanPlan(listed);
     if (!plan) throw new Error(CLEAN_GONE(listed.name));
-    if (mode === 'replace' && !plan.replaceable) throw new Error(TOOL_FAILED);
+    if (mode === 'replace') {
+        if (!plan.replaceable) throw new Error(TOOL_FAILED);
+        // Before anything is saved: a replacement whose original can't be deleted is never made.
+        if (!mayReplaceOriginal(await clientFor(node.workspaceId).versionsNow(node)))
+            throw new Error(NOT_YOURS_TO_REPLACE(listed.name));
+    }
     const source = { ...node, name: listed.name, metadata: listed.metadata };
     stopped();
     let save: SaveRun | null = null;

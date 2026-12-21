@@ -1347,6 +1347,8 @@ final class FamilyServer: @unchecked Sendable {
     var trashAlsoLists: String?
     /* A folder the Trash listing puts nearest above a node, whatever workspace it is in. */
     var trashAlsoAbove: [String: NodeView] = [:]
+    /* What the Trash listing says of rows as `mayDelete`; nothing of the others, as a server from before it. */
+    var trashMayDelete: [String: Bool] = [:]
     /*
      * A move's source changed on another device right after its begin was taken (a new version): its
      * completion is then `stale`, as packages/db `moveStillHolds` answers it, and the source stays.
@@ -1715,7 +1717,9 @@ final class FamilyServer: @unchecked Sendable {
                     var cursor = node.parentId
                     while let id = cursor, let above = tree[id] { ancestors.insert(above, at: 0); cursor = above.parentId }
                     if let odd = trashAlsoAbove[node.id] { ancestors.append(odd) }
-                    return ["node": json(node), "ancestors": ancestors.map(json), "parentTrashed": ancestors.contains { $0.trashedAt != nil }]
+                    var row: [String: Any] = ["node": json(node), "ancestors": ancestors.map(json), "parentTrashed": ancestors.contains { $0.trashedAt != nil }]
+                    if let may = trashMayDelete[node.id] { row["mayDelete"] = may }
+                    return row
                 }
                 return (200, ["items": items, "nextCursor": from + 2 < all.count ? String(from + 2) as Any : NSNull()])
             }

@@ -687,6 +687,7 @@ const cases: Record<string, Case> = {
                         current: true,
                         supersededAt: null,
                         createdAt: iso(9),
+                        mayDelete: true,
                     },
                     {
                         ...nodes.legacyFile.currentVersion!,
@@ -694,6 +695,7 @@ const cases: Record<string, Case> = {
                         current: false,
                         supersededAt: iso(9),
                         createdAt: iso(7),
+                        mayDelete: false,
                     },
                 ],
             } satisfies Reply<typeof drive.listVersions>,
@@ -1364,11 +1366,17 @@ const cases: Record<string, Case> = {
         samples: {
             trash: {
                 items: [
-                    { node: nodes.dropped, ancestors: [nodes.root], parentTrashed: false },
+                    {
+                        node: nodes.dropped,
+                        ancestors: [nodes.root],
+                        parentTrashed: false,
+                        mayDelete: true,
+                    },
                     {
                         node: { ...nodes.file, trashedAt: iso(11) },
                         ancestors: [nodes.root, nodes.dropped],
                         parentTrashed: true,
+                        mayDelete: false,
                     },
                 ],
                 nextCursor: `1762592400000000.${fileId}`,

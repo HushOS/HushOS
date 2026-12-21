@@ -280,7 +280,13 @@ export type FolderListing = {
     children: DriveNode[];
 };
 
-export type TrashItem = { node: DriveNode; ancestors: DriveNode[]; parentTrashed: boolean };
+export type TrashItem = {
+    node: DriveNode;
+    ancestors: DriveNode[];
+    parentTrashed: boolean;
+    /* Whether this person may delete it for good, everything in it included, as the server says. */
+    mayDelete: boolean;
+};
 
 /* Where the catalogue build is: pulling the feed into the mirror, opening rows, or done. */
 export type CatalogueState = {
@@ -6304,6 +6310,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 node: chain.at(-1)!,
                 ancestors: chain.slice(0, -1),
                 parentTrashed: item.parentTrashed,
+                mayDelete: item.mayDelete,
             });
         }
         return out;

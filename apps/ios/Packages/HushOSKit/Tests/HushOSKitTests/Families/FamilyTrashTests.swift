@@ -48,6 +48,16 @@ extension OnFakeDrive {
             #expect(!list.unopened && list.unread.isEmpty)
         }
 
+        /* The server says which rows this person may delete; one from before the rule says nothing, and lets every member. */
+        @Test(.timeLimit(.minutes(2))) func eachRowSaysWhetherItIsTheirsToDelete() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            #expect(try await b.vault.trashList(inFamily: b.family.workspaceId).rows.allSatisfy(\.mayDelete))
+            b.server.trashMayDelete = [b.family.fileId: false, b.tax.id: true]
+            let list = try await b.vault.trashList(inFamily: b.family.workspaceId)
+            #expect(list.rows.filter { !$0.mayDelete }.map(\.item.name) == ["Recipes.txt"])
+        }
+
         /*
          * A row whose key doesn't open here is missing, and said to be. Fails if it is left out in silence: a Trash holding
          * only that would read as empty.

@@ -101,6 +101,15 @@ object ImageClean {
     fun animatedWords(name: String) = "“$name” moves, and only its first frame would be kept, so it wasn’t cleaned or shared."
 
     fun staleWords(name: String) = "“$name” changed since you opened it, so nothing was replaced or shared. Try again."
+    /*
+     * Whether this person may replace a file and delete the original: only when every version it has, the current one
+     * included, is theirs to delete. Otherwise the original would stay in the file's history after they were told it goes.
+     */
+    fun mayReplaceOriginal(versions: List<VersionListView>): Boolean = versions.isNotEmpty() && versions.all { it.mayDelete }
+
+    fun notYoursToReplaceWords(name: String) =
+        "Only a family manager can delete the original of “$name”. Save a new file instead."
+
     fun purgeWords(name: String) =
         "“$name” was saved without location and camera details, but its earlier versions couldn’t all be deleted, so nothing was shared. Delete them from Versions, then try again."
 
@@ -401,6 +410,8 @@ object ImageClean {
         if (file.node.currentVersion?.id != startedFrom || plan(file) != plan) throw ImageConvertRefused(staleWords(item.name))
         if ((file.size ?: 0L).toULong() > imageConvertLimits(0uL).maxBytes)
             throw ImageConvertRefused("“${item.name}” is larger than 64 MB, too large to clean here.")
+        // Before anything is saved: a replacement whose original can't be deleted is never made.
+        if (mode == Mode.REPLACE && !mayReplaceOriginal(drive.versions(file))) throw ImageConvertRefused(notYoursToReplaceWords(item.name))
         val sources = drive.sources(file)
         val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         val stillOn = { job?.isActive != false }

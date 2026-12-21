@@ -1513,7 +1513,7 @@ public actor Vault {
                     let item = try open(entry.node)
                     // A newer row held here says it came back or went elsewhere: not in the Trash any more.
                     if item.node.trashedAt == nil { continue }
-                    list.rows.append(TrashRow(item: item, parentTrashed: entry.parentTrashed, above: above.reversed()))
+                    list.rows.append(TrashRow(item: item, parentTrashed: entry.parentTrashed, above: above.reversed(), mayDelete: entry.mayDelete != false))
                 } catch {
                     list.unread.append(UnreadTrash(id: entry.node.id, above: Set(entry.ancestors.filter(mine).map(\.id))))
                 }

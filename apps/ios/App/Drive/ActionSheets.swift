@@ -411,7 +411,7 @@ struct VersionsSheet: View {
                                     // Restoring or deleting one is a change: only where this person may change the file.
                                     if changes { Button("Restore", systemImage: "arrow.uturn.backward") { restore(version) } }
                                     Button("Send a copy", systemImage: "square.and.arrow.up") { sending = version }
-                                    if changes {
+                                    if changes && version.deletable {
                                         Divider()
                                         Button("Delete earlier version", systemImage: "trash", role: .destructive) { deleting = version }
                                     }

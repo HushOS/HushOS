@@ -161,6 +161,8 @@ public struct TrashListing: Codable, Sendable {
         public let node: NodeView
         public let ancestors: [NodeView]
         public let parentTrashed: Bool
+        /* Whether this person may delete it for good, all in it included; nil from a server that lets every member. */
+        public let mayDelete: Bool?
     }
     public let items: [Item]
     public let nextCursor: String?
@@ -258,6 +260,10 @@ public struct VersionListView: Codable, Sendable, Identifiable, Hashable {
     public var rekey: RekeyView? = nil
     /* A key change went by it: nothing opened it then. */
     public var unopened: Bool? = nil
+    /* Whether this person may delete it (the current one: once it is replaced); nil from a server that lets every member. */
+    public var mayDelete: Bool? = nil
+
+    public var deletable: Bool { mayDelete != false }
 }
 
 public struct VersionsResponse: Codable, Sendable { public let versions: [VersionListView] }

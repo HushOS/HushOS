@@ -235,14 +235,16 @@ export type StaleAttempt =
 /*
  * What a save does with its plan. Save on top of a Replace and delete (`attempt`, refused as stale) asks
  * its confirmation again whatever the plan says now, since what it deletes is also their version's
- * history, and never becomes a plain version that leaves the original in it.
+ * history, and never becomes a plain version that leaves the original in it. Where the versions there
+ * now aren't all this person's to delete (`mayReplace`), it asks the question, whose answer is a new file.
  */
 export function nextStep(
     plan: SavePlan,
     attempt: StaleAttempt | null,
+    mayReplace: boolean,
 ): { do: 'save' } | { do: 'ask' | 'confirm'; reason: Exclude<SaveQuestion, null> } {
     if (attempt?.mode === 'replace')
-        return { do: 'confirm', reason: attempt.mark === 'no-location' ? 'location' : 'redacted' };
+        return { do: mayReplace ? 'confirm' : 'ask', reason: attempt.mark === 'no-location' ? 'location' : 'redacted' };
     return plan.ask ? { do: 'ask', reason: plan.ask } : { do: 'save' };
 }
 

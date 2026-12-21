@@ -725,7 +725,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
                                 }
                             })
                             DropdownMenuItem(text = { Text("Send a copy") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Send, null) }, onClick = { menu = null; sending = v })
-                            if (changes) DropdownMenuItem(text = { Text("Delete earlier version", color = alpine.danger) }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = alpine.danger) }, onClick = { menu = null; deleting = v })
+                            if (changes && v.mayDelete) DropdownMenuItem(text = { Text("Delete earlier version", color = alpine.danger) }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = alpine.danger) }, onClick = { menu = null; deleting = v })
                         }
                     }
                 }

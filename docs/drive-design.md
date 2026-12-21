@@ -906,6 +906,33 @@ Limits and the web client:
 - On Undo it puts folders back before what is in them.
 - It tries a `parent-trashed` item again once the other requests have landed.
 
+### Who may delete for good
+
+`packages/db/src/deletes.ts` (`mayDelete`), asked inside the transaction that deletes, under the workspace's lock.
+
+- **The owner** of a drive, and **a family's managers** in its folders, may delete anything in it for good.
+- **Any other family member** only what is theirs alone: they added the item, wrote every version it has, and the same holds for everything inside a folder. It is judged as it is now, so once someone else has saved over a file it is no longer theirs alone.
+- **An editor of a shared folder** may delete the earlier versions they wrote, and nothing else for good. They have no Trash there.
+- **Emptying a Trash and discarding every earlier version at once** are the owner's and the managers' alone.
+- **The 30-day sweep** and the other jobs ask nothing: they are not a person.
+
+What it asks about:
+
+- `nodes.created_by`: who added it.
+- `file_versions.written_by`: who uploaded that version. A key change signs versions again and leaves this alone, so the signer doesn't answer the question.
+- **When in doubt it is null, "not known", and then only a manager may delete it.** The migration filled it in for versions in personal drives that no key change can have touched. Every version in a family folder from before it is "not known", because a finished move leaves no trace of who wrote what was moved.
+- **A file moved in from a place where the mover couldn't have deleted it** has no known writer either, so a move doesn't make someone else's file theirs to delete. The move itself does take the original away.
+- **A folder is looked through** up to 25,000 items a request; past that, what isn't settled counts as not theirs.
+
+What people see:
+
+- Trash and versions lists carry `mayDelete` for each row, and the apps don't offer what would be refused. Restore is offered as before.
+- Empty Trash isn't offered while the Trash holds something that isn't theirs to delete. The line under the list says who can, and that it goes after 30 days.
+- "Replace and delete the original" is offered only when every version is theirs to delete. Otherwise the original would stay in the history after they were told it is gone.
+- The refusal is 403 `forbidden` with a sentence of its own. Apps from before this show that sentence.
+
+**What this doesn't do.** A file keeps one earlier version, so an editor who saves twice still pushes the owner's version out. That needs more than one kept version (`docs/version-history-design.md`).
+
 ### Purge
 
 **Purge** marks the one node `purged_at`, clears its envelopes, marks its versions purged, and releases each one's bytes from the counter that holds them:
@@ -928,7 +955,7 @@ A person does not have to wait.
 
 #### Delete forever for a selection
 
-**Delete forever for a selection** is `workspaces/:id/purge-batch`, for members only: anyone else is answered without the lock being taken.
+**Delete forever for a selection** is `workspaces/:id/purge-batch`, for members only: anyone else is answered without the lock being taken. Of a member's request, what isn't theirs to delete is refused `forbidden` and the rest goes on.
 
 It has the same limits and the same lock rules as `trash-batch`:
 
@@ -981,7 +1008,7 @@ Versions are created by every upload to an existing file, each with its own obje
 
 - When a new version completes, the current version becomes superseded. The version that was superseded before it is purged in the same transaction, bytes released.
 - The superseded version is kept 30 days and counts against quota.
-- `DELETE /api/drive/versions/:id` discards it early, which is what freeing space means for versions.
+- `DELETE /api/drive/versions/:id` discards it early, for those who may ("Who may delete for good"), which is what freeing space means for versions.
 - Restoring it is one statement: current and superseded swap, `superseded_at` cleared on the restored one and set on the displaced one.
 - The purge job never touches a current version, whatever its timestamps say.
 - A full history, and encrypted patches so that a small edit to a large file does not re-upload it, are later content suites and do not change this table.
@@ -2113,7 +2140,7 @@ Its defects are each answered above, and they are the tests to write first:
 ## Decisions
 
 1. **Hosted store**: Cloudflare R2 with the EU jurisdiction restriction as the primary; Backblaze B2 in the EU as the replica.
-2. **Retention**: 30 days for trash and for a file's superseded version, both counting against quota. A person can empty the trash, delete one item forever, or discard a file's previous version and get the space back at once, the way an operating system works.
+2. **Retention**: 30 days for trash and for a file's superseded version, both counting against quota. A person can empty the trash, delete one item forever, or discard a file's previous version and get the space back at once, the way an operating system works. In a family folder that is for managers, and for others only what is theirs alone.
 3. **Per-file limit**: 32 GiB by default, `DRIVE_MAX_FILE_BYTES` to change it.
 4. **Download path**: presigned URLs with ranged reads and streaming decryption; a blob only as a last resort.
 5. **Versions**: a new version on every upload; a file keeps the current version and the one it displaced, nothing older. History and encrypted patches are later content suites.

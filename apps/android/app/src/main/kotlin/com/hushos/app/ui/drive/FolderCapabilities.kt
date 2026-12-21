@@ -141,12 +141,12 @@ fun FolderCapabilities.Companion.forSelection(folder: FolderPlace, chosen: List<
  * What Remove location and camera details offers for an image in `place`, of what its kind allows (`plan`). The cleaned copy
  * lands beside it and is shared at once, and a replacement is a new version with the earlier ones deleted: in a family
  * folder both need it writable here with no key change on its way, and replacing also that this device may change the file
- * and its versions. My files is as the kind allows.
+ * and its versions, every one of them this person's to delete (`allTheirs`, as the server says). My files is as the kind allows.
  */
-fun cleanIn(place: FolderPlace, plan: com.hushos.app.data.transfers.ImageClean.Plan): com.hushos.app.data.transfers.ImageClean.Plan? {
+fun cleanIn(place: FolderPlace, plan: com.hushos.app.data.transfers.ImageClean.Plan, allTheirs: Boolean): com.hushos.app.data.transfers.ImageClean.Plan? {
     val can = FolderCapabilities.of(place)
     if (place is FolderPlace.Family && !can.editTools) return null
-    return plan.copy(replaceable = plan.replaceable && can.change && can.versions)
+    return plan.copy(replaceable = plan.replaceable && can.change && can.versions && (place !is FolderPlace.Family || allTheirs))
 }
 
 /* The paste bar's words for a copy that would cross between a family folder and anywhere else. */
