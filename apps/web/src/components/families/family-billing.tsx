@@ -56,6 +56,7 @@ import {
     planState,
     paymentNeedsYou,
     placesOf,
+    poolShown,
     quoteAdd,
     raiseStanding,
     seatNoteFor,
@@ -123,14 +124,6 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 /* A figure in a row of facts: tabular, so sizes and dates line up down the column. */
 function Figure({ children }: { children: ReactNode }) {
     return <span className="tabular-nums">{children}</span>;
-}
-
-/* The family has a pool to share, and the server said who stores what in it: Storage shows. */
-function poolShown(data: FamilyBilling | undefined): data is FamilyBilling & {
-    usage: NonNullable<FamilyBilling['usage']>;
-    storage: NonNullable<FamilyBilling['storage']>;
-} {
-    return Boolean(data?.enabled && data.usage && data.storage && data.storage.quotaBytes !== '0');
 }
 
 /* A member's own files as a manager sees them: whole GB, rounded up on the server. */

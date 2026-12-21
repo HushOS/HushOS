@@ -14,7 +14,9 @@ import {
     familyKeys,
     familyQueryOptions,
     useFamilySync,
+    type FamilyDetail,
 } from '@/lib/families/families';
+import type { GroupSummary } from '@/lib/groups/api';
 import { errorCopy } from '@/lib/groups/copy';
 import {
     areaClient,
@@ -36,12 +38,13 @@ import {
  * device walks it meanwhile: lib/families/family-work.ts). Uploads into a folder the
  * walk has not reached wait in the queue and go once it has.
  *
- * The family's pages (/app/family/folders) sit inside it, and so does the family
+ * A family folder's page (/app/family/folders/<folder>) sits inside it, and so does the family
  * folders' tab of Trash (/app/trash?view=family), beside My files' tab
- * (docs/families-shared-pool.md 7.1).
+ * (docs/families-shared-pool.md 7.1). The family's own page has already asked for all of it, so
+ * its Folders tab takes FamilySpaceView alone.
  */
-const KEY_CHANGE_POLL_MS = 15_000;
-const ROUTE_2_POLL_MS = 30_000;
+export const KEY_CHANGE_POLL_MS = 15_000;
+export const ROUTE_2_POLL_MS = 30_000;
 
 export function FamilySpaceScope({
     groupId,
@@ -54,7 +57,6 @@ export function FamilySpaceScope({
     joinScreen?: boolean;
 }) {
     const { userId } = useDrive();
-    const queryClient = useQueryClient();
     const capabilities = useQuery(capabilitiesQueryOptions);
     const families = useQuery({
         ...familiesQueryOptions(userId),
@@ -66,26 +68,6 @@ export function FamilySpaceScope({
     const sync = useFamilySync(userId, groupId, summary, {
         pollWhileWalking: KEY_CHANGE_POLL_MS,
     });
-    const result = sync.data?.result;
-    const areas = useMemo(() => (result?.status === 'accepted' ? result.areas : []), [result]);
-
-    // Each folder's client follows the latest sync: what may be written, and the running key
-    // change. A folder the server stopped listing (or a family gone from this device) goes.
-    useEffect(() => {
-        if (!result) return;
-        if (result.status === 'wiped') pruneAreas(groupId, []);
-        if (result.status !== 'accepted') return;
-        for (const state of result.areas) areaClient(userId, groupId, state);
-        pruneAreas(
-            groupId,
-            result.areas.map((state) => state.workspaceId),
-        );
-    }, [result, userId, groupId]);
-
-    const recheck = useCallback(
-        () => void queryClient.invalidateQueries({ queryKey: familyKeys.family(userId, groupId) }),
-        [queryClient, userId, groupId],
-    );
 
     if (capabilities.isPending || families.isPending) return <SkeletonRows rows={3} />;
     if (capabilities.data?.groups !== true)
@@ -115,6 +97,67 @@ export function FamilySpaceScope({
                 </Link>
             </EmptyState>
         );
+    return (
+        <FamilySpaceView
+            userId={userId}
+            groupId={groupId}
+            summary={summary}
+            detail={detail.data}
+            sync={sync}
+            joinScreen={joinScreen}
+        >
+            {children}
+        </FamilySpaceView>
+    );
+}
+
+/*
+ * The space itself, over what a page already read of the family. `alerts: false` leaves the
+ * family's checking line and its warnings to the page (the family's own says them above its
+ * tabs' content): while one stands, nothing is listed here.
+ */
+export function FamilySpaceView({
+    userId,
+    groupId,
+    summary,
+    detail,
+    sync,
+    children,
+    joinScreen = true,
+    alerts = true,
+}: {
+    userId: string;
+    groupId: string;
+    summary: GroupSummary;
+    detail: FamilyDetail | undefined;
+    sync: ReturnType<typeof useFamilySync>;
+    children: ReactNode;
+    joinScreen?: boolean;
+    alerts?: boolean;
+}) {
+    const queryClient = useQueryClient();
+    const active = summary.state === 'active';
+    const result = sync.data?.result;
+    const areas = useMemo(() => (result?.status === 'accepted' ? result.areas : []), [result]);
+
+    // Each folder's client follows the latest sync: what may be written, and the running key
+    // change. A folder the server stopped listing (or a family gone from this device) goes.
+    useEffect(() => {
+        if (!result) return;
+        if (result.status === 'wiped') pruneAreas(groupId, []);
+        if (result.status !== 'accepted') return;
+        for (const state of result.areas) areaClient(userId, groupId, state);
+        pruneAreas(
+            groupId,
+            result.areas.map((state) => state.workspaceId),
+        );
+    }, [result, userId, groupId]);
+
+    const recheck = useCallback(
+        () => void queryClient.invalidateQueries({ queryKey: familyKeys.family(userId, groupId) }),
+        [queryClient, userId, groupId],
+    );
+
     // Accepted but not let in yet, or let in but not checked on this account yet: the join
     // screen is where that goes on.
     if (summary.state === 'accepted' || result?.status === 'unchecked')
@@ -134,6 +177,8 @@ export function FamilySpaceScope({
         );
 
     const family = summary.name;
+    if (!alerts && (result?.status === 'wiped' || result?.status === 'fork' || sync.isError))
+        return null;
     if (result?.status === 'wiped')
         return (
             <div className="px-5 sm:px-8">
@@ -172,7 +217,7 @@ export function FamilySpaceScope({
         groupId,
         family,
         areas,
-        members: detail.data?.members ?? [],
+        members: detail?.members ?? [],
         manager: active && canManage(summary.roles),
         sharing: result.status === 'accepted' ? result.view.policies.sharing : 'off',
         mayShare: active && result.status === 'accepted' && maySharePer(result.view, userId),
@@ -181,7 +226,7 @@ export function FamilySpaceScope({
     };
     return (
         <FamilySpaceProvider value={space}>
-            {sync.isPlaceholderData && result.status === 'accepted' && (
+            {alerts && sync.isPlaceholderData && result.status === 'accepted' && (
                 <div className="px-5 pb-2 sm:px-8">
                     <CheckingLine family={family} />
                 </div>

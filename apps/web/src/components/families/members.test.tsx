@@ -25,6 +25,8 @@ const LEE = 'd4d4d4d4-0000-4000-8000-000000000004';
 
 /* Whether They match was pressed: the standings say verified from then on. */
 let matched = false;
+/* This device can't read who this person checked. */
+let unreadable = false;
 const order: string[] = [];
 const stageChange = vi.fn(async (..._args: unknown[]) => {
     order.push('roles');
@@ -157,11 +159,13 @@ vi.mock('@/lib/families/family-trust', () => ({
     continueMembers: (...args: unknown[]) => continueMembers(...args),
     letInWithoutWords: (...args: unknown[]) => letInWithoutWords(...args),
     invitedRolesFor: (...args: unknown[]) => invitedRolesFor(...args),
-    memberStandings: async () =>
-        new Map([
+    memberStandings: async () => {
+        if (unreadable) throw new Error('What this device remembers couldn’t be read.');
+        return new Map([
             [SAM, matched ? 'verified' : 'not-verified'],
             [ANA, 'not-verified'],
-        ]),
+        ]);
+    },
 }));
 const revokeInvitation = vi.fn(async (..._args: unknown[]) => ({ revoked: true }));
 vi.mock('@/lib/groups/api', () => ({
@@ -288,6 +292,61 @@ describe('giving a role', () => {
 });
 
 /*
+ * What a row says of the check. Not verified is the menu's, so nobody unchecked looks like a
+ * warning; but a check this device couldn't read must not look like that calm row either, nor
+ * the menu say Not verified of someone who may be verified.
+ */
+describe('whether a member was checked', () => {
+    const row = (email: string) => document.querySelector<HTMLElement>(`[data-member="${email}"]`)!;
+    beforeEach(() => {
+        matched = false;
+        unreadable = false;
+    });
+
+    test('someone nobody checked: nothing on the row, Not verified beside Check it’s Sam', async () => {
+        const user = userEvent.setup();
+        list([]);
+        await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
+        expect(
+            await screen.findByRole('menuitem', { name: 'Check it’s Sam Not verified' }),
+        ).toBeInTheDocument();
+        expect(within(row('sam@example.com')).queryByText('Not verified')).toBeNull();
+    });
+
+    test('someone checked reads Verified on the row, and nobody else does', async () => {
+        const user = userEvent.setup();
+        matched = true;
+        list([]);
+        expect(await within(row('sam@example.com')).findByText('Verified')).toBeInTheDocument();
+        expect(within(row('ana@example.com')).queryByText('Verified')).toBeNull();
+        await user.click(screen.getByRole('button', { name: 'More for Sam Holm' }));
+        expect(await screen.findByRole('menuitem', { name: 'Check again' })).toBeInTheDocument();
+        expect(screen.queryByText('Not verified')).toBeNull();
+    });
+
+    test('checks this device can’t read are said on every other row, never as Not verified', async () => {
+        const user = userEvent.setup();
+        unreadable = true;
+        list([]);
+        expect(
+            await within(row('sam@example.com')).findByText('Couldn’t check'),
+        ).toBeInTheDocument();
+        expect(within(row('ana@example.com')).getByText('Couldn’t check')).toBeInTheDocument();
+        expect(within(row('alice@example.com')).queryByText('Couldn’t check')).toBeNull();
+        await user.click(screen.getByRole('button', { name: 'More for Sam Holm' }));
+        expect(await screen.findByRole('menuitem', { name: 'Check it’s Sam' })).toBeInTheDocument();
+        expect(screen.queryByText('Not verified')).toBeNull();
+        unreadable = false;
+    });
+
+    test('a changed account is on the row as before', async () => {
+        list([SAM]);
+        expect(await within(row('sam@example.com')).findByText('Account changed')).toBeVisible();
+        expect(within(row('ana@example.com')).queryByText('Account changed')).toBeNull();
+    });
+});
+
+/*
  * Everyone whose account changed, on one notice (6.9): named together, with
  * one Continue that lets them all back in, since no one of them can go back
  * in while another waits; Check it's Sam checks one person, and when others
@@ -383,7 +442,7 @@ describe('the notice for accounts that changed', () => {
         const user = userEvent.setup();
         list([SAM, ANA]);
         await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
-        await user.click(await screen.findByRole('menuitem', { name: 'Check it’s Sam' }));
+        await user.click(await screen.findByRole('menuitem', { name: /^Check it’s Sam/ }));
         await user.click(
             (await screen.findByRole('dialog', { name: 'Their words: Sam Holm' })).querySelector(
                 'button',
@@ -396,7 +455,7 @@ describe('the notice for accounts that changed', () => {
         const user = userEvent.setup();
         list([SAM]);
         await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
-        await user.click(await screen.findByRole('menuitem', { name: 'Check it’s Sam' }));
+        await user.click(await screen.findByRole('menuitem', { name: /^Check it’s Sam/ }));
         await user.click(
             (await screen.findByRole('dialog', { name: 'Their words: Sam Holm' })).querySelector(
                 'button',

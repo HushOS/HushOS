@@ -146,7 +146,7 @@ async function expectCleaned(bytes: Buffer) {
 }
 
 async function setSharing(maya: Person, label: 'Off' | 'Managers' | 'Everyone', narrows: boolean) {
-    await maya.page.goto('/app/family');
+    await maya.page.goto('/app/family/sharing');
     await maya.page.getByRole('combobox', { name: 'Who can share' }).click();
     await maya.page.getByRole('option', { name: label }).click();
     if (narrows) {
@@ -230,7 +230,7 @@ test.describe.serial('sharing from a family folder', () => {
     });
 
     test('sharing starts Off: no Share in the family’s folder, and the setting is the manager’s', async () => {
-        await sam.page.goto('/app/family');
+        await sam.page.goto('/app/family/sharing');
         await expect(sam.page.locator('[data-family-sharing]')).toHaveAttribute(
             'data-family-sharing',
             'off',
@@ -252,7 +252,7 @@ test.describe.serial('sharing from a family folder', () => {
     test('Everyone: Sam shares the family’s file with Ana, and Ana opens it', async () => {
         await setSharing(maya, 'Everyone', false);
         // Sam's device takes the new member list at its next check of the family.
-        await sam.page.goto('/app/family');
+        await sam.page.goto('/app/family/sharing');
         await expect(sam.page.locator('[data-family-sharing]')).toHaveAttribute(
             'data-family-sharing',
             'everyone',
@@ -297,7 +297,7 @@ test.describe.serial('sharing from a family folder', () => {
 
     test('Maya ends Lee’s share: the file gets new keys, Lee loses it, and Ana’s share is carried', async () => {
         const plan = await nodeOf(db, ana.email);
-        await maya.page.goto('/app/family');
+        await maya.page.goto('/app/family/sharing');
         const row = maya.page
             .locator('[data-family-grant="share"]')
             .filter({ hasText: 'With Lee Park' });

@@ -161,6 +161,27 @@ export function needsPlan(summary: FamilyBilling | undefined) {
     return summary.view === 'member' ? !summary.hasPlan : summary.subscription === null;
 }
 
+/* The family has a pool to share, and the server said who stores what in it: Storage shows. */
+export function poolShown(data: FamilyBilling | undefined): data is FamilyBilling & {
+    usage: NonNullable<FamilyBilling['usage']>;
+    storage: NonNullable<FamilyBilling['storage']>;
+} {
+    return Boolean(data?.enabled && data.usage && data.storage && data.storage.quotaBytes !== '0');
+}
+
+/*
+ * Whether the family's page has a Plan and storage tab for this person: only when it would have
+ * something in it, Billing for whoever holds it (a live plan), the plan's name for a member, or
+ * Storage. Choosing a plan is on People, so a family without one has no such tab.
+ */
+export function planTabShown(data: FamilyBilling | undefined) {
+    if (!data?.enabled) return false;
+    if (poolShown(data)) return true;
+    return data.view === 'member'
+        ? data.hasPlan && Boolean(data.planName)
+        : data.subscription !== null;
+}
+
 /*
  * The places every surface shows (the page header, Billing, Let them in):
  * where plans are sold, the paid limit from the billing summary, which the

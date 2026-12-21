@@ -1,5 +1,4 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
 import { Spinner } from '@/components/shared/motion';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -105,15 +104,19 @@ export function FolderKeys({
     family,
     areas,
     manager,
+    busy,
+    setBusy,
 }: {
     userId: string;
     groupId: string;
     family: string;
     areas: readonly AreaState[];
     manager: boolean;
+    /* The folder whose keys are being replaced: kept by whoever shows this, which may close meanwhile. */
+    busy: string | null;
+    setBusy: (workspaceId: string | null) => void;
 }) {
     const queryClient = useQueryClient();
-    const [busy, setBusy] = useState<string | null>(null);
 
     async function replace(area: AreaState) {
         const name = area.name ?? 'the family folder';

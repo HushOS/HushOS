@@ -1,16 +1,13 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
-import { ChevronRightIcon, EllipsisIcon, FolderPlusIcon } from 'lucide-react';
+import { ChevronRightIcon, EllipsisIcon } from 'lucide-react';
 import { useState } from 'react';
 import { EmptyState, RowMenuButton } from '@/components/drive/file-list';
 import { FINISHING_KEY_CHANGE } from '@/components/drive/family-area';
-import { useFamilyPlanGate } from '@/components/families/family-billing';
+import { useFamilyPage } from '@/components/families/family-page';
+import { FamilySpaceView } from '@/components/families/family-space';
 import { RenameFamilyFolderDialog } from '@/components/families/rename-folder-dialog';
 import { DeleteFamilyFolderDialog } from '@/components/families/delete-folder-dialog';
-import { NewFamilyFolderDialog } from '@/components/families/new-folder-dialog';
 import { FolderMark } from '@/components/marks/folder-mark';
-import { PageHeader } from '@/components/shared/page-header';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Button, buttonVariants } from '@/components/ui/button';
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -18,11 +15,11 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import type { AreaState } from '@/lib/groups/sync';
-import { useWaitingOn } from '@/lib/families/families-shell';
 import { useFamilySpace } from '@/lib/families/spaces';
 
-export const Route = createFileRoute('/_authenticated/app/_drive/family/folders/')({
-    component: FamilySpacePage,
+export const Route = createFileRoute('/_authenticated/app/_drive/family/_page/folders/')({
+    head: () => ({ meta: [{ title: 'Family folders · HushOS' }] }),
+    component: FoldersTab,
 });
 
 /* What a folder's row says under its name: only something out of the ordinary (nothing for a folder that's fine). */
@@ -34,20 +31,33 @@ function areaLine(area: AreaState): string | null {
     return null;
 }
 
+/* The Folders tab, over what the family's page read; what is wrong with the family is said there. */
+function FoldersTab() {
+    const { userId, groupId, summary, detail, sync } = useFamilyPage();
+    return (
+        <FamilySpaceView
+            userId={userId}
+            groupId={groupId}
+            summary={summary}
+            detail={detail.data}
+            sync={sync}
+            alerts={false}
+        >
+            <FolderList />
+        </FamilySpaceView>
+    );
+}
+
 /*
- * The family's folders, as folder rows: each opens as its own Drive. Those
- * who manage the family make new ones and delete them (each row's menu); who
- * is in it is on the family's page, Family settings, one click from here.
+ * The family's folders, as folder rows: each opens as its own Drive. Those who manage the family
+ * make new ones (the page's button), and rename and delete them (each row's menu).
  */
-function FamilySpacePage() {
+function FolderList() {
     const space = useFamilySpace();
-    const [creating, setCreating] = useState(false);
     // Where plans are sold, a new family folder waits for one: the pool is empty until it is paid.
     // Deleting adds no storage, so it never waits: a family whose plan lapsed frees space with it.
-    const plan = useFamilyPlanGate(space.userId, space.groupId);
+    const { plan } = useFamilyPage();
     const canCreate = space.manager && !plan.waiting;
-    // What the family item's count in the sidebar stands for, said where that item leads.
-    const waiting = useWaitingOn(space.userId, space.groupId, space.manager, { poll: false });
     const [deleting, setDeleting] = useState<{ workspaceId: string; name: string } | null>(null);
     const [renaming, setRenaming] = useState<{ workspaceId: string; name: string } | null>(null);
     // A folder whose root did not open has no name to show; it is listed by what it is.
@@ -56,38 +66,6 @@ function FamilySpacePage() {
     );
     return (
         <div className="flex flex-1 flex-col">
-            <PageHeader title={space.family}>
-                {/* The family's own page: who is in it, inviting, its plan, and leaving. */}
-                <Link to="/app/family" className={buttonVariants({ variant: 'outline' })}>
-                    Family settings
-                </Link>
-                <Link
-                    to="/app/trash"
-                    search={{ view: 'family' }}
-                    className={buttonVariants({ variant: 'outline' })}
-                >
-                    Trash
-                </Link>
-                {canCreate && (
-                    <Button onClick={() => setCreating(true)}>
-                        <FolderPlusIcon />
-                        New family folder
-                    </Button>
-                )}
-            </PageHeader>
-            {waiting > 0 && (
-                <output className="mx-5 mb-3 block sm:mx-8" data-family-waiting-notice>
-                    {/* A status note (output), not an alert: it must not cut into what a screen reader is saying. */}
-                    <Alert variant="info" role={undefined}>
-                        <AlertTitle>
-                            {waiting === 1
-                                ? 'Someone is waiting for you'
-                                : `${waiting} people are waiting for you`}
-                        </AlertTitle>
-                        <AlertDescription>Open Family settings to see who.</AlertDescription>
-                    </Alert>
-                </output>
-            )}
             {rows.length === 0 ? (
                 <EmptyState
                     title="No family folders yet"
@@ -100,7 +78,10 @@ function FamilySpacePage() {
                     }
                 />
             ) : (
-                <ul aria-label="Family folders" className="flex flex-col border-t border-rule">
+                <ul
+                    aria-label="Family folders"
+                    className="-mt-px flex flex-col border-t border-rule"
+                >
                     {rows.map((area) => {
                         const root = area.view.root;
                         const name = area.name ?? 'Family folder';
@@ -190,15 +171,6 @@ function FamilySpacePage() {
                         );
                     })}
                 </ul>
-            )}
-            {canCreate && (
-                <NewFamilyFolderDialog
-                    userId={space.userId}
-                    groupId={space.groupId}
-                    family={space.family}
-                    open={creating}
-                    onOpenChange={setCreating}
-                />
             )}
             {space.manager && (
                 <RenameFamilyFolderDialog

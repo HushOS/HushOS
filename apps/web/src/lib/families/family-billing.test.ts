@@ -10,6 +10,7 @@ import {
     needsPlan,
     nextCharge,
     placesOf,
+    planTabShown,
     lapsedPlanEndsLine,
     lapsedEndsWords,
     planState,
@@ -826,5 +827,52 @@ describe('places while an upgrade waits for the bank', () => {
             familyActions(onTier('max-month', { units: 6, paidProductId: 'pro-month' }), organizer)
                 .addPlaces,
         ).toBe(false);
+    });
+});
+
+/*
+ * The Plan and storage tab: there exactly when Billing, a member's Plan or Storage has something
+ * to show, or a payer would lose the way to Cancel plan, or meet an empty page.
+ */
+describe('planTabShown', () => {
+    const pool = {
+        storage: { usedBytes: '1', quotaBytes: String(2 * 1024 ** 4) },
+        usage: { ownBytes: '1', foldersBytes: '0', members: null },
+    };
+    const glance = (over: Partial<FamilyGlance>): FamilyGlance => ({
+        enabled: true,
+        view: 'member',
+        hasPlan: true,
+        planName: 'Family Pro (monthly)',
+        storage: null,
+        ...over,
+    });
+
+    test('with a live plan, for whoever holds billing, its payer or not', () => {
+        expect(planTabShown(summary())).toBe(true);
+        expect(planTabShown(summary({ you: false }))).toBe(true);
+    });
+
+    test('for a member: the plan’s name alone, or the pool alone, is enough', () => {
+        expect(planTabShown(glance({}))).toBe(true);
+        expect(planTabShown(glance({ hasPlan: false, planName: null, ...pool }))).toBe(true);
+    });
+
+    test('never with nothing to show: no plan, plans not sold, or not known yet', () => {
+        expect(planTabShown(summary({ live: false }))).toBe(false);
+        expect(planTabShown(glance({ hasPlan: false, planName: null }))).toBe(false);
+        // An empty pool is no storage to show.
+        expect(
+            planTabShown(
+                glance({
+                    hasPlan: false,
+                    planName: null,
+                    ...pool,
+                    storage: { usedBytes: '0', quotaBytes: '0' },
+                }),
+            ),
+        ).toBe(false);
+        expect(planTabShown({ ...summary(), enabled: false })).toBe(false);
+        expect(planTabShown(undefined)).toBe(false);
     });
 });
