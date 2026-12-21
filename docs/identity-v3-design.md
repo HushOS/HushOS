@@ -8,7 +8,7 @@ Settled before this note: ML-KEM-1024 and ML-DSA-87, file and folder signatures 
 
 - **"Verified" carries over, with nobody comparing words.** Tested, against an honest server and twelve lies by a dishonest one (section 2).
 - **An app that isn't updated must be stopped first.** Today's app reads the larger keys as "Maya's account changed", a false alarm. So the server has to refuse old apps before the first person upgrades (section 8).
-- **ML-DSA-87 inside every file row is out of the question:** 201 MB to list 20,000 files, against 15 MB today. Fetched only when it is needed, it costs a listing nothing, and then 87 is better than 65 there too (section 4).
+- **ML-DSA-87 inside every file row is out of the question:** 201 MB to list 20,000 files, against 15 MB today. Fetched only when it is needed, it costs a listing next to nothing, and then 87 is better than 65 there too (section 4).
 - **File size:** keep the sealed chunk at 8 MiB and let the _part_ grow, not the chunk. Memory stays as it is and the limit becomes the store's: 4.9 TiB on R2 (section 6).
 - **The hosted limit should not go from 32 to 78 GiB today.** The format allows it. The 24-hour upload window, the replica job and the phones don't (section 6).
 - **The weakest part** is section 5, the list of hashes and who has it when. It is the most new code, on every client, and a mistake there means files that don't open.
@@ -20,7 +20,7 @@ Settled before this note: ML-KEM-1024 and ML-DSA-87, file and folder signatures 
 | Exchange  | X25519, ML-KEM-768 | X25519, ML-KEM-1024 | 1,184 → 1,568 | 64-byte seed    | ciphertext 1,088 → 1,568   |
 | Signature | Ed25519, ML-DSA-65 | Ed25519, ML-DSA-87  | 1,952 → 2,592 | 32-byte seed    | with Ed25519 3,373 → 4,691 |
 
-The lattice sizes are those of FIPS 203 table 3 and FIPS 204 table 2, and both libraries we already use gave the same numbers. NIST has listed small corrections to FIPS 204 for a later revision; read the list before building.
+The lattice sizes are those of FIPS 203 table 3 and FIPS 204 table 2, and the web's library gave the same numbers when run. The Rust one is still to be checked against them. NIST has listed small corrections to FIPS 204 for a later revision; read the list before building.
 
 - **The Ed25519 key stays.** It signed every file there is. Replacing it would put "an earlier key" behind all of them.
 - **X25519, ML-KEM and ML-DSA are new**, and the key version goes up by one. X25519 must be among them. A client tells a followed change from a swapped key by "new X25519, higher key version"; an upgrade that kept it would read as tampering, and a later key replacement would find the wrong link first and fail.
@@ -389,7 +389,7 @@ Third: on this Mac the old and the new forms were compared on random data. No ph
 ## 12. Decisions for the owner
 
 1. **Follow a contact's upgrade silently, with no notice?** Recommended: yes. It is proven by the keys already checked, and a notice for every contact in one week would teach people to ignore the one that matters.
-2. **87 for files as well, sent only when needed?** Recommended: yes. In every row it would make a list of 20,000 files 201 MB. Kept apart it costs nothing there. The other way, 65 for files, saves about 1.4 GB per million files and means a second key for everyone.
+2. **87 for files as well, sent only when needed?** Recommended: yes. In every row it would make a list of 20,000 files 201 MB. Kept apart it costs next to nothing there. The other way, 65 for files, saves about 1.4 GB per million files and means a second key for everyone.
 3. **Turn old apps away on a set day, on every screen?** Recommended: yes, with at least one release before it that can read everything, and a notice in the app two weeks ahead. Without it, people see false warnings about each other.
 4. **Leave the bytes of existing files unhashed?** Recommended: yes. Hashing them means downloading everyone's whole drive. The security page says from when it holds.
 5. **Files up to what the store takes (4.9 TiB on hosted), as long as there is space?** Recommended: yes, after suite 4, and with the web sending people to the Mac app for very large ones.
