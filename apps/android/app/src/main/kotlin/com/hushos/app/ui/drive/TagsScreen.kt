@@ -83,10 +83,10 @@ import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.launch
 
 /* A place with a tag list: My files (no `workspace`), or a family folder ("<family> › <folder>"). */
-private data class Place(val workspace: String?, val name: String, val writable: Boolean)
+private data class TagsPlace(val workspace: String?, val name: String, val writable: Boolean)
 
 /* A tag in its place's list: the same name in two places is two tags. */
-private data class PlacedTag(val place: Place, val tag: Tag, val count: Int) {
+private data class PlacedTag(val place: TagsPlace, val tag: Tag, val count: Int) {
     val key get() = "${place.workspace.orEmpty()}|${tag.id}"
 }
 
@@ -111,10 +111,10 @@ fun TagsScreen(model: DriveViewModel, state: DriveState, browse: Boolean = true,
     var opened by rememberSaveable { mutableStateOf<String?>(null) }
     BackHandler(onBack = onBack)
     LaunchedEffect(Unit) { model.refreshTags() }
-    val places = listOf(Place(null, "My files", true)) + model.families.tagPlaces().map { Place(it.workspaceId, it.name, it.writable) }
-    fun registryOf(place: Place): TagRegistry? = if (place.workspace == null) state.tags else state.tagsIn(place.workspace)
-    fun failedIn(place: Place) = place.workspace?.let { state.familyTags[it.lowercase()] } as? FamilyTags.Unavailable
-    fun placed(place: Place) = registryOf(place)?.let { list ->
+    val places = listOf(TagsPlace(null, "My files", true)) + model.families.tagPlaces().map { TagsPlace(it.workspaceId, it.name, it.writable) }
+    fun registryOf(place: TagsPlace): TagRegistry? = if (place.workspace == null) state.tags else state.tagsIn(place.workspace)
+    fun failedIn(place: TagsPlace) = place.workspace?.let { state.familyTags[it.lowercase()] } as? FamilyTags.Unavailable
+    fun placed(place: TagsPlace) = registryOf(place)?.let { list ->
         list.tags.sortedWith(compareBy(NameOrder.names) { it.name }).map { PlacedTag(place, it, list.nodesWith(it.id).size) }
     }.orEmpty()
     val several = places.size > 1
@@ -259,7 +259,7 @@ private fun nameProblem(typed: String, others: List<Tag>): String? {
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun NewTagSheet(model: DriveViewModel, places: List<Place>, first: Place, registryOf: (Place) -> TagRegistry?, dismiss: () -> Unit) {
+private fun NewTagSheet(model: DriveViewModel, places: List<TagsPlace>, first: TagsPlace, registryOf: (TagsPlace) -> TagRegistry?, dismiss: () -> Unit) {
     val alpine = Alpine.colors
     var name by rememberSaveable { mutableStateOf("") }
     var chosen by rememberSaveable { mutableStateOf(first.workspace) }
