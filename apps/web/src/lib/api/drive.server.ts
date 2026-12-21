@@ -62,7 +62,7 @@ import {
     keptResponse,
     lookResponse,
     freezeNodesResponse,
-    rotationItemResponse,
+    rotationItemsResponse,
     linkDownloadUrlResponse,
     linkListingResponse,
     linkResponse,
@@ -1012,15 +1012,18 @@ export const driveApi = new Elysia()
                 async ({ user, params, body }) =>
                     drive.rotateNodes(user.id, body.workspaceId, params.id, body.nodes),
             )
-            .get(
-                '/drive/nodes/:id/rotation/items/:item',
+            .post(
+                '/drive/nodes/:id/rotation/items',
                 {
-                    params: t.Object({ id: uuidSchema, item: uuidSchema }),
-                    query: t.Object({ workspaceId: uuidSchema }),
-                    response: { 200: rotationItemResponse },
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({
+                        workspaceId: uuidSchema,
+                        items: t.Array(uuidSchema, { minItems: 1, maxItems: 200 }),
+                    }),
+                    response: { 200: rotationItemsResponse },
                 },
-                async ({ user, params, query }) =>
-                    drive.rotationItem(user.id, query.workspaceId, params.id, params.item),
+                async ({ user, params, body }) =>
+                    drive.rotationItems(user.id, body.workspaceId, params.id, body.items),
             )
             .post(
                 '/drive/nodes/:id/rotation/freeze',

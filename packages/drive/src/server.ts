@@ -3292,19 +3292,24 @@ export async function rotationWork(
     };
 }
 
-/* One item of the running change, in the shape of its work, for one that is no work (rotationItem). */
-export async function rotationItem(
+/* Items of the running change, in the shape of its work, for ones that are no work (rotationItems). */
+export async function rotationItems(
     userId: string,
     workspaceId: string,
     nodeId: string,
-    itemId: string,
+    items: string[],
 ) {
     await requireMember(userId, workspaceId);
+    if (items.length < 1 || items.length > 200)
+        throw new DriveError('invalid', 'Ask for between 1 and 200 items at a time.');
     const rotation = await rotationsRepository.getRotation(workspaceId, nodeId);
     if (!rotation) throw noRotation();
-    const item = await rotationsRepository.rotationItem({ workspaceId, rootId: nodeId, itemId });
-    if (!item) throw notFound();
-    return { node: rotationWorkView(item) };
+    const nodes = await rotationsRepository.rotationItems({
+        workspaceId,
+        rootId: nodeId,
+        itemIds: items,
+    });
+    return { nodes: nodes.map(rotationWorkView) };
 }
 
 /* A node of a rotation batch as a client sends it. */

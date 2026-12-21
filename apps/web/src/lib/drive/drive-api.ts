@@ -297,13 +297,8 @@ const serverApi: DriveApi = {
         ),
     rotateNodes: (workspaceId, nodeId, nodes) =>
         unwrapDrive(api().nodes({ id: nodeId }).rotation.nodes.post({ workspaceId, nodes })),
-    rotationItem: (workspaceId, nodeId, itemId) =>
-        unwrapDrive(
-            api()
-                .nodes({ id: nodeId })
-                .rotation.items({ item: itemId })
-                .get({ query: { workspaceId } }),
-        ),
+    rotationItems: (workspaceId, nodeId, items) =>
+        unwrapDrive(api().nodes({ id: nodeId }).rotation.items.post({ workspaceId, items })),
     freezeNodes: (workspaceId, nodeId, nodes) =>
         unwrapDrive(api().nodes({ id: nodeId }).rotation.freeze.post({ workspaceId, nodes })),
     lookAt: (workspaceId, ask) =>

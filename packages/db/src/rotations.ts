@@ -15,6 +15,7 @@ import {
     signerOf,
     NO_METADATA_ORIGIN,
     walk,
+    walkAll,
     type NodeRow,
     type Signer,
     type SignedStatement,
@@ -476,19 +477,28 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
 }
 
 /*
- * One item of a running change as its work has it, whether or not it is work: a folder a member's batch
- * gave a dead key is at the target already, and only its children are. Null for one outside the change.
+ * Items of a running change as its work has them, whether or not they are work: a folder a member's
+ * batch gave a dead key is at the target already, and only its children are. One outside the change, or
+ * frozen, is left out. In the order asked, each once.
  */
-export async function rotationItem(input: { workspaceId: string; rootId: string; itemId: string }) {
+export async function rotationItems(input: {
+    workspaceId: string;
+    rootId: string;
+    itemIds: readonly string[];
+}) {
     return db.transaction(async (tx) => {
-        const chain = await walk(tx, input.itemId);
-        if (!changeable(chain, input.workspaceId)) return null;
-        const inside =
-            input.itemId === input.rootId ||
-            chain.ancestors.some((ancestor) => ancestor.id === input.rootId);
-        if (!inside || (await inFrozen(tx, input.itemId))) return null;
-        const [node] = await workNodes(tx, [{ id: input.itemId, depth: chain.depth }]);
-        return node ?? null;
+        const ids = [...new Set(input.itemIds.map((id) => id.toLowerCase()))];
+        const walks = await walkAll(tx, ids);
+        const rows: SubtreeRow[] = [];
+        for (const id of ids) {
+            const chain = walks.get(id) ?? null;
+            if (!changeable(chain, input.workspaceId)) continue;
+            const inside =
+                id === input.rootId ||
+                chain.ancestors.some(({ id: above }) => above === input.rootId);
+            if (inside && !(await inFrozen(tx, id))) rows.push({ id, depth: chain.depth });
+        }
+        return workNodes(tx, rows);
     });
 }
 

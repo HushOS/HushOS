@@ -207,8 +207,8 @@ async function browser(call: Call = mine, { look = false } = {}) {
                 : Promise.reject(new DriveApiError('Not found.', 'not-found', 404)),
         freezeNodes: (_ws: string, id: string, nodes: { id: string; changeSeq: number }[]) =>
             asked('freeze', id, server.freezeNodes(owner.userId, ws, id, nodes)),
-        rotationItem: (_ws: string, id: string, item: string) =>
-            asked('item', item, server.rotationItem(owner.userId, ws, id, item)),
+        rotationItems: (_ws: string, id: string, items: string[]) =>
+            asked('items', id, server.rotationItems(owner.userId, ws, id, items)),
         allocateEpochs: (_ws: string, count: number) =>
             asked('epochs', ws, server.allocateEpochs(owner.userId, ws, count)),
         rotateNodes: async (_ws: string, id: string, nodes: server.RotatedNodeWire[]) => {

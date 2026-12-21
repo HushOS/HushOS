@@ -24,7 +24,7 @@ import {
     keptResponse,
     lookResponse,
     freezeNodesResponse,
-    rotationItemResponse,
+    rotationItemsResponse,
     linkDownloadUrlResponse,
     linkListingResponse,
     linkResponse,
@@ -910,13 +910,15 @@ const cases: Record<string, Case> = {
         stray: (v) => v.changes.flatMap((c: any) => [c, c.node].filter(Boolean)),
         required: ['changes', (v) => delete v.cursor],
     },
-    'GET /drive/nodes/:id/rotation/items/:item': {
-        schema: rotationItemResponse,
+    'POST /drive/nodes/:id/rotation/items': {
+        schema: rotationItemsResponse,
         samples: {
-            item: { node: rotationWorkView(workRow) } satisfies Reply<typeof drive.rotationItem>,
+            items: { nodes: [rotationWorkView(workRow)] } satisfies Reply<
+                typeof drive.rotationItems
+            >,
         },
-        stray: (v) => [v.node, ...v.node.versions, ...v.node.shares],
-        required: ['item', (v) => delete v.node.depth],
+        stray: (v) => [...v.nodes, ...v.nodes[0].versions, ...v.nodes[0].shares],
+        required: ['items', (v) => delete v.nodes[0].depth],
     },
     'GET /drive/nodes/:id/rotation/work': {
         schema: rotationWorkResponse,
@@ -1568,7 +1570,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/nodes/:id/rotation': startRotationResponse,
     'POST /api/drive/nodes/:id/rotation/nodes': rotateNodesResponse,
     'POST /api/drive/nodes/:id/rotation/freeze': freezeNodesResponse,
-    'GET /api/drive/nodes/:id/rotation/items/:item': rotationItemResponse,
+    'POST /api/drive/nodes/:id/rotation/items': rotationItemsResponse,
     'GET /api/drive/workspaces/:id/storage': storageResponse,
     'POST /api/drive/workspaces/:id/versions/discard-superseded': drainResponse,
     'POST /api/drive/workspaces/:id/trash/empty': drainResponse,

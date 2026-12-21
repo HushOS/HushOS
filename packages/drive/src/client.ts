@@ -159,6 +159,23 @@ export function versionEnvelopeOf(version: VersionView): DriveVersionEnvelope {
     };
 }
 
+/*
+ * Folders a member's batch gave a dead key, each with a fresh epoch and as the change's work has it:
+ * the epochs drawn in one request, the folders asked for 200 at a time.
+ */
+export async function givenAgain(
+    api: Pick<DriveApi, 'allocateEpochs' | 'rotationItems'>,
+    ws: string,
+    rootId: string,
+    ids: readonly string[],
+) {
+    const { from } = await api.allocateEpochs(ws, ids.length);
+    const epochs = new Map(ids.map((id, at) => [id, from + at]));
+    const nodes: RotationWorkNode[] = [];
+    for (let at = 0; at < ids.length; at += MAX_LOOK)
+        nodes.push(...(await api.rotationItems(ws, rootId, ids.slice(at, at + MAX_LOOK))).nodes);
+    return { epochs, nodes };
+}
 /* The most items a look asks about at once (MAX_KEPT_CONFIRM on the server's side too). */
 const MAX_LOOK = 200;
 /* The server's look as the worker judges it: an item's kept origins, where it has them, beside its envelopes. */
@@ -5040,6 +5057,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 firstLook = false;
                 had = judged.had;
                 const freezing: { id: string; changeSeq: number }[] = [];
+                const again: string[] = [];
                 for (const verdict of judged.looks) {
                     lookedAt.add(`${verdict.id}:${verdict.changeSeq}`);
                     const item = page.items.find(({ node }) => node.id === verdict.id)!;
@@ -5052,10 +5070,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     moved = true;
                     if (typeof verdict.name === 'number')
                         putBackAs.set(verdict.id, await putBackForm(item, verdict.name));
-                    if (verdict.again) {
-                        againAt.set(verdict.id, (await api.allocateEpochs(ws, 1)).from);
-                        extra.push((await api.rotationItem(ws, rootId, verdict.id)).node);
-                    }
+                    if (verdict.again) again.push(verdict.id);
+                }
+                if (again.length) {
+                    const fresh = await givenAgain(api, ws, rootId, again);
+                    for (const [id, epoch] of fresh.epochs) againAt.set(id, epoch);
+                    extra.push(...fresh.nodes);
                 }
                 if (freezing.length) {
                     const { results } = await api.freezeNodes(ws, rootId, freezing);
