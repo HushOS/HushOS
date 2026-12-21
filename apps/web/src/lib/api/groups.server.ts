@@ -1,6 +1,7 @@
 import '@/lib/server-only';
 import { Elysia, t } from 'elysia';
 import * as auth from '@hushos/auth/server';
+import { SIZES } from '@hushos/crypto/sizes';
 import { log as serverLog } from '@hushos/logging';
 import { CLIENT_HEADER, parseClientHeader } from '@hushos/drive/protocol';
 import * as groups from '@hushos/groups/server';
@@ -14,6 +15,7 @@ import {
     areaParams,
     areaSchema,
     b64Schema,
+    bytesSchema,
     describeFailure,
     emailSchema,
     endsLapsedSchema,
@@ -78,13 +80,13 @@ export const groupsApi = new Elysia()
                         name: t.String({ minLength: 1, maxLength: 400 }),
                         groupKey: t.Object({
                             ed25519PublicKey: b64Schema(43),
-                            mlDsaPublicKey: b64Schema(2603),
+                            mlDsaPublicKey: bytesSchema(SIZES.mlDsa[65].publicKey),
                         }),
                         roster: signedStatementSchema,
-                        keySeal: t.Object({ envelope: b64Schema(6130) }),
+                        keySeal: t.Object({ envelope: bytesSchema(SIZES.group[1].keySeal) }),
                         area: t.Object({
                             ...areaSchema.properties,
-                            grant: t.Object({ envelope: b64Schema(6087) }),
+                            grant: t.Object({ envelope: bytesSchema(SIZES.group[1].areaGrant) }),
                         }),
                     }),
                     // 201, or 200 for a replay: each status is checked only against its own schema.

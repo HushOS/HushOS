@@ -50,7 +50,7 @@ import {
 import { decode, encode } from '../primitives/keys';
 import { checkGroupPin, checkTime, pinTrust, type GroupPin } from '../trust/pins';
 import { successionPath } from './succession-path';
-import { ML_DSA_PUBLIC_KEY_BYTES } from '../primitives/pq';
+import { KEM_PUBLIC_KEY_BYTES, ML_DSA_PUBLIC_KEY_BYTES } from '../primitives/pq';
 import type { ContactPin } from '../trust/contacts';
 import {
     digest,
@@ -538,7 +538,8 @@ async function servedKeysAreEntry(served: ServedKeys, entry: RosterMember) {
             served.signingPublicKey === entry.signingPublicKey &&
             (await digest(decode(served.mlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES))) ===
                 entry.mlDsaPublicKeyDigest &&
-            (await digest(decode(served.kemPublicKey, 1184))) === entry.kemPublicKeyDigest
+            (await digest(decode(served.kemPublicKey, KEM_PUBLIC_KEY_BYTES))) ===
+                entry.kemPublicKeyDigest
         );
     } catch {
         return false;
@@ -1942,7 +1943,8 @@ export async function newRosterEntry(
         served.signingPublicKey !== pin.signingPublicKey ||
         (await keyDigest(decode(served.mlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES))) !==
             pin.mlDsaPublicKeyHash ||
-        (await keyDigest(decode(served.kemPublicKey, 1184))) !== pin.kemPublicKeyHash
+        (await keyDigest(decode(served.kemPublicKey, KEM_PUBLIC_KEY_BYTES))) !==
+            pin.kemPublicKeyHash
     )
         throw new CryptoError('These are not the keys whose words were checked.');
     return {
@@ -1989,7 +1991,7 @@ export async function ownRosterEntry(
         mlDsaPublicKeyDigest: await digest(
             decode(identity.mlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES),
         ),
-        kemPublicKeyDigest: await digest(decode(identity.kemPublicKey, 1184)),
+        kemPublicKeyDigest: await digest(decode(identity.kemPublicKey, KEM_PUBLIC_KEY_BYTES)),
         status: 'active',
         roles: [...options.roles].sort(),
         sinceVersion: 1,
@@ -2027,7 +2029,7 @@ export async function foldInEntry(
             encryptionPublicKey: served.encryptionPublicKey,
             signingPublicKey: served.signingPublicKey,
             mlDsaPublicKeyDigest: (await mlDsaDigest(served.mlDsaPublicKey))!,
-            kemPublicKeyDigest: await digest(decode(served.kemPublicKey, 1184)),
+            kemPublicKeyDigest: await digest(decode(served.kemPublicKey, KEM_PUBLIC_KEY_BYTES)),
             sinceVersion: rosterVersion,
         },
         changed: true,

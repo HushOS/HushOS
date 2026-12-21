@@ -1,0 +1,99 @@
+/*
+ * The one table of sizes, in bytes: every key, ciphertext, signature and
+ * envelope whose length belongs to a suite, by that suite. The code that
+ * seals and signs, the server's checks, the API's schemas and the database's
+ * length checks all read it, so a new suite is a new row here and in the Rust
+ * core's twin (crates/hushos-core/src/primitives/sizes.rs).
+ *
+ * `crates/hushos-core/fixtures/sizes.json` holds the same table as plain
+ * numbers. A test on each side compares its table with it, another compares
+ * the checks of a migrated database (packages/db/src/sizes.test.ts), and a
+ * number here changes only with all three.
+ *
+ * Not here: what no suite changes, such as a digest (32), an XChaCha20 nonce
+ * (24) and tag (16), or a random token (32).
+ *
+ * Plain numbers and nothing imported, so the API's schemas and the web's main
+ * thread read it without the cryptography.
+ */
+
+const NONCE = 24;
+const TAG = 16;
+const KEY = 32;
+const X25519 = 32;
+const DIGEST = 32;
+
+/* FIPS 203, table 3. The private side is kept as its 64-byte seed (d || z), wrapped with its nonce apart. */
+const ML_KEM_768 = {
+    seed: 64,
+    wrappedSeed: 64 + TAG,
+    publicKey: 1184,
+    secretKey: 2400,
+    ciphertext: 1088,
+} as const;
+/* FIPS 204, table 2. The private side is kept as its 32-byte seed ξ. */
+const ML_DSA_65 = {
+    seed: 32,
+    wrappedSeed: 32 + TAG,
+    publicKey: 1952,
+    secretKey: 4032,
+    signature: 3309,
+} as const;
+const ED25519 = { publicKey: 32, signature: 64 } as const;
+
+/* Ed25519 then ML-DSA over the same statement. */
+const hybridSignature = (mlDsa: { signature: number }) => ED25519.signature + mlDsa.signature;
+
+/* A payload under a key only the holder has: nonce, body, tag. */
+const sealed = (payload: number) => NONCE + payload + TAG;
+
+/* The hybrid seal (sealing.ts): an ephemeral X25519 key, the KEM's ciphertext, the sealed payload, the sealer's signature. */
+export const hybridSealLength = (kem: { ciphertext: number }, payload: number, signature: number) =>
+    X25519 + kem.ciphertext + sealed(payload) + signature;
+
+/* A group key's private side: its Ed25519 seed, then its ML-DSA seed. */
+const GROUP_SEED = 32 + ML_DSA_65.seed;
+
+export const SIZES = {
+    mlKem: { 768: ML_KEM_768 },
+    mlDsa: { 65: ML_DSA_65 },
+    ed25519: ED25519,
+    /* By identity version: a person's hybrid signature, and a succession's consent (the old identity's, then the new one's). */
+    identity: {
+        2: {
+            hybridSignature: hybridSignature(ML_DSA_65),
+            successionConsent: 2 * hybridSignature(ML_DSA_65),
+        },
+    },
+    /* A group key's 64-byte seed, and the seals made for its members, by their version. */
+    group: {
+        1: {
+            seed: GROUP_SEED,
+            keySeal: hybridSealLength(ML_KEM_768, GROUP_SEED, hybridSignature(ML_DSA_65)),
+            areaGrant: hybridSealLength(ML_KEM_768, KEY, hybridSignature(ML_DSA_65)),
+        },
+    },
+    /* Share envelopes by suite. 4 is the only one written or opened. */
+    share: {
+        1: sealed(KEY),
+        2: sealed(KEY) + ML_KEM_768.ciphertext,
+        3: hybridSealLength(ML_KEM_768, KEY, ED25519.signature),
+        4: hybridSealLength(ML_KEM_768, KEY, hybridSignature(ML_DSA_65)),
+    },
+    /* Report key envelopes by suite: the node key and the context's digest. 1 is a libsodium sealed box. */
+    report: {
+        1: X25519 + TAG + KEY + DIGEST,
+        2: hybridSealLength(ML_KEM_768, KEY + DIGEST, 0),
+    },
+    /* A node's or a link's key under another key, and an origin's opening key. */
+    keyEnvelope: sealed(KEY),
+    /* A version's envelope by content suite: the content key, and from suite 2 on the file's size (8) and its thumbnail's (4). */
+    versionEnvelope: { 1: sealed(KEY), 2: sealed(KEY + 8 + 4), 3: sealed(KEY + 8 + 4) },
+    /* What a writer signs a file's or a folder's records with, by the statement's version. */
+    writerSignature: { 1: ED25519.signature },
+} as const;
+
+/* How many characters `bytes` take in Base64url without padding. */
+export function base64urlLength(bytes: number) {
+    return Math.ceil((bytes * 4) / 3);
+}

@@ -131,6 +131,8 @@ pub use trust::rollback_marks::*;
 pub mod fuzzing {
     use serde_json::Value;
 
+    pub use crate::primitives::sizes::IDENTITY_2_SIGNATURE;
+
     /// HEIF's Exif for the primary image, as a TIFF structure, before its orientation is set
     /// upright; none when the file has none HushOS would carry.
     pub fn heif_exif(bytes: &[u8]) -> Option<Vec<u8>> {

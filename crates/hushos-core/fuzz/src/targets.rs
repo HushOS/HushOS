@@ -499,7 +499,7 @@ fn consent_sign(value: &Value) -> Option<Value> {
     })
 }
 
-const HYBRID_SIGNATURE_BYTES: usize = 3373;
+const HYBRID_SIGNATURE_BYTES: usize = fuzzing::IDENTITY_2_SIGNATURE;
 
 /* The share in core.json, opened by the web's identity: these bytes in place of its envelope. */
 pub fn share(data: &[u8]) -> Value {

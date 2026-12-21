@@ -1,6 +1,7 @@
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { ml_kem768 } from '@noble/post-quantum/ml-kem.js';
 import { CryptoError } from './errors';
+import { SIZES } from './sizes';
 
 /*
  * ML-KEM-768 (FIPS 203), the lattice half of hybrid sealing. libsodium has no
@@ -9,10 +10,10 @@ import { CryptoError } from './errors';
  * root, the way the Ed25519 signing key is, so nothing larger than the seed
  * ever needs storing on the private side.
  */
-export const KEM_SEED_BYTES = 64;
-export const KEM_PUBLIC_KEY_BYTES = 1184;
-export const KEM_SECRET_KEY_BYTES = 2400;
-export const KEM_CIPHERTEXT_BYTES = 1088;
+export const KEM_SEED_BYTES = SIZES.mlKem[768].seed;
+export const KEM_PUBLIC_KEY_BYTES = SIZES.mlKem[768].publicKey;
+export const KEM_SECRET_KEY_BYTES = SIZES.mlKem[768].secretKey;
+export const KEM_CIPHERTEXT_BYTES = SIZES.mlKem[768].ciphertext;
 export const KEM_SHARED_SECRET_BYTES = 32;
 
 export function kemKeypair(seed: Uint8Array) {
@@ -57,10 +58,10 @@ export function kemDecapsulate(ciphertext: Uint8Array, secretKey: Uint8Array) {
  * account root beside the Ed25519 seed. Signing is hedged (fresh randomness),
  * so two signatures over one message differ; both verify.
  */
-export const ML_DSA_SEED_BYTES = 32;
-export const ML_DSA_PUBLIC_KEY_BYTES = 1952;
-export const ML_DSA_SECRET_KEY_BYTES = 4032;
-export const ML_DSA_SIGNATURE_BYTES = 3309;
+export const ML_DSA_SEED_BYTES = SIZES.mlDsa[65].seed;
+export const ML_DSA_PUBLIC_KEY_BYTES = SIZES.mlDsa[65].publicKey;
+export const ML_DSA_SECRET_KEY_BYTES = SIZES.mlDsa[65].secretKey;
+export const ML_DSA_SIGNATURE_BYTES = SIZES.mlDsa[65].signature;
 
 /* The ML-DSA-65 public key of a secret key: what a signer checks it signs as. */
 export function mlDsaPublicKeyOf(secretKey: Uint8Array) {

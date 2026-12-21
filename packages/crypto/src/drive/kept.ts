@@ -3,6 +3,7 @@ import { decode } from '../primitives/keys';
 import {
     CHUNK_TAG_BYTES,
     ENVELOPE_NONCE_BYTES,
+    KEY_ENVELOPE_BYTES,
     METADATA_ENVELOPE_MAX_BYTES,
     openMetadata,
     openNodeKey,
@@ -336,7 +337,7 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
             keyEpoch: each.keyEpoch,
         };
         const opened = await (async () => {
-            const envelope = decode(each.envelope, 72);
+            const envelope = decode(each.envelope, KEY_ENVELOPE_BYTES);
             // A family's top folder may seal its previous key under a label of its own.
             if (family && each.previous && each.parentId === workspaceId)
                 return openPreviousRootKey(envelope, parent.key, context).catch(() =>

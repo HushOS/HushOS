@@ -1,4 +1,5 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
+import { SIZES } from '@hushos/crypto/sizes';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 
 /*
@@ -11,15 +12,15 @@ import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
  * on this check: it exists so a client bug fails loudly at the write.
  */
 
-export const SIGNATURE_BYTES = 64;
+export const SIGNATURE_BYTES = SIZES.ed25519.signature;
 /*
  * A person's hybrid signature (docs/identity-pq-design.md): Ed25519 then
  * ML-DSA-65 over the same statement, under the identity context; valid only if
  * both halves verify. It signs the keys statement and successions. File and
  * folder signatures stay Ed25519.
  */
-export const ML_DSA_PUBLIC_KEY_BYTES = 1952;
-export const HYBRID_SIGNATURE_BYTES = 64 + 3309;
+export const ML_DSA_PUBLIC_KEY_BYTES = SIZES.mlDsa[65].publicKey;
+export const HYBRID_SIGNATURE_BYTES = SIZES.identity[2].hybridSignature;
 const IDENTITY_CONTEXT = new TextEncoder().encode('hushos/identity/v1');
 
 /*
