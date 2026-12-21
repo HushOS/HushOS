@@ -135,6 +135,14 @@ const sameVersionLater = await signed(member, 2, 3, [kept, stopped, added]);
 const atLimit = await signed(member, 3 + LIST_VERSIONS_AHEAD, 3, [kept], v2.verified);
 const aboveLimit = await signed(member, 4 + LIST_VERSIONS_AHEAD, 3, [kept], v2.verified);
 const planted = await signed(member, 2 ** 52 - 1, 3, [kept], v2.verified);
+// Every device took a list at the limit (document 3); the server then serves an older envelope, a
+// list ahead of its own lower number, which puts that row out of reach and leaves version 2 newest.
+const tookAtLimit = markAfterRead(
+    markAfterRead(null, before.roster, v2.verified),
+    head.roster,
+    atLimit.verified,
+);
+const aheadOlder = await signed(member, 5, 2, [kept, stopped, added]);
 const unnumbered = (mark: FamilySharesMark): FamilySharesMark => ({ seen: mark.seen });
 const tookPlanted = {
     seen: [[3, 2 ** 52 - 1, planted.verified.digest, [kept.digest]]],
@@ -295,6 +303,22 @@ const cases: RepairCase[] = [
         document: next.document,
         documentVersion: 3,
         mark: tookPlanted,
+        expected: { refused: 'unlinked' },
+    },
+    {
+        name: 'a list taken at the limit is never dropped to take an older copy whose number puts it out of reach',
+        kind: 'check',
+        document: aheadOlder.document,
+        documentVersion: 2,
+        mark: tookAtLimit,
+        expected: { refused: 'older' },
+    },
+    {
+        name: 'nor by a mark from before the number was kept, which a manager’s device repairs past',
+        kind: 'check',
+        document: aheadOlder.document,
+        documentVersion: 2,
+        mark: unnumbered(tookAtLimit),
         expected: { refused: 'unlinked' },
     },
     {

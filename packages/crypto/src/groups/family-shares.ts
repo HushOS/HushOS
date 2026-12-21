@@ -901,12 +901,17 @@ function freshness(
         throw new CryptoError(
             later || mark?.documentVersion === undefined ? UNLINKED_LIST : OLDER_LIST,
         );
-    // All this device took was out of reach (a release that let it through): it has nothing left to
-    // tell a list from an older copy by, so it takes none, and a manager's device writes one past it.
-    if (!newest) {
-        if ((mark?.seen ?? []).length > 0) throw new CryptoError(UNLINKED_LIST);
-        return { gap: false };
-    }
+    // A row out of reach is never what lets a list in. The server chooses the document, and with it
+    // the number rows are measured from: an older one's lower number puts a row taken at the limit
+    // out of reach, and the rows left would take the older list as further on. So with any row
+    // dropped, nothing is taken: refused as older, unless the list was written after everything
+    // this device took (or its mark can't tell), when a manager's device writes one past it.
+    const top = highest(mark?.seen ?? []);
+    if (top !== newest)
+        throw new CryptoError(
+            later || mark?.documentVersion === undefined ? UNLINKED_LIST : OLDER_LIST,
+        );
+    if (!newest) return { gap: false };
     const ahead = verified.list.listVersion - newest[1];
     if (ahead < 0 || (ahead === 0 && verified.digest !== newest[2]))
         throw new CryptoError(later ? UNLINKED_LIST : OLDER_LIST);
