@@ -16,7 +16,7 @@ import { useDrive } from '@/components/drive/drive-shell';
 import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import { CheckingLine, ForkAlert, NoticeList } from '@/components/families/family-alerts';
 import { FamilyPlan, FamilyStorage, useFamilyPlanGate } from '@/components/families/family-billing';
-import { FamilySharing } from '@/components/families/family-sharing';
+import { CarriedShares, FamilySharing } from '@/components/families/family-sharing';
 import { KEY_CHANGE_POLL_MS } from '@/components/families/family-space';
 import { InviteDialog } from '@/components/families/invite-dialog';
 import { KeyChangeNotice } from '@/components/families/key-changes';
@@ -642,11 +642,14 @@ export function FamilyPeople({ checkoutId }: { checkoutId?: string }) {
                     needsCheck={needsCheck}
                     checking={sync.isPlaceholderData}
                     footer={
-                        places && (
-                            <p className="pt-3 text-sm text-muted-foreground" data-places>
-                                {places}
-                            </p>
-                        )
+                        <div className="flex flex-col gap-1 pt-3 empty:hidden">
+                            {places && (
+                                <p className="text-sm text-muted-foreground" data-places>
+                                    {places}
+                                </p>
+                            )}
+                            <CarriedShares groupId={groupId} />
+                        </div>
                     }
                 />
             )}

@@ -984,7 +984,8 @@ function PlanSection(props: Inner) {
                     )}
                     {live.paidUnits < live.units && (
                         <span className="block text-sm text-muted-foreground">
-                            {places(live.units - live.paidUnits)} wait for the bank
+                            {places(live.units - live.paidUnits)}{' '}
+                            {live.units - live.paidUnits === 1 ? 'waits' : 'wait'} for the bank
                         </span>
                     )}
                 </Setting>

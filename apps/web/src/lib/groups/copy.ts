@@ -298,13 +298,15 @@ export function noticeCopy(
             // and an honest server refuses this, so both had a part; no one is named, since which
             // manager it was isn't something this screen can say. The owner's name stays out of the
             // advice, so a forwarded notice says no more than it must about the person's families.
-            const them = notice.count === 1 && notice.owner !== null ? 'it' : 'them';
-            const what =
-                notice.owner === null
-                    ? 'your own files, in My files'
-                    : `${notice.count === 1 ? 'one' : notice.count} of the folders belonging to ${familyOf(notice.owner) ?? 'another family'}`;
+            const mine = notice.owner === null;
+            const them = mine ? 'My files' : notice.count === 1 ? 'it' : 'them';
             return [
-                `It names ${what}.`,
+                // Your own files are in its title already.
+                ...(mine
+                    ? []
+                    : [
+                          `It names ${notice.count === 1 ? 'one' : notice.count} of the folders belonging to ${familyOf(notice.owner!) ?? 'another family'}.`,
+                      ]),
                 `HushOS ignored that, so nothing in ${them} was shared or changed.`,
                 `Someone who manages, or managed, ${family} signed it. Tell its other members.`,
             ].join(' ');

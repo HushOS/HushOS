@@ -264,9 +264,18 @@ export function writePending(
     }
 }
 
-/* Listeners for what a key change carried, for the family page to show its manager. */
-const carriedListeners = new Set<(groupId: string, report: FamilyCarried) => void>();
-export function onFamilyCarried(listener: (groupId: string, report: FamilyCarried) => void) {
+/*
+ * What this tab's last key change did with a family's shares, for the manager who ran it. Kept until
+ * the next one or the sign-out: someone is removed on one tab of the family's page and the shares are
+ * listed on another, so whoever shows it may not be on the page when it comes.
+ */
+const carried = new Map<string, { session: SharesSession; report: FamilyCarried }>();
+const carriedListeners = new Set<() => void>();
+export function lastCarried(groupId: string) {
+    const held = carried.get(groupId);
+    return held && stillOn(held.session) ? held.report : null;
+}
+export function onFamilyCarried(listener: () => void) {
     carriedListeners.add(listener);
     return () => {
         carriedListeners.delete(listener);
@@ -315,7 +324,9 @@ export function familySharing(
         readPending: (workspaceId) => readPending(userId, workspaceId),
         writePending: (workspaceId, pairs) => writePending(userId, workspaceId, pairs, session),
         onCarried: (report) => {
-            for (const listener of carriedListeners) listener(groupId, report);
+            if (!stillOn(session)) return;
+            carried.set(groupId, { session, report });
+            for (const listener of carriedListeners) listener();
         },
         live: (workspaceId) => liveShares(groupId, workspaceId),
         onRepaired: (workspaceId, ending) => {

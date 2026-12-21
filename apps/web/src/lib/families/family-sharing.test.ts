@@ -26,6 +26,7 @@ const {
     endingWords,
     mergeMarks,
     familySharing,
+    lastCarried,
     LIST_UNCHECKED_WORDS,
     readMark,
     readPending,
@@ -255,6 +256,25 @@ describe('after a sign-out', () => {
 });
 
 describe('what a key change tells the manager who ran it', () => {
+    test('waits for whoever opens the page after it, until the next one or the sign-out', () => {
+        const report = { carried: 1, fromRemoved: 1, ended: 0 };
+        const shares = familySharing(USER, 'g1');
+        // Nobody listens: the manager is on People, and the shares are on another tab.
+        shares.onCarried!(report);
+        expect(lastCarried('g1')).toEqual(report);
+        expect(lastCarried('g2')).toBeNull();
+        shares.onCarried!({ ...report, carried: 0, fromRemoved: 0, ended: 2 });
+        expect(lastCarried('g1')).toMatchObject({ carried: 0, ended: 2 });
+        deviceSession.signedOut();
+        signedInAgain();
+        expect(lastCarried('g1')).toBeNull();
+        const now = { ...report, carried: 4 };
+        familySharing(USER, 'g1').onCarried!(now);
+        // A key change that was running when the account signed out ends after it.
+        shares.onCarried!(report);
+        expect(lastCarried('g1')).toEqual(now);
+    });
+
     test('says the list could not be checked only when that is why shares ended', () => {
         const unchecked = carriedWords({
             carried: 0,
