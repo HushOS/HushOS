@@ -810,17 +810,17 @@ const highest = (rows: readonly SeenRow[]) =>
     rows.reduce<SeenRow | null>((best, row) => (!best || row[1] > best[1] ? row : best), null);
 /*
  * The rows of a mark that name a list a device could have seen: within reach of the number the mark
- * was kept at and of the document read now (`documentVersion`). One beyond was taken before such
- * lists were refused. A mark kept before the number was holds rows up to the document's number
- * itself, as every list honestly written was: a server gone back to a backup since leaves those
- * above it judging nothing, until the device takes a list again.
+ * was kept at, and of the document read now (`documentVersion`). One beyond was taken before such
+ * lists were refused. Only reach drops a row: the server chooses which document it serves, and an
+ * older one's own lower number must never take away the rows that would refuse it. So a mark kept
+ * before the number was judges every list behind its rows as older, as it always did, and a server
+ * gone back to a backup stays refused as older until the number passes the mark's.
  */
 export function rowsInReach(mark: FamilySharesMark | null, documentVersion: number | undefined) {
     return (mark?.seen ?? []).filter(
         ([, listVersion]) =>
-            (mark?.documentVersion === undefined
-                ? documentVersion === undefined || listVersion <= documentVersion
-                : !outOfReach(listVersion, mark.documentVersion)) &&
+            (mark?.documentVersion === undefined ||
+                !outOfReach(listVersion, mark.documentVersion)) &&
             !outOfReach(listVersion, documentVersion),
     );
 }
@@ -901,22 +901,23 @@ function freshness(
         throw new CryptoError(
             later || mark?.documentVersion === undefined ? UNLINKED_LIST : OLDER_LIST,
         );
-    // What this device took was out of reach (a release that let it through): any list is past it.
-    const past = newest ? null : highest(mark?.seen ?? []);
-    if (!newest && !past) return { gap: false };
-    if (newest) {
-        const ahead = verified.list.listVersion - newest[1];
-        if (ahead < 0 || (ahead === 0 && verified.digest !== newest[2]))
-            throw new CryptoError(later ? UNLINKED_LIST : OLDER_LIST);
-        if (ahead === 0) return { gap: false };
-        if (ahead === 1) {
-            if (verified.list.previousDigest !== newest[2]) throw new CryptoError(UNLINKED_LIST);
-            return { gap: false };
-        }
+    // All this device took was out of reach (a release that let it through): it has nothing left to
+    // tell a list from an older copy by, so it takes none, and a manager's device writes one past it.
+    if (!newest) {
+        if ((mark?.seen ?? []).length > 0) throw new CryptoError(UNLINKED_LIST);
+        return { gap: false };
+    }
+    const ahead = verified.list.listVersion - newest[1];
+    if (ahead < 0 || (ahead === 0 && verified.digest !== newest[2]))
+        throw new CryptoError(later ? UNLINKED_LIST : OLDER_LIST);
+    if (ahead === 0) return { gap: false };
+    if (ahead === 1) {
+        if (verified.list.previousDigest !== newest[2]) throw new CryptoError(UNLINKED_LIST);
+        return { gap: false };
     }
     if (rosterEntry(head, verified.list.writerUserId)?.status !== 'active')
         throw new CryptoError(GAP_WRITER_LEFT);
-    return { gap: true, seen: new Set((newest ?? past)![3] ?? []) };
+    return { gap: true, seen: new Set(newest[3] ?? []) };
 }
 
 /* The repair ----------------------------------------------------------------- */
@@ -967,6 +968,8 @@ export async function repairFamilyShares(input: {
     } catch (error) {
         if (!(error instanceof CryptoError) || !REPAIRABLE_LISTS.has(error.message)) throw error;
     }
+    // The newest row, one out of reach included: what a device that took a planted list saw then.
+    // It can hold nothing the live check doesn't also let through.
     const seen = highest(mark?.seen ?? []);
     if (seen && !seen[3]) return null;
     const held = seen && new Set(seen[3]);
@@ -996,7 +999,9 @@ export async function repairFamilyShares(input: {
         signer: input.signer,
         signerMlDsaPublicKey: input.signerMlDsaPublicKey,
     });
-    return { document, verified, mark: markAfterRead(mark, head, verified) };
+    // Taken over the mark's rows in reach: those beyond it go, as they would for any list it takes.
+    const reached = mark && { ...mark, seen: rowsInReach(mark, at) };
+    return { document, verified, mark: markAfterRead(reached, head, verified) };
 }
 
 /* The key change (design 3, 4) ---------------------------------------------- */

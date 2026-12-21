@@ -993,6 +993,16 @@ describe('a list written out of turn', () => {
         expect(() => markAfterRead(now, head.roster, again)).toThrow(UNLINKED_LIST);
         // A mark from before the number was kept can't tell the two apart, and takes neither.
         expect(() => markAfterRead({ seen: now.seen }, head.roster, again)).toThrow(OLDER_LIST);
+        // Nor does such a mark take an older copy the server serves under that copy's own lower
+        // number, which no longer reaches the rows that refuse it: written by someone still here,
+        // or by someone since marked left.
+        for (const replay of [
+            { ...v1, documentVersion: 1 },
+            { ...(await signed(leaver, 1, 1, [kept])), documentVersion: 1 },
+        ])
+            expect(() => markAfterRead({ seen: now.seen }, head.roster, replay)).toThrow(
+                OLDER_LIST,
+            );
         // With no record digests in the mark there is nothing to repair it by.
         const bare = { seen: now.seen.map(([r, l, d]) => [r, l, d, null]), documentVersion: 4 };
         expect(await repair(again, bare as FamilySharesMark, [kept.digest])).toBeNull();
@@ -1017,12 +1027,18 @@ describe('a list written out of turn', () => {
             expect(repaired.verified.list.listVersion).toBe(3);
             const stored = { ...repaired.verified, documentVersion: 3 };
             markAfterRead(mark, head.roster, stored);
-            // A released app took the planted list as its newest: the repaired one still goes on.
+            // A released app took the planted list as its newest, with no number in its mark. Where
+            // the row is in reach of the repaired list's number it can't tell that list from an
+            // older copy, and refuses it as one; beyond reach it has nothing to judge by, and takes
+            // none: a manager's device repairs from there.
             const took = { seen: [[3, version, above.digest, [kept.digest]]] } as FamilySharesMark;
-            const moved = markAfterRead(took, head.roster, stored);
-            expect(moved.seen.map((row) => row[1])).toEqual([3]);
-            // And repairs it too, from that mark.
-            expect((await repair(above, took, [kept.digest]))!.verified.list.listVersion).toBe(3);
+            expect(() => markAfterRead(took, head.roster, stored)).toThrow(
+                version === 2 ** 52 - 1 ? UNLINKED_LIST : OLDER_LIST,
+            );
+            const fromTook = (await repair(above, took, [kept.digest]))!;
+            expect(fromTook.verified.list.listVersion).toBe(3);
+            // The repairing device's own mark goes on from it, the planted row gone.
+            expect(fromTook.mark.seen.map((row) => row[1])).toEqual([3]);
         }
     });
 

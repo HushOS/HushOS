@@ -130,6 +130,7 @@ const sawSecond = markAfterRead(null, head.roster, v2.verified);
 const rival = await signed(member, 3, 3, [kept, stopped, added]);
 const next = await signed(member, 3, 3, [kept], v2.verified);
 const gapByLeaver = await signed(leaver, 4, 4, [kept, stopped], v2.verified);
+const oldByLeaver = await signed(leaver, 1, 1, [kept, stopped, added]);
 const sameVersionLater = await signed(member, 2, 3, [kept, stopped, added]);
 const atLimit = await signed(member, 3 + LIST_VERSIONS_AHEAD, 3, [kept], v2.verified);
 const aboveLimit = await signed(member, 4 + LIST_VERSIONS_AHEAD, 3, [kept], v2.verified);
@@ -271,6 +272,30 @@ const cases: RepairCase[] = [
         documentVersion: 3,
         mark: unnumbered(sawSecond),
         expected: { refused: 'older' },
+    },
+    {
+        name: 'a mark from before the number was kept refuses an older copy, whatever its own number',
+        kind: 'check',
+        document: v1.document,
+        documentVersion: 1,
+        mark: unnumbered(sawSecond),
+        expected: { refused: 'older' },
+    },
+    {
+        name: 'and one by someone since marked left, under a lower number',
+        kind: 'check',
+        document: oldByLeaver.document,
+        documentVersion: 1,
+        mark: unnumbered(sawSecond),
+        expected: { refused: 'older' },
+    },
+    {
+        name: 'a device that took only a planted list takes no list until one is written past it',
+        kind: 'check',
+        document: next.document,
+        documentVersion: 3,
+        mark: tookPlanted,
+        expected: { refused: 'unlinked' },
     },
     {
         name: 'an older copy, under its own number, is refused and never repaired',

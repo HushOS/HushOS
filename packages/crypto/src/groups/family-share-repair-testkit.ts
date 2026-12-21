@@ -10,7 +10,6 @@ import {
     UNLINKED_LIST,
     checkMark,
     markAfterRead,
-    parseFamilyShares,
     repairFamilyShares,
     replaceFamilyShares,
     rostersOnChain,
@@ -160,17 +159,25 @@ async function outcome(fixtures: RepairFixtures, each: RepairCase): Promise<unkn
             signerMlDsaPublicKey: who.mlDsaPublicKey,
         });
         if (!repaired) return { none: true };
-        const list = parseFamilyShares(decode(repaired.document.statement));
-        // Taken by a device holding the mark it was made from, and by one that took the served list
-        // (where a device could: not one out of reach).
-        markAfterRead(mark, chain.roster, repaired.verified);
+        // As every device reads it: signed by its writer, for this family and folder.
+        const read = await verifyFamilyShares({
+            chain,
+            rosters,
+            workspaceId: fixtures.area,
+            document: repaired.document,
+            documentVersion: repaired.verified.documentVersion,
+        });
+        const list = read.list;
+        // Taken by the device that made it (its own mark from it), and by one that took the served
+        // list (where a device could: not one out of reach).
+        markAfterRead(repaired.mark, chain.roster, read);
         let took: FamilySharesMark | null = null;
         try {
             took = markAfterRead(null, chain.roster, served);
         } catch {
             // Never taken.
         }
-        if (took) markAfterRead(took, chain.roster, repaired.verified);
+        if (took) markAfterRead(took, chain.roster, read);
         return {
             entries: list.entries.map((at) => at.digest),
             listVersion: list.listVersion,
