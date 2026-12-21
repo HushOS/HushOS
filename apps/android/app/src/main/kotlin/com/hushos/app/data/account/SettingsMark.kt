@@ -12,15 +12,15 @@ import com.hushos.core.rollbackMarksUpdate
 import org.json.JSONObject
 import java.io.File
 
-class SettingsRolledBack : Refused("Nothing was changed", "The server sent older settings than this device has seen. Nothing was changed.")
+class SettingsRolledBack : Refused("Nothing was changed", "HushOS sent older settings than before, so nothing was changed. Try again later.")
 
-class IdentityRolledBack : Refused("Nothing was changed", "The server sent older sharing keys than this device has used. Nothing was changed.")
+class IdentityRolledBack : Refused("Nothing was changed", "HushOS sent older sharing keys than before, so nothing was changed. Try again later.")
 
 /* The marks are there and do not open: never "nothing seen". */
-class MarksUnreadable : Refused("Nothing was opened", "HushOS couldn’t read what this phone last saw of your account, so nothing was opened. Sign out and sign in again to start this phone afresh.")
+class MarksUnreadable : Refused("Nothing was opened", "HushOS couldn’t read its record of your account here. Sign out, then sign in again.")
 
 /* A mark could not be kept: what it guards is not taken, since a later visit could not tell an older copy from it. */
-class MarksUnsaved : Refused("Nothing was opened", "HushOS couldn’t record what this phone has seen of your account, so nothing was opened. Try again.")
+class MarksUnsaved : Refused("Nothing was opened", "HushOS couldn’t save its record of your account here. Try again.")
 
 /* The settings key the marks are sealed under, and its envelope as the server keeps it. */
 class MarksKey(val key: ByteArray, val envelope: SettingsKeyEnvelope)

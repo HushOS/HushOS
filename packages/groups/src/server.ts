@@ -2543,7 +2543,7 @@ export async function hold(userId: string, groupId: string, targetId: string) {
         case 'held':
             throw new GroupError(
                 'held',
-                'Another manager has paused your changes in this group for now.',
+                'Another manager paused your changes for now.',
                 409,
             );
         case 'not-member':
@@ -2707,7 +2707,7 @@ export async function putPreviousRoot(
         case 'held':
             throw new GroupError(
                 'held',
-                'Another manager has paused your changes in this group for now.',
+                'Another manager paused your changes for now.',
                 409,
             );
         case 'area':

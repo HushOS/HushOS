@@ -27,7 +27,7 @@ public struct LinkView: Codable, Sendable, Identifiable, Hashable {
  * secret under an older derivation is weaker than what the owner thinks they handed out.
  */
 public enum LinkKdf {
-    public static let older = "This link was made by an older version of HushOS. Ask for a new link."
+    public static let older = "This link is too old. Ask for a new one."
 
     /* Absent counts as older: a server that does not say predates the current derivation. */
     public static func check(_ version: Int?) throws {
@@ -511,7 +511,7 @@ extension Vault {
         var body: [String: Any] = ["workspaceId": item.node.workspaceId, "keyEpoch": link.keyEpoch]
         if let password {
             guard let nodeKey = linkKey(of: item, at: link.keyEpoch), let sealed = link.secretEnvelope else {
-                throw DriveAPIError.server(400, "This link can’t be changed. Make a new one.")
+                throw DriveAPIError.server(400, "This link is too old to show or change. Turn it off and make a new one.")
             }
             try LinkKdf.check(link.kdfVersion)
             let ctx = LinkContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: link.keyEpoch, linkId: link.id)

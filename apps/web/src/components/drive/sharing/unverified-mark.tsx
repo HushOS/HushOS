@@ -250,7 +250,7 @@ function IssuesMark({
             } else if (outcome === 'recheck')
                 toast.add({
                     type: 'error',
-                    title: `${first} needs to sign in to HushOS once more`,
+                    title: `${first} needs to sign in to HushOS again first`,
                 });
             else
                 toast.add({

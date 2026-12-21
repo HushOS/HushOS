@@ -31,8 +31,8 @@ import HushOSCore
  * sealed record the first time it is read or raised and then removed; sign-out deletes the files.
  */
 public enum MarksWords {
-    public static let unreadable = "HushOS couldn’t read what this phone last saw of your account, so nothing was opened. Sign out and sign in again to start this phone afresh."
-    public static let unsaved = "HushOS couldn’t record what this phone has seen of your account, so nothing was opened. Try again."
+    public static let unreadable = "HushOS couldn’t read its record of your account here. Sign out, then sign in again."
+    public static let unsaved = "HushOS couldn’t save its record of your account here. Try again."
 }
 
 /* The settings key the marks are sealed under, and its envelope as the server keeps it. */
@@ -370,7 +370,7 @@ final class MarkFloor: @unchecked Sendable {
  * succession must not reset it.
  */
 public enum SettingsMarks {
-    public static let rolledBack = "The server sent older settings than this device has seen. Nothing was changed."
+    public static let rolledBack = "HushOS sent older settings than before, so nothing was changed. Try again later."
 
     /*
      * `document`: whether a version 2 document came with it. Once this phone has opened or saved
@@ -390,7 +390,7 @@ public enum SettingsMarks {
  * (docs/identity-pq-design.md 2). Every identity made since the release is version 2.
  */
 public enum IdentityMarks {
-    public static let downgraded = "HushOS served older keys for your account than this device has used. Nothing was opened. Try again later."
+    public static let downgraded = "HushOS sent older sharing keys than before, so nothing was opened. Try again later."
 
     static func check(_ seen: RollbackMarks, keyVersion: UInt64, identityVersion: UInt32) throws {
         guard keyVersion >= seen.identity, UInt64(identityVersion) >= seen.identityVersion else {

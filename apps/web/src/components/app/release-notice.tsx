@@ -22,8 +22,8 @@ export function ReleaseNotice() {
             <span>
                 HushOS was updated.{' '}
                 {active > 0
-                    ? 'Reload once your uploads finish to get the new version.'
-                    : 'Reload when convenient to get the new version.'}
+                    ? 'Reload after your uploads to update.'
+                    : 'Reload to update.'}
             </span>
             <Button
                 size="xs"

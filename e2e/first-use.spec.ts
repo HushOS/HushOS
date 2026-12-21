@@ -140,7 +140,7 @@ test('someone Sam removed is not added back when they share again, until he open
     const waiting = sam.locator('[data-waiting="open"]');
     await expect(waiting).toHaveCount(2, { timeout: 60_000 });
     await expect(waiting.first()).toContainText(
-        'You removed Maya from your contacts. Open this to add them again.',
+        'You removed Maya. Open this to add them again.',
     );
     // Not opened yet, so its size is unknown: the cell is empty, never the padded stored size.
     await expect(waiting.first().locator('[data-size]')).toHaveText('');

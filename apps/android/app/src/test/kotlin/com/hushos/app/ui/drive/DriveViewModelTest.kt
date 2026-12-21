@@ -712,7 +712,7 @@ class DriveViewModelTest {
         server.failRotationSend = true
         try {
             assertEquals(StopWords.Stop.SAID, stopped(shares.take(1), item))
-            val unsure = "No answer came back. Grace may still be able to open “Trip.txt” until the next time you open HushOS."
+            val unsure = "No answer came back, so Grace may still be able to open “Trip.txt”. Check who can open it."
             assertEquals(listOf(unsure), read())
             assertEquals(StopWords.Stop.SAID, stopped(shares, item))
             assertEquals(listOf("Henry can’t open “Trip.txt” any more, but its keys haven’t changed yet. HushOS finishes it the next time you open it.", unsure), read())

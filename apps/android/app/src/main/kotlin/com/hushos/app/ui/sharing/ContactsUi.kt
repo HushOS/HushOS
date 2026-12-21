@@ -217,14 +217,14 @@ private fun CheckContact(model: DriveViewModel, email: String, name: String, res
     val first = firstNameOf(lookup?.contact?.displayName ?: name.ifEmpty { email })
     StepTitle("Check it’s $first")
     Text(
-        if (mismatch) "These don’t match. Check $first’s email address with them. If it’s right and they still don’t match, remove $first for now and add them again once they do. To stop sharing something with $first, open Share on it."
-        else "Ask $first to open Contacts in HushOS and choose Your twelve words. If theirs match these, it’s really them. Do it in person or on a call.",
+        if (mismatch) "These don’t match. Check $first’s email address with them. If it’s right, remove $first and add them again later."
+        else "Ask $first for Your twelve words, in Contacts, in person or on a call. If they match, it’s really $first.",
         style = MaterialTheme.typography.bodyMedium, color = if (mismatch) Alpine.colors.ink else Alpine.colors.inkMuted,
     )
     when {
         failure != null -> { Failure(failure!!); TextButton(onClick = { attempt++ }) { Text("Try again") } }
         lookup == null -> Waiting("Getting their words")
-        !lookup.upgraded -> Muted("$first needs to sign in to HushOS once more before you can share with them.")
+        !lookup.upgraded -> Muted("$first needs to sign in to HushOS again first.")
     }
     val fingerprint = lookup?.contact?.fingerprint
     if (lookup != null && fingerprint != null && !mismatch) {
@@ -233,7 +233,7 @@ private fun CheckContact(model: DriveViewModel, email: String, name: String, res
         }
         WordGrid(remember(fingerprint) { Fingerprint.words(fingerprint, Fingerprint.wordlist(context)) })
         TechnicalDetails {
-            Muted("These words are worked out from $first’s four public keys. Comparing them confirms the keys HushOS gave your device are theirs.")
+            Muted("Worked out from $first’s public keys. A match means HushOS gave you the right ones.")
             Mono(fingerprint)
         }
     }
@@ -298,17 +298,17 @@ private fun AccountChangedNotice(model: DriveViewModel, change: AccountChange, c
     }
     val name = change.firstName
     StepTitle("$name’s account changed")
-    Muted("This happens when someone starts their HushOS account over, for example after losing their phone.")
+    Muted("This happens when someone starts over, for example after losing their phone.")
     val lookup = found
     when {
         failure != null -> { Failure(failure!!); TextButton(onClick = { attempt++ }) { Text("Try again") } }
         lookup == null -> Waiting("Checking")
-        !lookup.changed -> Text("Nothing needs doing: you can share with $name as before.", style = MaterialTheme.typography.bodyMedium)
+        !lookup.changed -> Text("You can keep sharing with $name as before.", style = MaterialTheme.typography.bodyMedium)
         else -> {
-            Text(if (lookup.wasVerified) "You’d checked it was $name before. You may want to check again." else "You can keep sharing with $name as before.",
+            Text(if (lookup.wasVerified) "You’d checked $name before. You may want to check again." else "You can keep sharing with $name as before.",
                 style = MaterialTheme.typography.bodyMedium)
             TechnicalDetails {
-                Muted("$name’s keys are different from the ones your device remembered, and their previous keys didn’t sign the change.")
+                Muted("$name’s keys changed, and their old keys didn’t confirm it.")
                 Muted("Remembered")
                 Mono(lookup.heldFingerprint ?: "None")
                 Muted("Now")

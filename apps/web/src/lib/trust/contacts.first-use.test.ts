@@ -1123,7 +1123,7 @@ describe('listing what was shared, and opening it', () => {
         const saves = w.server.saves;
         // Listing waits, here (the guard holds her) and on a device that never met her.
         await expect(trustGranter(granter(w.maya))).rejects.toThrow(
-            'You removed Maya from your contacts. Open this to add them again.',
+            'You removed Maya. Open this to add them again.',
         );
         const fresh = createIndexedDbContactGuard(sealerOf(w.device), `fresh-${Math.random()}`);
         setContactGuard({ store: fresh, persist: async () => true });
@@ -1161,7 +1161,7 @@ describe('listing what was shared, and opening it', () => {
                 removedContacts: { [MAYA]: new Date().toISOString() },
             });
         await expect(trustGranter(granter(w.maya))).rejects.toThrow(
-            'You removed Maya from your contacts. Open this to add them again.',
+            'You removed Maya. Open this to add them again.',
         );
         expect((await w.stored()).contacts[MAYA]).toBeUndefined();
         expect((await w.stored()).removedContacts).toEqual({ [MAYA]: expect.any(String) });

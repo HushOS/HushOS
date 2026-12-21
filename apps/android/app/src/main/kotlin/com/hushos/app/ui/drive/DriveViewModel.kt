@@ -2951,7 +2951,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 // read again from the feed. (Clearing them left a folder with nobody to reload it: an endless skeleton.)
                 afterRotation()
             }
-            if (unanswered.isNotEmpty() && !ended) said.add(StopWords.unanswered(people(unanswered), item.name, kept = keysOwed(item)))
+            if (unanswered.isNotEmpty() && !ended) said.add(StopWords.unanswered(people(unanswered), item.name))
         }
         if (vault !== from) return StopWords.Stop.SAID
         said.forEach { notifyUntilRead(it) }

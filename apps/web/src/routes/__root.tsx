@@ -142,13 +142,13 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     notFoundComponent: () => (
         <StatusPage
             title="This page doesn’t exist."
-            description="The link may be out of date, or the page may have moved."
+            description="The page may have moved."
         />
     ),
     errorComponent: ({ reset }) => (
         <StatusPage
             title="Something went wrong."
-            description="Nothing about your account changed. Try again, and if it keeps happening, reload the page."
+            description="Try again, or reload the page."
             action={
                 <Button onClick={reset} variant="outline">
                     Try again

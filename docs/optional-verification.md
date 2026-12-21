@@ -85,7 +85,7 @@ ContactPin (first seen) = { userId, email, name, keyVersion, pinnedAt,
 | A change with no signed chain           | Paused until Continue (2.4)                                                                                                                                 | Paused until Continue or a check (2.4)                    |
 | They match                              | Becomes verified                                                                                                                                            | Stays verified (pinned again over the served keys)        |
 
-Following a signed succession stays on the person's action, as now (adding, sharing, opening something of theirs, Check it's Maya), never in the background, so the server still cannot learn whom a device has pinned by watching what it looks up. Pinning someone new asks the server nothing either, since a share already carries the sharer's served identity, so listing what was shared (Shared with me) opens what it can (decided 2026-10-27): a share from someone this account has never had as a contact pins them first-seen and opens, with no tap; one from someone pinned opens under the pin, which this device's guard records first if it holds nothing for them yet (2.8). Two kinds wait on their row for the person's Open: a sharer whose signed succession this device has not followed ("Maya updated their account. Open this to carry on.", Open follows it), and someone this account removed (the settings record it, 2.8) or whose pin is gone while this device's guard still holds them ("You removed Maya from your contacts. Open this to add them again.", or "Open this to add Maya to your contacts."); Open adds them back on purpose. A settings save straight after a listing tells the server that a new sharer was pinned; it already knows who shared with whom, so it learns nothing new.
+Following a signed succession stays on the person's action, as now (adding, sharing, opening something of theirs, Check it's Maya), never in the background, so the server still cannot learn whom a device has pinned by watching what it looks up. Pinning someone new asks the server nothing either, since a share already carries the sharer's served identity, so listing what was shared (Shared with me) opens what it can (decided 2026-10-27): a share from someone this account has never had as a contact pins them first-seen and opens, with no tap; one from someone pinned opens under the pin, which this device's guard records first if it holds nothing for them yet (2.8). Two kinds wait on their row for the person's Open: a sharer whose signed succession this device has not followed ("Maya updated their account. Open this to carry on.", Open follows it), and someone this account removed (the settings record it, 2.8) or whose pin is gone while this device's guard still holds them ("You removed Maya. Open this to add them again.", or "Open this to add Maya to your contacts."); Open adds them back on purpose. A settings save straight after a listing tells the server that a new sharer was pinned; it already knows who shared with whom, so it learns nothing new.
 
 ### 2.4 When someone's keys change without a signed chain
 
@@ -138,7 +138,7 @@ On restart, or on a lost answer to step 2, a settings pin that disagrees with th
 
 - **A guard that is absent** (nothing stored for that person) is first use, as specified.
 - **A guard that could not be read** (storage unavailable, a read error, a corrupt entry) is never first use: the device pauses for that person or family and says "HushOS couldn't check this right now." with Try again.
-- **A trust-changing act needs a successful guard write.** A quota failure or any other write error stops the act before it is reported done: nothing is shared, re-sealed or opened on its strength, and the person sees "HushOS couldn't save this on this device. Free up some space, then try again." The settings save, if it landed, is resolved by the pending record on the next attempt.
+- **A trust-changing act needs a successful guard write.** A quota failure or any other write error stops the act before it is reported done: nothing is shared, re-sealed or opened on its strength, and the person sees "This couldn't be saved here. Free up some space, then try again." The settings save, if it landed, is resolved by the pending record on the next attempt.
 
 What still makes a device a new one, for the guard as for today's rollback marks: signing out (the guard only; the web deletes it then), the browser clearing site data (including Safari deleting script-written storage after seven days without a visit, and best-effort storage cleared under pressure), a private window, reinstalling the app, or restoring a phone from a backup (the guard is not in it).
 
@@ -345,7 +345,7 @@ Web: Contacts, Add someone (dialog). iOS: Account › Contacts › Add someone (
 - Buttons: **Add** (primary), Cancel.
 - Done: closes, toast "Maya added".
 - Already added: hint line "Maya is already in your contacts."
-- Not signed in since the upgrade: "Maya needs to sign in to HushOS once more before you can share with her."
+- Not signed in since the upgrade: "Maya needs to sign in to HushOS again first."
 - Nobody with that email: the lookup's existing message.
 
 No words, no second step.
@@ -363,7 +363,7 @@ No words, no second step.
 
 - From someone this account has never had as a contact: it opens as Shared with me lists it, and adds them (first-seen); nothing more is said (decided 2026-10-27).
 - A row that waits shows Size empty until it opens: the stored size is padded (to 256 bytes at the least), so it would say 272 B of a 27-byte file.
-- From someone this account removed: Shared with me lists it with who shared it and when (the name waits), and "You removed Maya from your contacts. Open this to add them again." with **Open**, which adds them back, forgets the removal, and opens it and whatever else they shared. From someone whose pin is gone with no removal recorded while this device's guard holds them: "Open this to add Maya to your contacts." with **Open**.
+- From someone this account removed: Shared with me lists it with who shared it and when (the name waits), and "You removed Maya. Open this to add them again." with **Open**, which adds them back, forgets the removal, and opens it and whatever else they shared. From someone whose pin is gone with no removal recorded while this device's guard holds them: "Open this to add Maya to your contacts." with **Open**.
 - From someone whose signed succession this device has not followed: "Maya updated their account. Open this to carry on." with **Open**, which follows it.
 - Info and the viewer's details: "Shared by Maya", and below it "Not verified · Check it's Maya".
 - From someone whose account changed: the item shows "Maya's account changed. Review to open this." with **Review**, opening 6.7.
@@ -384,13 +384,13 @@ No words, no second step.
 The advanced door. The same on all three clients.
 
 - Title: **Check it's Maya**
-- Body: "Ask Maya to open Contacts in HushOS and choose Your twelve words. If hers match these, it's really her. Do it in person or on a call."
+- Body: "Ask Maya for Your twelve words, in Contacts, in person or on a call. If they match, it's really Maya."
 - The twelve words, numbered, in two columns.
 - Buttons: **They match** (primary), They don't match (outline).
 - They match: closes; toast "Maya verified".
-- They don't match: the body becomes "These don't match. Check Maya's email address with them. If it's right and they still don't match, remove Maya for now and add them again once they do. To stop sharing something with Maya, open Share on it." (awaiting the owner's approval). Buttons: **Done** (primary), Remove Maya from contacts (outline), laid out as the changed-account notice's: side by side at the right on a wide screen, full width and stacked on a phone with Done on top. Nothing is saved.
+- They don't match: the body becomes "These don't match. Check Maya's email address with them. If it's right, remove Maya and add them again later." (awaiting the owner's approval). Buttons: **Done** (primary), Remove Maya from contacts (outline), laid out as the changed-account notice's: side by side at the right on a wide screen, full width and stacked on a phone with Done on top. Nothing is saved.
 - Remove Maya from contacts asks once, in the check's place (Cancel comes back to it): "Remove Maya?" / "Maya keeps access to anything you've already shared." / Cancel, **Remove** (destructive), as Contacts asks (6.5); toast "Maya removed". It removes the pin and records the removal (2.8), so nothing new is shared with those keys and what she shares waits until it is opened on purpose (6.4). Stopping what was already shared is per item, from its share sheet, which revokes that share and re-keys what it covered (4.4). Stopping everything shared with one person in one step, "Stop sharing with Maya", is PR 3b (section 8).
-- Technical details (disclosure, closed): "These words are worked out from Maya's four public keys. Comparing them confirms the keys HushOS gave your device are hers." and the version 3 fingerprint in mono.
+- Technical details (disclosure, closed): "Worked out from Maya's public keys. A match means HushOS gave you the right ones." and the version 3 fingerprint in mono.
 - Your twelve words (Contacts, Account): title **Your twelve words**, "When someone checks it's you, read these to them."
 
 ### 6.7 Maya's account changed
@@ -398,11 +398,11 @@ The advanced door. The same on all three clients.
 A dialog on the web, a sheet on the phones. Met inside another dialog or sheet (the share sheet, Info), it takes that one's place rather than opening over it, and closing it comes back there; one dialog is on screen at a time. A share or a role change that met the change waits, and runs once Continue or a check settles it, with the keys looked up again and the item as it is then.
 
 - Title: **Maya's account changed**
-- Body: "This happens when someone starts their HushOS account over, for example after losing their phone."
+- Body: "This happens when someone starts over, for example after losing their phone."
 - For someone not verified, add: "You can keep sharing with Maya as before." Buttons: **Continue** (primary), Check it's Maya (outline).
-- For someone verified, instead: "You'd checked it was Maya before. You may want to check again." Buttons: **Check it's Maya** (primary), Continue (outline).
+- For someone verified, instead: "You'd checked Maya before. You may want to check again." Buttons: **Check it's Maya** (primary), Continue (outline).
 - Continue: closes; toast "You're sharing with Maya again". What waited (new shares, re-sealing, opening) runs.
-- Technical details: "Maya's keys are different from the ones your device remembered, and her previous keys didn't sign the change." and both fingerprints.
+- Technical details: "Maya's keys changed, and their old keys didn't confirm it." and both fingerprints.
 
 ### 6.8 Family: invite, accept, let in
 

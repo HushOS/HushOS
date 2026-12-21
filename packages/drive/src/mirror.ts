@@ -91,7 +91,7 @@ export type DatabaseId = string | null;
 export class MirrorWiped extends Error {
     override name = 'MirrorWiped';
     constructor() {
-        super('This browser’s copy of your drive was deleted while it was read. Try again.');
+        super('This browser’s copy of your drive was deleted. Try again.');
     }
 }
 
