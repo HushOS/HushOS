@@ -42,12 +42,22 @@ export type RotationDeps = {
     /* Walks a running Drive rotation in a family folder to its end, with the family's trust. */
     walk(
         groupId: string,
-        rotation: { workspaceId: string; rotationId: string; nodeId: string; targetEpoch: number },
+        rotation: {
+            workspaceId: string;
+            rotationId: string;
+            nodeId: string;
+            targetEpoch: number;
+            endUnvouched?: boolean;
+        },
     ): Promise<void>;
-    /* The family's member list statements as served, and this device's mark of a folder's list. */
+    /*
+     * The family's member list statements as served, this device's mark of a folder's list, and
+     * the folder's list read (and repaired, by a manager's device) before it is sealed again.
+     */
     familyShares?: {
         rosters(groupId: string): Promise<string[]>;
         readMark(workspaceId: string): FamilySharesMark | null;
+        settle?(workspaceId: string): Promise<void>;
     };
 };
 
@@ -115,6 +125,9 @@ export function createRotationSource(deps: RotationDeps): RotationSource {
         workspaceId: string,
         named: readonly string[],
     ): Promise<AreaRotationInput> {
+        // The list first: one written out of turn is put right now, so the change can vouch for the
+        // top folder's shares by it, and its mark is read after.
+        await deps.familyShares?.settle?.(workspaceId).catch(() => {});
         const served = await deps.areaRoot(groupId, workspaceId);
         // Drawn after the root is read: the target must be above every epoch the folder carries.
         const { from } = await deps.allocateEpochs(workspaceId, 1);
@@ -153,6 +166,8 @@ export function createRotationSource(deps: RotationDeps): RotationSource {
             return out;
         },
         writers: (groupId) => deps.writers(groupId),
-        finish: (groupId, rotation) => deps.walk(groupId, rotation),
+        // A member list change can't land before the walk is over: what the folder's list of
+        // shares can't vouch for ends, rather than wait for it.
+        finish: (groupId, rotation) => deps.walk(groupId, { ...rotation, endUnvouched: true }),
     };
 }

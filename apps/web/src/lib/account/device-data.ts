@@ -42,6 +42,9 @@ export const ACCOUNT_DATA = {
             // Which version of each family folder's list of shares this browser has seen
             // (lib/families/family-sharing.ts): list versions and digests, no names or keys.
             'hushos.family-shares-mark:',
+            // The highest document number of each folder's list those marks were taken at, apart,
+            // so a tab of an earlier release can't drop it (lib/families/family-sharing.ts).
+            'hushos.family-shares-number:',
             // Record digests of family shares and links this account ended whose removal from
             // the folder's list is still to be written (lib/families/family-sharing.ts): digests only.
             'hushos.family-shares-pending:',
@@ -183,7 +186,11 @@ export const STORAGE_OWNERS: Record<
     },
     'apps/web/src/lib/families/family-checkout.ts': { session: ['hushos.family-checkout'] },
     'apps/web/src/lib/families/family-sharing.ts': {
-        local: ['hushos.family-shares-mark:', 'hushos.family-shares-pending:'],
+        local: [
+            'hushos.family-shares-mark:',
+            'hushos.family-shares-number:',
+            'hushos.family-shares-pending:',
+        ],
     },
     'apps/web/src/lib/drive/unopened-items.ts': { local: ['hushos.unopened-said:'] },
     'apps/web/src/lib/drive/kept-items.ts': { local: ['hushos.kept-checked:'] },

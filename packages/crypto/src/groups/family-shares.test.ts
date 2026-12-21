@@ -16,7 +16,9 @@ import {
 import {
     DUPLICATE_GRANT,
     GAP_WRITER_LEFT,
+    LIST_VERSIONS_AHEAD,
     OLDER_LIST,
+    ONLY_MANAGERS_REPAIR,
     SHARING_NOT_ALLOWED,
     UNLINKED_LIST,
     carryShares,
@@ -26,6 +28,8 @@ import {
     linkGrantee,
     markAfterRead,
     mergeFamilyShares,
+    repairFamilyShares,
+    replaceFamilyShares,
     parseShareRecord,
     shareRecordDigest,
     rostersOnChain,
@@ -854,5 +858,213 @@ describe('a key change', () => {
         expect(() =>
             markAfterRead(mark, head.roster, { ...v2.verified, digest: v1.verified.digest }),
         ).toThrow(OLDER_LIST);
+    });
+});
+
+describe('a list written out of turn', () => {
+    /* Roster 2: everyone shares, the manager manages; roster 3 marks the leaver left. */
+    let open: History;
+    let before: AcceptedRosters;
+    let head: AcceptedRosters;
+    beforeAll(async () => {
+        open = await history('family', { format: 3 });
+        open.policies = [{ name: 'sharing', value: 'everyone' }];
+        const entries = (status: 'active' | 'left', since: number) => [
+            manager.entry(['billing', 'members']),
+            member.entry([]),
+            leaver.entry([], since, status),
+        ];
+        await open.roster(manager, entries('active', 1));
+        await open.roster(manager, entries('active', 1));
+        await open.roster(manager, entries('left', 3));
+        before = await acceptedTo(open, 2, people());
+        head = await acceptedTo(open, 3, people());
+    });
+    const record = (who: Person, nodeId = NODE) => recordBy(who, before, { nodeId });
+    /* A list `who` signs at `listVersion`, after `previous` (a digest), stored as document `at`. */
+    async function signed(
+        who: Person,
+        listVersion: number,
+        at: number,
+        entries: FamilyListEntry[],
+        previous: VerifiedFamilyShares | null = null,
+    ) {
+        const written = await writeFamilyShares({
+            chain: before,
+            workspaceId: AREA,
+            current:
+                listVersion === 1
+                    ? null
+                    : {
+                          list: {
+                              ...(previous?.list ?? {
+                                  groupId: before.groupId,
+                                  workspaceId: AREA,
+                                  previousDigest: '',
+                                  writerUserId: who.userId,
+                                  writerKeyVersion: 1,
+                                  rosterVersion: 2,
+                              }),
+                              listVersion: listVersion - 1,
+                              entries: [],
+                          } as FamilySharesList,
+                          digest: previous?.digest ?? encode(new Uint8Array(32).fill(listVersion)),
+                      },
+            entries,
+            writerUserId: who.userId,
+            signer: who.signer,
+            signerMlDsaPublicKey: who.mlDsaPublicKey,
+        });
+        return { ...written.verified, documentVersion: at };
+    }
+    const repair = (
+        served: VerifiedFamilyShares,
+        mark: FamilySharesMark | null,
+        live: string[],
+        options: { by?: Person; ended?: { nodeId: string; grantee: string }[] } = {},
+    ) =>
+        repairFamilyShares({
+            chain: head,
+            workspaceId: AREA,
+            served,
+            mark,
+            live: new Set(live),
+            ended: options.ended ?? [],
+            writerUserId: (options.by ?? manager).userId,
+            signer: (options.by ?? manager).signer,
+            signerMlDsaPublicKey: (options.by ?? manager).mlDsaPublicKey,
+        });
+    const digests = (list: VerifiedFamilyShares) => list.list.entries.map((at) => at.digest);
+
+    it('is repaired by a manager’s device to what this device saw, the server lists as live, and it didn’t end', async () => {
+        const kept = await entryFor(await record(member));
+        const stopped = await entryFor(await record(member, OTHER_NODE));
+        const owed = await entryFor(await record(manager, LINK));
+        const v1 = await signed(member, 1, 1, [kept, stopped, owed]);
+        const v2 = await signed(member, 2, 2, [kept, stopped, owed], v1);
+        const mark = markAfterRead(null, head.roster, v2);
+        // A member's version 3 that names some other version 2, with a share of their own nobody saw.
+        const added = await entryFor(await record(member, '0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d'));
+        const rival = await signed(member, 3, 3, [kept, stopped, owed, added]);
+        expect(() => markAfterRead(mark, head.roster, rival)).toThrow(UNLINKED_LIST);
+        // Only a manager's device repairs it.
+        await expect(repair(rival, mark, [], { by: member })).rejects.toThrow(ONLY_MANAGERS_REPAIR);
+        // `stopped` the server has ended since; `owed` this device ended and still owes the list.
+        const repaired = (await repair(rival, mark, [kept.digest, owed.digest, added.digest], {
+            ended: [{ nodeId: owed.nodeId, grantee: owed.grantee }],
+        }))!;
+        expect(digests(repaired.verified)).toEqual([kept.digest]);
+        // Past the refused one and named after it, so every device goes on from it.
+        expect(repaired.verified.list).toMatchObject({
+            listVersion: 4,
+            previousDigest: rival.digest,
+            writerUserId: manager.userId,
+        });
+        expect(repaired.verified.documentVersion).toBe(4);
+        const stored = { ...repaired.verified, documentVersion: 4 };
+        // This device, one that took the refused list, one that never saw any, and a mark from
+        // before the number was kept (released apps) all take it.
+        markAfterRead(mark, head.roster, stored);
+        markAfterRead(markAfterRead(null, head.roster, rival), head.roster, stored);
+        markAfterRead(null, head.roster, stored);
+        markAfterRead({ seen: mark.seen }, head.roster, stored);
+        expect(repaired.mark.documentVersion).toBe(4);
+        // A list that follows needs none.
+        expect(await repair(stored, repaired.mark, [kept.digest])).toBeNull();
+    });
+
+    it('is repaired after versions nobody saw by someone since removed, never one an older copy explains', async () => {
+        const kept = await entryFor(await record(member));
+        const v1 = await signed(member, 1, 1, [kept]);
+        const mark = markAfterRead(null, before.roster, v1);
+        const v2 = await signed(leaver, 2, 2, [kept], v1);
+        const v3 = await signed(leaver, 3, 3, [kept], v2);
+        expect(() => markAfterRead(mark, head.roster, v3)).toThrow(GAP_WRITER_LEFT);
+        expect(digests((await repair(v3, mark, [kept.digest]))!.verified)).toEqual([kept.digest]);
+        // A replay of the list this device saw before, at its own number or one before it.
+        const v4 = await signed(manager, 4, 4, [kept], v3);
+        const now = markAfterRead(markAfterRead(null, head.roster, v3), head.roster, v4);
+        for (const replay of [v3, { ...v1, documentVersion: 4 }, { ...v1, documentVersion: 1 }]) {
+            expect(() => markAfterRead(now, head.roster, replay)).toThrow(OLDER_LIST);
+            await expect(repair(replay, now, [kept.digest])).rejects.toThrow(OLDER_LIST);
+        }
+        // Another list at a version this device saw, under a later number: written out of turn.
+        const again = await signed(member, 4, 5, [kept], v3);
+        expect(() => markAfterRead(now, head.roster, again)).toThrow(UNLINKED_LIST);
+        // A mark from before the number was kept can't tell the two apart, and takes neither.
+        expect(() => markAfterRead({ seen: now.seen }, head.roster, again)).toThrow(OLDER_LIST);
+        // Nor does such a mark take an older copy the server serves under that copy's own lower
+        // number, which no longer reaches the rows that refuse it: written by someone still here,
+        // or by someone since marked left.
+        for (const replay of [
+            { ...v1, documentVersion: 1 },
+            { ...(await signed(leaver, 1, 1, [kept])), documentVersion: 1 },
+        ])
+            expect(() => markAfterRead({ seen: now.seen }, head.roster, replay)).toThrow(
+                OLDER_LIST,
+            );
+        // With no record digests in the mark there is nothing to repair it by.
+        const bare = { seen: now.seen.map(([r, l, d]) => [r, l, d, null]), documentVersion: 4 };
+        expect(await repair(again, bare as FamilySharesMark, [kept.digest])).toBeNull();
+    });
+
+    it('takes a list as far above its document’s number as the limit, and repairs one further, also where a device took it', async () => {
+        const kept = await entryFor(await record(member));
+        const v1 = await signed(member, 1, 1, [kept]);
+        const mark = markAfterRead(null, head.roster, v1);
+        // Exactly at the limit: taken, and the next honest version too, as the number moves with it.
+        const at = await signed(member, 2 + LIST_VERSIONS_AHEAD, 2, [kept], v1);
+        const atLimit = markAfterRead(mark, head.roster, at);
+        const next = await signed(member, 3 + LIST_VERSIONS_AHEAD, 3, [kept], at);
+        markAfterRead(atLimit, head.roster, next);
+        // One above it, and 2^52 - 1: refused as out of turn, with or without a mark.
+        for (const version of [3 + LIST_VERSIONS_AHEAD, 2 ** 52 - 1]) {
+            const above = await signed(member, version, 2, [kept], v1);
+            expect(() => markAfterRead(mark, head.roster, above)).toThrow(UNLINKED_LIST);
+            expect(() => markAfterRead(null, head.roster, above)).toThrow(UNLINKED_LIST);
+            const repaired = (await repair(above, mark, [kept.digest]))!;
+            // Within the limit of the document it goes in: never one that needs repairing again.
+            expect(repaired.verified.list.listVersion).toBe(3);
+            const stored = { ...repaired.verified, documentVersion: 3 };
+            markAfterRead(mark, head.roster, stored);
+            // A released app took the planted list as its newest, with no number in its mark. Where
+            // the row is in reach of the repaired list's number it can't tell that list from an
+            // older copy, and refuses it as one; beyond reach it has nothing to judge by, and takes
+            // none: a manager's device repairs from there.
+            const took = { seen: [[3, version, above.digest, [kept.digest]]] } as FamilySharesMark;
+            expect(() => markAfterRead(took, head.roster, stored)).toThrow(
+                version === 2 ** 52 - 1 ? UNLINKED_LIST : OLDER_LIST,
+            );
+            const fromTook = (await repair(above, took, [kept.digest]))!;
+            expect(fromTook.verified.list.listVersion).toBe(3);
+            // The repairing device's own mark goes on from it, the planted row gone.
+            expect(fromTook.mark.seen.map((row) => row[1])).toEqual([3]);
+        }
+    });
+
+    it('stays within the limit after a server went back to a backup', async () => {
+        const kept = await entryFor(await record(member));
+        // This device saw version 8 at document 8; the server went back to document 5, version 5.
+        const v8 = await signed(member, 8, 8, [kept]);
+        const mark = markAfterRead(null, head.roster, v8);
+        // A list that doesn't read there is replaced past both, and the replacement is in reach.
+        const replaced = await replaceFamilyShares({
+            chain: head,
+            workspaceId: AREA,
+            mark,
+            served: { version: 5, envelope: new Uint8Array(8) },
+            writerUserId: manager.userId,
+            signer: manager.signer,
+            signerMlDsaPublicKey: manager.mlDsaPublicKey,
+        });
+        expect(replaced.verified.list.listVersion).toBe(9);
+        const nine = { ...replaced.verified, documentVersion: 6 };
+        const after = markAfterRead(mark, head.roster, nine);
+        // One written out of turn after it is repaired within the limit too.
+        const rival = await signed(member, 10, 7, [kept]);
+        expect(() => markAfterRead(after, head.roster, rival)).toThrow(UNLINKED_LIST);
+        const repaired = (await repair(rival, after, [kept.digest]))!;
+        expect(repaired.verified.list.listVersion).toBe(11);
+        markAfterRead(after, head.roster, { ...repaired.verified, documentVersion: 8 });
     });
 });

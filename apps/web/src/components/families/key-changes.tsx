@@ -39,7 +39,11 @@ export function KeyChangeNotice({
         areas.find((area) => area.workspaceId === workspaceId)?.name ?? 'A family folder';
     const running = areas.filter((area) => area.view.rotation !== null);
     // What only a manager can put right is said to managers alone.
-    const failed = walks.filter((walk) => walk.error !== null && (manager || !walk.unopened));
+    const failed = walks.filter(
+        (walk) => walk.error !== null && !walk.waiting && (manager || !walk.unopened),
+    );
+    // Items with a share or link wait for the folder's list: said with the walk, as what comes next.
+    const waiting = walks.find((walk) => walk.waiting)?.error ?? null;
     const done = walks.reduce((sum, walk) => sum + walk.done, 0);
     return (
         <>
@@ -52,7 +56,7 @@ export function KeyChangeNotice({
                             : `${running.length} folders are getting new keys.`}{' '}
                         {done > 0 ? `${done} ${done === 1 ? 'item' : 'items'} done so far. ` : ''}
                         Everything stays readable meanwhile; an upload to a folder waits until its
-                        new keys reach it.
+                        new keys reach it.{waiting ? ` ${waiting}` : ''}
                     </AlertDescription>
                 </Alert>
             )}

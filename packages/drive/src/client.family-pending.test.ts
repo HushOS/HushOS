@@ -78,7 +78,11 @@ function harness(start: Entry[]) {
     const rpc = (async (operation: string, input: Record<string, unknown>) => {
         switch (operation) {
             case 'driveOpenDocument':
-                return { document: JSON.parse(input.envelope as string), workspaceKeyVersion: 1 };
+                return {
+                    document: JSON.parse(input.envelope as string),
+                    workspaceKeyVersion: 1,
+                    version: input.version,
+                };
             case 'familySharesCheck': {
                 const document = input.document as { entries: Entry[] } | null;
                 return {
@@ -420,7 +424,7 @@ describe('what a key change reports carrying', () => {
         const rpc = (async (operation: string, input: Record<string, unknown>) => {
             switch (operation) {
                 case 'driveOpenDocument':
-                    return { document: null, workspaceKeyVersion: 1 };
+                    return { document: null, workspaceKeyVersion: 1, version: input.version };
                 case 'driveRotateNodes': {
                     const nodes = input.nodes as { id: string }[];
                     return {
@@ -510,6 +514,7 @@ describe('what a key change reports carrying', () => {
                     return {
                         document: JSON.parse(input.envelope as string),
                         workspaceKeyVersion: 1,
+                        version: input.version,
                     };
                 case 'driveRotateNodes': {
                     // The worker carries what the list it was handed holds, and ends the rest.

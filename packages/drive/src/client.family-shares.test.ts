@@ -1,5 +1,6 @@
 import {
     OLDER_LIST,
+    UNLINKED_LIST,
     shareRecordStatement,
     type FamilySharesMark,
 } from '@hushos/crypto/family-shares';
@@ -8,6 +9,7 @@ import type { DriveApi } from './api';
 import { DriveApiError } from './api';
 import {
     FAMILY_SHARES_DOCUMENT,
+    RotationWaitsError,
     createDriveClient,
     mergeFamilyEntries,
     type FamilyCarried,
@@ -90,7 +92,11 @@ function harness(
         calls.push(operation);
         switch (operation) {
             case 'driveOpenDocument':
-                return { document: JSON.parse(input.envelope as string), workspaceKeyVersion: 1 };
+                return {
+                    document: JSON.parse(input.envelope as string),
+                    workspaceKeyVersion: 1,
+                    version: input.version,
+                };
             case 'familySharesCheck': {
                 const document = input.document as { entries: Entry[] } | null;
                 return {
@@ -367,7 +373,11 @@ describe('a family folder’s walk and its list', () => {
             switch (operation) {
                 case 'driveOpenDocument':
                     if (!options.opens) throw new Error('This document could not be opened.');
-                    return { document: { opened: true }, workspaceKeyVersion: 1 };
+                    return {
+                        document: { opened: true },
+                        workspaceKeyVersion: 1,
+                        version: input.version,
+                    };
                 case 'driveRotateNodes':
                     sent.push(input.familyShares as Record<string, unknown>);
                     return {
@@ -510,15 +520,21 @@ describe('a family folder’s walk and its list', () => {
  */
 describe('a walk of several batches', () => {
     const row = (list: number) => [1, list, `v${list}`, []] as const;
-    const at = (list: number) => ({ seen: [row(list)] }) as unknown as FamilySharesMark;
+    const at = (list: number) =>
+        ({ seen: [row(list)], documentVersion: list }) as unknown as FamilySharesMark;
     function walk(options: {
         pages: number;
         version: (read: number) => number;
         batch: (n: number) => Record<string, unknown>;
         refuse?: (version: number) => string | null;
         onWork?: () => void;
+        /* Pages whose item has a share. */
+        shared?: number[];
+        mark?: FamilySharesMark;
     }) {
-        let stored = at(10);
+        let stored = options.mark ?? at(10);
+        const sent: string[] = [];
+        const rotated = new Set<string>();
         let reads = 0;
         let page = 0;
         const judged: unknown[] = [];
@@ -528,7 +544,11 @@ describe('a walk of several batches', () => {
         const rpc = (async (operation: string, input: Record<string, unknown>) => {
             switch (operation) {
                 case 'driveOpenDocument':
-                    return { document: { version: input.version }, workspaceKeyVersion: 1 };
+                    return {
+                        document: { version: input.version },
+                        workspaceKeyVersion: 1,
+                        version: input.version,
+                    };
                 case 'familySharesCheck': {
                     const { version } = input.document as { version: number };
                     checked.push({ version, mark: input.mark });
@@ -537,8 +557,9 @@ describe('a walk of several batches', () => {
                     return { list: null, mark: input.mark };
                 }
                 case 'driveRotateNodes': {
-                    const family = input.familyShares as { mark: unknown };
-                    judged.push(family.mark);
+                    const family = input.familyShares as { mark: unknown } | undefined;
+                    if (family) judged.push(family.mark);
+                    for (const n of input.nodes as { id: string }[]) sent.push(n.id);
                     return {
                         nodes: (input.nodes as { id: string }[]).map((n) => ({
                             id: n.id,
@@ -584,31 +605,40 @@ describe('a walk of several batches', () => {
             },
             rotationWork: async () => {
                 order.push('work');
-                if (page === options.pages) return { done: true, nodes: [], nextCursor: null };
+                if (page === options.pages) {
+                    // What the walk left is listed again, as the server does until it is re-keyed.
+                    const left = Array.from({ length: page }, (_, n) => n + 1).filter(
+                        (n) => !rotated.has(`n${n}`),
+                    );
+                    if (left.length === 0) return { done: true, nodes: [], nextCursor: null };
+                    return { done: false, nodes: left.map(nodeAt), nextCursor: null };
+                }
                 page++;
-                return {
-                    done: false,
-                    nodes: [
-                        {
-                            id: `n${page}`,
-                            workspaceId: WS,
-                            parentId: null,
-                            kind: 'file',
-                            keyEpoch: 1,
-                            parentKeyEpoch: 1,
-                            changeSeq: 1,
-                            versions: [],
-                            shares: [],
-                            links: [],
-                        },
-                    ],
-                    nextCursor: 'next',
-                };
+                return { done: false, nodes: [nodeAt(page)], nextCursor: 'next' };
             },
-            rotateNodes: async (_ws: string, _root: string, part: { id: string }[]) => ({
-                results: part.map((n) => ({ id: n.id, status: 'ok' })),
-            }),
+            // Nothing kept by the server to try before what is left is called late.
+            kept: async () => ({ items: [], nextCursor: null }),
+            rotateNodes: async (_ws: string, _root: string, part: { id: string }[]) => {
+                for (const n of part) rotated.add(n.id);
+                return { results: part.map((n) => ({ id: n.id, status: 'ok' })) };
+            },
         } as unknown as DriveApi;
+        function nodeAt(at: number) {
+            return {
+                id: `n${at}`,
+                workspaceId: WS,
+                parentId: null,
+                kind: 'file',
+                keyEpoch: 1,
+                parentKeyEpoch: 1,
+                changeSeq: 1,
+                versions: [],
+                shares: options.shared?.includes(at)
+                    ? [{ id: `s${at}`, granteeUserId: GRANTEE, grantee: {} }]
+                    : [],
+                links: [],
+            };
+        }
         const client = createDriveClient(rpc, api, {
             signers: async () => ({}) as never,
             rotationTrust: async () => ({}) as never,
@@ -626,7 +656,7 @@ describe('a walk of several batches', () => {
                 kind: 'file',
                 parentId: null,
             } as never);
-        return { run, judged, checked, puts, order, stored: () => stored };
+        return { run, judged, checked, puts, order, sent, stored: () => stored };
     }
 
     test('judges every batch by the mark the walk began with, however far it has moved since', async () => {
@@ -662,6 +692,40 @@ describe('a walk of several batches', () => {
         });
         await expect(h.run()).rejects.toThrow(OLDER_LIST);
         expect(h.judged).toHaveLength(1);
+    });
+
+    test('while the list waits to be put right, gives new keys to all but the items with a share, and fails nothing', async () => {
+        const h = walk({
+            pages: 3,
+            version: () => 11,
+            batch: () => ({}),
+            refuse: () => UNLINKED_LIST,
+            shared: [2],
+        });
+        const waits = await h.run().catch((error: unknown) => error);
+        expect(waits).toBeInstanceOf(RotationWaitsError);
+        // This person doesn't manage the family (no `live`): a manager's device finishes it.
+        expect((waits as RotationWaitsError).here).toBe(false);
+        // True on this device whether a manager's repairs the list or just finishes the change.
+        expect((waits as RotationWaitsError).message).toBe(
+            'A manager’s device gives the shared items their new keys. Until the family’s list of shares is written again, this device can’t share from this folder or end a share in it. A manager can, from their device.',
+        );
+        expect(h.sent).toEqual(['n1', 'n3']);
+        // Nothing judged by a list this device refused, and its mark stays where it was.
+        expect(h.stored()).toEqual(at(10));
+    });
+
+    test('a mark from before the document’s number was kept waits at an older list, rather than stopping', async () => {
+        const h = walk({
+            pages: 2,
+            version: () => 9,
+            batch: () => ({}),
+            refuse: () => OLDER_LIST,
+            shared: [1],
+            mark: { seen: [row(10)] } as unknown as FamilySharesMark,
+        });
+        await expect(h.run()).rejects.toThrow(RotationWaitsError);
+        expect(h.sent).toEqual(['n2']);
     });
 
     test('reads the list after each page of work, the first included: what the page holds was listed by then', async () => {

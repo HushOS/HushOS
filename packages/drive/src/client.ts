@@ -16,9 +16,8 @@ import type {
 import { checkName, DRIVE_ENVELOPE_SUITE } from '@hushos/crypto/drive';
 import { newId } from '@hushos/crypto/ids';
 import {
-    GAP_WRITER_LEFT,
     OLDER_LIST,
-    UNLINKED_LIST,
+    REPAIRABLE_LISTS,
     UNREADABLE_LIST,
     type CarryReason,
 } from '@hushos/crypto/family-shares';
@@ -447,7 +446,17 @@ export type FamilySharing = {
      */
     readPending?(workspaceId: string): FamilyPair[];
     writePending?(workspaceId: string, pairs: FamilyPair[]): void;
+    /*
+     * The folder's shares and links as the server lists them for someone who manages the family:
+     * what a repaired list may still hold (`repairList`). Refused to anyone else, whose device
+     * leaves the repair to a manager's.
+     */
+    live?(workspaceId: string): Promise<FamilyLive[]>;
+    /* This device repaired the folder's list, and these, still live, are not on it: a key change will end them. */
+    onRepaired?(workspaceId: string, ending: FamilyPair[]): void;
 };
+/* A live share or link: the record it was made with, null for one that has none. */
+export type FamilyLive = FamilyPair & { statement: string | null };
 /* A share's or link's item and recipient (a user id, or `link:<linkId>`): what the list ends it by. */
 export type FamilyPair = { nodeId: string; grantee: string };
 /* What a key change did with a family folder's shares and links: kept, ended, and kept but made by people now removed. */
@@ -459,8 +468,11 @@ export type FamilyCarried = {
     listUnchecked?: true;
 };
 export const FAMILY_SHARES_DOCUMENT = 'family-shares';
-/* Lists this device refuses against its mark: a replay, or one that doesn't follow what it saw. */
-const REFUSED_LISTS: ReadonlySet<string> = new Set([OLDER_LIST, UNLINKED_LIST, GAP_WRITER_LEFT]);
+/* A list is repaired, or read again, this often before this device goes on without it. */
+const LIST_TRIES = 3;
+/* A list refused against this device's mark as one a manager's device repairs (@hushos/crypto family-shares.ts). */
+const repairable = (error: unknown) =>
+    error instanceof Error && REPAIRABLE_LISTS.has(error.message);
 /* A family folder's share reached through this account's own client: its folder isn't open here. */
 const FAMILY_FOLDER_CLOSED = 'This family folder isn’t open here any more. Open the family again.';
 /* What a walk's batch hands over of a family folder's list: the mark after reading it, or an empty list to put back. */
@@ -607,6 +619,15 @@ export function mergeFamilyEntries(
         a.digest < b.digest ? -1 : a.digest > b.digest ? 1 : 0,
     );
 }
+const holdsGrants = (node: { shares: readonly unknown[]; links: readonly unknown[] }) =>
+    node.shares.length > 0 || node.links.length > 0;
+/* Whose device puts a family folder's list right, while items wait for it. */
+type ListWaits = 'here' | 'manager' | null;
+/*
+ * `endUnvouched`: a share or link the family folder's list can't be asked about ends, instead of
+ * its item waiting for the list: only for a removal, which can't start until the change is over.
+ */
+export type WalkOptions = { endUnvouched?: boolean };
 const samePair = (a: FamilyPair, b: FamilyPair) => a.nodeId === b.nodeId && a.grantee === b.grantee;
 
 export function deferChildren<T extends { id: string; parentId: string | null }>(nodes: T[]): T[] {
@@ -634,6 +655,25 @@ export class RotationRefusedError extends Error {
     override name = 'RotationRefusedError';
     constructor(cause: Error) {
         super(cause.message, { cause });
+    }
+}
+
+/*
+ * A key change that gave new keys to everything it could, but for items with a share or link: those
+ * wait for the family folder's list of shares, which only a manager's device can put right. `here`:
+ * this device can, but someone else's writes kept coming first. Nothing failed, and nothing of it
+ * ended: the change goes on from here the next time it is walked. Elsewhere the words hold whether
+ * a manager's device repairs the list or, having read it as fine, just finishes the change: this
+ * device goes on refusing the list until it is written again, and lists nothing meanwhile.
+ */
+export class RotationWaitsError extends Error {
+    override name = 'RotationWaitsError';
+    constructor(readonly here: boolean) {
+        super(
+            here
+                ? 'HushOS finishes it on this device the next time it checks the family.'
+                : 'A manager’s device gives the shared items their new keys. Until the family’s list of shares is written again, this device can’t share from this folder or end a share in it. A manager can, from their device.',
+        );
     }
 }
 
@@ -752,6 +792,7 @@ const SEALS: ReadonlySet<string> = new Set([
     'driveSealMetadata',
     'driveSealReport',
     'driveSealShare',
+    'familySharesRepair',
     'familySharesSign',
 ]);
 /*
@@ -4219,7 +4260,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // Started: a client without the folder open leaves the walk to the family's next check,
         // where any member's device walks a running key change (lib/groups/walks.ts).
         if (workspace?.workspaceId !== ws) return 'busy';
-        await walkRotation({ nodeId, targetEpoch: rotation.targetEpoch });
+        try {
+            await walkRotation({ nodeId, targetEpoch: rotation.targetEpoch });
+        } catch (error) {
+            // Still running, and taken up again as any key change left part way is.
+            if (error instanceof RotationWaitsError) return 'busy';
+            throw error;
+        }
         return 'rekeyed';
     }
     /* Every item of a family folder still due for new keys, in turn (a manager's device). */
@@ -4235,41 +4282,138 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
 
     /*
-     * A family folder's list of shares (docs/family-sharing-design.md 3):
-     * read, opened under the folder's key, checked against the family's
-     * member list (which moves this device's mark), and with `change` made,
-     * signed by this account and put back, merged three ways on a refused
-     * write as the tag list is.
+     * A family folder's list of shares (docs/family-sharing-design.md 3): read, opened under the
+     * folder's key and checked against the family's member list and this device's mark. One that
+     * doesn't follow what this device saw is repaired first where this person manages the family
+     * (`repairList`), and read again. `refused` is why it isn't to be gone by, when it isn't;
+     * a list that doesn't open says so there too.
      */
-    async function familyList(ws: string, keep = true) {
+    async function readList(ws: string) {
         const family = options.familyShares;
         if (!family) throw new Error('Sharing isn’t available here.');
-        const rosters = await family.rosters();
-        const { document } = await api.document(ws, FAMILY_SHARES_DOCUMENT);
-        const opened = document
-            ? (
-                  await rpc('driveOpenDocument', {
-                      workspaceId: ws,
-                      kind: FAMILY_SHARES_DOCUMENT,
-                      version: document.version,
-                      envelope: document.envelope,
-                  })
-              ).document
-            : null;
-        const checked = await rpc('familySharesCheck', {
-            workspaceId: ws,
-            document: opened,
-            rosters,
-            mark: family.readMark(ws),
-        });
-        if (keep) family.writeMark(ws, checked.mark);
+        // Whether this device repaired it, or could have but for a write that came first.
+        let here = false;
+        for (let tries = 1; ; tries++) {
+            const rosters = await family.rosters();
+            const { document } = await api.document(ws, FAMILY_SHARES_DOCUMENT);
+            const read = {
+                rosters,
+                document,
+                opened: null as unknown,
+                /* The number it opened under, which the envelope is sealed to: never the server's word. */
+                documentVersion: null as number | null,
+            };
+            let checked: CryptoResults['familySharesCheck'] | undefined;
+            let refused: unknown;
+            try {
+                if (document) {
+                    const opened = await rpc('driveOpenDocument', {
+                        workspaceId: ws,
+                        kind: FAMILY_SHARES_DOCUMENT,
+                        version: document.version,
+                        envelope: document.envelope,
+                    });
+                    read.opened = opened.document;
+                    read.documentVersion = opened.version;
+                }
+                checked = await rpc('familySharesCheck', {
+                    workspaceId: ws,
+                    document: read.opened,
+                    documentVersion: read.documentVersion,
+                    rosters,
+                    mark: family.readMark(ws),
+                });
+            } catch (error) {
+                refused = error;
+            }
+            if (checked) return { ...read, checked, refused, here };
+            if (!repairable(refused) || tries > LIST_TRIES)
+                return { ...read, checked, refused, here };
+            if (!(await repairList(ws, read))) return { ...read, checked, refused, here };
+            here = true;
+        }
+    }
+    /*
+     * The next version of a list someone wrote out of turn, by a manager's device: the entries on it
+     * that this device also saw before and that the server still lists as live, less what this device
+     * ended itself (`familySharesRepair` in the worker). True once it is stored, or another write
+     * came first; false where this device can't: the person doesn't manage the family, the mark
+     * holds nothing to go by, or a request failed.
+     */
+    async function repairList(
+        ws: string,
+        read: { rosters: string[]; opened: unknown; documentVersion: number | null },
+    ): Promise<boolean> {
+        const family = options.familyShares!;
+        if (!family.live || read.documentVersion === null) return false;
+        try {
+            // After the list: a share made since is live and not on it, never the other way round.
+            const live = await Promise.all(
+                (await family.live(ws)).map(async ({ statement, ...pair }) => ({
+                    pair,
+                    digest: statement === null ? null : await recordDigest(statement),
+                })),
+            );
+            const ended = family.readPending?.(ws) ?? [];
+            const repaired = await rpc('familySharesRepair', {
+                workspaceId: ws,
+                current: read.opened,
+                documentVersion: read.documentVersion,
+                rosters: read.rosters,
+                mark: family.readMark(ws),
+                live: live.flatMap(({ digest }) => (digest === null ? [] : [digest])),
+                ended,
+            });
+            if (!repaired) return false;
+            const { envelope, workspaceKeyVersion } = await rpc('driveSealDocument', {
+                workspaceId: ws,
+                kind: FAMILY_SHARES_DOCUMENT,
+                version: read.documentVersion + 1,
+                document: repaired.document,
+            });
+            await api.putDocument(ws, FAMILY_SHARES_DOCUMENT, {
+                version: read.documentVersion,
+                envelope,
+                keyVersion: workspaceKeyVersion,
+            });
+            family.writeMark(ws, repaired.mark);
+            const kept = new Set(repaired.kept);
+            const ending = live.flatMap(({ pair, digest }) =>
+                (digest !== null && kept.has(digest)) || ended.some((at) => samePair(at, pair))
+                    ? []
+                    : [pair],
+            );
+            if (ending.length > 0) family.onRepaired?.(ws, ending);
+            return true;
+        } catch (error) {
+            return error instanceof DriveApiError && error.code === 'stale';
+        }
+    }
+    /*
+     * The list as an edit goes by it: one refused, or that doesn't open, throws. Checking it moves
+     * this device's mark, and the entries are merged three ways on a refused write as the tag list is.
+     */
+    async function familyList(ws: string, keep = true) {
+        const { checked, refused, rosters, opened, documentVersion } = await readList(ws);
+        if (!checked) throw refused;
+        if (keep) options.familyShares!.writeMark(ws, checked.mark);
         return {
             checked,
             rosters,
             opened,
-            version: document?.version ?? 0,
+            documentVersion,
+            version: documentVersion ?? 0,
             entries: checked.list?.entries ?? [],
         };
+    }
+    /*
+     * The folder's list read, checked and, where this person manages the family, repaired, with
+     * this device's mark moved to it: before a member list change seals it again with the folder's
+     * new key, so that change can vouch for the top folder's shares by it. What fails is left to
+     * that change, which ends what it can't vouch for, never refused for it.
+     */
+    async function settleFamilyList(ws: string) {
+        await familyList(ws).catch(() => {});
     }
     /*
      * The folder's list read and checked, and this device's mark as it would be having seen it, kept
@@ -4287,7 +4431,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return {
             /* The member list version it was checked under: null with no list, and so nothing seen. */
             rosterVersion: list ? (seen.at(-1)?.[0] ?? null) : null,
-            keep: () => options.familyShares!.writeMark(ws, { seen }, true),
+            // With the document's number it was read at: the rows and the number go together.
+            keep: () => options.familyShares!.writeMark(ws, { ...mark, seen }, true),
         };
     }
     /*
@@ -4338,6 +4483,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const signed = await rpc('familySharesSign', {
                 workspaceId: ws,
                 current: current.opened,
+                documentVersion: current.documentVersion,
                 rosters: current.rosters,
                 entries,
                 mark: options.familyShares!.readMark(ws),
@@ -4673,6 +4819,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         kind: 'folder' | 'file',
         rootParentId: string | null,
         onProgress?: (done: number) => void,
+        walk: WalkOptions = {},
     ) {
         // The root's own chain must be open: its parent key is what the new root key wraps under.
         if (kind === 'folder') await listFolder(rootId);
@@ -4693,7 +4840,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // the list just read, and judged by that, a list that skipped versions this device never
         // saw would look unbroken from the second batch on, and carry what the first one refused.
         const mark = group && options.familyShares ? options.familyShares.readMark(ws) : null;
-        let family: Awaited<ReturnType<typeof familyCarryInput>> | null = null;
+        let family: NonNullable<Awaited<ReturnType<typeof familyCarryInput>>['carry']> | null =
+            null;
+        // Items with a share or link that wait for the folder's list to be put right, and by whom.
+        let waits: ListWaits = null;
         const carriedReport: FamilyCarried = { carried: 0, ended: 0, fromRemoved: 0 };
         // Whether this walk already put back the empty list a batch made for an unreadable one.
         let listPutBack = false;
@@ -4718,6 +4868,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             pages = createWalkPages(rootId);
             listed.clear();
             notCarried = shared = false;
+            waits = null;
             return true;
         }
         for (;;) {
@@ -4777,16 +4928,25 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 if (pages.end() && !(await withKept())) break;
                 continue;
             }
-            if (group && options.familyShares) family = await familyCarryInput(ws, mark);
+            let held: ListWaits = null;
+            let unvouched = false;
+            if (group && options.familyShares) {
+                const list = await familyCarryInput(ws, mark, walk.endUnvouched === true);
+                family = list.carry ?? null;
+                held = list.waits ?? null;
+                unvouched = list.unvouched === true;
+            }
             // A family folder's walk refuses any share or link the server lists on a node, the
             // walker's own included (design 3.4): none is made there, so none is sealed again or
             // filtered down to the ledger's and the rest left to close. The worker and the core
             // refuse such a node alike; this one never reaches the worker.
-            // Without the family's sharing at hand, a node with any is left for the worker to
-            // refuse, as before family sharing.
-            const sending =
-                group && !family ? open.filter((n) => !n.shares.length && !n.links.length) : open;
-            if (sending.length < open.length) shared = true;
+            // Without the family's sharing at hand, or while its list waits to be put right, a node
+            // with any stays as it is.
+            const sending = group && !family ? open.filter((n) => !holdsGrants(n)) : open;
+            if (sending.length < open.length) {
+                if (held) waits = held;
+                else shared = true;
+            } else if (family) waits = null;
             const input = {
                 workspaceId: ws,
                 targetEpoch,
@@ -5042,13 +5202,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             }
             if (behind) continue;
             // The mark moves after every batch the server took; an empty list is put back once only.
-            if (listAfter && kept.size > 0)
+            if (listAfter && kept.size > 0 && !unvouched)
                 listPutBack = (await keepListAfter(ws, listAfter, listPutBack)) || listPutBack;
             done += applied;
             onProgress?.(done);
             pages.walked(work, kept);
             if (pages.end() && !(await withKept())) break;
         }
+        if (pages.end() === 'late' && waits && !shared && !notCarried)
+            throw new RotationWaitsError(waits === 'here');
         if (pages.end() === 'late')
             throw new Error(
                 shared
@@ -5061,7 +5223,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         openedNodes.clear();
         // Never more from removed people than were carried, whatever a partial batch counted twice.
         carriedReport.fromRemoved = Math.min(carriedReport.fromRemoved, carriedReport.carried);
-        if (family && (carriedReport.carried || carriedReport.ended))
+        if (carriedReport.carried || carriedReport.ended)
             options.familyShares?.onCarried?.(carriedReport);
         if (pages.end()) throw new RotationUnopenedError(pages.unopened());
         return { rotated: done };
@@ -5070,47 +5232,49 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * What a family folder's walk carries shares by: the folder's list as it opens under the
      * folder's key now (the roster that started the walk carried it), the family's member lists,
      * and the mark the walk judges by. The list is checked against the newest mark too, which this
-     * walk's earlier batches or an edit here may have moved since: one older than that, or that
-     * does not follow it, stops the walk with nothing ended.
+     * walk's earlier batches or an edit here may have moved since. One that doesn't follow it is
+     * repaired (`readList`) before anything is judged by it: until a list that does is stored, an
+     * item with a share or link waits (`waits`), since a share sealed again by a list nobody else
+     * has could be missing from the next one. One older than the mark stops the walk with nothing
+     * ended, unless the mark is from before it kept the document's number, and so can't tell an
+     * older copy from a list written out of turn: then those items wait for another device.
+     * `endUnvouched`: nothing waits and nothing stops, for a removal that has to finish this change
+     * first. What the list can't vouch for ends instead, and the list is left as it is.
      */
-    async function familyCarryInput(ws: string, mark: FamilySharesMark | null) {
+    async function familyCarryInput(
+        ws: string,
+        mark: FamilySharesMark | null,
+        endUnvouched: boolean,
+    ) {
         const family = options.familyShares!;
-        const rosters = await family.rosters();
-        const { document } = await api.document(ws, FAMILY_SHARES_DOCUMENT);
-        // A list that does not open goes to the worker as such: the walk then carries no share or
-        // link, and puts an empty list back (keepListAfter), rather than stopping every time.
-        const opened = document
-            ? await rpc('driveOpenDocument', {
-                  workspaceId: ws,
-                  kind: FAMILY_SHARES_DOCUMENT,
-                  version: document.version,
-                  envelope: document.envelope,
-              }).then(
-                  (result) => result.document,
-                  () => UNREADABLE_LIST,
-              )
-            : null;
         const newest = family.readMark(ws);
-        let judgedBy = mark;
-        try {
-            await rpc('familySharesCheck', {
-                workspaceId: ws,
-                document: opened,
-                rosters,
-                mark: newest,
-            });
-        } catch (error) {
-            if (error instanceof Error && REFUSED_LISTS.has(error.message)) throw error;
-            // One that does not read or verify is the worker's to answer: it ends what it judges,
-            // whatever the mark, and the empty list it makes must follow the newest this device
-            // saw, or this device would refuse it as older.
-            judgedBy = newest;
+        const { checked, refused, here, rosters, document, opened, documentVersion } =
+            await readList(ws);
+        const served = document ? { version: document.version, envelope: document.envelope } : null;
+        const older = refused instanceof Error && refused.message === OLDER_LIST;
+        if (endUnvouched && (older || repairable(refused)))
+            return {
+                carry: { document: UNREADABLE_LIST, served, rosters, mark: newest },
+                unvouched: true,
+            };
+        if (repairable(refused)) return { waits: here ? ('here' as const) : ('manager' as const) };
+        if (older) {
+            if (newest && newest.documentVersion === undefined)
+                return { waits: 'manager' as const };
+            throw refused;
         }
         return {
-            document: opened,
-            served: document ? { version: document.version, envelope: document.envelope } : null,
-            rosters,
-            mark: judgedBy,
+            carry: {
+                // A list that does not open goes to the worker as such: the walk then carries no share
+                // or link, and puts an empty list back (keepListAfter), rather than stopping every time.
+                document: document && documentVersion === null ? UNREADABLE_LIST : opened,
+                served,
+                rosters,
+                // One that does not read or verify is the worker's to answer: it ends what it judges,
+                // whatever the mark, and the empty list it makes must follow the newest this device
+                // saw, or this device would refuse it as older.
+                mark: checked ? mark : newest,
+            },
         };
     }
     /*
@@ -5221,6 +5385,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function walkRotation(
         pending: { nodeId: string; targetEpoch: number },
         onProgress?: (done: number) => void,
+        walk: WalkOptions = {},
     ) {
         if (!workspace) throw new Error('Open Drive first.');
         const root = await api
@@ -5242,6 +5407,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             kind,
             parentId,
             onProgress,
+            walk,
         );
     }
 
@@ -5715,6 +5881,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         endFamilyGrant,
         retryFamilyRemovals,
         seenFamilyShares,
+        settleFamilyList,
         rekeyItem,
         rekeyDue,
         /* The server's workspace this session: what writes and documents go by. Unset until it answers. */

@@ -23,6 +23,8 @@ const { deviceSession } = await import('@/lib/account/device-session');
 const { authClient } = await import('@/lib/auth/auth-client');
 const {
     carriedWords,
+    endingWords,
+    mergeMarks,
     familySharing,
     LIST_UNCHECKED_WORDS,
     readMark,
@@ -268,6 +270,53 @@ describe('what a key change tells the manager who ran it', () => {
         );
         expect(carriedWords({ carried: 1, ended: 1, fromRemoved: 0 })).toBe(
             '1 share kept. 1 share ended.',
+        );
+    });
+});
+
+describe('a mark and the document’s number', () => {
+    test('is written in one value with its rows, and a row no list could have goes', () => {
+        // Taken by a release that let a list through at a version made up to leave no next one.
+        const took = { seen: [row(2, 2 ** 52 - 1)] } as FamilySharesMark;
+        const now = { seen: [row(2, 4)], documentVersion: 4 } as FamilySharesMark;
+        expect(mergeMarks(took, now)).toEqual({ seen: [row(2, 4)], documentVersion: 4 });
+        expect(mergeMarks(now, took)).toEqual({ seen: [row(2, 4)], documentVersion: 4 });
+        // The number only ever goes up, whichever tab wrote last.
+        expect(mergeMarks(now, { seen: [row(2, 3)], documentVersion: 3 })).toEqual(now);
+        writeMark(USER, WS, now, true);
+        writeMark(USER, WS, { seen: [row(2, 4)], documentVersion: 3 }, true);
+        expect(stored()?.documentVersion).toBe(4);
+    });
+
+    test('keeps its number through a tab of an earlier release writing the mark back without it', () => {
+        writeMark(USER, WS, { seen: [row(2, 4)], documentVersion: 4 }, true);
+        // What such a tab writes: the rows alone.
+        localStorage.setItem(
+            `hushos.family-shares-mark:${USER}:${WS}`,
+            JSON.stringify({ seen: [row(2, 5)] }),
+        );
+        expect(readMark(USER, WS)).toEqual({ seen: [row(2, 5)], documentVersion: 4 });
+        // And it goes at a sign-out like the rest.
+        signedOutElsewhere();
+        expect(localStorage.getItem(`hushos.family-shares-number:${USER}:${WS}`)).toBeNull();
+    });
+});
+
+describe('what a repair of the list tells the manager whose device made it', () => {
+    test('names the items whose shares will end, and nothing when none will', () => {
+        expect(endingWords('Family', [])).toBeNull();
+        expect(endingWords('Family', ['Beach'])).toBe(
+            'The shares of “Beach” in “Family” will end. Share them again if you still need them.',
+        );
+        expect(endingWords('Family', ['Beach', 'Tax', 'Beach'])).toBe(
+            'The shares of “Beach” and “Tax” in “Family” will end. Share them again if you still need them.',
+        );
+        // One this device can't name, or too many to list: said without names.
+        expect(endingWords('Family', ['Beach', null])).toBe(
+            'Some shares in “Family” will end. Share them again if you still need them.',
+        );
+        expect(endingWords(null, ['A', 'B', 'C', 'D'])).toBe(
+            'Some shares will end. Share them again if you still need them.',
         );
     });
 });
