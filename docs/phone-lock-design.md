@@ -7,7 +7,7 @@ A design, with no code behind it yet. It covers four things on the iPhone and on
 - what happens to HushOS in the phone's Files app while that lock is on;
 - a check before the recovery phrase is shown, and the end of Android's retired storage library.
 
-Asked for by the owner on 2026-12-22. Read against the code at `0e23a1387` and against Apple's and Google's documentation the same day (section 11). Paths under `HushOSKit/` are in `apps/ios/Packages/HushOSKit/Sources/`, `App/`, `Files/`, `FilesUI/`, `Share/` in `apps/ios/`, and `data/`, `files/`, `ui/` in `apps/android/app/src/main/kotlin/com/hushos/app/`.
+Asked for by the owner on 2026-12-22, who answered all but one of its questions the same day (section 12). Read against the code at `0e23a1387` and against Apple's and Google's documentation the same day (section 11). Paths under `HushOSKit/` are in `apps/ios/Packages/HushOSKit/Sources/`, `App/`, `Files/`, `FilesUI/`, `Share/` in `apps/ios/`, and `data/`, `files/`, `ui/` in `apps/android/app/src/main/kotlin/com/hushos/app/`.
 
 ## 1. The short answers
 
@@ -143,7 +143,7 @@ So someone who gets the readable half can ask the server for what the server its
 
 - **iPhone:** a keychain item with `.userPresence` and `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly`. Face ID or Touch ID, or the passcode. Apple documents that adding or removing a finger, or setting up Face ID again, doesn't disturb it, and that **turning the passcode off deletes it**.
 - **Android 11 and later:** a Keystore AES key that needs a check for every use, by a strong biometric or the phone's PIN, pattern or password, together with `BiometricPrompt` and its `CryptoObject`. Because the PIN counts, new or removed fingerprints don't invalidate it. **Removing the screen lock does, for good.** Phones whose face unlock isn't class 3 ask for the fingerprint or the PIN. The system's own prompt class is enough, so no new library is needed.
-- **Android 10:** no App lock. There the Keystore can't accept "finger or PIN" for a single use, only a key that opens for some seconds after any unlock of the phone, which is a weaker promise under the same name.
+- **Android 10:** HushOS stops supporting it (section 13). There the Keystore can't accept "finger or PIN" for a single use, only a key that opens for some seconds after any unlock of the phone, a weaker promise under the same name.
 
 The lock's state is never a separate yes or no that could disagree with the keys. If the unguarded item is there, the lock is off. If only the guarded one is, it is on. Turning it on writes the guarded one first and deletes the other last; turning it off does the reverse, after a check.
 
@@ -321,7 +321,9 @@ Each fails without its change.
 
 Google's biometric guide contradicts itself on using a PIN with a crypto object: one note says no, its section on per-use keys says yes. The class's own reference says yes from Android 11, and that is what this plan uses.
 
-## 12. For the owner to decide
+## 12. The owner's decisions
+
+Answered on 2026-12-22: 1 to 11 as recommended, except 10. **12 is open**: no build goes on a real iPhone until it is answered.
 
 1. **Seal files kept on the phone, for everyone, with no setting?** Recommended: yes. Nothing stops working, in Files either. It adds little until the lock is on, and we say so.
 2. **Delete opened copies when the viewer closes and at every start, instead of after a day?** Recommended: yes. Reopening a file that isn't kept downloads it again.
@@ -332,9 +334,9 @@ Google's biometric guide contradicts itself on using a PIN with a crypto object:
 7. **Leave out "open without asking"?** Recommended: yes. It would make App lock a curtain. The choice is then: lock with Files off, lock with Files asking, or no lock.
 8. **If the iPhone can't do Ask first (E2), ship Off only on both phones?** Recommended: yes, and add it on Android alone only if you prefer the choice there over the two being the same.
 9. **Ask before showing the recovery phrase, always, lock or not?** Recommended: yes, and first, since it is small and stands alone. The web to ask for the password, after it.
-10. **No App lock on Android 10?** Recommended: yes. Its version of the check is weaker, and those phones get everything else here.
+10. **No App lock on Android 10?** Recommended: yes. Decided otherwise: HushOS drops Android 10 (`minSdk` 30) instead of keeping it without a lock. See section 13.
 11. **With App lock on, notifications name nobody and no file?** Recommended: yes. Otherwise the lock hides names that the lock screen shows.
-12. **A real iPhone for the experiments.** Needed before PR 6: either you allow a test build on yours for an hour, or a spare one is used.
+12. **A real iPhone for the experiments.** Open. Needed before PR 6: either you allow a test build on yours for an hour, or a spare one is used.
 
 ## 13. Order of the work
 
@@ -343,7 +345,7 @@ Each PR covers the iPhone and Android together unless it says why not. Nothing i
 | PR  | What                                                                                                                                                                                               | Notes                                                                                                             |
 | --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | 1   | Ask before the recovery phrase                                                                                                                                                                     | Small. Nothing on disk changes                                                                                    |
-| 2   | The stores: Android off security-crypto, the iPhone's and the Mac's device item split in two                                                                                                       | **The riskiest step**, below. Released on its own, ahead of the rest                                              |
+| 2   | The stores: Android off security-crypto, the iPhone's and the Mac's device item split in two                                                                                                       | **The riskiest step**, below. Released on its own, ahead of the rest, with Android 10 dropped just before it      |
 | 3   | Core: the kept key, cards, sealing on the phone, the reader over a file, sealing the account key under a given device key                                                                          | Rust only: no app calls it yet, so there is nothing to ship together                                              |
 | 4   | Kept files sealed, and the ones already kept moved over; short-lived copies in one folder, gone at close and start; PDFs, video and Open with without a whole copy; Android's app switcher covered | Large. May be reviewed as two PRs, reading before moving, and must be in one release. E5 and E6 are answered here |
 | 5   | Names lists and waiting uploads sealed; Android seals an upload before sending it                                                                                                                  | Before the lock, or the lock would stand beside readable names                                                    |
@@ -354,3 +356,39 @@ Each PR covers the iPhone and Android together unless it says why not. Nothing i
 **The riskiest step is PR 2, moving Android's stored sign-in.** It runs once, by itself, on every Android phone that updates, with nobody watching. If it goes wrong, people are signed out. For someone who has forgotten the password and the phrase, the phone was the last way in, and their files are gone for good. So it ships alone, keeps the old store until the new one has been read back at a later start, treats every failure as "try again" and never as "empty", and goes to a small share of Play users first.
 
 Second is moving kept files in PR 4: those are on the server too, so the worst case is a download, except for someone without a connection. Third is App lock itself, which only reaches people who turn it on and have just typed their password.
+
+### Dropping Android 10
+
+`minSdk` goes to 30 **with PR 2, as a small PR of its own merged just before it**, so both are in the same release. Not with PR 3, though that one is quieter: a phone on Android 10 keeps for good the last version it can install. If that version were PR 2's, those phones would make the riskiest move of all, and a fault found afterwards could never be fixed for them. This way they never make it, and keep the stored sign-in they have used all along.
+
+**What a phone on Android 10 sees.**
+
+- The version it has keeps working, and Play offers it no newer one. It can't be installed from Play on a new Android 10 phone, since our release holds one bundle (`apps/android/scripts/play-publish.sh` 178). The APK on that GitHub release still installs.
+- hushos.com in the phone's browser goes on working.
+- **Does the server refuse the old version?** Not for its age, unless whoever runs the server sets `DRIVE_CLIENT_MINIMUMS` (`packages/drive/src/protocol.ts` 285-306). The setting is optional and empty by default. What hushos.com has set was not looked at.
+- If a minimum is set above it, every Drive and family request gets a 426, while sign-in still works, since only those routes check (`apps/web/src/lib/api/drive.server.ts` 304, `groups.server.ts` 69). The person then sees **"That didn't work. Try again. If it keeps happening, sign out and back in."** (`data/platform/Problems.kt` 47, 61). That is wrong advice: nothing they do on the phone helps, and signing out removes the files kept there.
+- A new format shows "Update HushOS … Update the app to open it." (`data/drive/NodeCache.kt` 196), which can't be done on Android 10 either.
+- **So the last version for Android 10 needs one change first:** a 426 says "This version of HushOS is out of date. Update it in Google Play, or open HushOS in your browser." It has to be in the release **before** the one with `minSdk` 30, or it never reaches the phones it is for.
+
+**What it lets us delete.**
+
+- `data/transfers/ImageConvert.kt` 185-193: the older way to write WebP.
+- `data/transfers/PdfPages.kt` 90-91 and 248, `data/transfers/ArchiveWords.kt` 34-35, `ui/viewers/ArchiveScreen.kt` 439, 568-569 and 615, `ui/viewers/ImageViewer.kt` 132: PDFs that couldn't be shown before Android 11, and the sentences saying so.
+- The skipped tests for it: `PdfPagesDeviceTest.kt` 59 and 87 in `src/androidTest`.
+- The recovery phrase check's older call (`setDeviceCredentialAllowed`), from PR 1.
+- Nothing in the app-switcher cover: Android 11 and 12 still need its older half.
+
+**What says "Android 10" or 29.**
+
+| Where                                                       | What                                                         |
+| ----------------------------------------------------------- | ------------------------------------------------------------ |
+| `apps/web/src/components/site/app-links-page.tsx` 28        | "for Android 10 and later", on the page that offers the apps |
+| `apps/web/src/content/blog/phone-apps.mdx` 58               | the same, in the post                                        |
+| `apps/android/app/build.gradle.kts` 108, `core/…` 12        | `minSdk`                                                     |
+| `apps/android/AGENTS.md` 3, 384, 845                        | minSdk 29, and PDFs "on Android 11 and later"                |
+| `docs/release/signing.md` 70, `docs/two-step-design.md` 507 | minSdk 29, "the app's minimum of 10"                         |
+| `data/drive/Shared.kt` 46, `ui/viewers/ImageViewer.kt` 90   | comments                                                     |
+
+The store listing (`docs/release/store-listing.md`), the comparison pages, the README and the self-hosting guide name no Android version. Play shows the minimum by itself. Listings on other sites were not checked.
+
+**At the release:** the bundle check stops on a changed `minSdk`, on purpose. Run it again with `-f accept-device-change=true` (`docs/release/google-play-ci.md` 30).
