@@ -89,9 +89,7 @@ struct FieldLabel: View {
 extension View {
     /* A grouped list or form on the ground colour; rows sit on the surface. */
     func alpineGrouped() -> some View {
-        // The second level is what a footer takes when it names no colour of its own: the muted ink, not the system's paler grey.
-        self.foregroundStyle(.primary, Alpine.inkMuted)
-            .scrollContentBackground(.hidden)
+        self.scrollContentBackground(.hidden)
             .background(Alpine.ground)
             .listRowBackground(Alpine.surface)
             .listRowSeparatorTint(Theme.divider)

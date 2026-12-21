@@ -387,7 +387,7 @@ struct TrashView: View {
             header(state).accessibilityElement(children: .contain).accessibilityRemoveTraits(.isHeader)
         } footer: {
             // Why some rows offer nothing and stay, or why some folders' Trash is missing.
-            if let stays = TrashWords.stays(plan) { Text(stays) }
+            if let stays = TrashWords.stays(plan) { Text(stays).foregroundStyle(Alpine.inkMuted) }
         } }
         .alpineGrouped()
         .listStyle(.insetGrouped)
@@ -640,7 +640,7 @@ struct TagManagerSheet: View {
                         Section {
                             ColorPicker("Custom colour", selection: $custom, supportsOpacity: false).alpineRow()
                         } footer: {
-                            if placed.place.workspace == nil { Text("Shown on the tag everywhere, only to you.") }
+                            if placed.place.workspace == nil { Text("Shown on the tag everywhere, only to you.").foregroundStyle(Alpine.inkMuted) }
                         }
                     }
                     .alpineGrouped()
@@ -701,9 +701,9 @@ struct TagManagerSheet: View {
             if titled { Text(place.title) }
         } footer: {
             if place.workspace == nil {
-                Text("Tags are only for you: people you share with never see them. Tap a dot for its colour. Swipe a tag to rename or remove it.")
+                Text("Tags are only for you: people you share with never see them. Tap a dot for its colour. Swipe a tag to rename or remove it.").foregroundStyle(Alpine.inkMuted)
             } else if !place.writable {
-                Text("These tags can’t be changed on this phone right now.")
+                Text("These tags can’t be changed on this phone right now.").foregroundStyle(Alpine.inkMuted)
             }
         }
     }

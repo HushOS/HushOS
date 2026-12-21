@@ -581,7 +581,7 @@ struct InfoSheet: View {
                     Section {
                         UnverifiedMark(provenance: provenance, row: true).alpineRow()
                     } footer: {
-                        Text(provenance.explanation)
+                        Text(provenance.explanation).foregroundStyle(Alpine.inkMuted)
                     }
                 } else if let saved = store.savedCopy(of: item) {
                     // Kept on purpose from a link: said plainly, without a mark or a warning's colour.
