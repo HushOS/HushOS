@@ -8,6 +8,7 @@ import {
     type FolderListing,
     type Rpc,
 } from './client';
+import { fromRowNow } from './row-now';
 import { backoffDelay, isOffline, onlineAgain } from './transfers';
 
 /*
@@ -103,6 +104,14 @@ export type DownloadManagerOptions = {
     /* Makes sure a file node's key is in the worker (its folder was listed). */
     ensureOpen: (node: DriveNode) => Promise<void>;
     /*
+     * The version a row names as the server has it now, checked, its file's key opened again (row-now.ts).
+     * `listings`: the folders a download listed for it already, shared by its files.
+     */
+    versionNow?: (
+        node: DriveNode,
+        listings?: Map<string, Promise<FolderListing>>,
+    ) => Promise<DriveNode | undefined>;
+    /*
      * The files picked as they are now, for an app that knows a row to be behind: asked before
      * anything else of a download that wants the file, not a version of it (`asPicked`). Answers the
      * node itself at once when there is nothing to ask, so a sink that needs the click still has it.
@@ -195,6 +204,8 @@ type Internal = {
     open: Set<string>;
     /* Download URLs minted in one request for every file of a zip, by version id. */
     urls: Map<string, { url: string; expiresAt: number }>;
+    /* Folders listed again for files whose key didn't open, one listing each for the whole download. */
+    listings: Map<string, Promise<FolderListing>>;
     completedBytes: number;
     inFlight: Map<string, number>;
 };
@@ -383,13 +394,32 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                 // Closed while the folder opened: the key is never asked for, so nothing is
                 // left open under a reader no one will close.
                 if (closed) throw new Error('Cancelled.');
-                const opened = await rpc('driveDownloadOpen', {
-                    reader,
-                    workspaceId: node.workspaceId,
-                    nodeId: node.id,
-                    version: versionEnvelopeOf(version!),
-                    contentNonce: version!.contentNonce,
-                });
+                const opened = await fromRowNow(
+                    node,
+                    // A second look lists afresh: the key change may have gone on since the first.
+                    async (row, look) => {
+                        if (closed) return undefined;
+                        const shared = look === 0 ? track?.listings : undefined;
+                        const now = await options.versionNow?.(row, shared);
+                        const same =
+                            now?.currentVersion?.contentKeyEnvelope ===
+                            row.currentVersion?.contentKeyEnvelope;
+                        // Listed for another file before the change reached this one: listed again.
+                        if (!shared || !same || closed) return now;
+                        shared.delete(row.parentId ?? '');
+                        return options.versionNow?.(row, shared);
+                    },
+                    ({ currentVersion }) => {
+                        if (closed) throw new Error('Cancelled.');
+                        return rpc('driveDownloadOpen', {
+                            reader,
+                            workspaceId: node.workspaceId,
+                            nodeId: node.id,
+                            version: versionEnvelopeOf(currentVersion!),
+                            contentNonce: currentVersion!.contentNonce,
+                        });
+                    },
+                );
                 if (opened.plaintextSize !== plaintextSize || opened.chunkCount !== total) {
                     await rpc('driveDownloadClose', { reader }).catch(() => {});
                     throw new Error(`“${node.name}” changed while it was being opened.`);
@@ -896,6 +926,7 @@ export function createDownloadManager(options: DownloadManagerOptions) {
             sink: null,
             open: new Set(),
             urls: new Map(),
+            listings: new Map(),
             completedBytes: 0,
             inFlight: new Map(),
         };

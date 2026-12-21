@@ -80,6 +80,12 @@ export const KEY_CHANGE_PENDING =
  */
 export const ITEM_CHANGED = 'This item changed since it was opened. Refresh and retry.';
 /*
+ * What the worker says of a wrapped key that doesn't open under the key it holds: damaged, or a row
+ * from before a key change read with the key from after it (packages/drive/src/row-now.ts).
+ */
+export const KEY_UNOPENED =
+    'This encrypted key could not be opened. It may belong to a different account or version, or it may be damaged.';
+/*
  * What the worker answers a walk handed a key it reached only through one the
  * rotation replaces (design 2.10, F14): the item is not carried into the new
  * tree, and the walk cannot finish while it is there.

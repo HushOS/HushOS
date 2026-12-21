@@ -1187,6 +1187,7 @@ function TextPreview({
                 if (!active) return;
                 if (unsure && !looksLikeText(bytes)) {
                     setState({ binary: true });
+                    setError(null);
                     return;
                 }
                 // UTF-16 with a byte order mark reads as itself; anything else as UTF-8.
@@ -1199,6 +1200,7 @@ function TextPreview({
                         bytes: bytes.byteLength,
                     });
                 setState({ text, truncated, binary: false });
+                setError(null);
                 textShown.current?.();
             })
             .catch((cause: unknown) => {
@@ -1319,6 +1321,10 @@ function MediaPreview({
         let release: (() => void) | null = null;
         let releaseBlob: (() => void) | null = null;
         const report = (value: ReadProgress) => active && setProgress(value);
+        const show = (next: typeof source) => {
+            setSource(next);
+            setError(null);
+        };
         void (async () => {
             try {
                 if (reader.size <= PREVIEW_LIMITS.media) {
@@ -1334,7 +1340,7 @@ function MediaPreview({
                           })
                         : false;
                     if (!kept) releaseBlob = holdUrl(url);
-                    setSource({ via: 'blob', url });
+                    show({ via: 'blob', url });
                     return;
                 }
                 const served = await serveMedia(reader, { name: node.name, mime, kind });
@@ -1344,18 +1350,18 @@ function MediaPreview({
                 }
                 if (served) {
                     release = served.release;
-                    setSource({ via: 'worker', url: served.url });
+                    show({ via: 'worker', url: served.url });
                     return;
                 }
                 if (reader.size > PREVIEW_LIMITS.mediaBlob) {
-                    setSource({ via: 'none' });
+                    show({ via: 'none' });
                     return;
                 }
                 const { bytes } = await readAll(reader, PREVIEW_LIMITS.mediaBlob, report);
                 if (!active) return;
                 const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime }));
                 releaseBlob = holdUrl(url);
-                setSource({ via: 'blob', url });
+                show({ via: 'blob', url });
             } catch (cause) {
                 if (active) setError(readFailure(cause));
             }

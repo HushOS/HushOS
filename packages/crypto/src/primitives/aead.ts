@@ -1,4 +1,5 @@
 import sodium from 'libsodium-wrappers';
+import { KEY_UNOPENED } from '../protocol';
 import { UnopenedError } from './errors';
 
 export async function encryptKey(
@@ -36,8 +37,6 @@ export async function decryptKey(
             ),
         );
     } catch {
-        throw new UnopenedError(
-            'This encrypted key could not be opened. It may belong to a different account or version, or it may be damaged.',
-        );
+        throw new UnopenedError(KEY_UNOPENED);
     }
 }

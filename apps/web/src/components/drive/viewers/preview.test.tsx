@@ -1,0 +1,94 @@
+import type { DriveNode } from '@hushos/drive/client';
+import { render, screen } from '@testing-library/react';
+import { useSyncExternalStore } from 'react';
+import { beforeEach, expect, test, vi } from 'vitest';
+import type * as Previews from '@/lib/viewers/previews';
+
+/* What each read of the file answers, by the key epoch of the row it is read from. */
+const reads = vi.hoisted(() => ({ byEpoch: new Map<number, () => Promise<Uint8Array>>() }));
+vi.mock('@/lib/viewers/previews', async (original) => ({
+    ...(await original<typeof Previews>()),
+    openReader: (node: DriveNode) => ({
+        size: 12,
+        read: reads.byEpoch.get(node.keyEpoch)!,
+        close: async () => {},
+    }),
+}));
+/* pdf.js as far as the viewer asks: a document of no pages, from whatever bytes it is given. */
+vi.mock('pdfjs-dist', () => ({
+    GlobalWorkerOptions: {},
+    PDFDataRangeTransport: class {},
+    getDocument: () => ({
+        promise: Promise.resolve({
+            numPages: 0,
+            getPage: async () => ({ getViewport: () => ({ width: 100, height: 140 }) }),
+        }),
+        destroy: async () => {},
+    }),
+}));
+vi.mock('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ default: '' }));
+vi.mock('@/lib/viewers/pdf-assets', () => ({
+    pdfAssetsReady: async () => {},
+    pdfAssetOptions: () => ({}),
+}));
+const { PreviewBody } = await import('./preview');
+
+let nth = 0;
+beforeEach(() => {
+    nth++;
+    URL.createObjectURL = () => 'blob:shown';
+    URL.revokeObjectURL = () => {};
+    globalThis.ResizeObserver ??= class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    } as unknown as typeof ResizeObserver;
+});
+const row = (name: string, mime: string, keyEpoch: number) =>
+    ({
+        id: `file-${nth}`,
+        workspaceId: 'ws',
+        kind: 'file',
+        keyEpoch,
+        name,
+        metadata: { name, mime, size: 12, modified: null },
+        content: { plaintextSize: 12, thumbnailBytes: 0 },
+        // Its own for each test: what was read is remembered by it.
+        currentVersion: { id: `version-${nth}`, contentSuite: 3, plaintextSize: null },
+    }) as unknown as DriveNode;
+
+/*
+ * A file that couldn't be read is read again once its row has another key. What it said meanwhile has
+ * to go when it opens: a key change that ended left “can't be shown” over a file that had been read.
+ */
+test.each([
+    ['a text file', 'notes.txt', 'text/plain', () => screen.findByText('Lofoten,1899')],
+    ['a table', 'trip.csv', 'text/csv', () => screen.findByRole('cell', { name: 'Lofoten' })],
+    ['a recording', 'sea.mp3', 'audio/mpeg', () => vi.waitFor(() => player())],
+    ['a PDF', 'trip.pdf', 'application/pdf', () => screen.findByText('0 pages')],
+])('%s lets go of an old error once it opens', async (_, name, mime, shown) => {
+    reads.byEpoch.set(1, () => Promise.reject(new Error('It could not be opened.')));
+    reads.byEpoch.set(2, async () => new TextEncoder().encode('Lofoten,1899'));
+    let keyEpoch = 1;
+    let drawn = () => {};
+    const subscribe = (draw: () => void) => ((drawn = draw), () => {});
+    function Viewer() {
+        const epoch = useSyncExternalStore(subscribe, () => keyEpoch);
+        return <PreviewBody node={row(name, mime, epoch)} onDownload={() => {}} />;
+    }
+    render(<Viewer />);
+    expect(await screen.findByText(broken(name))).toBeTruthy();
+    // As a listing brings it, not inside `act`: the old reader goes and the new one comes in one draw.
+    keyEpoch = 2;
+    drawn();
+    expect(await shown()).toBeTruthy();
+    expect(screen.queryByText(broken(name))).toBeNull();
+});
+/* What a file that couldn't be read says: a PDF in its own viewer's words. */
+const broken = (name: string) =>
+    name.endsWith('.pdf') ? 'This PDF can’t be shown' : 'This file can’t be shown';
+function player() {
+    const audio = document.querySelector('audio');
+    if (!audio) throw new Error('Nothing plays.');
+    return audio;
+}

@@ -1438,6 +1438,68 @@ test.describe.serial('a member’s moves in a family folder', () => {
             await opensPhoto(who);
         }
     });
+
+    test('a file opened as the key change passes it shows what it holds, and never says it can’t', async () => {
+        test.setTimeout(300_000);
+        // Written by Sam, and locked again by Maya's walk: still Sam's, and his to open as his.
+        await openFamilyFolder(sam, family, 'Family');
+        await openSubfolder(sam, 'Trips');
+        await openSubfolder(sam, 'Later');
+        await openSubfolder(sam, 'Album');
+        await upload(sam, 'sams.txt', 'Written by Sam\n');
+        // The only browser of the family: it walks the change itself.
+        await sam.page.goto('/');
+        await openFamilyPage(maya, groupPath, family);
+        await openTechnical(maya.page);
+        const keys = maya.page.locator('[data-folder-keys="Family"]');
+        await expect(keys).toContainText('Key version 2', { timeout: 60_000 });
+        let photo = '';
+        const step = () => {
+            let done!: () => void;
+            const reached = new Promise<void>((resolve) => (done = resolve));
+            return { done, reached };
+        };
+        const [drawn, passed, pressed] = [step(), step(), step()];
+        // The photo's new key waits for its old row to be drawn, and the news of it for the press.
+        let held = false;
+        await maya.page.route(/\/rotation\/nodes$/, async (route) => {
+            const { nodes } = route.request().postDataJSON() as { nodes: { id: string }[] };
+            const file = (id: string) => !photo || id === photo;
+            if (nodes.some(({ id }) => file(id))) await drawn.reached;
+            const response = await route.fetch();
+            // Its news waits from here: the walk goes on once the photo is open.
+            if (nodes.some(({ id }) => id === photo)) held = true;
+            await route.fulfill({ response });
+            if (nodes.some(({ id }) => id === photo)) passed.done();
+        });
+        await maya.page.route(/\/changes(\?|$)/, async (route) => {
+            if (held) await pressed.reached;
+            await route.continue();
+        });
+        await keys.getByRole('button', { name: 'Replace keys' }).click();
+        await expect(keys).toContainText('Key version 3', { timeout: 90_000 });
+        await openFamilyFolder(maya, family, 'Family');
+        await openSubfolder(maya, 'Trips');
+        await openSubfolder(maya, 'Later');
+        await openSubfolder(maya, 'Album');
+        const row = fileRow(maya.page, 'sams.txt');
+        photo = (await row.getAttribute('data-node-id'))!;
+        await maya.page.evaluate(() => {
+            const said = () => document.body.innerText.includes('can’t be shown');
+            new MutationObserver(() => {
+                if (said()) document.documentElement.dataset.said = 'yes';
+            }).observe(document.body, { childList: true, subtree: true, characterData: true });
+        });
+        drawn.done();
+        await passed.reached;
+        await row.getByRole('link', { name: 'sams.txt' }).click();
+        const dialog = maya.page.locator('[data-slot=dialog-content]');
+        await expect(dialog).toContainText(/Written by Sam|can’t be shown/);
+        pressed.done();
+        await expect(dialog).toContainText('Written by Sam');
+        await expect(maya.page.locator('html')).not.toHaveAttribute('data-said');
+        await maya.page.unrouteAll({ behavior: 'ignoreErrors' });
+    });
 });
 
 test.describe.serial('a member’s account changes', () => {

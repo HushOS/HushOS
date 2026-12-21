@@ -190,7 +190,8 @@ export async function renderThumbnail(file: File, mime: string | null): Promise<
 /* ------------------------------------------------------------------------- */
 
 /* `workspaceId`: whose they are, so a family folder's go with it. */
-type Entry = { workspaceId: string } & ({ url: string } | { failed: true });
+/* One that failed, and the wrapped key it was tried with: asked for again once its row brings another. */
+type Entry = { workspaceId: string } & ({ url: string } | { failed: string });
 const cache = new Map<string, Entry>();
 const pending = new Map<string, DriveNode>();
 const listeners = new Set<() => void>();
@@ -204,6 +205,11 @@ let flush: ReturnType<typeof setTimeout> | null = null;
 let forgotten = 0;
 let allGone = 0;
 const gone = new Map<string, number>();
+
+const failed = (node: DriveNode): Entry => ({
+    workspaceId: node.workspaceId,
+    failed: node.currentVersion!.contentKeyEnvelope,
+});
 
 function notify() {
     for (const listener of listeners) listener();
@@ -247,15 +253,15 @@ async function fetchWorkspaceBatch(workspaceId: string, nodes: DriveNode[]) {
                     const blob = new Blob([plaintext as BlobPart], { type: 'image/webp' });
                     keep(version.id, () => ({ workspaceId, url: URL.createObjectURL(blob) }));
                 } catch {
-                    keep(version.id, () => ({ workspaceId, failed: true }));
+                    keep(version.id, () => failed(node));
                 }
             }),
         );
         // A version the server would not hand out (not ready, or not ours) stays without one.
         for (const id of byVersion.keys())
-            if (!seen.has(id)) keep(id, () => ({ workspaceId, failed: true }));
+            if (!seen.has(id)) keep(id, () => failed(byVersion.get(id)!));
     } catch {
-        for (const id of byVersion.keys()) keep(id, () => ({ workspaceId, failed: true }));
+        for (const [id, node] of byVersion) keep(id, () => failed(node));
     }
     notify();
 }
@@ -304,7 +310,9 @@ export function hasThumbnail(node: DriveNode) {
 /* Asks for a node's thumbnail, batched with the others asked for in the same moment. */
 export function requestThumbnail(node: DriveNode) {
     const version = node.currentVersion;
-    if (!version || !hasThumbnail(node) || cache.has(version.id) || pending.has(version.id)) return;
+    if (!version || !hasThumbnail(node) || pending.has(version.id)) return;
+    const held = cache.get(version.id);
+    if (held && !('failed' in held && held.failed !== version.contentKeyEnvelope)) return;
     pending.set(version.id, node);
     scheduleFlush();
 }

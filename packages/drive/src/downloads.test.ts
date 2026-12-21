@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { CryptoRequests, CryptoResults, DownloadChunkResult } from '@hushos/crypto';
 import { chunkCount, chunkRange, contentLength } from '@hushos/crypto/drive';
+import { KEY_UNOPENED } from '@hushos/crypto/protocol';
 import type { DriveApi } from './api';
 import type { DriveNode, FolderListing, Rpc } from './client';
 import {
@@ -114,6 +115,11 @@ function harness(options: {
     current?: (node: DriveNode) => DriveNode | Promise<DriveNode>;
     /* Opening a file's folder, which a test can hold. */
     ensureOpen?: () => Promise<void>;
+    /* The version a row names as the server has it now (row-now.ts), and the folders listed for it. */
+    versionNow?: (
+        node: DriveNode,
+        listings?: Map<string, Promise<FolderListing>>,
+    ) => Promise<DriveNode | undefined>;
     /* How the store answers a ciphertext-only fetch (a tool's padding), by version and chunk; null for the default. */
     raw?: (version: string, index: number) => Promise<{ status: number; length: number }> | null;
 }) {
@@ -138,6 +144,8 @@ function harness(options: {
         switch (operation) {
             case 'driveDownloadOpen': {
                 const { reader, version } = input as CryptoRequests['driveDownloadOpen'];
+                // A row from before a key change, read with the key from after it.
+                if (version.contentKeyEnvelope === 'before') throw new Error(KEY_UNOPENED);
                 readers.set(reader, version.objectId);
                 // Suite 1 keeps the size on the row; suite 3 seals it, and the test passes it in.
                 const sealed = options.sealed?.[version.objectId];
@@ -263,6 +271,7 @@ function harness(options: {
         },
         ensureOpen: options.ensureOpen ?? (async () => {}),
         current: options.current,
+        versionNow: options.versionNow,
         zip: options.zip ? zip : undefined,
         lookahead: options.lookahead,
         maxAttempts: 3,
@@ -1048,4 +1057,43 @@ describe('fetching a range as ciphertext only', () => {
         await settle(1_500);
         await failed;
     });
+});
+
+/*
+ * A zip of rows drawn before a key change. Its first file's folder is listed once for all of them; one
+ * the change reached only after that listing is listed again, not called broken.
+ */
+test('a zip lists its files’ folder once, and again for a file the key change reached since', async () => {
+    vi.useRealTimers();
+    const behind = (id: string) => {
+        const row = file(id, 10);
+        return { ...row, currentVersion: { ...row.currentVersion!, contentKeyEnvelope: 'before' } };
+    };
+    // As the server lists the folder the first time (b not reached yet), and from then on.
+    const sealed = [
+        { a: 'after', b: 'before' },
+        { a: 'after', b: 'after' },
+    ];
+    let listings = 0;
+    const h = harness({
+        zip: true,
+        versionNow: async (row, shared) => {
+            let listing = shared?.get(row.parentId!);
+            if (!listing) {
+                const answer = sealed[Math.min(listings++, 1)]!;
+                listing = Promise.resolve({ children: answer } as unknown as FolderListing);
+                shared?.set(row.parentId!, listing);
+            }
+            const envelope = ((await listing).children as unknown as Record<string, string>)[
+                row.id
+            ];
+            return {
+                ...row,
+                currentVersion: { ...row.currentVersion!, contentKeyEnvelope: envelope! },
+            };
+        },
+    });
+    h.manager.download([behind('a'), behind('b')]);
+    await vi.waitFor(() => expect(h.zipped.entries.map(({ name }) => name)).toEqual(['a', 'b']));
+    expect(listings).toBe(2);
 });
