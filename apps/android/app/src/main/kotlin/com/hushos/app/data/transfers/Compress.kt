@@ -46,24 +46,23 @@ object Compress {
     fun zipName(items: List<Opened>, folder: Opened): String =
         compressZipName(items.map { it.name }, if (folder.node.parentId == null) null else folder.name)
 
-    private const val ON_COMPUTER = "Download them to make a zip on your computer."
-    const val MIXED_FOLDERS = "These items are in different folders. Compress from one folder at a time."
+    const val MIXED_FOLDERS = "Choose items from one folder at a time."
 
     /* The words for a refusal, as the web's compressRefusals (lib/compress/words.ts) and iOS's Compress.words. */
     fun words(code: String): String = when (code) {
         "empty" -> "There’s nothing here to compress."
-        "too-many-files" -> "These items hold more than 10,000 files, too many to compress here. $ON_COMPUTER"
-        "too-many-folders" -> "These items hold more than 10,000 folders, too many to compress here. $ON_COMPUTER"
-        "too-many-items" -> "These items hold more than 10,000 files and folders, too many to compress here. $ON_COMPUTER"
-        "too-large" -> "These items come to more than 1 GB, too much to compress here. $ON_COMPUTER"
-        "directory-too-large" -> "These items’ names are too long together to fit in a zip HushOS can open. Choose fewer items."
+        "too-many-files" -> "Over 10,000 files is too many to compress here."
+        "too-many-folders" -> "Over 10,000 folders is too many to compress here."
+        "too-many-items" -> "Over 10,000 items is too many to compress here."
+        "too-large" -> "Over 1 GB is too much to compress here."
+        "directory-too-large" -> "These names are too long for one zip. Choose fewer items."
         else -> toolFailedMessage()
     }
 
-    fun unreadable(name: String) = "“$name” can’t be read here, so it can’t go into a zip."
+    fun unreadable(name: String) = "“$name” can’t be read, so it can’t go into a zip."
 
     /* A listing that files a row under another folder or drive, or answers for another folder: nothing of it goes into a zip. */
-    const val LISTING_MISMATCH = "HushOS was sent a list of a folder that doesn’t match it, so no zip was made. Try again."
+    const val LISTING_MISMATCH = "HushOS was sent the wrong list for this folder. Nothing was made. Try again."
 
     /* The selection as walked: the plan, each item's node (by the plan's item), the items selected, and what the zip is made from. */
     class Walked internal constructor(val plan: CompressPlan, internal val nodes: List<Opened>, internal val top: List<Opened>, internal val sources: List<SaveSource>)
@@ -124,7 +123,7 @@ object Compress {
                         context.ensureActive()
                     }
                 } catch (_: com.hushos.app.data.vault.ChildUnreadable) {
-                    throw CompressRefused("An item in “${folder.name}” can’t be read here, so it can’t go into a zip.")
+                    throw CompressRefused("An item in “${folder.name}” can’t be read, so it can’t go into a zip.")
                 } catch (_: com.hushos.app.data.vault.ListingMismatch) {
                     throw CompressRefused(LISTING_MISMATCH)
                 }

@@ -230,7 +230,7 @@ test('a link with a size, a gzip past 200:1 and a sparse entry are refused with 
     await close(page);
     await open(page, 'zeros.tar.gz');
     await expect(dialog(page)).toContainText(
-        'This archive expands far more than ordinary files do, which is how some archive bombs work.',
+        'This may be a zip bomb, so HushOS won’t open it.',
         { timeout: 60_000 },
     );
     await close(page);
@@ -238,7 +238,9 @@ test('a link with a size, a gzip past 200:1 and a sparse entry are refused with 
     await items(page)
         .getByRole('button', { name: /^sparse\.bin\b/ })
         .click({ timeout: 60_000 });
-    await expect(dialog(page)).toContainText('uses a kind of compression HushOS can’t open');
+    await expect(dialog(page)).toContainText(
+        'HushOS can’t open this item. Download the archive to open it elsewhere.',
+    );
     await close(page);
 });
 
@@ -286,7 +288,7 @@ test('a sparse entry is refused before anything is made', async () => {
     const before = await liveNodes();
     await openExtract(page, 'sparse.tar');
     await expect(dialog(page).getByRole('alert')).toContainText(
-        'uses a kind of compression HushOS can’t open',
+        'HushOS can’t open this archive. Download it instead.',
         { timeout: 30_000 },
     );
     await expect(dialog(page).getByRole('button', { name: 'Extract' })).toHaveCount(0);

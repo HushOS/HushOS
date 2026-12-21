@@ -290,10 +290,10 @@ test('a bomb, a declared ratio and a compression it can’t read are refused bef
     for (const [name, words] of [
         [
             'overlap.zip',
-            'This archive’s items overlap each other, which is how some zip bombs work.',
+            'This may be a zip bomb, so HushOS won’t open it.',
         ],
-        ['ratio.zip', 'expands far more than ordinary files do'],
-        ['methods.zip', 'uses a kind of compression HushOS can’t open'],
+        ['ratio.zip', 'This may be a zip bomb, so HushOS won’t open it.'],
+        ['methods.zip', 'HushOS can’t open this archive. Download it instead.'],
     ] as const) {
         await openExtract(page, name);
         await expect(dialog(page).getByRole('alert')).toContainText(words, { timeout: 30_000 });
@@ -307,7 +307,7 @@ test('a run that doesn’t fit is refused before anything is created', async () 
     const before = await liveNodes();
     await openExtract(page, 'extract-roomy.zip');
     // 2.2 GB declared within every cap: the dialog offers it, past the large-file card.
-    await expect(dialog(page)).toContainText('This archive expands to 2.2 GB', { timeout: 30_000 });
+    await expect(dialog(page)).toContainText('uses 2.2 GB of your storage', { timeout: 30_000 });
     await dialog(page).getByRole('button', { name: 'Continue' }).click();
     await expect(transfers(page)).toContainText(
         'There isn’t enough room for this. Nothing was saved.',

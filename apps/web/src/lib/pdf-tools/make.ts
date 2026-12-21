@@ -436,12 +436,12 @@ export async function savePdfPages(queryClient: QueryClient, job: PdfPagesJob) {
             return;
         }
         // Saved either way: a record this device wouldn't retire only means the next open asks about it.
-        const retired = await endRun(save);
+        await endRun(save);
         const where =
             job.kind === 'version' ? 'Saved as a new version' : `Saved in ${job.folderName}`;
         row.update({
             phase: 'done',
-            line: retired ? where : `${where}. You may be asked about it next time.`,
+            line: where,
             progress: null,
         });
     } catch (error) {

@@ -6,19 +6,17 @@ import { COMPRESS_LIMITS } from './format';
  * (HushOSKit/Transfers/Compress.swift, data/transfers/Compress.kt): change them together.
  */
 
-const ON_COMPUTER = 'Download them to make a zip on your computer.';
-
 /* Why a run was refused or stopped, by the code the plan or the worker gave. */
 export const compressRefusals: Record<string, string> = {
     empty: 'There’s nothing here to compress.',
-    'too-many-files': `These items hold more than ${COMPRESS_LIMITS.files.toLocaleString('en-US')} files, too many to compress here. ${ON_COMPUTER}`,
-    'too-many-folders': `These items hold more than ${COMPRESS_LIMITS.folders.toLocaleString('en-US')} folders, too many to compress here. ${ON_COMPUTER}`,
-    'too-many-items': `These items hold more than ${COMPRESS_LIMITS.items.toLocaleString('en-US')} files and folders, too many to compress here. ${ON_COMPUTER}`,
+    'too-many-files': `Over ${COMPRESS_LIMITS.files.toLocaleString('en-US')} files is too many to compress here.`,
+    'too-many-folders': `Over ${COMPRESS_LIMITS.folders.toLocaleString('en-US')} folders is too many to compress here.`,
+    'too-many-items': `Over ${COMPRESS_LIMITS.items.toLocaleString('en-US')} items is too many to compress here.`,
     'listing-mismatch':
-        'HushOS was sent a list of a folder that doesn’t match it, so no zip was made. Try again.',
+        'HushOS was sent the wrong list for this folder. Nothing was made. Try again.',
     'directory-too-large':
-        'These items’ names are too long together to fit in a zip HushOS can open. Choose fewer items.',
-    'too-large': `These items come to more than ${formatBytes(COMPRESS_LIMITS.inputBytes)}, too much to compress here. ${ON_COMPUTER}`,
+        'These names are too long for one zip. Choose fewer items.',
+    'too-large': `Over ${formatBytes(COMPRESS_LIMITS.inputBytes)} is too much to compress here.`,
 };
 
 export const compressWords = {
@@ -34,9 +32,9 @@ export const compressWords = {
                 : ''
         }, ${formatBytes(total)}`,
     large: (total: number) =>
-        `These files come to ${formatBytes(total)}. Compressing them takes a while.`,
-    unreadable: (name: string) => `“${name}” can’t be read here, so it can’t go into a zip.`,
-    mixedFolders: 'These items are in different folders. Compress from one folder at a time.',
+        `Compressing ${formatBytes(total)} takes a while.`,
+    unreadable: (name: string) => `“${name}” can’t be read, so it can’t go into a zip.`,
+    mixedFolders: 'Choose items from one folder at a time.',
     badName: 'Drive can’t save a file under that name.',
     compress: 'Compress',
     cancel: 'Cancel',

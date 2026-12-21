@@ -183,7 +183,7 @@ public enum EntryStreamFailure: Error, Equatable, WordedError {
     var message: String {
         switch self {
         case .long, .short: "This archive is damaged, or isn’t something HushOS can read."
-        case .again: "This file was saved as it was read, so it can’t be started again. Try again."
+        case .again: "This couldn’t be restarted. Start it again."
         }
     }
 

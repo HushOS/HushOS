@@ -278,15 +278,13 @@ export async function compressSelection(queryClient: QueryClient, job: CompressJ
         // Every byte came and the worker checked every file: the upload may complete.
         (feed as UploadFeed | null)?.end();
         await (saving as Promise<unknown>);
-        const retired = await endRun(run);
+        await endRun(run);
         void queryClient.invalidateQueries({
             queryKey: folderQueryOptions(job.folder.id, job.folder.workspaceId).queryKey,
         });
         row.update({
             phase: 'done',
-            line: retired
-                ? compressWords.savedIn(job.folderName)
-                : `${compressWords.savedIn(job.folderName)}. You may be asked about it next time.`,
+            line: compressWords.savedIn(job.folderName),
             progress: null,
         });
     } catch (error) {
