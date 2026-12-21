@@ -202,6 +202,14 @@ const now = async (id: string): Promise<NodeView> => {
     const { children } = await server.listChildren(owner.userId, owner.workspaceId, row!.parentId!);
     return children.find((child) => child.id === id) as NodeView;
 };
+/* The drive's newest change number: what any write takes one of. */
+async function workspaceSeq() {
+    const { rows } = await db.$client.query<{ change_seq: string }>(
+        'select change_seq from workspaces where id = $1',
+        [owner.workspaceId],
+    );
+    return Number(rows[0]!.change_seq);
+}
 /* The key an item was made with, as everyone who could open it has it. */
 async function keyOf(node: Pick<NodeView, 'id'>): Promise<Uint8Array> {
     const { nodeKey } = await mine('driveExportKeys', {
@@ -995,24 +1003,71 @@ describe('what the owner’s own browser sends', () => {
 });
 
 describe('many at once', () => {
-    test('2,000 honest moves are confirmed in one pass that writes nothing else', async () => {
-        const items = await folders(
-            photos,
-            Array.from({ length: 2000 }, (_, at) => `Item ${String(at)}`),
-        );
-        const folderKey = await keyOf(trips);
-        for (const item of items) {
-            const key = await keyOf(item);
-            await hers(item, trips, { envelope: await wrap(key, item, trips, folderKey) });
+    /*
+     * Carol's 2,000 honest moves, made as cheaply as what is asserted allows: keys and names sealed
+     * here rather than through the owner's worker, and the moves sent a few at a time. Only the pass
+     * is the client's, and it is counted, never timed.
+     */
+    test('2,000 honest moves are confirmed in one pass that reads 10 pages and writes nothing else', async () => {
+        const ws = owner.workspaceId;
+        const [photosKey, tripsKey] = [await keyOf(photos), await keyOf(trips)];
+        const items: (NodeView & { key: Uint8Array })[] = [];
+        for (let at = 0; at < 2000; at += MAX_FOLDER_BATCH) {
+            const count = Math.min(MAX_FOLDER_BATCH, 2000 - at);
+            const epochs = (await driveRepository.allocateKeyEpochs(ws, count))!;
+            const batch = await Promise.all(
+                Array.from({ length: count }, async (_, n) => {
+                    const node = { id: minted('node', ws).id, keyEpoch: epochs.from + n };
+                    const key = generateKey();
+                    const metadataEnvelope = await sealMetadata(
+                        { name: `Item ${at + n}`, mime: null, size: null, modified: null },
+                        key,
+                        { workspaceId: ws, nodeId: node.id, metadataVersion: 1 },
+                    );
+                    return { ...node, key, metadataEnvelope };
+                }),
+            );
+            const made = await signed.createFolders({
+                workspaceId: ws,
+                userId: carol.userId,
+                folders: await Promise.all(
+                    batch.map(async ({ id, keyEpoch, key, metadataEnvelope }) => ({
+                        id,
+                        parentId: photos.id,
+                        envelopes: {
+                            keyEpoch,
+                            parentKeyEpoch: photos.keyEpoch,
+                            keyEnvelope: raw(await wrap(key, { id, keyEpoch }, photos, photosKey)),
+                            metadataEnvelope: Buffer.from(metadataEnvelope),
+                        },
+                    })),
+                ),
+            });
+            if (made.status !== 'created') throw new Error(made.status);
+            for (const [n, node] of made.nodes.entries())
+                items.push({ ...(node as unknown as NodeView), key: batch[n]!.key });
         }
+        for (let at = 0; at < items.length; at += 8)
+            await Promise.all(
+                items.slice(at, at + 8).map(async (item) =>
+                    hers(item, trips, {
+                        envelope: await wrap(item.key, item, trips, tripsKey),
+                    }),
+                ),
+            );
+        const before = await workspaceSeq();
         const { client, requests } = await browser();
         requests.length = 0;
         const done = await pass(client);
         expect(done).toEqual({ ...settled, confirmed: 2000, rekeyed: 0, restored: 0, items: [] });
-        expect(requests.filter((what) => what !== 'kept' && what !== 'confirm')).toEqual([]);
-        expect(requests.length).toBeLessThanOrEqual(21);
+        // A page of 200 at a time: 10 reads and 10 confirms, and the last read says there is no more.
+        expect(requests.filter((what) => what === 'kept')).toHaveLength(10);
+        expect(requests.filter((what) => what === 'confirm')).toHaveLength(10);
+        expect(requests).toHaveLength(20);
+        // Nothing in the drive changed: no item, no folder, no number taken.
+        expect(await workspaceSeq()).toBe(before);
         expect(await changesKept()).toBe(false);
-    }, 120_000);
+    }, 300_000);
 
     test('a bounded number get new keys in one pass, and passes go on until none is left', async () => {
         const items = await folders(
