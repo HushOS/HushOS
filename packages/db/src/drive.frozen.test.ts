@@ -26,6 +26,7 @@ import {
     driveKeptSteps,
     driveLinks,
     driveNodes,
+    driveRotations,
     driveShares,
     driveUploads,
     fileVersions,
@@ -1005,6 +1006,11 @@ describe('a target', () => {
         const inner = await my.folder(shared, 'Inner');
         const run = await start(my, shared);
         expect(run.targetEpoch).toBe(drive.LOW_EPOCH_MAX + 1);
+        // A walk that stopped long enough ago holds no writes: things are made meanwhile.
+        await db
+            .update(driveRotations)
+            .set({ walkedAt: new Date(Date.now() - drive.ROTATION_WALKED_MS - 1_000) })
+            .where(eq(driveRotations.workspaceId, my.workspaceId));
         const high = await my.folder(inner, 'High', carol.userId, drive.LOW_EPOCH_MAX);
         const child = await my.folder(high, 'In it', carol.userId);
         let parent = await run.rekey(shared, root);
