@@ -143,7 +143,7 @@ const MARK_ENTRIES = 64;
  * (and is still listed) counts as seen. With nothing seen before, the first list it read does: what is
  * listed after it still ends.
  */
-function movedMark(from: FamilySharesMark | null, to: FamilySharesMark): FamilySharesMark {
+export function movedMark(from: FamilySharesMark | null, to: FamilySharesMark): FamilySharesMark {
     const held = from?.seen ?? [];
     return {
         ...to,
