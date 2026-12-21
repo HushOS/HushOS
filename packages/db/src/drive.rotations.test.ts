@@ -18,6 +18,7 @@ import * as rotations from './rotations';
 import {
     driveLinks,
     driveNodes,
+    driveRotations,
     driveShares,
     driveUploads,
     fileVersions,
@@ -201,6 +202,13 @@ function rotated(
         },
     };
 }
+
+/* Nobody has asked for its work or sent a batch for longer than a walk takes. */
+const stalled = () =>
+    db
+        .update(driveRotations)
+        .set({ walkedAt: new Date(Date.now() - drive.ROTATION_WALKED_MS - 1_000) })
+        .where(eq(driveRotations.workspaceId, owner.workspaceId));
 
 beforeEach(async () => {
     await resetDatabase();
@@ -390,7 +398,8 @@ describe('rotation', () => {
                 })
             ).status,
         ).toBe('rotating');
-        // Moving in stays allowed.
+        // Moving in stays allowed while nobody walks it.
+        await stalled();
         expect(
             (
                 await drive.moveNode({
@@ -806,6 +815,8 @@ describe('rotation', () => {
         };
         await signed.rotateNodes({ ...ws, nodes: [rotated(await current(project.id), rootEpoch)] });
         const fresh = await folder(project.id, ws.targetEpoch, 1);
+        // Below the target, as a personal drive's client may draw one: made while nobody walks it.
+        await stalled();
         const child = await folder(fresh.id, fresh.keyEpoch, 1);
         await folder(child.id, child.keyEpoch, 1);
         expect((await rotations.listRotationWork(ws)).nodes).toEqual([]);
@@ -947,6 +958,8 @@ describe('rotation', () => {
         };
         await signed.rotateNodes({ ...ws, nodes: [rotated(await current(project.id), rootEpoch)] });
         const fresh = await folder(project.id, ws.targetEpoch, 1);
+        // Below the target, as a personal drive's client may draw one: made while nobody walks it.
+        await stalled();
         const child = await folder(fresh.id, fresh.keyEpoch, 1);
         // As a move into the fresh folder leaves it: wrapped under its key, its own key kept.
         await db
@@ -998,6 +1011,8 @@ describe('rotation', () => {
             nodes: [rotated(await current(older.id), ws.targetEpoch)],
         });
         const fresh = await folder(project.id, ws.targetEpoch, 1);
+        // Below the target, as a personal drive's client may draw one: made while nobody walks it.
+        await stalled();
         const child = await folder(fresh.id, fresh.keyEpoch, 1);
         // The older node moved in, making the fresh folder work; it is re-keyed; the older
         // node is moved out again before the child's turn.
@@ -1087,6 +1102,8 @@ describe('rotation', () => {
         };
         await signed.rotateNodes({ ...ws, nodes: [rotated(await current(project.id), rootEpoch)] });
         const fresh = await folder(project.id, ws.targetEpoch, 1);
+        // Below the target, as a personal drive's client may draw one: made while nobody walks it.
+        await stalled();
         const child = await folder(fresh.id, fresh.keyEpoch, 1);
         expect((await rotations.listRotationWork(ws)).nodes).toEqual([]);
 
@@ -1145,6 +1162,7 @@ describe('rotation', () => {
         // A folder made after the rotation began, under the unrotated child, at an epoch above the
         // target (a personal drive takes any to LOW_EPOCH_MAX): wrapped under inner's old key,
         // but a key that is fresh, so it is re-wrapped, not re-keyed.
+        await stalled();
         const late = await folder(inner.id, inner.keyEpoch, ws.targetEpoch + 1);
         expect(late.keyEpoch).toBeGreaterThan(ws.targetEpoch);
         // inner rotates; the share on it is not re-sealed by the client: revoked, not left dead.
@@ -1236,6 +1254,8 @@ describe('rotation', () => {
 
         // A share made after the read: the batch that never saw it is stale, not a revocation.
         const projectWork = await workFor(project.id);
+        // Made by a device that held the project's key while nobody walked it.
+        await stalled();
         const lateShare = await shareOn(project);
         expect(await send(projectWork, rootEpoch)).toBe('stale');
         expect(await live(driveShares, lateShare)).toEqual({
@@ -1257,6 +1277,7 @@ describe('rotation', () => {
 
         // A link made after the read.
         const linkedWork = await workFor(linked.id);
+        await stalled();
         const link = await drive.createLink({
             id: randomUUID(),
             workspaceId: owner.workspaceId,
@@ -1447,6 +1468,7 @@ describe('rotation', () => {
         expect(await rotations.finishRotation(ws)).toBe(false);
 
         // An upload left open on the file is not work: its pending version is not asked for.
+        await stalled();
         await beginVersion(await current(doc.id));
         const [reread] = (await rotations.listRotationWork(ws)).nodes;
         expect(reread!.versions.map((v) => v.id).sort()).toEqual([older, newer].sort());
@@ -1464,5 +1486,286 @@ describe('rotation', () => {
                 (await version(sent.id)).contentKeyEnvelope?.equals(sent.contentKeyEnvelope),
             ).toBe(true);
         expect(await rotations.finishRotation(ws)).toBe(true);
+    });
+});
+
+/*
+ * In a personal drive while a key change is walked: the walking device holds a folder's new key before
+ * the server has it, so whatever is wrapped or sealed under a folder or item the walk hasn't reached
+ * waits. Once nobody walks it, nothing waits on it; once it has finished, nothing is left to reach.
+ */
+describe('writes while a key change is walked, in a personal drive', () => {
+    type Node = { id: string; keyEpoch: number; changeSeq: number | null };
+    /* Project, with an album in it and a photo in that; and a file outside to move or copy in. */
+    async function scene() {
+        const project = await folder(rootId, rootEpoch);
+        const album = await folder(project.id, project.keyEpoch);
+        const photo = await file(album.id, album.keyEpoch);
+        const outside = await folder(rootId, rootEpoch);
+        const loose = await file(outside.id, outside.keyEpoch);
+        const started = await rotations.startRotation({
+            workspaceId: owner.workspaceId,
+            nodeId: project.id,
+            startedBy: owner.userId,
+        });
+        if (started.status !== 'ok') throw new Error(started.status);
+        const ws = {
+            workspaceId: owner.workspaceId,
+            rootId: project.id,
+            targetEpoch: started.rotation.targetEpoch,
+            userId: owner.userId,
+        };
+        return { project, album, photo, loose, ws };
+    }
+    type Scene = Awaited<ReturnType<typeof scene>>;
+    /* The whole change walked and finished, as a device does it. */
+    async function finished({ ws }: Scene) {
+        for (;;) {
+            const { nodes } = await rotations.listRotationWork(ws);
+            if (!nodes.length) break;
+            for (const node of nodes) {
+                const row = await current(node.id);
+                const parentKeyEpoch =
+                    row.id === ws.rootId ? rootEpoch : (await current(row.parentId!)).keyEpoch;
+                const versions = row.currentVersionId
+                    ? [{ id: row.currentVersionId, contentKeyEnvelope: randomBytes(84) }]
+                    : [];
+                await signed.rotateNodes({
+                    ...ws,
+                    nodes: [rotated(row, parentKeyEpoch, { versions })],
+                });
+            }
+        }
+        expect(await rotations.finishRotation(ws)).toBe(true);
+    }
+    const upload = (
+        node: Parameters<typeof signed.beginUpload>[0]['node'],
+    ): Promise<{ status: string }> => {
+        const objectId = randomUUID();
+        return signed.beginUpload({
+            workspaceId: owner.workspaceId,
+            userId: owner.userId,
+            node,
+            version: { id: randomUUID(), contentKeyEnvelope: randomBytes(84) },
+            object: {
+                id: objectId,
+                objectKey: `ws/${owner.workspaceId}/${objectId}`,
+                contentSuite: 2,
+                chunkSize: Number(8n * MiB),
+                chunkCount: 1,
+                contentNonce: randomBytes(16),
+                ciphertextSize: MiB + 16n,
+            },
+            multipartId: `mp-${objectId}`,
+            expiresAt: new Date(Date.now() + 3600_000),
+        });
+    };
+    const fresh = async (parent: Node) => ({
+        keyEpoch: await epoch(),
+        parentKeyEpoch: parent.keyEpoch,
+        keyEnvelope: env(),
+        metadataEnvelope: meta(),
+    });
+    /* Each write that wraps or seals under the album's key or the photo's, as they are now. */
+    const writes: Record<
+        string,
+        (at: { album: Node; photo: Node; loose: Node }) => Promise<string>
+    > = {
+        'a new file': async ({ album }) =>
+            (
+                await upload({
+                    existing: false,
+                    id: randomUUID(),
+                    parentId: album.id,
+                    envelopes: await fresh(album),
+                })
+            ).status,
+        'a new folder': async ({ album }) =>
+            (
+                await signed.createFolders({
+                    workspaceId: owner.workspaceId,
+                    userId: owner.userId,
+                    folders: [
+                        { id: randomUUID(), parentId: album.id, envelopes: await fresh(album) },
+                    ],
+                })
+            ).status,
+        'a new version': async ({ photo }) =>
+            (
+                await upload({
+                    existing: true,
+                    id: photo.id,
+                    keyEpoch: photo.keyEpoch,
+                    expectedVersionId: (await current(photo.id)).currentVersionId,
+                })
+            ).status,
+        'a copy in': async ({ album, loose }) =>
+            (
+                await signed.copyFile({
+                    workspaceId: owner.workspaceId,
+                    userId: owner.userId,
+                    sourceNodeId: loose.id,
+                    sourceVersionId: (await current(loose.id)).currentVersionId!,
+                    node: { id: randomUUID(), parentId: album.id, envelopes: await fresh(album) },
+                    version: { id: randomUUID(), contentKeyEnvelope: randomBytes(84) },
+                })
+            ).status,
+        'a move in': async ({ album, loose }) =>
+            (
+                await drive.moveNode({
+                    workspaceId: owner.workspaceId,
+                    nodeId: loose.id,
+                    parentId: album.id,
+                    parentKeyEpoch: album.keyEpoch,
+                    keyEnvelope: env(),
+                })
+            ).status,
+    };
+    /* What is sealed under the photo's own key: let through, for the way out of a walk that stopped. */
+    const own: Record<string, (at: { photo: Node }) => Promise<string>> = {
+        'a rename': async ({ photo }) =>
+            (
+                await signed.renameNode({
+                    workspaceId: owner.workspaceId,
+                    nodeId: photo.id,
+                    userId: owner.userId,
+                    metadataVersion: (await current(photo.id)).metadataVersion,
+                    keyEpoch: photo.keyEpoch,
+                    metadataEnvelope: meta(),
+                })
+            ).status,
+        'a share': async ({ photo }) =>
+            (
+                await drive.createShare({
+                    workspaceId: owner.workspaceId,
+                    nodeId: photo.id,
+                    granterUserId: owner.userId,
+                    granteeUserId: guest.userId,
+                    role: 'viewer',
+                    keyEpoch: photo.keyEpoch,
+                    shareEnvelope: randomBytes(4565),
+                })
+            ).status,
+        'a link': async ({ photo }) =>
+            (
+                await drive.createLink({
+                    id: randomUUID(),
+                    workspaceId: owner.workspaceId,
+                    nodeId: photo.id,
+                    granterUserId: owner.userId,
+                    tokenHash: hash(randomUUID()),
+                    keyEpoch: photo.keyEpoch,
+                    linkEnvelope: env(),
+                    linkSalt: randomBytes(16),
+                    secretEnvelope: randomBytes(104),
+                    hasPassword: false,
+                    expiresAt: null,
+                })
+            ).status,
+    };
+    const done = ['ok', 'created', 'published'];
+    const now = async (at: Scene) => ({
+        album: await current(at.album.id),
+        photo: await current(at.photo.id),
+        loose: await current(at.loose.id),
+    });
+
+    test.each(Object.keys(writes))('%s waits while it is walked', async (what) => {
+        const at = await scene();
+        // A device asks for the work, holds the album's new key, and its batch is out.
+        await rotations.listRotationWork(at.ws);
+        expect(await writes[what]!(await now(at))).toBe('rotating');
+    });
+
+    test.each(Object.keys(writes))('%s goes once nobody walks it', async (what) => {
+        const at = await scene();
+        await stalled();
+        expect(done).toContain(await writes[what]!(await now(at)));
+    });
+
+    test.each(Object.keys(writes))('%s goes once it has finished', async (what) => {
+        const at = await scene();
+        await finished(at);
+        expect(done).toContain(await writes[what]!(await now(at)));
+    });
+
+    /*
+     * A name, a share or a link of an item the walk hasn't reached goes on: an item whose name opens
+     * for nobody is renamed to let a walk that stopped finish, and the owner's device puts a name back.
+     */
+    test.each(Object.keys(own))(
+        '%s of an item not reached goes while it is walked',
+        async (what) => {
+            const at = await scene();
+            await rotations.listRotationWork(at.ws);
+            expect(await own[what]!(await now(at))).toBe('ok');
+        },
+    );
+
+    test('a walk taken up again holds writes from its first ask', async () => {
+        const at = await scene();
+        await stalled();
+        await rotations.listRotationWork(at.ws);
+        expect(await writes['a new file']!(await now(at))).toBe('rotating');
+    });
+
+    test('a batch that lands counts as being walked too', async () => {
+        const at = await scene();
+        await stalled();
+        const project = await current(at.project.id);
+        expect(
+            await signed.rotateNodes({ ...at.ws, nodes: [rotated(project, rootEpoch)] }),
+        ).toEqual([{ id: project.id, status: 'ok' }]);
+        expect(await writes['a new file']!(await now(at))).toBe('rotating');
+    });
+
+    /*
+     * Android's walk, before this: it asked for the work, put the album's new key where an upload on
+     * another thread took it, and the upload landed under that key with the album's old epoch before the
+     * album's batch did. The batch then landed too, and the file opened for no other device.
+     */
+    test('a file can’t land under a folder between the walk’s ask and that folder’s batch', async () => {
+        const at = await scene();
+        const work = await rotations.listRotationWork(at.ws);
+        const album = await current(at.album.id);
+        expect(await writes['a new file']!({ ...(await now(at)), album })).toBe('rotating');
+        // The project, then the album, get their new keys: what is made in the album goes under its key now.
+        for (const id of [at.project.id, at.album.id]) {
+            const row = work.nodes.find((node) => node.id === id)!;
+            const parentKeyEpoch = id === at.project.id ? rootEpoch : at.ws.targetEpoch;
+            expect(
+                await signed.rotateNodes({ ...at.ws, nodes: [rotated(row, parentKeyEpoch)] }),
+            ).toEqual([{ id, status: 'ok' }]);
+        }
+        expect(done).toContain(await writes['a new file']!(await now(at)));
+        // Under the number it had before, it is refused for good.
+        expect(await writes['a new file']!({ ...(await now(at)), album })).not.toBe('ok');
+    });
+
+    test('a restore to the top folder waits while the whole drive’s change is walked', async () => {
+        // Its folder is in the Trash too: it goes back to the top folder, wrapped under its key.
+        const gone = await folder(rootId, rootEpoch);
+        const kept = await folder(gone.id, gone.keyEpoch);
+        for (const { id } of [kept, gone])
+            expect(
+                (await drive.trashNode({ workspaceId: owner.workspaceId, nodeId: id })).status,
+            ).toBe('ok');
+        const started = await rotations.startRotation({
+            workspaceId: owner.workspaceId,
+            nodeId: rootId,
+            startedBy: owner.userId,
+        });
+        if (started.status !== 'ok') throw new Error(started.status);
+        const { targetEpoch } = started.rotation;
+        await rotations.listRotationWork({ ...owner, rootId, targetEpoch });
+        const toTop = () =>
+            drive.restoreNode({
+                workspaceId: owner.workspaceId,
+                nodeId: kept.id,
+                toRoot: { parentKeyEpoch: rootEpoch, keyEnvelope: env() },
+            });
+        expect((await toTop()).status).toBe('rotating');
+        await stalled();
+        expect((await toTop()).status).toBe('ok');
     });
 });

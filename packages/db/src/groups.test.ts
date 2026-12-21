@@ -47,6 +47,7 @@ import {
     workspaceStorage,
     workspaces,
     type GroupRole,
+    driveRotations,
 } from './schema';
 
 /*
@@ -1559,7 +1560,7 @@ describe('departures', () => {
         });
     });
 
-    test('a personal workspace keeps adding under a folder its own rotation has not reached', async () => {
+    test('a personal workspace keeps adding under a folder its own rotation has not reached, once nobody walks it', async () => {
         const owner = await createTestAccount();
         await ensureIdentity(owner.userId);
         const root = await signed.createRoot({
@@ -1580,6 +1581,11 @@ describe('departures', () => {
             startedBy: owner.userId,
         });
         if (started.status !== 'ok') throw new Error(started.status);
+        // While it is walked it waits (drive.rotations.test.ts); a change nobody walks holds nothing up.
+        await db
+            .update(driveRotations)
+            .set({ walkedAt: new Date(Date.now() - drive.ROTATION_WALKED_MS - 1_000) })
+            .where(eq(driveRotations.workspaceId, owner.workspaceId));
         expect(
             await signed.createFolders({
                 workspaceId: owner.workspaceId,

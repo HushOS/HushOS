@@ -8,6 +8,7 @@ import {
     currentSigningKey,
     lockWorkspace,
     nextChangeSeq,
+    rotationWalked,
     selectNodes,
     signerOf,
     walk,
@@ -375,6 +376,8 @@ export async function listRotationWork(input: RotationWorkInput) {
 }
 
 async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
+    // Asked for before every batch: the change is being walked (underUnrotatedParent).
+    await rotationWalked(tx, input.workspaceId, input.rootId);
     const limit = Math.min(input.limit ?? ROTATION_BATCH, ROTATION_BATCH);
     const after = input.after;
     // A node made after the rotation began has a fresh key. Wrapped under the current key of a
@@ -709,6 +712,7 @@ export async function rotateNodeIn(
     const rotation = await activeRotation(tx, input.workspaceId);
     if (!rotation || rotation.nodeId !== input.rootId || rotation.targetEpoch !== input.targetEpoch)
         return 'not-found';
+    await rotationWalked(tx, input.workspaceId, input.rootId);
     const [node] = await tx
         .select()
         .from(driveNodes)

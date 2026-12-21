@@ -1,0 +1,37 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "548f2284-5fda-450d-a9de-7afba991536c",
+    "prevIds": ["616ac336-d0e1-468d-82d5-7c53707f3777"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_rotations", "walked_at"],
+            "writes": [
+                "s|col|public.drive_rotations.walked_at",
+                "n|col|public.drive_rotations.walked_at",
+                "e|col|public.drive_rotations.walked_at"
+            ],
+            "reads": ["n|tbl|public.drive_rotations", "n|sch|public"]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_rotations",
+                "name": "walked_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "now()",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        }
+    ]
+}

@@ -978,6 +978,8 @@ export const driveRotations = pgTable(
         targetEpoch: integer('target_epoch').notNull(),
         startedBy: uuid('started_by'),
         startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+        /* When a device last asked for its work or sent a batch of it: whether it is being walked now. */
+        walkedAt: timestamp('walked_at', { withTimezone: true }).notNull().defaultNow(),
         finishedAt: timestamp('finished_at', { withTimezone: true }),
     },
     (table) => [

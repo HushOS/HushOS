@@ -276,6 +276,7 @@ export async function activeRotation(tx: Tx | typeof db, workspaceId: string) {
             id: driveRotations.id,
             nodeId: driveRotations.nodeId,
             targetEpoch: driveRotations.targetEpoch,
+            walkedAt: driveRotations.walkedAt,
         })
         .from(driveRotations)
         .where(and(eq(driveRotations.workspaceId, workspaceId), isNull(driveRotations.finishedAt)));
@@ -283,15 +284,42 @@ export async function activeRotation(tx: Tx | typeof db, workspaceId: string) {
 }
 
 /*
- * In a group area while a rotation runs: whether `parent` (or, for a new
- * version, the file itself) is inside the run's
- * subtree and not re-keyed yet (its key epoch below the target). A node made
- * there, or moved there, would be wrapped under a key a removed member holds,
- * and the walk only re-wraps a node already at the target, never re-keys it,
- * so that key would stay theirs for good (docs/groups-server.md 8, "Uploads
- * wait"). Refused as `rotating`: the client waits for the walk and tries again.
- * Personal workspaces keep their rules (a share's rotation there is the
- * owner's own, and nobody was removed).
+ * How long after a device last asked for a key change's work, or sent a batch of it, the change
+ * counts as being walked. A walk asks before each batch and seals the batch in seconds; one that
+ * stopped (a device gone, an item that never opens) is asked for again by whichever device resumes
+ * it, and counts from then.
+ */
+export const ROTATION_WALKED_MS = 10 * 60_000;
+
+/* A key change is being walked: what a device asks or sends for it moves `walked_at`. */
+export async function rotationWalked(tx: Tx, workspaceId: string, rootId: string) {
+    await tx
+        .update(driveRotations)
+        .set({ walkedAt: new Date() })
+        .where(
+            and(
+                eq(driveRotations.workspaceId, workspaceId),
+                eq(driveRotations.nodeId, rootId),
+                isNull(driveRotations.finishedAt),
+            ),
+        );
+}
+
+/*
+ * While a rotation runs: whether `parent` (or, for a new version, the file
+ * itself) is inside the run's subtree and not re-keyed yet (its key epoch below
+ * the target). Refused as `rotating`: the client waits for the walk and tries
+ * again.
+ *
+ * In a group area always: a node made there, or moved there, would be wrapped
+ * under a key a removed member holds, and the walk only re-wraps a node already
+ * at the target, never re-keys it, so that key would stay theirs for good
+ * (docs/groups-server.md 8, "Uploads wait").
+ *
+ * In a personal workspace only while the change is being walked (`walkedByNow`):
+ * the device walking it holds the folder's new key before the server has it, and
+ * a client that wraps or seals with that key under the old epoch's number makes
+ * something no other device opens. A change nobody walks holds nothing up.
  */
 export async function underUnrotatedParent(tx: Tx, workspaceId: string, parent: Walk) {
     const rotation = await activeRotation(tx, workspaceId);
@@ -317,8 +345,10 @@ export async function underUnrotatedParent(tx: Tx, workspaceId: string, parent: 
         .select({ ownerKind: workspaces.ownerKind })
         .from(workspaces)
         .where(eq(workspaces.id, workspaceId));
-    return workspace?.ownerKind === 'group';
+    return workspace?.ownerKind === 'group' || walkedByNow(rotation);
 }
+const walkedByNow = (rotation: { walkedAt: Date }) =>
+    Date.now() - rotation.walkedAt.getTime() < ROTATION_WALKED_MS;
 
 /*
  * Whether a running rotation keeps a node from a new parent: it has reached the

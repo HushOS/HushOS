@@ -1514,6 +1514,15 @@ The distinction matters because the tree moves while a rotation runs:
 - Judged by their own epoch both would be skipped, and clearing the parent's old key would strand them.
 - Judged by the parent-key epoch both are visited and rewrapped, keys unchanged.
 
+### Writes while a key change is walked
+
+The device that walks a key change holds each item's new key from the moment it seals the batch, before the server has taken it. A write from that device, or another thread of it, that wraps or seals with that key under the old epoch's number makes something no other device opens: a new file under a folder whose batch is out, for one.
+
+- So while a change is being walked, the server refuses with 409 `rotating` every write that would wrap or seal content under the key of a folder or file inside the change that the walk hasn't reached: a new file, folder, copy or version in it, and a move or a restore to the top folder into it (`underUnrotatedParent` in `packages/db/src/drive.ts`). Clients wait and try again, or say so.
+- A rename, share or link of an item not reached yet goes on: an item whose name opens for nobody is renamed to let a walk that stopped finish, and the owner's device puts a name back (kept keys). A client that sealed one under a key the server hasn't taken loses only that name, which the owner's device puts back, or that link, which is closed. Each client keeps its own writes out of its walk's batches.
+- **Being walked** means a device asked for the change's work, or sent a batch of it, in the last ten minutes (`walked_at`, `ROTATION_WALKED_MS`). A walk asks before every batch. A change nobody walks (a device gone, items that never open) holds nothing up; a device that takes it up again asks for its work first, and writes wait from then.
+- **In a family folder** these writes are refused whether or not the change is walked: a node wrapped under a key a removed member holds would stay theirs (`docs/groups-server.md` 8). Its walk seals nothing under a key the server hasn't taken.
+
 ### What doesn't open
 
 An editor can leave items in a shared folder that open for nobody, and the server can't tell. They can't take a new key, so they stay in the work for good. Every client goes past them, so what comes after them still gets its new keys.
@@ -1538,7 +1547,7 @@ The owner (a manager, in a family) is told what to do, once for each set of item
     - A move whose source chain contains the rotation root and whose destination chain does not is refused with 409 until the rotation finishes.
     - The two walks a move already does decide that with no extra cost.
     - Letting a half-rotated folder leave would strand its children: the folder's new key is rewrapped under the destination, its children still hang off its old key, and the previous envelope that reached that old key is cleared when the rotation ends.
-- Moves into and within the subtree stay allowed for nodes the rotation has not reached yet, since the parent-key epoch is what the rotation looks at.
+- Moves within the subtree, and into it while nobody walks it, stay allowed for nodes the rotation has not reached yet, since the parent-key epoch is what the rotation looks at. Into a folder the walk hasn't reached, while it is walked, they wait (above).
 - A node the rotation has already reached, one that still carries a previous envelope, cannot move at all until the rotation finishes. Its own row decides that in constant time.
     - A move rewraps only the current key.
     - The previous envelope would stay wrapped under the old parent's old key and bound to the old parent id.
