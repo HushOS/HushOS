@@ -47,6 +47,17 @@ Two things the server still decides: whether a file is accepted, and whether it 
 
 New: the writing key, one signature domain for link-written records, the waiting list of sent files, and one check that asks whether something is the link's alone (section 8).
 
+### Apps already released
+
+A released app can end a link it doesn't know, today. The device that changes a folder's keys is given every link on it to seal again. One it can't open it reports as unsealable, and the server ends it. Then the server ends every link still under the old key, the ones the device left out included (`rotateNodeIn`). So a new kind of link in `drive_links` would be gone after the first key change by an older phone.
+
+No app update can fix that, since the apps are already out. It is fixed on the server, and **nothing has to ship in the apps first**:
+
+- **"Can add files" links are never in `drive_links`.** They have a table of their own. They hold no key of the folder, so a key change has nothing to do for them, and no released app is ever told of them: not in its work, not in the clean-up, not in its lists. They are not in the owner's sharing ledger or a family's sealed list either.
+- **Edit links are in `drive_links`, with a role**, since a view link can become one. A device asking for a key change's work says which kinds of link it knows. One that says nothing is taken to know view links only. An edit link is then left out of its work, and out of both ways of ending links. It is **paused**: it opens for nobody until one of the maker's newer devices seals it for the new key (section 6).
+
+From reading the code on main, not from running a released app: both phones keep fields of the sharing ledger they don't know when they save it, an unknown notification reads "New activity in HushOS", and an edit link opened in an older app is an ordinary view link there. Turning one off from an older app works.
+
 ## 3. "Can add files"
 
 ### Making the link
@@ -63,7 +74,9 @@ The maker's device:
 3. Seals `blind || publicKeys` under a key derived from `linkKey`, and the title under a second key derived from it.
 4. Seals the seed under a key derived from its settings key, the way the rollback marks are, with `["hushos/drive/request-seed", 1, userId, workspaceId, nodeId, linkId]` as context.
 
-The address keeps its length. A visitor's page opens the box, computes the secret again, and refuses if it isn't the one in the address. So **the address itself names the keys files are sealed to.** The server can't swap in its own, even with the help of someone who holds the link. And since the server never sees the public keys, it can't make up a file either.
+The address is `/add/<token>#<secret>`, not `/s/`. Released phone apps open every `/s/` link themselves and would say this one doesn't exist. They leave `/add/` to the browser, so it works on every phone from the first day. What is done for `/s/` to keep links out of analytics, search engines and referrers has to be done for it too.
+
+A visitor's page opens the box, computes the secret again, and refuses if it isn't the one in the address. So **the address itself names the keys files are sealed to.** The server can't swap in its own, even with the help of someone who holds the link. And since the server never sees the public keys, it can't make up a file either.
 
 The password works as today: it is part of `linkKey`, so the box doesn't open without it. Changing it seals the same box again; files already sent still open.
 
@@ -77,13 +90,15 @@ No signature by the visitor is stored. It would prove nothing the seal doesn't: 
 
 A completed upload doesn't publish. An upload row needs a file to belong to (`drive_uploads.node_id`), and here there is none yet, so sent files have a table of their own: link, visit, object, the sealed drop, and a state. Received, a file counts towards the owner's space, never expires on its own, and is listed only to the maker.
 
+A folder holds nothing deeper than level 64, so a link needs a folder with room for one more level, and the folder must keep that room while files wait. Making the link raises the folder's `height_bound` as a file in it would (`raiseHeightBounds`). Every move of it, or of a folder above it, is then checked as if the file were already there.
+
 When one of the maker's devices is unlocked with HushOS open, it takes each file in:
 
-1. Opens the drop, and checks the name with the ordinary name rules. The size and thumbnail length must give exactly the stored object's size and chunk count (`ciphertextSize`), or the file would be published and never open. Unknown attributes are dropped: a visitor doesn't get to set a colour or a tag.
+1. Opens the drop, and checks the name with the ordinary name rules. The size and thumbnail length must give the stored object's size and chunk count (`ciphertextSize`). That isn't enough: sizes are padded, so 8,500 bytes and 8,000 bytes with a 300-byte thumbnail are stored alike. So it also fetches the last chunk, at most 8 MB, and opens it. Every chunk is bound to the content key, the exact size and the chunk count, so one that opens proves the record is right. It doesn't prove the chunks before it. A file broken further in says it is damaged when opened, like any damaged file, and since its name opens it can be deleted and holds up no key change. Unknown attributes are dropped: a visitor doesn't get to set a colour or a tag.
 2. Makes a **fresh node key**, wraps the content key under it, and publishes it as attach does for an upload that lost a race: a new file in the folder, no bytes moved. The sender keeps only the content key of the bytes they sent, which tells them nothing new. They can't rename the file or follow what happens to it.
 3. Signs both records with the existing saved form, so shipped apps already read it (they say it was saved from a link). Info in new ones says it came through a link. Neither says the maker wrote it.
 
-A drop that doesn't open, or whose name breaks the rules, is kept aside: "1 file couldn't be added", with Delete. It never enters the folder, so it can't hold up a key change. Names that clash get the ordinary number.
+A drop that doesn't open, or whose name breaks the rules, is kept aside: "1 file couldn’t be added", with Delete. If the file is fine and the folder can't take it, whatever the reason, the choice is **Choose another folder** or Delete. It never enters the folder, so it can't hold up a key change. Names that clash get the ordinary number.
 
 Taking in is idempotent: two devices at once publish one file (the drop's row is locked, and the second finds it gone).
 
@@ -107,7 +122,7 @@ So a write needs a key that only the whole address, and the password if there is
 writingSeed = HKDF-SHA256(linkKey, info = ["hushos/drive/link-write/v1", linkId, workspaceId, generation])
 ```
 
-From the seed comes an Ed25519 and ML-DSA pair. The server stores the public half. A new **generation** starts when the link is made, when its password changes and when it is turned from view to edit. Earlier generations' public keys are kept, marked ended, so old records can still be named.
+From the seed comes an Ed25519 and ML-DSA pair. The server stores the public half. A new **generation** starts when the link is made, when its password changes and when it is turned from view to edit. Earlier generations' public keys are kept, marked ended, so old records can still be named. **Every end of a generation comes with a key change** (section 6), a new password included. That is what gives one rule for which signatures still count.
 
 "Can add files" uses the same writing key to prove the visitor may send, under its own label. There it signs nothing that is stored.
 
@@ -118,7 +133,7 @@ The server can't be the one to say which key belongs to the link, or it would na
 - **My files.** The maker's device signs, hybrid: `["hushos/drive/link-writer", 1, workspaceId, nodeId, keyEpoch, linkId, generation, keysDigest, granterUserId, granterKeyVersion]`. People the folder is shared with check it against the maker they already trust. The owner's own devices go by their sealed sharing ledger, which records the link's role and generation.
 - **Family folders.** The share record that exists, with role `editor` and the digest of the writing keys as `granteeKeyDigest`. Shipped clients and the server refuse exactly that today (`family-shares.ts` requires role `viewer` and an empty digest for a link), and an old client could end a link it refuses. So every client reads it one release before any writes it.
 
-`keyEpoch` is there so a stopped link's statement can't be replayed: after the key change it names an old epoch. So **a key change renews the statement of every link that goes on**: when another share on the folder is stopped, the walking device signs each surviving edit link's statement for the new epoch, in the batch that carries the link's envelopes, and the two are stored in one transaction. (This is for My files. The family record names no epoch and needs no renewing.) A shipped app that walks the folder doesn't know to. Its batch is taken, so a key change never waits for an update, and the link refuses writes until one of the maker's newer devices has renewed it.
+`keyEpoch` is there so a stopped link's statement can't be replayed: after the key change it names an old epoch. So a key change has to renew the statement of every link that goes on, when another share on the folder is stopped, say. The maker's walking device signs it for the new epoch in the batch that carries the link's envelope, and the two are stored in one transaction. If someone else's device walks, or an older one of the maker's, the link is paused until a newer device of the maker's has done both. (The family record names no epoch and needs no renewing.)
 
 The epoch helps a reader who can see the linked folder. Someone who was only given a folder inside it can't tell, and has the server's word. The family record has no epoch, so there too it is the server's word until the family's sealed list of shares says the link ended.
 
@@ -144,18 +159,26 @@ The new version statement will be hybrid and cover the stored bytes. It must be 
 
 ### In a key change
 
-The device that walks the folder checks each link-signed record while the writing key still counts:
+Which link signatures count depends on where the record is:
 
-- It holds: the device signs it again with the saved form. It vouches for "came through a link" and no more.
-- It doesn't: `resealed`, so Unverified, as now.
+| Record                                                             | Counts as "by link" when its signature holds under the generation it names, and                                                           |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| A name, or a version under the item's present key, generation live | nothing more                                                                                                                              |
+| The same, generation ended, the key change hasn't reached it       | nothing more. The server has refused writes since the end, and the walking device looks at each one now                                   |
+| The same, generation ended, under keys from after the change       | never: Unverified                                                                                                                         |
+| An earlier version, under a past key                               | it is on the signed list that closed that key (`docs/version-history-design.md` 4). Whether the generation has ended since doesn't matter |
 
-After the walk no raw link signature of an ended generation should be left, so one that turns up later is Unverified. In a family folder a rotation may never write the saved form today, so that a manager can't launder someone's record; the exception is a record whose link signature the device itself just checked against a share record it accepts. A shipped client that doesn't know links yet re-seals them as Unverified, which is honest and loses the marker. That is the other reason to read first.
+The last row is what keeps history honest. A key change carries only the present version, so earlier ones keep the link's own signature for as long as they are kept. The signed list says they were there when the key was closed.
+
+The walking device signs a present record that counts again with the saved form: it vouches for "came through a link" and no more. One that doesn't is `resealed`, so Unverified, as now.
+
+In a family folder a rotation may never write the saved form today, so that a manager can't launder someone's record; the exception is a record whose link signature the device itself just checked against a share record it accepts. A shipped client that doesn't know links yet re-seals them as Unverified, which is honest and loses the marker. That is why reading comes a release before writing.
 
 ## 5. What the server checks on every write
 
 A visitor first proves the writing key: the server gives a challenge, the page signs it with the link's id and a random **visit id**, and the server returns a sealed ticket good for 30 minutes. The ticket holds link, generation and visit. Then, on begin, complete, attach, new folder, trash and rename alike, inside the transaction:
 
-1. The token's hash finds a link that isn't turned off or past its end date, by the server's clock.
+1. The token's hash finds a link that isn't turned off, paused or past its end date, by the server's clock.
 2. The link's kind allows this action, now, not when the ticket was made.
 3. The ticket is this link's and names its latest generation.
 4. The item is inside the link's item: walk up to it, as reads do. Not in the Trash. The link's own item can't be renamed, moved or trashed.
@@ -189,15 +212,22 @@ The end date could go in the maker's signature, but a reader has only the server
 | View to edit           | New generation, signed by the maker. Same address. | None. The confirm says that everyone who has the link can now edit.                                                                             |
 | Edit to view           | Every write refused, open uploads released         | Key change. The link is carried over as a view link.                                                                                            |
 | Edit, turned off       | Refused for reading and writing                    | Key change, as today                                                                                                                            |
-| Edit, password changed | New generation. The old password writes nothing.   | None, as today. Someone who already opened it keeps the reading key.                                                                            |
+| Edit, password changed | New generation. The old password writes nothing.   | Key change, new for edit links. It also shuts the old password out of reading what comes next.                                                  |
 | Add files, turned off  | Refused                                            | None. What waits is taken in, then the seed is deleted.                                                                                         |
 | End date passes        | Refused                                            | None today, and none for view or add files. New for edit: the maker's device turns the link off when it next opens, and the key change follows. |
 
-Changing from edit to view needs the key change only so that old link signatures stop counting. It is also slow for a large folder, and the person waits for nothing: the refusal is immediate.
+Changing from edit to view, or changing the password, needs the key change so that signatures of the ended generation stop counting. It is slow for a large folder, and the person waits for nothing: the refusal is immediate.
 
 A stopped link stays stopped. There is no "turn on again", because the address may have been the problem.
 
-One hole to close with it: `secretEnvelope` keeps the link's secret sealed under the item's own key, so the owner can show the address again. The server gives it only to members, but a server working with anyone who can view the item could open it, and for an edit link that yields the writing key. In My files, an edit link's copy is sealed under a key from the maker's settings key instead. In a family another member's device has to re-seal it in a key change, so it stays under the item's key there, and the threat list says so. An "add files" link's copy is always under the maker's own key: no key change ever touches it, so only the maker can copy its address again.
+One hole to close with it: `secretEnvelope` keeps the link's secret sealed under the item's own key, so the owner can show the address again. The server gives it only to members, but a server working with anyone who can view the item could open it, and for an edit link that yields the writing key. So the secret of a link that writes is sealed **under a key from the maker's settings key instead**, in My files and in families, and bound to the link but not to an epoch.
+
+Two things follow:
+
+- **Only the maker's devices can seal an edit link for new keys.** When another family member changes a folder's keys, or an older app does, the link is paused, and a device of the maker's resumes it when next opened. It needs nothing from before the change: it has the secret, and the folder's new key. Visitors read "This link isn’t available right now." The row in the share sheet says "Paused until Maya opens HushOS", for a manager who wonders.
+- Only the maker can copy the address again.
+
+What it doesn't cover: a link that began as a view link had its secret under the item's key, and a server may have kept that copy. Turned into an edit link it keeps its address, so its secret too. Someone who could view the item, with such a server, could then write through it, as "someone with the link". A link made as an edit link has no such copy.
 
 ## 7. Space, limits and abuse
 
@@ -247,40 +277,42 @@ A page that says "Add files" under our name is useful to a phisher ("Upload your
 A visitor makes a folder. The owner likes it and puts their own files in. If "made by the link" were enough, the visitor could still trash the folder, and the owner's files with it. So the question is never who made something. It is whether it is **the link's alone**, and one function answers it, for renaming, for the Trash and for undo:
 
 - this link created it (`created_link`), and
-- no person has done anything to it since: moved, renamed, saved, restored, coloured, shared it or made a link to it, and
+- nobody else has done anything to it since: moved, renamed, saved, restored, coloured, shared it or made a link to it, and
 - the same is true of everything in it, down to the last folder, what is in the Trash and uploads still under way included.
 
-"Person" means any account: the owner, a family member, someone it is shared with. Another link's things count as someone else's too.
+"Nobody else" means any account, the owner, a family member or someone it is shared with, **and any other link**.
 
-The second point needs a new column. `created_link` and `writer_link` can't show a move: `moveNode` changes neither writer. So `drive_nodes` gets `person_seq`, the change number of the last write to the item by an account. Every function that writes as a user sets it. Key changes don't, nor does the maker's device publishing a sent file. `created_link` and `writer_link` stay through a key change, though the signature is then the walking device's.
+The second point needs a new column. `created_link` and `writer_link` can't show a move: `moveNode` changes neither writer. Nor can they show another link's save, once the first link has saved again on top. So `drive_nodes` gets `others_seq`, the change number of the last write to the item by anyone but the link that created it. Every function that writes sets it, whether for an account or a link, unless the writer is `created_link`. Key changes don't, nor does the maker's device publishing a sent file. `created_link` and `writer_link` stay through a key change, though the signature is then the walking device's.
 
 The check runs under the drive's lock, in the transaction that acts. All writes to a drive take that lock, so nothing can be put into a folder between the look and the Trash: a move that comes after finds the folder in the Trash and is refused, as today. The walk goes only into folders that pass, so it is never longer than what the link itself added, 1,000 items.
 
 ### Every act, and what of the owner's could be caught in it
 
-| What a link does                   | What of a person's it could catch                                                      | What prevents it                                                                                  |
-| ---------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Trash something                    | Files people put into its folder, or shares and links they made to it                  | The link's alone                                                                                  |
-| Rename something                   | The place where people keep their files; a name they chose                             | The link's alone                                                                                  |
-| Save over a file                   | The person's version, and earlier ones pushed out by many saves                        | The version rule below                                                                            |
-| Save again in one visit            | A person's version, if it were taken for the visit's own                               | An amend replaces only a version that this link and this visit wrote                              |
-| Add files                          | Space: the owner's own uploads are refused, or make room by dropping old versions      | The allowance is the most it can cost. A link's upload never makes room itself                    |
-| Make folders inside folders        | A folder can only be moved while what it holds isn't too deep (64)                     | At most 10 below the link's item                                                                  |
-| Rename many times                  | The list of kept names, which is limited, and refuses other people's changes when full | Nothing is kept for a link's rename: it only touches its own                                      |
-| Add something broken               | The folder's key change                                                                | #679                                                                                              |
-| Cancel an upload                   | Someone else's                                                                         | Bound to the visit                                                                                |
-| Use up the rate limits             | Nothing of the owner's: signed-in requests are counted by account                      | Per visit before per link, for other visitors                                                     |
-| End: turned off, expired, reported | The folder                                                                             | Ends the link only. The key change makes the owner's own writes there wait, as today              |
-| Undo                               | What people did since                                                                  | The link's alone for what was added; the present version must be this link's for what was changed |
-| A sent file taken in               | Nothing: it is a new file with a new key, and never replaces one                       | The number added to a name that clashes                                                           |
+| What a link does                         | What of a person's it could catch                                                      | What prevents it                                                                                                                                                                           |
+| ---------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Trash something                          | Files people put into its folder, or shares and links they made to it                  | The link's alone                                                                                                                                                                           |
+| Rename something                         | The place where people keep their files; a name they chose                             | The link's alone                                                                                                                                                                           |
+| Save over a file                         | The person's version, and earlier ones pushed out by many saves                        | The version rule below                                                                                                                                                                     |
+| Save again in one visit                  | A person's version; or the visitor's own that the owner has since taken as theirs      | An amend replaces only a version this link and this visit wrote, and only if nobody else has touched the file since (`others_seq`). Otherwise it is a new version, and the old one is kept |
+| Add files                                | Space: the owner's own uploads are refused, or make room by dropping old versions      | The allowance is the most it can cost. A link's upload never makes room itself                                                                                                             |
+| Make folders inside folders              | A folder can only be moved while what it holds isn't too deep (64)                     | At most 10 below the link's item. That limits it and doesn't prevent it: see below                                                                                                         |
+| Rename many times                        | The list of kept names, which is limited, and refuses other people's changes when full | Nothing is kept for a link's rename: it only touches its own                                                                                                                               |
+| Add something broken                     | The folder's key change                                                                | #679                                                                                                                                                                                       |
+| Cancel an upload                         | Someone else's                                                                         | Bound to the visit                                                                                                                                                                         |
+| Use up the rate limits                   | Nothing of the owner's: signed-in requests are counted by account                      | Per visit before per link, for other visitors                                                                                                                                              |
+| End: turned off, expired, reported       | The folder                                                                             | Ends the link only. The key change makes the owner's own writes there wait, as today                                                                                                       |
+| Exist while something else is cleaned up | A folder an app made and takes back after a failed run is deleted if untouched         | A link on it, or anything a link added, counts as touched (the check that already asks for shares and links)                                                                               |
+| Undo                                     | What people did since                                                                  | The link's alone for what was added; the present version must be this link's for what was changed                                                                                          |
+| A sent file taken in                     | Nothing: it is a new file with a new key, and never replaces one                       | The number added to a name that clashes                                                                                                                                                    |
 
-What it can still do to the owner without losing anything of theirs: fill the allowance, change the text everyone sees until it is put back, and clutter a folder.
+What it can still do to the owner without losing anything of theirs: fill the allowance, change the text everyone sees until it is put back, and clutter a folder. It can also stop a move to a very deep place: an empty folder fits at level 64, and one with a visitor's file in it doesn't. With the limit, a folder can always go where there are 11 levels to spare. The server's `height_bound` is never lowered, so trashing the visitor's folders doesn't give those levels back. Nobody works 50 folders deep, so I'd accept it.
 
 ### Versions
 
 A file keeps one earlier version today, so two saves through a link would push out the owner's text for good. **`docs/version-history-design.md` has the rule that prevents it, and edit links wait for it:**
 
 - Every version a person wrote and a link's save replaced is kept for 30 days from that save, even in a full drive, and whoever saves next.
+- The same for **a version a link wrote that someone else has since taken as theirs**: they moved, renamed, shared or coloured the file while it was the present one. A visitor sends a list, the owner files it away, the visitor saves nonsense over it: the list is the owner's by then. (An addition to that note's rule.)
 - A link's own versions follow the ordinary dates and count towards its allowance.
 - At 1,000 versions of one file, a link's save is refused rather than an owner's version dropped. A key change carries only the present version, whatever their number, so long histories can't hold one up.
 - Links delete and restore nothing.
@@ -294,7 +326,13 @@ Turning off a link that writes offers "Turn off" and "Turn off and undo". The se
 3. Puts each file the link changed back to the version a person had before. The device of whoever turns the link off does this (the maker's, or a family manager's), up to 200 files a request, since the version's record is sealed again under the file's present key. It adds a version on top, so it can be undone too.
 4. Lets the key change run. The refusal in step 1 doesn't wait for it, and the key change is owed from step 1, so another of that person's devices can finish both.
 
-**What can be put back.** `drive_nodes` gets one more column, `before_link_version`: set when a link's save replaces a person's version, cleared when a person saves. A file is put back only if
+**What can be put back.** `drive_nodes` gets one more column, `before_link_version`, the version a file goes back to. A link's save sets it to the version it replaces:
+
+- if that version is a person's, or one they took as theirs as above, it is set and stays, whatever links save on top;
+- otherwise, if another link wrote it, it is set until a better one comes. So a file two visitors made between them goes back to the other's text;
+- if it is the link's own and nobody has touched it, nothing is set.
+
+A person's version is never replaced by one a link wrote and a person merely moved. A save by a person clears it. A file is put back only if
 
 - its present version is this link's, and
 - **that exact version is still stored.** If it has gone, the file is left as it is. An older version that happens to have been kept longer is never put in its place without asking; the person can pick it in Versions.
@@ -345,7 +383,7 @@ Most people open these on a phone, once, without an account.
 
 **Edit:** today's link page with an **Add** button (Add files, New folder) and **Edit** in the viewer for the kinds that have an editor. One line under the title: "Anyone with the link can change these files."
 
-Password, ended and full: "Enter the password", "This link has ended", "There’s no more room here".
+Password, ended, full and paused: "Enter the password", "This link has ended", "There’s no more room here", "This link isn’t available right now".
 
 ### Making and managing, the same in all apps
 
@@ -366,7 +404,7 @@ While files are taken in, the folder shows "Adding 3 files". The maker gets a no
 
 The iPhone, Android and Mac apps make, change, stop and undo links, take files in, and show "By link". All arrive with the web's (one PR per step covers every client).
 
-**Links open in the phone apps.** `/s/` opens HushOS where it is installed. So the apps need both visitor screens as well, or the person with the app gets less than the person without. In the first release an app may show the edit link's folder and hand "Edit" to the browser; adding files must work in the app. A shipped app that meets a new kind of link must say to update or open it in a browser. What it says today to an unknown kind has to be checked before the server ever returns one, and the server refuses the new kinds to a client that doesn't declare it knows them.
+**Links on a phone that has the app.** "Can add files" opens in the browser, with or without the app (section 3). The page is made for that, the phone's own picker does the work, and the sender needs no account, so an app screen would add little and cost two more. An edit link opens in the app, as view links do. In the first release the app shows the folder and hands "Edit" and "Add" to the browser.
 
 ## 11. Families and children
 
@@ -409,7 +447,7 @@ The iPhone, Android and Mac apps make, change, stop and undo links, take files i
 - Can hold back, delay or lose files and changes, show old versions (until a device that saw the newer one notices, as in `docs/integrity-design.md`), ignore an end date or an allowance, and say who wrote what wrongly. What it says wrongly about a writer fails the signature check and shows Unverified.
 - Can let a stopped link write until the key change is done. The owner's devices show those as Unverified, because their own ledger says the link ended. Others with access may see "By link" until then, and in the cases in section 4 for longer.
 - Together with someone who holds the link: everything that person can do, without limits, for as long as the keys last.
-- Together with someone who can only view a family item: could open the stored secret of an edit link on it (section 6).
+- Together with someone who can only view the item: could write through an edit link that began as a view link (section 6).
 - Learns more than now: how many files were sent, their padded sizes and when; that an account asks for files; that a change came through a link. The title and the files' names stay sealed.
 - **Serves the page.** A visitor in a browser runs whatever code it is given, every time, and has nothing pinned. For one that never installs an app this is the largest trust there is, for a link that writes as for one that shows. The security page says this of the web app, and must say it here.
 
@@ -439,13 +477,14 @@ Each fails on something a person, an operator or an attacker would notice.
 
 - **Crypto twins**, fixtures shared by TypeScript and Rust: a swapped public key, blind or link id in the "add files" box is refused; a drop moved to another link, workspace or object doesn't open; a wrong password gives another writing key; an earlier generation doesn't verify; a link's signature never verifies as an ordinary, saved or resealed statement, nor the reverse.
 - **Server**: each check in section 5 refused by itself, at begin and at completion; turned off, expired or made view between the two; the token without the writing key; one visit touching another's upload; the last bytes of an allowance taken by two uploads at once; the space given back after abort, undo and purge; every user-only function refusing a link.
-- **The link's alone**: for the Trash, a rename and undo each: a folder the link made with a person's file in it, one three folders down, one in the Trash, one still uploading; one a person moved, coloured, shared or made a link to; another link's file in it; a person's move into it at the same moment as the visitor's Trash. Every function that writes as a user sets `person_seq`, found by listing them, not by remembering.
-- **Depth**: a link can't make a folder that stops the owner from moving the one above it.
-- **Versions**: a link saves ten times over a person's file, then a person saves, and the person's version is there, in a full drive too.
-- **Undo**: changed on day 1 and turned off on day 40: not offered, and the older version kept for a year isn't put back; the version removed between the confirm and the act; a file since saved by a person, or since moved and still holding the link's text (put back where it is now); two links on one file; interrupted half-way; run twice.
-- **Key changes**: another share on the folder is stopped, and the surviving edit link still works and still verifies for a person the folder is shared with; the same walked by a client that doesn't know statements.
+- **The link's alone**: for the Trash, a rename and undo each: a folder the link made with a person's file in it, one three folders down, one in the Trash, one still uploading; one a person moved, coloured, shared or made a link to; another link's file in it; a file link A made, link B saved and A saved again; a person's move into it at the same moment as the visitor's Trash. Every function that writes sets `others_seq`, found by listing them, not by remembering.
+- **Depth**: a link can't make a folder more than 10 below its item, and the folder above still moves to where 11 levels are left; a link for adding files is refused on a folder at level 64, and its folder can't be moved there while the link lives.
+- **Versions**: a link saves ten times over a person's file, then a person saves, and the person's version is there, in a full drive too. A visitor's file the owner then moved: the visitor saves again in the same visit, and the version the owner moved is there and is what undo gives back.
+- **Undo**: changed on day 1 and turned off on day 40: not offered, and the older version kept for a year isn't put back; the version removed between the confirm and the act; a file since saved by a person, or since moved and still holding the link's text (put back where it is now); two links on one file, with and without a person's version beneath; interrupted half-way; run twice.
+- **Released apps**: a key change exactly as the released web, iPhone and Android send it, over a folder with a link of each kind. The view link goes on, the edit link is paused and resumes from a newer device, and the add-files link takes a file during and after it.
+- **Key changes**: another share on the folder is stopped, and the surviving edit link still works and still verifies for a person the folder is shared with. A link's earlier version still reads "by link" after its generation ended and two key changes; one planted later under the past key doesn't. A present record of the old password doesn't count once its item has new keys.
 - **Reports**: a request page removed, and the folder, its files and the waiting ones are there; a stranger's file reported through its folder, removed, and the owner's files are there; a link's version removed from a person's file, and the earlier one restores.
-- **Taking in**: a file taken in opens byte for byte, with its thumbnail, at sizes around the padding steps; a drop whose size doesn't fit its object is kept aside; two devices at once; killed after publishing and before the drop is closed; a drop that doesn't open; a folder in the Trash; a key change running.
+- **Taking in**: a file taken in opens byte for byte, with its thumbnail, at sizes around the padding steps; a drop whose size doesn't fit its object is kept aside, and so is one that is wrong within the same padding step (8,500 against 8,000 and a 300-byte thumbnail); a folder that can't take the file, and another chosen; two devices at once; killed after publishing and before the drop is closed; a drop that doesn't open; a folder in the Trash; a key change running.
 - **Families**: maker removed during an upload; sharing narrowed; an old client meeting an `editor` link record; a link on a folder's top refused.
 - **Browser specs**: both visitor pages at phone size in WebKit, with a password, ended, and full; two visitors saving one file, on a link to its folder and on a link to the file alone.
 
@@ -459,11 +498,14 @@ Each fails on something a person, an operator or an attacker would notice.
 
 "Add files" depends on none of them: a visitor plants nothing in the folder and replaces nothing.
 
-1. **Now, by itself:** the sentence about the link password on the security page.
+1. **Server only, small, first: a key change never ends a link the device doesn't know.** The request for work and each batch may say which kinds of link the device knows; without that, view links only. The work leaves out other kinds, and both ways of ending links (`unsealableLinks`, and what is left under the old key) skip them. All links are view links today, so nothing changes for anyone. It is tested by replaying what the released apps send. Edit links need it; "Add files" doesn't, having its own table. It goes first because every app out there depends on it, and with self-hosted servers it should be old news by the time a new kind exists.
+
+    Beside it, by itself: the sentence about the link password on the security page.
+
 2. **Add files, keys:** the box, the secret, the seed, the drop and the writing proof, in TypeScript and Rust, with fixtures.
-3. **Add files, server:** the link's kind, tickets, waiting files, allowance and limits, `created_link` and `person_seq` with the check of section 8, the report of a page, and for operators, what came through a link and removing it item by item. Not reachable from any client. The check that shipped apps meet a new kind politely belongs here.
-4. **Add files, every client:** the visitor's page and app screen, making and managing, taking in, the notice, undo, the question before files that can run. Security page, terms and roadmap with it.
-5. **Reading what a link wrote, every client:** link signatures, `by-link`, generations, the family record, the walker's re-signing and its renewal of link statements. One release ahead of 7.
+3. **Add files, server:** the link's kind, tickets, waiting files, allowance and limits, `created_link` and `others_seq` with the check of section 8, the report of a page, and for operators, what came through a link and removing it item by item. Not reachable from any client.
+4. **Add files, every client:** the visitor's page in the browser, and on the web, iPhone and Android making and managing, taking in, the notice, undo, the question before files that can run. Security page, terms and roadmap with it.
+5. **Reading what a link wrote, every client:** link signatures, `by-link`, generations, the family record, the walker's re-signing, renewing statements, and resuming a paused link. From here a device says it knows edit links. One release ahead of 7.
 6. **Edit, server:** the writer type, the checks of section 5, `before_link_version`, undo, removing a single version after a report. Not reachable from any client.
 7. **Edit, every client:** the visitor's page, changing a link, Turn off and undo. Security page and roadmap with it.
 8. **After:** images, replacing with a file, any family member's device taking files in.
@@ -484,6 +526,8 @@ Steps 2 to 4 are useful alone. Any comparison with other services in the release
 10. **No access log, no visitor addresses and no limit on opens, though others offer them?** Recommended: yes. Show counts and the last use. We say we don't log addresses, and that is worth more.
 11. **In a family, end a member's writing links when they leave or are removed?** Recommended: yes, unlike view links. Files not yet added are lost, and leaving says so first.
 12. **In a family with a child account, only managers make links that write?** Recommended: yes, when child accounts are built.
-13. **Turning an edit link back to view changes the folder's keys, as turning it off does?** Recommended: yes. The person sees it take effect at once; the rest happens in the background.
+13. **Turning an edit link back to view, or changing its password, changes the folder's keys, as turning it off does?** Recommended: yes. The person sees it take effect at once; the rest happens in the background.
 14. **Ask before downloading a file that came through a link and can run on a computer?** Recommended: yes, once per file, and nothing for ordinary files.
 15. **Let owners report what someone added through their link?** Recommended: yes. The operator sees that it came through a link and that the sender is unknown, and removes only that. For a request page, removing ends the link and touches no files.
+16. **On a phone, "add files" links open in the browser, even where the app is installed?** Recommended: yes. It works on every phone from the first day, and the apps still make the links and receive the files. It is an exception to building everything in all apps at once.
+17. **An edit link pauses when someone else in the family changes the folder's keys, until the person who made it opens HushOS?** Recommended: yes. The alternative keeps a copy of the link's secret where someone who may only view could reach it with our server's help.
