@@ -169,7 +169,12 @@ extension Vault {
         guard started.nodeId.lowercased() == nodeId.lowercased() else { return .busy }
         // Kept until walked to its end: an interrupted one is this account's to resume (rekeyDueItems).
         sharesPending.start(nodeId, in: workspaceId)
-        return .rekeyed(try await resumeItemRotation(WalkTarget(workspaceId: workspaceId, rotationId: nil, nodeId: nodeId, targetEpoch: started.targetEpoch)))
+        do {
+            return .rekeyed(try await resumeItemRotation(WalkTarget(workspaceId: workspaceId, rotationId: nil, nodeId: nodeId, targetEpoch: started.targetEpoch)))
+        } catch let stopped as WalkStopped where stopped.waiting {
+            // Still running, and taken up again as any key change left part way is (the web's rekeyItem).
+            return .busy
+        }
     }
 
     /* An item's key change walked to its end (started here, or found running), then no longer this account's to resume. */
@@ -225,6 +230,9 @@ extension FamilySync {
                     }
                 }
                 if !results.isEmpty { out[workspaceId.lowercased()] = results }
+            } catch let stopped as WalkStopped where stopped.waiting {
+                // Its shared items wait for the folder's list: the rest of the folder's due items after it.
+                out[area.workspaceId.lowercased()] = [.busy]
             } catch {
                 // A session that ended stops here, for the caller to say; anything else leaves the folder's items due.
                 if endsSession(error) { throw error }
@@ -251,8 +259,7 @@ extension FamilySync {
         var seen: [(workspaceId: String, mark: FamilySharesMark)] = []
         for area in view.areas where area.openable && area.write == .writable {
             do {
-                guard let json = try await vault.readList(area.workspaceId).json else { continue }
-                let mark = try await vault.checkedMark(area.workspaceId, json: json)
+                guard let mark = try await vault.checkedMark(area.workspaceId) else { continue }
                 // Checked against another member list than the one asked about: what it vouches for isn't known.
                 guard mark.seen.last?.rosterVersion == view.rosterVersion else { return }
                 seen.append((area.workspaceId, mark))

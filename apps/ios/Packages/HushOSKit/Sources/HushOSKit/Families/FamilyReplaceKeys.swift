@@ -10,7 +10,8 @@ import HushOSCore
  * folder holds (its tag list and its list of shares), which the core opens under the key being
  * replaced and seals again under the new one. The top folder's shares and links go with their
  * records, the family's member lists and this device's mark of the list, so only those that verify
- * and are listed are sealed again. Once it lands, the rest of the folder is walked as any key change
+ * and are listed are sealed again (the list read and, on a manager's device, written again first if
+ * someone wrote it out of turn). Once it lands, the rest of the folder is walked as any key change
  * from its top folder is (FamilyArea.walkTarget). On iOS this is run for a folder whose top folder an
  * ended share or link left due (rekeyDueItems): nothing else re-keys a top folder.
  */
@@ -61,6 +62,9 @@ extension FamilySync {
 
     /* What the call re-keys the folder from, read afresh: never kept, since each answer says the folder moved. */
     func areaRotation(_ groupId: String, workspaceId: String) async throws -> AreaRotation {
+        // The list first: one written out of turn is written again now, so the call vouches for the top folder's shares by
+        // it, and its mark is read after. The core never refuses the call over the list: what it can't vouch for ends.
+        await vault.settleList(workspaceId)
         let served = try await api.areaRoot(groupId, workspaceId: workspaceId)
         // Drawn after the top folder is read: the target is above every epoch the folder carries.
         let target = try await vault.familyEpoch(workspaceId)

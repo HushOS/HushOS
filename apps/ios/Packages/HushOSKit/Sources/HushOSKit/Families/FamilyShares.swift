@@ -58,6 +58,30 @@ public enum FamilySharingWords {
     /* A walk ended a folder's shares because its list couldn't be checked (unreadable, or not this folder's): Android's words. */
     public static let listUnreadable = "This folder’s list of shares couldn’t be checked, so its shares ended."
 
+    /*
+     * A key change whose items with a share or link wait for the folder's list of shares to be written again (the web's
+     * RotationWaitsError): everything else got its new keys. `listWaits` elsewhere than a manager's device that tried;
+     * `listWaitsHere` on one whose repairs kept losing to someone else's write.
+     */
+    public static let listWaits = "A manager’s device gives the shared items their new keys. Until the family’s list of shares is written again, this device can’t share from this folder or end a share in it. A manager can, from their device."
+    public static let listWaitsHere = "HushOS finishes it on this device the next time it checks the family."
+
+    /*
+     * What a manager is told when their device wrote a folder's list of shares again and left shares off it that are still
+     * live, which their item's next key change ends (the web's endingWords): nothing when none were. By item name where the
+     * device has every one, up to three; else "Some shares".
+     */
+    public static func ending(folder: String?, names: [String?]) -> String? {
+        guard !names.isEmpty else { return nil }
+        let place = folder.map { " in “\($0)”" } ?? ""
+        let again = "Share them again if you still need them."
+        var known: [String] = []
+        for case let name? in names where !known.contains(name) { known.append(name) }
+        if known.isEmpty || names.contains(where: { $0 == nil }) || known.count > 3 { return "Some shares\(place) will end. \(again)" }
+        let listed = known.count == 1 ? "“\(known[0])”" : known.dropLast().map { "“\($0)”" }.joined(separator: ", ") + " and “\(known.last!)”"
+        return "The shares of \(listed)\(place) will end. \(again)"
+    }
+
     /* The setting's name for each value. */
     public static func label(_ policy: SharingPolicy) -> String {
         switch policy {
@@ -105,10 +129,39 @@ extension SharingPolicy {
     }
 }
 
-/* The folder's list as read: the version to write over (0: none yet) and the document opened, nil when there is none. */
+/*
+ * The folder's list as read: the version to write over (0: none yet), the document opened, nil when there is none, and
+ * the number it opened under (what its envelope is sealed to, so the server can't give it another), nil with none.
+ */
 struct FamilySharesRead: Sendable, Equatable {
     let version: Int
     let json: String?
+    var number: UInt64? = nil
+}
+
+/*
+ * The core's refusals of a list against this device's mark (family_shares.rs): an older copy (OLDER_LIST), and a list
+ * someone with the folder's key wrote out of turn (REPAIRABLE_LISTS: UNLINKED_LIST, GAP_WRITER_LEFT), which a
+ * manager's device writes again (`repairList`).
+ */
+enum FamilyListRefusal {
+    static let older = "The server sent an older list of this folder’s shares than this device has seen."
+    static let repairable: Set<String> = [
+        "The server sent a list of this folder’s shares that does not follow the one this device saw.",
+        "This folder’s list of shares was last written by someone no longer in the family, after versions this device never saw.",
+    ]
+
+    static func isRepairable(_ error: Error) -> Bool { (error as? CoreError).map { repairable.contains(FamilyWords.message(of: $0)) } ?? false }
+    static func isOlder(_ error: Error) -> Bool { (error as? CoreError).map { FamilyWords.message(of: $0) == older } ?? false }
+}
+
+/*
+ * Shares a manager's device left off a folder's list as it wrote it again, still live: their item's next key change ends
+ * them. Posted once, for the app to tell that manager (FamilySharingWords.ending). userInfo: `userId`, `workspaceId`, and
+ * `nodeIds`, one per share or link, in the order the server listed them.
+ */
+public enum FamilySharesEnding {
+    public static let notice = Notification.Name("HushOSFamilySharesEnding")
 }
 
 extension DocumentView {
@@ -147,9 +200,14 @@ public struct FamilyGrant: Codable, Sendable, Hashable {
 protocol FamilySharesLedger: Sendable {
     func readList(_ workspaceId: String) async throws -> FamilySharesRead
     /* The entries a list holds, checked against the family's member list (the device's mark moved on). */
-    func checkList(_ workspaceId: String, json: String?) async throws -> [FamilyListEntry]
+    func checkList(_ workspaceId: String, read: FamilySharesRead) async throws -> [FamilyListEntry]
     /* The next version's document, signed, with `entries` as the live grants, and the mark to keep once it is written. */
-    func signList(_ workspaceId: String, current: String?, entries: [FamilyListEntry]) async throws -> FamilySharesSigned
+    func signList(_ workspaceId: String, current: FamilySharesRead, entries: [FamilyListEntry]) async throws -> FamilySharesSigned
+    /*
+     * A list `checkList` refused as written out of turn (FamilyListRefusal.isRepairable), written again by a manager's
+     * device. True once that is stored, or another device's write came first: read again. False where this device can't.
+     */
+    func repairList(_ workspaceId: String, read: FamilySharesRead) async throws -> Bool
     /* Sealed and written over `base`; FamilySharesStale when another write landed first. */
     func writeList(_ workspaceId: String, base: Int, json: String) async throws
     /* The mark a written version moved this device's mark to: kept only after its write landed. */
@@ -187,8 +245,7 @@ enum FamilySharesList {
 
     private static func attempt(_ workspaceId: String, on ledger: some FamilySharesLedger, change: @Sendable ([FamilyListEntry]) -> [FamilyListEntry]) async throws -> Bool {
         for _ in 0 ..< tries {
-            let read = try await ledger.readList(workspaceId)
-            let entries = try await ledger.checkList(workspaceId, json: read.json)
+            let (read, entries) = try await checked(workspaceId, on: ledger) { try await ledger.checkList(workspaceId, read: $0) }
             let owed = Set(await ledger.pendingRemovals(workspaceId))
             let next = change(entries).filter { !owed.contains(FamilyGrant($0)) }
             if next == entries {
@@ -196,7 +253,7 @@ enum FamilySharesList {
                 await ledger.settleRemovals(workspaceId, Array(owed))
                 return false
             }
-            let signed = try await ledger.signList(workspaceId, current: read.json, entries: next)
+            let signed = try await ledger.signList(workspaceId, current: read, entries: next)
             do {
                 try await ledger.writeList(workspaceId, base: read.version, json: signed.document)
             } catch is FamilySharesStale {
@@ -208,6 +265,28 @@ enum FamilySharesList {
             return true
         }
         throw FamilySharesStale()
+    }
+
+    /* Repairs of one list before this device goes on without it (the web's LIST_TRIES). */
+    static let repairs = 3
+
+    /*
+     * The folder's list read and `check`ed. One refused as written out of turn is written again where this person manages
+     * the family (`repairList`) and read again, at most `repairs` times; any other refusal, or one this device can't
+     * repair, is thrown.
+     */
+    static func checked<T>(_ workspaceId: String, on ledger: some FamilySharesLedger, isolation: isolated (any Actor)? = #isolation,
+                           _ check: (FamilySharesRead) async throws -> T) async throws -> (read: FamilySharesRead, value: T) {
+        var repaired = 0
+        while true {
+            let read = try await ledger.readList(workspaceId)
+            do {
+                return (read, try await check(read))
+            } catch let refused where FamilyListRefusal.isRepairable(refused) && repaired < repairs {
+                guard try await ledger.repairList(workspaceId, read: read) else { throw refused }
+                repaired += 1
+            }
+        }
     }
 
     /* A grant made: its pair's entries (a role change's earlier one included) replaced by this one, in one edit. */
@@ -250,11 +329,31 @@ struct FamilySharesMarks: Sendable {
         return folder.appendingPathComponent("\(userId.lowercased()).family-shares.json")
     }
 
+    /*
+     * The mark's document number (FamilySharesMark.documentVersion) by folder, in a file of its own: a build from before it
+     * writes the marks file back as it reads it, and with the number gone this device could no longer tell a list written
+     * out of turn from an older copy. Only ever raised. What such a build still costs: its rows may be from a list taken at
+     * a later number than this says, so a later list may read as out of turn where it is older, and a manager's device
+     * writes it again (never taken as it is).
+     */
+    private var numberFile: URL? {
+        guard FamilyRecords.valid(userId.lowercased()) else { return nil }
+        return folder.appendingPathComponent("\(userId.lowercased()).family-shares-number.json")
+    }
+
+    private func numbers() throws -> [String: UInt64] {
+        guard let numberFile, FileManager.default.fileExists(atPath: numberFile.path) else { return [:] }
+        guard let data = try? Data(contentsOf: numberFile), let all = try? JSONDecoder().decode([String: UInt64].self, from: data) else { throw GuardError.unreadable }
+        return all
+    }
+
     /* A file that is there and doesn't read throws: a mark is never taken for none. */
     func read(_ workspaceId: String) throws -> FamilySharesMark? {
         guard let file, FileManager.default.fileExists(atPath: file.path) else { return nil }
         guard let data = try? Data(contentsOf: file), let all = try? JSONDecoder().decode([String: [Seen]].self, from: data) else { throw GuardError.unreadable }
-        return all[workspaceId.lowercased()].map { FamilySharesMark(seen: $0.map(\.seen)) }
+        guard let rows = all[workspaceId.lowercased()] else { return nil }
+        let number = try numbers()[workspaceId.lowercased()] ?? 0
+        return FamilySharesMark(seen: rows.map(\.seen), documentVersion: number > 0 ? number : nil)
     }
 
     /*
@@ -294,8 +393,27 @@ struct FamilySharesMarks: Sendable {
      * record sets that fit. A mark only moves forward: a batch's answer that comes late never puts an older one back.
      */
     static func merged(_ stored: [SeenList], _ new: [SeenList]) -> [SeenList] {
-        var rows = Dictionary(stored.map { ($0.rosterVersion, $0) }, uniquingKeysWith: { $0.listVersion >= $1.listVersion ? $0 : $1 })
-        for row in new {
+        merged(FamilySharesMark(seen: stored, documentVersion: nil), FamilySharesMark(seen: new, documentVersion: nil)).seen
+    }
+
+    /* How far a list's version may be above its document's number (the core's LIST_VERSIONS_AHEAD). */
+    static let versionsAhead: UInt64 = 1 << 32
+
+    /*
+     * The same with each mark's document number (the web's mergeMarks): the higher of the two goes with the rows, and a row
+     * no list could have goes, or it would stay the newest for good: one above its own mark's number by more than
+     * `versionsAhead`, or, for a mark kept without one, above the merged number by more.
+     */
+    static func merged(_ stored: FamilySharesMark, _ new: FamilySharesMark) -> FamilySharesMark {
+        let number = max(stored.documentVersion ?? 0, new.documentVersion ?? 0)
+        func known(_ mark: FamilySharesMark) -> [SeenList] {
+            let reach = mark.documentVersion ?? number
+            guard reach > 0 else { return mark.seen }
+            let (limit, over) = reach.addingReportingOverflow(versionsAhead)
+            return over ? mark.seen : mark.seen.filter { $0.listVersion <= limit }
+        }
+        var rows = Dictionary(known(stored).map { ($0.rosterVersion, $0) }, uniquingKeysWith: { $0.listVersion >= $1.listVersion ? $0 : $1 })
+        for row in known(new) {
             let held = rows[row.rosterVersion]
             if held.map({ row.listVersion > $0.listVersion || (row.listVersion == $0.listVersion && row.digest == $0.digest && row.records != nil) }) ?? true {
                 rows[row.rosterVersion] = row
@@ -307,21 +425,31 @@ struct FamilySharesMarks: Sendable {
             guard let records = kept[index].records else { continue }
             if total + records.count > Self.records { kept[index].records = nil } else { total += records.count }
         }
-        return kept
+        return FamilySharesMark(seen: kept, documentVersion: number > 0 ? number : nil)
     }
 
     private func store(_ workspaceId: String, _ mark: FamilySharesMark, seen: Bool) throws {
-        guard let file else { throw GuardError.unsaved }
+        guard let file, let numberFile else { throw GuardError.unsaved }
         var all: [String: [Seen]] = [:]
         if FileManager.default.fileExists(atPath: file.path) {
             guard let data = try? Data(contentsOf: file), let read = try? JSONDecoder().decode([String: [Seen]].self, from: data) else { throw GuardError.unreadable }
             all = read
         }
+        var numbers = try numbers()
         // Against what is stored now, under the same lock: another write may have landed since this mark was made.
-        let held = all[workspaceId.lowercased()]?.map(\.seen) ?? []
-        all[workspaceId.lowercased()] = Self.merged(held, seen ? mark.seen : Self.moved(held, mark.seen)).map(Seen.init)
+        let key = workspaceId.lowercased()
+        let heldNumber = numbers[key] ?? 0
+        let held = FamilySharesMark(seen: all[key]?.map(\.seen) ?? [], documentVersion: heldNumber > 0 ? heldNumber : nil)
+        let new = seen ? mark : FamilySharesMark(seen: Self.moved(held.seen, mark.seen), documentVersion: mark.documentVersion)
+        let merged = Self.merged(held, new)
+        all[key] = merged.seen.map(Seen.init)
         _ = Unbacked.folder(folder)
         do { try JSONEncoder().encode(all).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) } catch { throw GuardError.unsaved }
+        // After the rows, as the web keeps them: a write cut short between leaves rows without their number, which judge as a
+        // mark from before it (shared items wait), never a number ahead of the rows it came with.
+        guard let number = merged.documentVersion, number > heldNumber else { return }
+        numbers[key] = number
+        do { try JSONEncoder().encode(numbers).write(to: numberFile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) } catch { throw GuardError.unsaved }
     }
 }
 
@@ -468,19 +596,24 @@ extension Vault: FamilySharesLedger {
             return FamilySharesRead(version: 0, json: nil)
         }
         if let suite = document.envelopeSuite, suite != NodeView.readableEnvelopeSuite { throw DriveAPIError.newerEnvelope }
-        let json = try areaLedger.openDocument(workspaceId: workspaceId, kind: FamilySharingWords.documentKind, version: try document.listVersion,
+        let number = try document.listVersion
+        let json = try areaLedger.openDocument(workspaceId: workspaceId, kind: FamilySharingWords.documentKind, version: number,
                                                envelope: try base64urlDecode(value: document.envelope))
-        return FamilySharesRead(version: document.version, json: json)
+        return FamilySharesRead(version: document.version, json: json, number: number)
     }
 
     /*
-     * This device's mark having seen a list whole, as read and checked against the family's member list; kept nowhere yet
-     * (`keepSeen`). The core hands back a row as it is when an edit moved it to this very version already, with only what
-     * was seen before, so what the list holds is put in here.
+     * This device's mark having seen the folder's list whole, as read (written again first where this person manages the
+     * family and it was written out of turn) and checked against the family's member list; kept nowhere yet (`keepSeen`),
+     * with the number of the document it was read at. The core hands back a row as it is when an edit moved it to this very
+     * version already, with only what was seen before, so what the list holds is put in here. Nil when there is no list.
      */
-    func checkedMark(_ workspaceId: String, json: String?) async throws -> FamilySharesMark {
-        let checked = try areaLedger.familySharesCheck(workspaceId: workspaceId, document: json, rosters: try await servedRosters(of: workspaceId),
-                                                       mark: try sharesMarks.read(workspaceId))
+    func checkedMark(_ workspaceId: String) async throws -> FamilySharesMark? {
+        let (read, checked) = try await FamilySharesList.checked(workspaceId, on: self) { read in
+            try areaLedger.familySharesCheck(workspaceId: workspaceId, document: read.json, documentVersion: read.number,
+                                             rosters: try await servedRosters(of: workspaceId), mark: try sharesMarks.read(workspaceId))
+        }
+        guard read.json != nil else { return nil }
         var mark = checked.mark
         if let list = checked.list, let last = mark.seen.indices.last, mark.seen[last].listVersion == list.listVersion {
             mark.seen[last].records = list.entries.map(\.digest).sorted()
@@ -491,17 +624,70 @@ extension Vault: FamilySharesLedger {
     /* A mark of lists read whole, kept as that (FamilySync.seeShares). */
     func keepSeen(_ workspaceId: String, _ mark: FamilySharesMark) throws { try sharesMarks.write(workspaceId, mark, seen: true) }
 
-    func checkList(_ workspaceId: String, json: String?) async throws -> [FamilyListEntry] {
+    func checkList(_ workspaceId: String, read: FamilySharesRead) async throws -> [FamilyListEntry] {
         let marks = sharesMarks
-        let checked = try areaLedger.familySharesCheck(workspaceId: workspaceId, document: json, rosters: try await servedRosters(of: workspaceId),
-                                                       mark: try marks.read(workspaceId))
+        let checked = try areaLedger.familySharesCheck(workspaceId: workspaceId, document: read.json, documentVersion: read.number,
+                                                       rosters: try await servedRosters(of: workspaceId), mark: try marks.read(workspaceId))
         try marks.write(workspaceId, checked.mark)
         return checked.list?.entries ?? []
     }
 
-    func signList(_ workspaceId: String, current: String?, entries: [FamilyListEntry]) async throws -> FamilySharesSigned {
-        try areaLedger.familySharesSign(workspaceId: workspaceId, current: current, rosters: try await servedRosters(of: workspaceId), entries: entries,
+    func signList(_ workspaceId: String, current: FamilySharesRead, entries: [FamilyListEntry]) async throws -> FamilySharesSigned {
+        try areaLedger.familySharesSign(workspaceId: workspaceId, current: current.json, documentVersion: current.number,
+                                        rosters: try await servedRosters(of: workspaceId), entries: entries,
                                         writer: try await identityKeys(), mark: try sharesMarks.read(workspaceId))
+    }
+
+    /*
+     * The next version of a list someone wrote out of turn, by a manager's device (the web's repairList): the entries on it
+     * that this device also saw before and that the managers' list (GET /groups/:id/shares) still serves as live, less what
+     * this device ended itself and still owes the list (the core's family_shares_repair). Sealed at the number after the one
+     * it was read at and put over it; the mark kept once it is stored. Shares still live that it left off are posted
+     * (FamilySharesEnding): their item's next key change ends them. True once it is stored, or another write came first;
+     * false where this device can't: someone who doesn't manage the family (the server refuses them its list), a mark that
+     * holds nothing to go by, a request that failed.
+     */
+    func repairList(_ workspaceId: String, read: FamilySharesRead) async throws -> Bool {
+        guard let json = read.json, let number = read.number, let groupId = familyAreaGroup[workspaceId.lowercased()] else { return false }
+        do {
+            // After the list: a share made since is live and not on it, never the other way round.
+            let listing = try await GroupsAPI(drive: api).familyShares(groupId)
+            let live = (listing.shares + listing.links).filter { $0.workspaceId.lowercased() == workspaceId.lowercased() }.compactMap { row -> (grant: FamilyGrant, digest: String?)? in
+                guard let grantee = FamilyGrantee.of(row) else { return nil }
+                return (FamilyGrant(nodeId: row.nodeId, grantee: grantee), row.record.flatMap { try? shareRecordDigest(record: $0.signed) })
+            }
+            let owed = sharesPending.of(workspaceId)
+            guard let repaired = try areaLedger.familySharesRepair(
+                workspaceId: workspaceId, current: json, documentVersion: number, rosters: try await servedRosters(of: workspaceId),
+                mark: try sharesMarks.read(workspaceId), live: live.compactMap(\.digest),
+                ended: owed.map { FamilyListEntry(digest: "", nodeId: $0.nodeId, grantee: $0.grantee) }, writer: try await identityKeys())
+            else { return false }
+            do {
+                try await writeList(workspaceId, base: read.version, json: repaired.document)
+            } catch is FamilySharesStale {
+                return true
+            }
+            try sharesMarks.write(workspaceId, repaired.mark)
+            let kept = Set(repaired.kept)
+            let ending = live.filter { at in !(at.digest.map(kept.contains) ?? false) && !owed.contains(at.grant) }
+            if !ending.isEmpty {
+                NotificationCenter.default.post(name: FamilySharesEnding.notice, object: nil,
+                                                userInfo: ["userId": session.userId, "workspaceId": workspaceId.lowercased(), "nodeIds": ending.map(\.grant.nodeId)])
+            }
+            return true
+        } catch {
+            if endsSession(error) { throw error }
+            return false
+        }
+    }
+
+    /*
+     * The folder's list read, checked and, where this person manages the family, written again, with this device's mark
+     * moved to it: before a roster call seals it again with the folder's new key, so the call vouches for the top folder's
+     * shares by it. What fails is left to the call, which ends what it can't vouch for, never refused for it.
+     */
+    func settleList(_ workspaceId: String) async {
+        _ = try? await FamilySharesList.checked(workspaceId, on: self) { try await checkList(workspaceId, read: $0) }
     }
 
     /* Moves this device's mark, nothing of the list counting as seen for it (FamilySharesMarks.write). */
