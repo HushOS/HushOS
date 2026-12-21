@@ -1,0 +1,21 @@
+docs/photos-design.md
+  s_4677cab5ae2f49::t_af1893f53ce1bf 1-469
+docs/proposed.md
+  s_4677cab5ae2f49::t_25a865d423a7f0 9-10,69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "978c3713caf692a0a5ebb84f1c24e539a78a6643",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
