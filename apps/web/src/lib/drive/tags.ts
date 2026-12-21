@@ -118,14 +118,19 @@ const INK = '#17203a';
 const SHEET = '#ffffff';
 const INK_LUMINANCE = luminance(INK);
 const SHEET_LUMINANCE = luminance(SHEET);
+/*
+ * What reads on a fixed `#rrggbb` fill, the same in both themes: the light theme's ink or
+ * white, whichever contrasts more. Tag stamps use it, and so do the pickers' checks.
+ */
+export function inkOn(hex: string): string {
+    const fill = luminance(hex);
+    const onInk = (fill + 0.05) / (INK_LUMINANCE + 0.05);
+    const onSheet = (SHEET_LUMINANCE + 0.05) / (fill + 0.05);
+    return onInk >= onSheet ? INK : SHEET;
+}
 export function tagInk(colour: TagColour | null): { fill: string; text: string } {
     if (colour && colour in TAG_INK) return TAG_INK[colour as TagPreset];
-    if (colour) {
-        const fill = luminance(colour);
-        const onInk = (fill + 0.05) / (INK_LUMINANCE + 0.05);
-        const onSheet = (SHEET_LUMINANCE + 0.05) / (fill + 0.05);
-        return { fill: colour, text: onInk >= onSheet ? INK : SHEET };
-    }
+    if (colour) return { fill: colour, text: inkOn(colour) };
     return { fill: 'var(--muted-foreground)', text: 'var(--card)' };
 }
 export function swatchProps(colour: TagColour | null) {

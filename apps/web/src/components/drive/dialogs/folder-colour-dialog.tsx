@@ -9,7 +9,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { CheckIcon } from 'lucide-react';
 import { cn } from 'cn';
 import { useId, useState } from 'react';
-import { swatchColour } from '@/components/marks/folder-mark';
+import { swatchColour, swatchHex } from '@/components/marks/folder-mark';
+import { inkOn } from '@/lib/drive/tags';
 import { CustomColour } from '@/components/drive/tags/tag-colour';
 import { PendingLabel } from '@/components/shared/motion';
 import { Button } from '@/components/ui/button';
@@ -176,7 +177,11 @@ function ColourForm({
                                 style={{ background: swatchColour(colour) }}
                             >
                                 {value === colour && (
-                                    <CheckIcon className="size-3.5 text-white" strokeWidth={3} />
+                                    <CheckIcon
+                                        className="size-3.5"
+                                        style={{ color: inkOn(swatchHex(colour)) }}
+                                        strokeWidth={3}
+                                    />
                                 )}
                             </span>
                         </label>

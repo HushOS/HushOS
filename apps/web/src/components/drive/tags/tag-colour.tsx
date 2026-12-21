@@ -3,7 +3,7 @@ import { CheckIcon, ChevronDownIcon } from 'lucide-react';
 import { cn } from 'cn';
 import { useId, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { OFFERED_COLOURS, swatchProps, tagColourLabel } from '@/lib/drive/tags';
+import { OFFERED_COLOURS, swatchProps, tagColourLabel, tagInk } from '@/lib/drive/tags';
 
 /* A tag's colour as a square, whichever way it was chosen. */
 export function Swatch({ colour, className }: { colour: TagColour | null; className?: string }) {
@@ -76,7 +76,8 @@ export function TagColourPicker({
                             <Swatch colour={preset} className="absolute size-6 rounded-full" />
                             {value === preset && (
                                 <CheckIcon
-                                    className="relative size-3.5 text-white"
+                                    className="relative size-3.5"
+                                    style={{ color: tagInk(preset).text }}
                                     strokeWidth={3}
                                     aria-hidden="true"
                                 />
