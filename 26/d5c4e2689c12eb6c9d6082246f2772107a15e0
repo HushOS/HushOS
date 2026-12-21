@@ -1,0 +1,39 @@
+crates/hushos-core/fixtures/family-share-repair.json
+  s_4677cab5ae2f49::t_12023ae48d2cd0 1-692
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_e626b799a14afb 51
+packages/crypto/scripts/family-share-repair-fixtures.ts
+  s_4677cab5ae2f49::t_f097e4dc536026 1-385
+packages/crypto/src/groups/family-share-repair-testkit.ts
+  s_4677cab5ae2f49::t_91697c86c26b76 1-190
+packages/crypto/src/groups/family-share-repair.test.ts
+  s_4677cab5ae2f49::t_98d9a4fbb63917 1-17
+packages/crypto/src/groups/family-shares.test.ts
+  s_4677cab5ae2f49::t_57a03e9384a3e6 19,21,31-32,863-1054
+packages/crypto/src/groups/family-shares.ts
+  s_4677cab5ae2f49::t_8d8770cbfe59f9 453-463,475-476,508-514,563-572,627,653,669,693,720-728,730-735,750-764,775,800-829,835-836,844-845,847-849,851,869,875-878,885,892-895,898-915,919-999
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_19177b8b52b6d2 189,2254-2263,2288-2289,2299,2325-2326,2328,2350,2359,2362-2372
+packages/crypto/src/session.drive.test.ts
+  s_4677cab5ae2f49::t_db7e7d85310c40 2687
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_a15e044192d254 1601,1668-1674,1847,3154,3316,3324,3337,3347,3357,3368,3373-3383
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_b9b576f2c20209 88-89,406-409,413,420,427-441,1056-1061,1096-1097,1811-1821,1843,2877-2881,3007-3013,3040-3046,3068-3098
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "26d5c4e2689c12eb6c9d6082246f2772107a15e0",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
