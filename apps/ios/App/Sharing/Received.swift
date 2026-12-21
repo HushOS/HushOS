@@ -61,9 +61,9 @@ struct SharedView: View {
     var body: some View {
         NavigationStack {
             List {
-                // The picker and the paste field as the list's first rows, so they start at the list's own first-section
-                // margin, the same gap under the title as the other tabs' first card.
-                Section { header.bareRow(top: 0, bottom: 0) }
+                // The picker and the paste field over the list's first card, at the list's own first-section margin, the
+                // same gap under the title as the other tabs' first card.
+                BareSection { header }
                 if byMe { sharedByMe } else { sharedWithMe }
             }
             .listStyle(.insetGrouped)
@@ -569,10 +569,9 @@ struct LinkBrowserView: View {
             } footer: {
                 if wrongPassword { Text("That password didn’t work. Check it and try again.").foregroundStyle(Alpine.danger) }
             }
-            Section {
+            BareSection {
                 Button { Task { await open() } } label: { Text("Open").frame(maxWidth: .infinity) }
                     .buttonStyle(PrimaryCapsuleStyle()).disabled(password.isEmpty)
-                    .bareRow()
             }
         }
     }

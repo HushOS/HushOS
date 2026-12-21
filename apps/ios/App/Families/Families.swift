@@ -1495,7 +1495,7 @@ struct FamilyPage: View {
             // The member list this phone accepted says who is in the family and with what roles; route 3 gives the names.
             ForEach(view.members) { member in
                 if member.userId.lowercased() == me {
-                    memberRow(member, you: true).alpineRow()
+                    memberRow(member, you: true).itemRow()
                 } else {
                     let standing = label(member, in: view)
                     let who = served(member.userId)
@@ -1533,7 +1533,7 @@ struct FamilyPage: View {
                     }
                     .accessibilityLabel("More for \(ref.name)")
                     .disabled(store.roleChanges.busy != nil)
-                    .alpineRow()
+                    .itemRow()
                 }
             }
         } header: {

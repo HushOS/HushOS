@@ -234,7 +234,8 @@ struct FolderView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         // A list's section header sets the headline font on what has none (the search field); so does this.
-                        header.font(Theme.Text.headline).padding(.top, Alpine.Space.s2).padding(.bottom, Alpine.Space.s3)
+                        // Only with something in it, as over rows, so the first card starts where the list's does.
+                        if headerShown { header.font(Theme.Text.headline).padding(.top, Alpine.Space.s2).padding(.bottom, Alpine.Space.s3) }
                         if !places.isEmpty { placesCard.padding(.bottom, Alpine.Space.s4) }
                         grid
                     }
@@ -370,7 +371,8 @@ struct FolderView: View {
     /* The family, above this person's own files at the top of Files, whatever the list below shows. */
     private var places: [GroupSummary] { isRoot ? store.familyList ?? [] : [] }
 
-    /* The same over tiles, which have no list to draw its card. */
+    /* The same over tiles, which have no list to draw its card: drawn as the list's card is, the surface with the
+       list's corners and no edge, so switching to tiles moves nothing above them. */
     private var placesCard: some View {
         VStack(spacing: 0) {
             ForEach(places) { family in
@@ -385,8 +387,7 @@ struct FolderView: View {
                 .disabled(selecting)
             }
         }
-        .background(Alpine.surface, in: RoundedRectangle(cornerRadius: Alpine.Radius.card, style: .continuous))
-        .alpineCardEdge(RoundedRectangle(cornerRadius: Alpine.Radius.card, style: .continuous))
+        .background(Alpine.surface, in: RoundedRectangle(cornerRadius: Theme.listCorner, style: .continuous))
     }
 
     /* The header over a list's first card, only with something in it, so the first row starts at the list's own

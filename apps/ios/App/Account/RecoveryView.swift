@@ -332,7 +332,7 @@ private struct RecoverKitStep: View {
             }
             .frame(minHeight: Theme.row).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).alpineRow()
+        .buttonStyle(.plain).itemRow()
     }
 
     private func complete(with word: String) {

@@ -44,6 +44,8 @@ enum Theme {
     static let control: CGFloat = 44
     static let row: CGFloat = 56
     static let mark: CGFloat = 36
+    /* The corner iOS 26 gives an inset grouped list's cards, for a card drawn beside one outside a list (Files' tiles). */
+    static let listCorner: CGFloat = 26
 
     /*
      * Between the system bar and a list's first card or control. The bar ends 20pt below a big title and 10pt
@@ -330,6 +332,30 @@ func changedLabel(_ date: Date?) -> String? {
  *   under the buttons once there is a Back button (`UINavigationItem.LargeTitleDisplayMode.inline`),
  *   so a pushed screen never asks for one.
  */
+
+/*
+ * Controls that stand alone between a list's cards (a segmented picker, capsule buttons), edge to edge: a section's
+ * header rather than a row. An inset grouped list rounds a lone row's corners to its cards' (26pt), which cuts the
+ * ends off anything rounder than that drawn to the row's edges; a header is not clipped, and sits where the row did.
+ */
+struct BareSection<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        Section {} header: { content().bareHeader() }
+    }
+}
+
+extension View {
+    /*
+     * Controls drawn as a section's header (BareSection): the body's own type and case, flush with the cards' edges,
+     * and read by VoiceOver as the controls they are, not folded into one heading.
+     */
+    func bareHeader() -> some View {
+        font(.body).textCase(nil).listRowInsets(EdgeInsets())
+            .accessibilityElement(children: .contain).accessibilityRemoveTraits(.isHeader)
+    }
+}
 
 /* An icon in the bar: the system sizes it and makes the 44pt target. */
 struct HeaderIcon: View {
