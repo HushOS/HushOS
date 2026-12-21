@@ -530,7 +530,8 @@ private fun TabBar(tab: Tab, select: (Tab) -> Unit) {
                     onClick = { select(entry) },
                     // Selected is a filled icon in the tint pill with an ink label, never the tint alone.
                     icon = { Icon(tabIcon(entry, on), contentDescription = null) },
-                    label = { Text(entry.label) },
+                    // One line always: at a narrow width and the largest font a label broke mid-word ("Share d").
+                    label = { Text(entry.label, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = alpine.onTint, indicatorColor = alpine.tint, selectedTextColor = alpine.ink,
                         unselectedIconColor = alpine.inkMuted, unselectedTextColor = alpine.inkMuted,
@@ -558,7 +559,7 @@ private fun TabRail(tab: Tab, state: androidx.compose.material3.WideNavigationRa
                     selected = on,
                     onClick = { select(entry) },
                     icon = { Icon(tabIcon(entry, on), contentDescription = null) },
-                    label = { Text(entry.label) },
+                    label = { Text(entry.label, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                     railExpanded = expanded,
                     colors = WideNavigationRailItemDefaults.colors(
                         selectedIconColor = alpine.onTint, selectedTextColorTopIconPosition = alpine.ink, selectedTextColorStartIconPosition = alpine.ink,
