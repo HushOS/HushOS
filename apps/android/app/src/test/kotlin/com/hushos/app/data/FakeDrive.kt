@@ -107,6 +107,11 @@ class FakeDrive : AutoCloseable {
     val sharesMade = ArrayList<JSONObject>()
     /* Each share request as it was sent, envelope and all. */
     val sharesSent = ArrayList<JSONObject>()
+    /* Each share's and link's envelope as the server holds it now, with its key epoch: as made, then as a key change sealed it again. */
+    val sharesNow = HashMap<String, Pair<String, Long>>()
+    val linksNow = HashMap<String, Pair<String, Long>>()
+    /* Nodes a test wrapped under a key their label doesn't name. */
+    val planted = HashSet<String>()
     /* The shares live now, by node: what GET .../shares lists (each with the record it was made with), DELETE ends. */
     val liveShares = java.util.Collections.synchronizedList(ArrayList<Pair<String, JSONObject>>())
     val rotationShares = HashMap<String, MutableList<JSONObject>>()
@@ -837,6 +842,7 @@ class FakeDrive : AutoCloseable {
                     .put("grantee", JSONObject().put("id", body.getString("granteeUserId")).put("name", "Grace Hopper").put("email", "grace@example.org"))
                 sharesMade.add(share)
                 sharesSent.add(body)
+                sharesNow[share.getString("id")] = body.getString("shareEnvelope") to body.getLong("keyEpoch")
                 before?.let { liveShares.remove(it) }
                 liveShares.add(segments[2] to JSONObject(share.toString()).put("record", body.optJSONObject("record") ?: JSONObject.NULL))
                 ok(JSONObject().put("share", share).put("changeSeq", node(segments[2]).changeSeq))
@@ -844,6 +850,7 @@ class FakeDrive : AutoCloseable {
             post && at("drive", "nodes", "*", "links") -> {
                 if (!seen(node(segments[2]), body)) return 409 to JSONObject().put("code", "stale").put("message", "This item changed since you last saw it.")
                 linksMade.add(body)
+                linksNow[body.getString("linkId")] = body.getString("secretEnvelope") to body.getLong("keyEpoch")
                 ok(JSONObject().put("link", JSONObject().put("id", body.getString("linkId")).put("keyEpoch", body.getLong("keyEpoch")).put("secretEnvelope", body.getString("secretEnvelope"))
                     .put("hasPassword", body.getBoolean("hasPassword")).put("expiresAt", JSONObject.NULL).put("useCount", 0).put("createdAt", "2026-12-01T10:00:00Z").put("kdfVersion", 1)).put("changeSeq", node(segments[2]).changeSeq))
             }
@@ -1138,13 +1145,17 @@ class FakeDrive : AutoCloseable {
                     val rotated = wire.optJSONObject("rotated")
                     // Its key before, kept for the children the walk hasn't reached: they are still wrapped under it.
                     if (rotated != null) {
-                        previousKeys[node.id to node.keyEpoch] = keyOf(node.id)
+                        // A node a test planted under a key its label doesn't name has no key before that opens.
+                        if (node.id in planted) runCatching { keyOf(node.id) }.getOrNull()?.let { previousKeys[node.id to node.keyEpoch] = it }
+                        else previousKeys[node.id to node.keyEpoch] = keyOf(node.id)
                         if (node.previous == null) node.previous = Triple(node.keyEnvelope, node.keyEpoch, node.parentKeyEpoch)
                     }
                     node.parentKeyEpoch = wire.getLong("parentKeyEpoch")
                     node.keyEnvelope = wire.getString("keyEnvelope")
                     rotated?.let {
                         node.keyEpoch = rotation.target
+                        rotated.optJSONArray("shares")?.let { all -> for (i in 0 until all.length()) all.getJSONObject(i).let { sharesNow[it.getString("id")] = it.getString("shareEnvelope") to rotation.target } }
+                        rotated.optJSONArray("links")?.let { all -> for (i in 0 until all.length()) all.getJSONObject(i).let { linksNow[it.getString("id")] = it.getString("secretEnvelope") to rotation.target } }
                         // A re-keyed record keeps its writer's origin (carried from an earlier walk, or the record as it was).
                         fun origin(kept: JSONObject?, envelope: String, signer: String, signature: String, sent: JSONObject) =
                             JSONObject().put("origin", JSONObject(kept?.getJSONObject("origin")?.toString() ?: JSONObject().put("envelope", envelope)

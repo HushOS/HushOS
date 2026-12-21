@@ -587,6 +587,8 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - Test: `StoppedAccessTest`.
 - **A key the server hasn't taken is the walk's alone** (`pending` in `rotateSubtree`), never the vault's cache: the walk holds `syncLock` and `openTurn`, writes take neither, and an upload, a new version, a rename, a share or a link sealed under it with the old label is lost if the batch is refused, and unreadable if it lands. Each key goes to the cache once the server applied its node, its row forgotten first.
     - Up to 1.15.1 it went to the cache at once. What that left (a child wrapped under the folder's new key with its old label) is tried in the walk with the folder's present key at that label, counted only when its name and every version open, and wrapped again under its true label (`recovered`; the iPhone's walk does the same). Nothing else gets that second try.
+    - **What this can't bring back:** when 1.15.1's batch for the folder was refused, the key the file was sealed under was dropped with it. That file is lost for good, and the key change stays stuck at it until the broken-items work ships.
+- A share or link a node lists that the ledger read at the walk's start doesn't hold (made during the walk) has the ledger read again: left out, the server would end it.
     - Test: `WalkWritesTest`.
 - Never send a node beside its parent in one batch (`deferChildren`).
     - Why: the server judges each node on its own. Another device can win the parent while this one wins the child, sealed under a key nobody kept.

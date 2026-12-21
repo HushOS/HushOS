@@ -4,9 +4,26 @@ import android.content.Context
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Shared
+import com.hushos.core.HybridPublicKey
+import com.hushos.core.LinkContext
+import com.hushos.core.NodeKeyContext
+import com.hushos.core.ShareContext
+import com.hushos.core.VersionContext
+import com.hushos.core.base64urlDecode
+import com.hushos.core.base64urlEncode
 import com.hushos.core.deviceRemember
+import com.hushos.core.linkSecretOpen
+import com.hushos.core.nodeWrap
+import com.hushos.core.randomBytes
+import com.hushos.core.shareOpen
+import com.hushos.core.versionOpen
+import com.hushos.core.versionSeal
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -18,13 +35,14 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /*
  * A write on another thread while a key change on this phone has a batch out (Replace keys after a share is stopped, in a
  * personal drive): the walk holds its own turns, and the batch's fresh keys aren't the server's until it answers. Through
- * the real Vault and DriveApi against FakeDrive, the batch held at the server while the write runs, and what was written
- * read back as a device that never saw this phone's keys would.
+ * the real Vault and DriveApi against FakeDrive, the batch held at the server until the write has finished, so it ran inside
+ * that window whatever it waited on, and what was written read back as a device that never saw this phone's keys would.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -32,6 +50,10 @@ class WalkWritesTest {
     private val server = FakeDrive()
     private lateinit var vault: Vault
     private val context: Context get() = RuntimeEnvironment.getApplication()
+    private lateinit var plansId: String
+    private lateinit var planId: String
+    /* How the walk ended, if it didn't finish. */
+    private var walkEnded: Throwable? = null
 
     @Before
     fun signIn() {
@@ -45,39 +67,30 @@ class WalkWritesTest {
     @After
     fun close() = server.close()
 
-    /* `write` on another thread while the walk's `nth` batch is at the server, unanswered; then the walk goes on to its end. */
-    private fun duringABatch(nth: Int = 1, write: () -> Unit) {
-        val held = CountDownLatch(1)
-        val release = CountDownLatch(1)
-        val sends = java.util.concurrent.atomic.AtomicInteger()
-        server.beforeAnswer = { method, path ->
-            if (method == "POST" && path.endsWith("/rotation/nodes") && sends.incrementAndGet() == nth) {
-                held.countDown()
-                release.await(60, TimeUnit.SECONDS)
-            }
-        }
-        var failed: Throwable? = null
-        val walk = thread { runCatching { vault.rotate(vault.item(plansId)!!) }.onFailure { walkEnded = it } }
-        assertTrue("the walk sent a batch", held.await(60, TimeUnit.SECONDS))
-        // The write, to its end or until it waits on the walk: either way the batch is let go after it.
-        val writing = thread { runCatching(write).onFailure { failed = failed ?: it } }
-        while (writing.isAlive && writing.state != Thread.State.BLOCKED && writing.state != Thread.State.WAITING) Thread.onSpinWait()
-        release.countDown()
-        writing.join(60_000)
-        walk.join(60_000)
-        failed?.let { throw it }
-    }
-
-    private lateinit var plansId: String
-    private lateinit var planId: String
-
     private fun folder() {
         plansId = server.folder(server.root, "Plans")
         planId = server.file(plansId, "plan.md", ByteArray(64) { 1 })
         vault.listChildren(plansId)
     }
-    /* How the walk ended, if it didn't finish. */
-    private var walkEnded: Throwable? = null
+
+    /* `write` on another thread while the walk's `nth` batch is at the server, unanswered; the batch goes once the write has ended. */
+    private fun duringABatch(nth: Int = 1, write: () -> Unit) {
+        val held = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val sends = AtomicInteger()
+        server.beforeAnswer = { method, path ->
+            if (method == "POST" && path.endsWith("/rotation/nodes") && sends.incrementAndGet() == nth) {
+                held.countDown()
+                assertTrue("the write ended", release.await(60, TimeUnit.SECONDS))
+            }
+        }
+        var failed: Throwable? = null
+        val walk = thread { runCatching { vault.rotate(vault.item(plansId)!!) }.onFailure { walkEnded = it } }
+        assertTrue("the walk sent a batch", held.await(60, TimeUnit.SECONDS))
+        thread { try { runCatching(write).onFailure { failed = it } } finally { release.countDown() } }.join(60_000)
+        walk.join(60_000)
+        failed?.let { throw it }
+    }
 
     /* A file put into the folder being re-keyed opens for another device afterwards. Fails if it is wrapped under the walk's unapplied key. */
     @Test
@@ -86,11 +99,8 @@ class WalkWritesTest {
         val file = File(context.cacheDir, "late.txt").apply { writeText("marker-late") }
         var made: String? = null
         duringABatch { made = vault.upload(file, "late.txt", "text/plain", plansId, null).id }
-        val id = made ?: throw AssertionError("nothing was uploaded")
-        val read = runCatching { server.record(id).name }
-        assertEquals(null, walkEnded)
-        assertEquals("late.txt", read.getOrThrow())
-        assertEquals("late.txt", server.record(id).name)
+        assertNull(walkEnded)
+        assertEquals("late.txt", server.record(made!!).name)
         assertEquals(listOf("late.txt", "plan.md"), server.children(plansId).map { server.record(it.id).name }.sorted())
     }
 
@@ -99,7 +109,7 @@ class WalkWritesTest {
     fun aFolderRenamedMeanwhileKeepsItsName() {
         folder()
         duringABatch { vault.rename(plansId, "Renamed") }
-        assertEquals(null, walkEnded)
+        assertNull(walkEnded)
         assertEquals("Renamed", server.record(plansId).name)
     }
 
@@ -110,62 +120,123 @@ class WalkWritesTest {
         val file = File(context.cacheDir, "plan.md").apply { writeText("marker-new") }
         // Plans goes first, alone; plan.md in the batch after it.
         duringABatch(nth = 2) { vault.upload(file, "plan.md", "text/plain", plansId, vault.item(planId)) }
-        assertEquals(null, walkEnded)
+        assertNull(walkEnded)
         val node = server.node(planId)
         val version = node.version!!
-        com.hushos.core.versionOpen(com.hushos.core.VersionContext(node.workspaceId, planId, version.id, version.objectId), version.suite, server.keyOf(planId),
-            com.hushos.core.base64urlDecode(version.contentKeyEnvelope), null)
-    }
-
-    /* A share made while the folder's batch is out holds the key the server has under the share's label. Fails if it holds the walk's. */
-    @Test
-    fun aShareMadeMeanwhileHoldsTheServersKey() {
-        server.pinGrace()
-        folder()
-        val before = server.keyOf(plansId)
-        val epoch = server.node(plansId).keyEpoch
-        duringABatch { vault.share(vault.item(plansId)!!, vault.contacts().single(), "viewer") }
-        val share = server.sharesSent.single()
-        assertEquals(epoch, share.getLong("keyEpoch"))
-        val opened = com.hushos.core.shareOpen(com.hushos.core.base64urlDecode(share.getString("shareEnvelope")), com.hushos.core.HybridPublicKey(com.hushos.core.base64urlDecode(server.me.keys.signingPublicKey), com.hushos.core.base64urlDecode(server.me.keys.mlDsaPublicKey!!)), server.grace.keys,
-            com.hushos.core.ShareContext(server.workspace, plansId, epoch.toULong(), server.grace.id, server.userId))
-        assertTrue(opened.contentEquals(before))
-    }
-
-    /* A link made while the folder's batch is out is sealed under the key the server has under its label. Fails if under the walk's. */
-    @Test
-    fun aLinkMadeMeanwhileIsSealedUnderTheServersKey() {
-        folder()
-        val before = server.keyOf(plansId)
-        duringABatch { vault.createLink(vault.item(plansId)!!, null, null) }
-        val link = server.linksMade.single()
-        com.hushos.core.linkSecretOpen(com.hushos.core.LinkContext(server.workspace, plansId, link.getLong("keyEpoch").toULong(), link.getString("linkId")), before,
-            com.hushos.core.base64urlDecode(link.getString("secretEnvelope")))
+        versionOpen(VersionContext(node.workspaceId, planId, version.id, version.objectId), version.suite, server.keyOf(planId), base64urlDecode(version.contentKeyEnvelope), null)
     }
 
     /*
-     * What a phone without this fix left: a file wrapped under the folder's new key with the folder's old label. The key change,
-     * finished by this phone, opens it with the folder's present key and wraps it under the label it truly has, and every
-     * other device reads it. Fails if the walk passes it over as broken, which also leaves the change stuck for good.
+     * A share made while the folder's batch is out: the server refuses the batch built before it (a share moves the item's change
+     * number), the walk seals it again under the new key, and the grantee opens it with that key. Fails if the share is sealed to
+     * the walk's unapplied key, which no batch carries.
      */
     @Test
-    fun aFileLeftUnderTheFoldersNewKeyWithItsOldLabelComesBack() {
+    fun aShareMadeMeanwhileOpensForTheGranteeAfterwards() {
+        server.pinGrace()
+        folder()
+        duringABatch {
+            val made = vault.share(vault.item(plansId)!!, vault.contacts().single(), "viewer")
+            server.rotationShares[plansId] = mutableListOf(JSONObject().put("id", made.share.id).put("granteeUserId", server.grace.id).put("grantee", server.grace.served.toJson()))
+        }
+        assertNull(walkEnded)
+        val (envelope, epoch) = server.sharesNow.values.single()
+        assertEquals(server.node(plansId).keyEpoch, epoch)
+        val granter = HybridPublicKey(base64urlDecode(server.me.keys.signingPublicKey), base64urlDecode(server.me.keys.mlDsaPublicKey!!))
+        val opened = shareOpen(base64urlDecode(envelope), granter, server.grace.keys, ShareContext(server.workspace, plansId, epoch.toULong(), server.grace.id, server.userId))
+        assertTrue(opened.contentEquals(server.keyOf(plansId)))
+    }
+
+    /*
+     * A share made on a file inside, while the folder's batch is out: the file's own batch comes later and lists it, and the walk
+     * seals it again though its ledger was read before the share was made. Fails if the walk goes by the ledger it started with,
+     * which leaves the share out, and the server then ends it.
+     */
+    @Test
+    fun aShareMadeOnAFileNotReachedYetIsSealedAgain() {
+        server.pinGrace()
+        folder()
+        duringABatch {
+            val made = vault.share(vault.item(planId)!!, vault.contacts().single(), "viewer")
+            server.rotationShares[planId] = mutableListOf(JSONObject().put("id", made.share.id).put("granteeUserId", server.grace.id).put("grantee", server.grace.served.toJson()))
+        }
+        assertNull(walkEnded)
+        val (envelope, epoch) = server.sharesNow.values.single()
+        assertEquals(server.node(planId).keyEpoch, epoch)
+        val granter = HybridPublicKey(base64urlDecode(server.me.keys.signingPublicKey), base64urlDecode(server.me.keys.mlDsaPublicKey!!))
+        val opened = shareOpen(base64urlDecode(envelope), granter, server.grace.keys, ShareContext(server.workspace, planId, epoch.toULong(), server.grace.id, server.userId))
+        assertTrue(opened.contentEquals(server.keyOf(planId)))
+    }
+
+    /* The same for a link: sealed again by the walk, and its secret opens under the folder's new key. Fails if it was sealed to the walk's unapplied key. */
+    @Test
+    fun aLinkMadeMeanwhileOpensAfterwards() {
+        folder()
+        duringABatch {
+            vault.createLink(vault.item(plansId)!!, null, null)
+            val sent = server.linksMade.single()
+            server.rotationLinks[plansId] = mutableListOf(JSONObject().put("id", sent.getString("linkId")).put("secretEnvelope", sent.getString("secretEnvelope"))
+                .put("hasPassword", false).put("kdfVersion", JSONObject.NULL))
+        }
+        assertNull(walkEnded)
+        val (id, now) = server.linksNow.entries.single().let { it.key to it.value }
+        assertEquals(server.node(plansId).keyEpoch, now.second)
+        linkSecretOpen(LinkContext(server.workspace, plansId, now.second.toULong(), id), server.keyOf(plansId), base64urlDecode(now.first))
+    }
+
+    /* The change stops with Plans at its new key and plan.md not yet reached: the folder's previous epoch, and its key now. */
+    private fun stoppedAfterTheFolder(): Long {
         folder()
         val old = server.node(plansId).keyEpoch
-        // The folder's batch lands, the next is refused: the change stops with Plans at its new key.
         server.failRotationSends = setOf(2)
         runCatching { vault.rotate(vault.item(plansId)!!) }
         assertTrue(server.node(plansId).keyEpoch > old)
-        val lost = server.file(plansId, "lost.txt", ByteArray(32) { 3 })
-        val node = server.node(lost)
-        node.keyEnvelope = com.hushos.core.base64urlEncode(com.hushos.core.nodeWrap(
-            com.hushos.core.NodeKeyContext(node.workspaceId, lost, plansId, old.toULong(), node.keyEpoch.toULong()), server.keyOf(plansId), server.keyOf(lost)))
-        node.parentKeyEpoch = old
-        assertTrue(runCatching { server.record(lost) }.isFailure)
         server.failRotationSends = emptySet()
+        return old
+    }
+
+    /* `id` wrapped under the folder's new key with the folder's old label, as Android up to 1.15.1 could leave it. */
+    private fun plant(id: String, old: Long) {
+        val node = server.node(id)
+        node.keyEnvelope = base64urlEncode(nodeWrap(NodeKeyContext(node.workspaceId, id, plansId, old.toULong(), node.keyEpoch.toULong()), server.keyOf(plansId), server.keyOf(id)))
+        node.parentKeyEpoch = old
+        server.planted.add(id)
+        assertTrue(runCatching { server.record(id) }.isFailure)
+    }
+
+    /*
+     * What a phone without the fix left: a file below the target (re-keyed, its records sealed again) and one already at it (only
+     * wrapped again), each under the folder's new key with the folder's old label. The key change, finished by this phone, opens
+     * them with the folder's present key and wraps them under the label they truly have. Fails if the walk passes them over.
+     */
+    @Test
+    fun filesLeftUnderTheFoldersNewKeyWithItsOldLabelComeBack() {
+        val old = stoppedAfterTheFolder()
+        val lost = server.file(plansId, "lost.txt", ByteArray(32) { 3 })
+        assertTrue(server.node(planId).keyEpoch < server.node(plansId).keyEpoch && server.node(lost).keyEpoch >= server.node(plansId).keyEpoch)
+        plant(planId, old)
+        plant(lost, old)
         vault.listChildren(server.root)
         vault.rotate(vault.item(plansId)!!)
-        assertEquals("lost.txt", server.record(lost).name)
-        assertEquals(server.node(plansId).keyEpoch, server.node(lost).parentKeyEpoch)
+        val target = server.node(plansId).keyEpoch
+        assertEquals(listOf("lost.txt", "plan.md"), listOf(lost, planId).map { server.record(it).name })
+        assertEquals(listOf(target, target), listOf(lost, planId).map { server.node(it).parentKeyEpoch })
+        assertEquals(target, server.node(planId).keyEpoch)
+    }
+
+    /*
+     * The same, but its version is sealed under another key than the one that opens its name: not counted as recovered, never
+     * sent, and the change stays stuck as before. Fails if the walk carries a file whose contents don't open.
+     */
+    @Test
+    fun aFileWhoseVersionDoesntOpenIsNotRecovered() {
+        val old = stoppedAfterTheFolder()
+        plant(planId, old)
+        val version = server.node(planId).version!!
+        version.contentKeyEnvelope = base64urlEncode(versionSeal(VersionContext(server.workspace, planId, version.id, version.objectId), randomBytes(32u), randomBytes(32u), 64uL, 0u).envelope)
+        val sent = server.rotationBatches.size
+        vault.listChildren(server.root)
+        assertThrows(RotationStuck::class.java) { vault.rotate(vault.item(plansId)!!) }
+        assertFalse(server.rotationBatches.drop(sent).any { planId in it })
     }
 }
