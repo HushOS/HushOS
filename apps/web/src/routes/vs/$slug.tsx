@@ -5,13 +5,13 @@ import type { ReactNode } from 'react';
 import { Cover } from '@/components/site/cover';
 import { container, H1, H2, Lede, SitePage, StartFree } from '@/components/site/site';
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
-import { catalogueQueryOptions } from '@/lib/billing/billing';
+import { quoteStartingPrice } from '@/lib/billing/billing';
 import { familyPrice, priceOf, TAX_LINE, tiersOf } from '@/lib/billing/plans';
 import { formatMoney, formatQuota } from '@/lib/platform/format';
 import { type Answer, type Comparison, comparisons, findComparison } from '@/lib/site/compare';
 import { formatDate } from '@/lib/site/content';
 import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
-import { breadcrumbs, day, jsonLd, organization } from '@/lib/site/structured-data';
+import { breadcrumbs, jsonLd, organization } from '@/lib/site/structured-data';
 
 /*
  * One page per service people ask about, from the same data: the questions a
@@ -71,10 +71,9 @@ function withPrices(comparison: Comparison, hushos: Answer | null): Comparison {
     };
 }
 
-/* The comparison as data: both products, and the later of the days its facts and prices were read. */
-function comparisonData(origin: string, { slug, name, title, description, ...rest }: Comparison) {
+/* The comparison as data, naming both products. No dateModified: `checked` is when facts were read, not when the page changed. */
+function comparisonData(origin: string, { slug, name, title, description }: Comparison) {
     const path = `/vs/${slug}`;
-    const checked = [rest.checked, rest.price?.checked ?? ''].sort().at(-1)!;
     return jsonLd(
         organization(origin),
         {
@@ -82,7 +81,6 @@ function comparisonData(origin: string, { slug, name, title, description, ...res
             url: `${origin}${path}`,
             name: title,
             description,
-            dateModified: day(checked),
             publisher: { '@id': `${origin}/#organization` },
             about: [
                 { '@type': 'SoftwareApplication', '@id': `${origin}/#app`, name: 'HushOS' },
@@ -97,14 +95,14 @@ export const Route = createFileRoute('/vs/$slug')({
     loader: async ({ params, context }) => {
         const comparison = findComparison(params.slug);
         if (!comparison) throw notFound();
-        // Billing that can't be read leaves the price out, never the page.
-        const catalogue =
+        // Billing that's slow or can't be read leaves the price out, never holds up the page.
+        const quote =
             comparison.price && context.billingEnabled
-                ? await context.queryClient.ensureQueryData(catalogueQueryOptions).catch(() => null)
+                ? await quoteStartingPrice(context.queryClient)
                 : null;
         return {
             origin: publicOrigin(),
-            comparison: withPrices(comparison, catalogue && hushosPrice(catalogue)),
+            comparison: withPrices(comparison, quote && hushosPrice(quote.catalogue)),
         };
     },
     head: ({ loaderData }) =>

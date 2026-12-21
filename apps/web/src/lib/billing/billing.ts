@@ -1,7 +1,6 @@
 import { readSessionToken } from '@hushos/auth/http';
 import { getSessionUser } from '@hushos/auth/server';
 import { appEnv } from '@hushos/env/app';
-import { groupsEnv } from '@hushos/env/groups';
 import { storageEnv } from '@hushos/env/storage';
 import type { BillingSummary } from '@hushos/billing/api';
 import { billingEnabled, getSummary, listCatalogue } from '@hushos/billing/server';
@@ -9,6 +8,8 @@ import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import { createIsomorphicFn, createServerFn } from '@tanstack/react-start';
 import { useRequest } from 'nitro/context';
 import { billingApi } from '@/lib/billing/billing-api';
+import { familyPageExists } from '@/lib/billing/family-page.server';
+import { quoteWithin } from '@/lib/billing/home-quote';
 import type { LocaleHint } from '@/lib/billing/currency';
 
 /* The public plan catalogue, for pages rendered before the browser can ask the API. */
@@ -98,21 +99,45 @@ export const localeHintQueryOptions = queryOptions({
     gcTime: Infinity,
 });
 
+/*
+ * The catalogue for a page that can do without it. On the server it is read directly, not through
+ * the query cache: a query still pending at the deadline would be dehydrated, and the server would
+ * wait on it before finishing the page. In the browser the cache is reused, so coming back from
+ * /pricing asks for nothing again.
+ */
+const catalogueForQuote = createIsomorphicFn()
+    .server((_queryClient: QueryClient) => readCatalogue())
+    .client((queryClient: QueryClient) => queryClient.ensureQueryData(catalogueQueryOptions));
+
+/* The visitor's locale for the quote, kept out of the query cache on the server for the same reason. */
+const hintForQuote = createIsomorphicFn()
+    .server((_queryClient: QueryClient) => getLocaleHintServerFn())
+    .client((queryClient: QueryClient) => queryClient.ensureQueryData(localeHintQueryOptions));
+
+/* How long prices may take before they are left out; the rest of the page never waits longer. */
+const PRICE_WAIT_MS = 1_500;
+
+export const quoteStartingPrice = (queryClient: QueryClient) =>
+    quoteWithin(
+        {
+            catalogue: () => catalogueForQuote(queryClient),
+            hint: () => hintForQuote(queryClient),
+        },
+        PRICE_WAIT_MS,
+    );
+
 export function billingHint(queryClient: QueryClient) {
     return queryClient.ensureQueryData(billingEnabledQueryOptions);
 }
 
 /*
- * Whether this instance sells family plans (billing and GROUPS_ENABLED both on), the same test
- * the catalogue's families pass: the family comparison page, and every link to it, only then.
- * Answered once on the server and dehydrated, like the billing flag.
+ * Whether this instance sells family plans the family comparison page can compare: that page, and
+ * every link to it, only then. Answered once on the server and dehydrated, like the billing flag.
  */
-const getFamiliesSoldServerFn = createServerFn().handler(
-    () => billingEnabled() && groupsEnv.GROUPS_ENABLED,
-);
+const getFamiliesSoldServerFn = createServerFn().handler(() => familyPageExists());
 /* The server code stays inside `.server`, which the browser build drops, as with billing above. */
 export const readFamiliesSold = createIsomorphicFn()
-    .server(() => billingEnabled() && groupsEnv.GROUPS_ENABLED)
+    .server(() => familyPageExists())
     .client(() => getFamiliesSoldServerFn());
 const familiesSoldQueryOptions = queryOptions({
     queryKey: ['billing', 'families'],

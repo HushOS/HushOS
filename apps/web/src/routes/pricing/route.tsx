@@ -49,6 +49,7 @@ import {
     personalPairs,
     priceOf,
     pricingLede,
+    pricingTitle,
     TAX_LINE,
     tiersOf,
     twoMonthsFree,
@@ -117,15 +118,12 @@ export const Route = createFileRoute('/pricing')({
             currency,
             savesTwoMonths(catalogue, currency),
         );
-        const largest = Math.max(
-            ...[...catalogue.plans, ...catalogue.families].map((plan) => Number(plan.quotaBytes)),
-        );
         return {
             meta: pageSocialMeta({
                 origin,
                 path: '/pricing',
                 card: 'pricing',
-                title: `HushOS pricing: private storage from free to ${formatQuota(String(largest))}`,
+                title: pricingTitle(catalogue),
                 description: describePrices(catalogue, currency),
             }),
             links: [{ rel: 'canonical', href: `${origin}/pricing` }, ...moneyFontLinks(currency)],
@@ -188,7 +186,6 @@ const savesTwoMonths = (catalogue: Pick<Catalogue, 'plans' | 'families'>, curren
         ...familyPairs(catalogue.families, currency),
     ]);
 
-/* The lowest monthly price in the page's currency, for the description tag. */
 /* A paid plan as an Offer: what it costs each time it is billed. */
 function planOffer(
     origin: string,
@@ -258,7 +255,7 @@ type Audience = 'personal' | 'business';
 
 const included = (maxFileBytes: string) => [
     'Everything locked on your device, on every plan',
-    `Files up to ${formatSpace(maxFileBytes)} each`,
+    `Files up to ${formatSpace(maxFileBytes)} each, if they fit your space`,
     'Share with people, or by link with a password and an end date',
     'Trash keeps things for 30 days',
     'Replacing a file keeps the one before',

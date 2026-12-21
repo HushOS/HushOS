@@ -1,4 +1,3 @@
-import type { FamilyPlan } from '@hushos/billing/api';
 import { createFileRoute, Link, notFound } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { Cover } from '@/components/site/cover';
@@ -6,7 +5,7 @@ import { familyCost } from '@/components/site/pricing/fit-answer';
 import { container, H1, H2, Lede, SitePage, StartFree, TextLink } from '@/components/site/site';
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
 import { catalogueQueryOptions } from '@/lib/billing/billing';
-import { familyPrice, familyTierName } from '@/lib/billing/plans';
+import { familyTierName, yearlyFamilies } from '@/lib/billing/plans';
 import { comparisons } from '@/lib/site/compare';
 import { formatDate } from '@/lib/site/content';
 import {
@@ -17,7 +16,7 @@ import {
 } from '@/lib/site/family-compare';
 import { formatMoney, formatQuota } from '@/lib/platform/format';
 import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
-import { breadcrumbs, day, jsonLd, organization } from '@/lib/site/structured-data';
+import { breadcrumbs, jsonLd, organization } from '@/lib/site/structured-data';
 
 /*
  * What a family pays for private cloud storage: HushOS's family plans, from the
@@ -39,24 +38,13 @@ type Row = {
     vs?: string;
 };
 
-/* HushOS's yearly family tiers in US dollars, smallest first, as the catalogue sorts them. */
-function hushosFamilies(families: FamilyPlan[]) {
-    return families
-        .filter((plan) => plan.interval === 'year')
-        .flatMap((plan) => {
-            const price = familyPrice(plan, 'usd');
-            return price?.currency === 'usd' ? [{ plan, price }] : [];
-        });
-}
-
 const dollars = (cents: number) => formatMoney(cents, 'usd');
 
 export const Route = createFileRoute('/family-cloud-storage')({
     loader: async ({ context }) => {
-        // Only where family plans are sold, the same flag the footer, sitemap and llms.txt read.
-        if (!context.familiesSold) throw notFound();
+        // The links to this page ask the same of the catalogue (familyPageExists).
         const catalogue = await context.queryClient.ensureQueryData(catalogueQueryOptions);
-        const families = catalogue.enabled ? hushosFamilies(catalogue.families) : [];
+        const families = catalogue.enabled ? yearlyFamilies(catalogue.families) : [];
         if (!families.length) throw notFound();
         return { origin: publicOrigin(), families };
     },
@@ -88,7 +76,6 @@ export const Route = createFileRoute('/family-cloud-storage')({
                         url: `${origin}/family-cloud-storage`,
                         name: title,
                         description,
-                        dateModified: day(familyChecked),
                         publisher: { '@id': `${origin}/#organization` },
                         mainEntity: {
                             '@type': 'ItemList',

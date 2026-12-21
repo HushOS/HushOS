@@ -1,7 +1,7 @@
 import { publicOrigin, publicSocialMeta } from '@/lib/site/social';
 import { application, jsonLd, organization } from '@/lib/site/structured-data';
 import { Await, createFileRoute, Link } from '@tanstack/react-router';
-import { type QueryClient, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { cn } from 'cn';
 import { ArrowRightIcon, CheckIcon, CopyIcon } from 'lucide-react';
 import { Suspense, useEffect, useState } from 'react';
@@ -25,46 +25,13 @@ import { SiteFooter, SiteHeader } from '@/components/site/site-header';
 import { StoreLinks } from '@/components/site/store-links';
 import { Button } from '@/components/ui/button';
 import { formatDate, posts } from '@/lib/site/content';
-import {
-    catalogueQueryOptions,
-    getLocaleHintServerFn,
-    localeHintQueryOptions,
-    readCatalogue,
-} from '@/lib/billing/billing';
-import { createIsomorphicFn } from '@tanstack/react-start';
-import { type HomeQuote, quoteWithin, type StartingPrice } from '@/lib/billing/home-quote';
+import { catalogueQueryOptions, quoteStartingPrice } from '@/lib/billing/billing';
+import type { HomeQuote, StartingPrice } from '@/lib/billing/home-quote';
 import { moneyFontLinks } from '@/lib/platform/fonts';
 import { formatSpace } from '@/lib/platform/format';
 
 /* The price line's box, the same while it loads: two lines on a phone, where it wraps, one above. */
 const PRICE_LINE = 'min-h-[3em] text-[15px] leading-normal sm:min-h-[1.5em]';
-
-/* How long the price line may take before it is left out; the rest of the page never waits. */
-const PRICE_WAIT_MS = 1_500;
-
-/*
- * The catalogue for the quote. On the server it is read directly, not through the query cache:
- * a query still pending at the deadline would be dehydrated, and the server would wait on it
- * before finishing the page. In the browser the cache is reused, so coming back from /pricing
- * asks for nothing again.
- */
-const catalogueForQuote = createIsomorphicFn()
-    .server((_queryClient: QueryClient) => readCatalogue())
-    .client((queryClient: QueryClient) => queryClient.ensureQueryData(catalogueQueryOptions));
-
-/* The visitor's locale for the quote, kept out of the query cache on the server for the same reason. */
-const hintForQuote = createIsomorphicFn()
-    .server((_queryClient: QueryClient) => getLocaleHintServerFn())
-    .client((queryClient: QueryClient) => queryClient.ensureQueryData(localeHintQueryOptions));
-
-const quoteStartingPrice = (queryClient: QueryClient) =>
-    quoteWithin(
-        {
-            catalogue: () => catalogueForQuote(queryClient),
-            hint: () => hintForQuote(queryClient),
-        },
-        PRICE_WAIT_MS,
-    );
 
 /* The questions as structured data, for answer engines; streamed in with the price. */
 function FaqData({ price }: { price: string | null | undefined }) {
