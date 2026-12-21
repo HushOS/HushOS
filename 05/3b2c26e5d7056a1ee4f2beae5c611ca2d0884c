@@ -1,0 +1,19 @@
+docs/version-history-design.md
+  s_ff2abccf732f2e::t_d38368b3876124 3,73,77,104,164-166,210-231,235-240,283-287,314-316,318-323,326-328,339,356,371
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "053b2c26e5d7056a1ee4f2beae5c611ca2d0884c",
+  "prompts": {},
+  "sessions": {
+    "s_ff2abccf732f2e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29ad1-46f3-75a0-8b29-f3afc054f0c0",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
