@@ -596,7 +596,12 @@ describe('a key change resumed among items that don’t open', () => {
         if (what === 'in the Trash') await server.trashNode(owner.userId, ws, plans.id);
         else {
             // Made under a folder the change has reached, at the highest epoch a client may name (now
-            // below every target), and an old item moved in.
+            // below every target), and an old item moved in, once the walk had stopped long enough
+            // that writes beside it are let through.
+            await db.$client.query(
+                `update drive_rotations set walked_at = now() - interval '1 hour' where workspace_id = $1`,
+                [ws],
+            );
             const { children } = await server.listChildren(owner.userId, ws, shared.id);
             const parentKeyEpoch = children.find((node) => node.id === other.id)!.keyEpoch;
             const { id, seed } = minted('node', ws);
