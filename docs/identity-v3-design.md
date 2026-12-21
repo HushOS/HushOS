@@ -1,17 +1,19 @@
 # One identity upgrade: larger keys, signed bytes, large files
 
-Status: proposed 2026-12-22, for the owner. Nothing here is built, apart from a prototype of section 2 on a branch that never merges. Read against main at `0e23a1387`, with the item freeze work (#679) and links that let people edit (#686) as they stood that day.
+Status: proposed 2026-12-22, for the owner. Nothing here is built, apart from a prototype of section 2 on a branch that never merges. Read against main at `0e23a1387`, with the item freeze work (#679), links that let people edit (#686, at `fe6f94981`) and version history (#688) as they stood that day.
 
 Settled before this note: ML-KEM-1024 and ML-DSA-87, file and folder signatures that are hybrid and cover the stored bytes, one upgrade for all apps, and people who compared their twelve words don't do it again. Sign-in (OPAQUE) is not part of it.
 
 ## In short
 
 - **"Verified" carries over, with nobody comparing words.** Tested, against an honest server and twelve lies by a dishonest one (section 2).
-- **An app that isn't updated must be stopped first.** Today's app reads the larger keys as "Maya's account changed", a false alarm. So the server has to refuse old apps before the first person upgrades (section 8).
+- **An app that isn't updated must be stopped first.** Today's app reads the larger keys as "Maya's account changed", a false alarm. So one release holds everything, switched off, and on one day the server refuses every app older than that (section 8).
 - **ML-DSA-87 inside every file row is out of the question:** 201 MB to list 20,000 files, against 15 MB today. Fetched only when it is needed, it costs a listing next to nothing, and then 87 is better than 65 there too (section 4).
-- **File size:** keep the sealed chunk at 8 MiB and let the _part_ grow, not the chunk. Memory stays as it is and the limit becomes the store's: 4.9 TiB on R2 (section 6).
+- **File size:** keep the sealed chunk at 8 MiB, and store a file over 64 GiB as several objects of 64 GiB. Memory, parts and checks stay the same at any size, and the only limit left is the person's space (section 6).
 - **The hosted limit should not go from 32 to 78 GiB today.** The format allows it. The 24-hour upload window, the replica job and the phones don't (section 6).
-- **The weakest part** is section 5, the list of hashes and who has it when. It is the most new code, on every client, and a mistake there means files that don't open.
+- **A file that uploads fine and never opens** is the worst thing we could ship. The store itself checks each part against the hash that gets signed, and each chunk is opened again before it is sent. On the web that takes less time than today's upload does (section 5).
+- **One statement form** for this note, edit links and version history (section 4).
+- **The weakest part** is now the change-over: everyone has to update by a day (section 11).
 
 ## 1. The identity, version 3
 
@@ -24,22 +26,25 @@ The lattice sizes are those of FIPS 203 table 3 and FIPS 204 table 2, and the we
 
 - **The Ed25519 key stays.** It signed every file there is. Replacing it would put "an earlier key" behind all of them.
 - **X25519, ML-KEM and ML-DSA are new**, and the key version goes up by one. X25519 must be among them. A client tells a followed change from a swapped key by "new X25519, higher key version"; an upgrade that kept it would read as tampering, and a later key replacement would find the wrong link first and fail.
-- **The old identity goes to the history**, as in any key replacement, so what was sealed to it still opens.
+- **The old identity goes to the history**, as in any key replacement, so what was sealed to it still opens. The history holds 1,000 (`IDENTITY_HISTORY_LIMIT`), and an account that is full could then never upgrade. So the upgrade may add one more, and the master key change takes 1,001.
 - **The keys statement goes to version 2** and names the parameter sets, so a version can't be passed off as the other.
 - **A new context string**, `hushos/identity/v3`, for signatures by the new key.
 - **The twelve words' formula and the pin's form don't change.** They hold digests, so larger keys add nothing to the 64 KiB settings document.
 
 Sizes come from the tables in `primitives/sizes.ts` and `sizes.rs`: a new suite is a new row in each.
 
-| Sealed or signed                     | Now     | Then    |
-| ------------------------------------ | ------- | ------- |
-| Share (suite 5), family folder grant | 4,565 B | 6,363 B |
-| Family key, sealed to a member       | 4,597 B | 6,395 B |
-| Consent to a key replacement         | 6,746 B | 9,382 B |
-| Report key (suite 3)                 | 1,224 B | 1,704 B |
-| The upgrade link (section 2)         | -       | 8,000 B |
+| Sealed or signed                        | Now     | Then    |
+| --------------------------------------- | ------- | ------- |
+| Share (suite 5), family folder grant    | 4,565 B | 6,363 B |
+| The same, to someone still on version 2 | 4,565 B | 5,883 B |
+| Family key, sealed to a member          | 4,597 B | 6,395 B |
+| Consent to a key replacement            | 6,746 B | 9,382 B |
+| Report key (suite 3)                    | 1,224 B | 1,704 B |
+| The upgrade link (section 2)            | -       | 8,000 B |
 
-"Shared with me" at its cap of 1,000 items grows by about 2.4 MB of JSON. It carries 6 MB of seals already. If that matters, the seal of an item not yet opened can be fetched when it is needed; this design doesn't depend on it.
+**"Shared with me"** has no cap (1,000 is the cap for one item), and each row repeats the whole public identity of whoever shared it. A thousand rows would grow by 2.4 MB for the seals and 3.1 MB for the keys, and the upgrade links would add 11 MB. So people are listed once beside the rows, each with their keys and link, and rows name them by id. Then a thousand shares from ten people are smaller than today, seals and all.
+
+**Request limits come from the same tables.** A full batch of 256 folder grants would be 2.2 MB, over today's 2 MiB (`GRANTS_BODY_BYTES`), so the batch becomes 128. Every other fixed limit in `packages/groups/src/protocol.ts` and `body-caps.ts` is worked out again from the table, with a test that a full batch fits.
 
 ## 2. Why "Verified" carries over
 
@@ -90,12 +95,14 @@ The test to keep in the real build is the prototype's, in Rust and TypeScript ov
 
 ## 3. Shares, families, reports, links
 
-- **Shares, suite 5:** suite 4's construction with the larger keys. It is written only to someone with a version 3 identity. To someone still on version 2 the device goes on writing suite 4, and the ledger's pass seals it again once they upgrade. The server refuses suite 4 to a version 3 person, so an app can't fall back by mistake.
+- **Shares, suite 5:** suite 4's construction, signed with the sender's present key (87), sealed to whatever key the recipient has: ML-KEM-1024 on version 3, ML-KEM-768 on version 2. The suite's bytes say which.
+- **So someone who hasn't opened HushOS for a year can still be shared with,** for as long as we like, and the person sharing sees nothing. When they come back, their app is a new one (section 8) and reads suite 5, their old key opens the seal, and the sender's next pass makes a new one to their new keys. **Nobody has to keep or make old keys for this:** the only thing that lags is the recipient's key, never their app. The other ways are worse. Sealing in suite 4 means every upgraded person goes on signing with their old key, and every new account is made with two sets. Refusing means "Maya hasn't opened HushOS in a while. Ask her to open it, then share again."
+- **Suite 4 is only read** after the switch. A share made before Maya upgraded is signed by her old key, and today only her present one counts (`trustGranter`), so it would stop opening until her device sealed it again. So a suite 4 seal also holds under the keys that her followed upgrade link replaced; the link names them. Her pass then makes them all again.
 - **What a lying server can do** is say "she hasn't upgraded". Then a share is sealed with ML-KEM-768, as today. A device that has seen version 3 refuses version 2 (the rollback marks hold both numbers).
-- **Families:** the family key goes to the larger sizes with an ordinary family key replacement, once every manager is on version 3. A person's upgrade changes their entry in the member list and needs their seals made again, by a manager's device. Until one comes online, that member goes on opening everything with their old, kept keys. The family's words come from its first key and don't change.
+- **Families:** the family key goes to the larger sizes with an ordinary family key replacement, by the first manager on version 3. Members still on version 2 get it sealed to the key they have, as with shares. A person's upgrade changes their entry in the member list and needs their seals made again, by a manager's device. Until one comes online, that member goes on opening everything with their old, kept keys. The family's words come from its first key and don't change.
 - **Member lists** hold digests, so each grows by its signatures only (about 2.6 KB a version). The cap of 10,000 entries stands.
 - **Children:** child accounts aren't built. Their guardian seals are written in the new sizes from the start.
-- **Reports:** suite 3, with a new operator key. An operator reading a report can then check that the bytes are the ones the writer signed.
+- **Reports:** suite 3, with a new operator key. An operator can then check that the bytes are the ones the writer signed, but only if the report keeps the proof: the snapshot in `drive_report_items` takes the statement's fields, `contentRoot`, the lattice half with its path, the writer's public keys, and for a `rekeyed` record the origin and its proof. Today it keeps an origin's signer only, and shows `rekey: null`. These go when the report lets go of the rest.
 - **Links:** view links don't change. Edit links are in section 7.
 
 ## 4. File and folder signatures
@@ -124,9 +131,23 @@ Measured on this Mac (M3 Pro) with rows shaped like `NodeView`, random keys, and
 | Rust core, 65                   | 0.6 ms       | 0.11 ms    |
 | Rust core, 87                   | 0.9 ms       | 0.19 ms    |
 
-The Mac was very busy (load 50 to 130), so these are upper bounds; the check times are close to the fastest seen. **No phone was measured.** Even ten times slower than here, a check in the Rust core is 2 ms.
+The Mac was very busy (load 50 to 130), so these are upper bounds; the check times are close to the fastest seen.
 
 **So 87 in the rows hurts, and so does 65.** The way out isn't the smaller key. It is not sending the signature until something needs it.
+
+**No phone was measured, and none would decide between 65 and 87.** Held to this Mac's slow cores, as background work is, the Rust core checks 87 in 0.67 ms and 65 in 0.46, and signs either in 2.5. What a phone does with them:
+
+| Moment                     | How many       | 87 over 65, on the slow cores | It would matter if            |
+| -------------------------- | -------------- | ----------------------------- | ----------------------------- |
+| Open a file                | 1 check        | 0.2 ms                        | A phone were 100 times slower |
+| A screen of 30 files       | 30 checks      | 6 ms, and 40 KB more to fetch | The same                      |
+| Upload a file              | 1 signature    | Under 1 ms                    | The same                      |
+| The pass over 20,000 files | 200 signatures | Under a second                | The same                      |
+
+The simulator and the emulator run on this Mac's own processor, and a debug build slows the Rust code many times over. Numbers from them would say nothing about a phone, so I didn't take any. Two things do need a real one, and both are the same for 65 and 87:
+
+- **SHA-256 and opening a chunk again**, in a release build on the oldest iPhone and Android phone we support. It must keep up with 100 MB/s of Wi-Fi on download.
+- **The web app on a phone**, where the check is JavaScript: 3.5 ms here for 87 and 2.3 for 65, a few times that there. If a screen of 30 takes over half a second, the web checks only what is opened.
 
 ### The form
 
@@ -150,17 +171,32 @@ When a device checks it:
 
 ### What is signed
 
+**One form for every signed record in Drive,** and the one this note, #686 and #688 all use:
+
 ```
-metadata: ["hushos/drive/sig/metadata", 2, form, writer, workspaceId, nodeId, kind,
-           metadataVersion, sha256(metadataEnvelope)]
-version:  ["hushos/drive/sig/version", 2, form, writer, workspaceId, nodeId, versionId,
-           objectId, contentSuite, sha256(contentKeyEnvelope), bytes]
+[domain, 2, form, writer, workspaceId, nodeId, …the record's own fields, …the origin's]
+
+metadata  "hushos/drive/sig/metadata"   kind, metadataVersion, sha256(metadataEnvelope)
+version   "hushos/drive/sig/version"    versionId, objectId, contentSuite, sha256(contentKeyEnvelope), bytes
+history   "hushos/drive/sig/history"    keyEpoch, close, count, sha256(listed)
 ```
 
-- **`writer`** is `["account", userId, keyVersion]` or `["link", linkId, generation]` (section 7).
-- **`form`** is one of today's: `written`, `saved`, `resealed`, or `rekeyed`, which also names the origin.
-- **`bytes`** is `["sha256", contentRoot]`, or `["unread"]` for a file from before this. `unread` is refused on suite 4, so nobody can make a new file whose bytes aren't covered.
+| Field    | Values                                                                                                                                                                      |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `writer` | `["account", userId, keyVersion]` or `["link", linkId, generation]`: who signs this statement (section 7)                                                                   |
+| `form`   | `written`: it is mine. `saved`: I took it in from a link. `resealed`: I locked it again and don't vouch for who wrote it. `rekeyed`: I locked it again, and here is who did |
+| `bytes`  | `["sha256", contentRoot]`, or `["unread"]` for an object stored before this                                                                                                 |
+| `close`  | `["key", underEpoch, sha256(keyEnvelope)]` when a key change closes a period, or `["upgrade"]` for the one list made in the pass below                                      |
+| origin   | Only with `rekeyed`: `[writer, sha256(envelope), sha256(signature), keyEpoch, sha256(wrappedKey)]`                                                                          |
+
+- **Today's eight domains for names and versions become two.** The form is a field, so `metadata-resealed`, `-saved`, `-rekeyed` and #686's `-link` have no version 2.
+- **History has only `written`,** and only an account signs it.
+- **An entry of `listed`** is the SHA-256 of a version's id, object, suite, envelope digest, writer, `bytes` and the digest of its Ed25519 signature. #688's list is the same but for `bytes`, and names the writer by account only.
+- **`unread` is refused on suite 4,** and on any object uploaded after the switch. So nobody can make a new file whose bytes aren't covered. A restored version keeps the `bytes` of the one it came from, also when that is an old suite 3 object.
 - **Version 2 says hybrid.** A record with version 2 and one half is not valid. An app can't be talked into the older form: once a record is version 2, or its file is suite 4, version 1 is refused for it.
+- **All three kinds are leaves of the same tree.** A key change of 200 files with history is 600 records and 3 lattice signatures.
+
+One fixture file holds these arrays for both languages, with every form and both kinds of writer. #686 and #688 point here and don't define their own.
 
 ### Key changes, and what doesn't open (#679)
 
@@ -172,27 +208,30 @@ version:  ["hushos/drive/sig/version", 2, form, writer, workspaceId, nodeId, ver
 
 ### Files from before
 
-- **Whoever wrote a record signs it again**, on their own device, in the background: check the old signature, sign the new statement with `["unread"]`. In batches of 200. 20,000 files take 200 signatures.
+- **Names and present versions: whoever wrote one signs it again**, on their own device, in the background: check the old signature, sign the new statement with `["unread"]`. In batches of 200. 20,000 files take 200 signatures.
+- **Earlier versions aren't signed again** (#688, section 9). For each file with any, a device of the owner's or a manager's signs one list of all of them, whatever key each is under, with `close` `["upgrade"]`. 10,000 files with 200 versions each are 40 large signatures, not 7,800. The writer's own Ed25519 signature stays on each and is still checked: the list says "this was there", the signature says who.
 - **Nobody signs someone else's as their own.** For a member who left, a manager's device signs a `rekeyed` statement over the kept record.
+- **The door shuts once.** After the cutoff (section 8) a version with a version 1 signature counts only on an `upgrade` list, never on one a key change closed. If a device would sign another such list later, then once Ed25519 is weak a dishonest server could slip in a forged old version and have it signed. So when the pass is through, that is written down where the server can't change it: in the owner's sealed settings, and for a family in its signed member list. From then on no device signs an `upgrade` list or renews a version 1 record there. That is also why #688's walking device may sign the digest the server gives it, without fetching the list: such a list can't make an old signature count.
 - **This does not raise the change number.** Raising it would send every device of every member the whole tree again. The Lean proofs know a row by its parent, kind, order, trash state and key epoch; signatures aren't in there and stay out. The price is that a device keeps the old signature until it next reads the row. That is harmless while version 1 still counts, and the cutoff release does one full listing.
-- **Old bytes stay unhashed.** Hashing them means every device downloading everything. They are what they are today: nobody without the file's key can alter them, and someone with it, helped by the server, could. The security page has to say "files added since" a date, not "every file".
+- **Old bytes stay unhashed.** Hashing them means every device downloading everything. They are what they are today: nobody without the file's key can alter them, and someone with it, helped by the server, could. The security page has to say "files added since" a date, not "every file". History keeps old formats for up to 10 years, so suites 1 to 3 are read that long.
 
 ## 5. Signing the stored bytes
 
 ### The hash
 
-Suite 4 is suite 3 with a list at the end of the object, and a short list of that list:
+The object is laid out as in suite 3. Beside it the server keeps a list with one hash for each chunk:
 
 ```
-object = chunk_0 … chunk_(n-1) | thumbnail | list | groups
-list   = sha256(chunk_0) … sha256(chunk_(n-1))          32 bytes each, over the sealed bytes
-groups = sha256 of each 1,024 entries of the list       32 bytes each
-contentRoot = sha256(["hushos/drive/content-root", 1, objectId, chunkBytes, n, objectBytes, sha256(groups)])
+leaf_i = sha256(sealed chunk i)                  the last one covers everything to the end of the object,
+                                                 so also the thumbnail behind the last chunk
+contentRoot = sha256(["hushos/drive/content-root", 1, objectId, chunkBytes, n, objectBytes, sha256(leaf_0 … leaf_(n-1))])
 ```
 
-- **To read any part** a device fetches the groups and one stretch of the list (at most 32 KiB), checks them against the signed root, then checks each chunk before opening it. A file of one chunk (up to 8 MiB) skips the list: its one hash is computed from the chunk itself.
-- **Size:** 32 GiB has a list of 128 KiB. A terabyte has 4 MiB, of which a reader needs 4 KiB and one stretch.
-- **The thumbnail's hash goes in the sealed envelope**, beside the file's size. The device opens that anyway. If it were in the open, the server would learn which files have a thumbnail, which the padding hides today.
+- **The last leaf runs to the end** because the server can't know where the chunk stops and the thumbnail starts: that length is sealed. It is also exactly the last part of the upload.
+- **Whoever opens a file fetches the list once**, checks it against the signed root, then checks each chunk before opening it. A file of one chunk (up to 8 MiB) needs no list: its hash is that of the whole object.
+- **Size:** 32 bytes for each 8 MiB, in the database. 4 KB for a gigabyte, 256 KB for 64 GiB, 4 MB for a terabyte: always less than one chunk until 2 TiB. So no list of the list.
+- **A lost list can be made again** from the stored object, by anyone, without a key. The signed root says whether it is right. So it isn't a second thing that can lose a file.
+- **The thumbnail's hash goes in the sealed envelope** too, beside the file's size, so a thumbnail can be checked alone. The device opens the envelope anyway. In the open it would tell the server which files have a thumbnail, which the padding hides today.
 - **The version envelope grows** from 84 to 120 bytes: the thumbnail's hash, and the chunk size (section 6).
 - **The hash covers the sealed bytes**, so it says nothing about the contents, and anyone who only holds the sealed file can check it.
 
@@ -208,17 +247,56 @@ contentRoot = sha256(["hushos/drive/content-root", 1, objectId, chunkBytes, n, o
 
 So a preview never has to say "not checked yet". The reason for hashing chunks and not the file is exactly this.
 
-**The cost:** one more request, of at most 33 KiB, when a file over 8 MiB is opened. In a browser 8 MiB hashes in about 5 ms. The Rust core took 30 ms (278 MB/s) on this Mac, without the processor's SHA instructions. On a phone that would be felt on a fast connection, so they are switched on and measured on a phone before anything is written.
+**The cost:** one more request when a file over 8 MiB is opened, of 4 KB for a gigabyte. In a browser 8 MiB hashes in about 4 ms. The Rust core took 18 ms, and 107 ms (78 MB/s) held to this Mac's slow cores, because it doesn't use the processor's SHA instructions. That is slower than good Wi-Fi, so they are switched on, and measured on a phone, before anything is written.
+
+### A file that uploads fine and never opens
+
+The store can check each part for us. S3 refuses a part whose SHA-256 isn't the one given with it, and the address can be made for one hash only. **A part is a sealed chunk, so its hash is the leaf we sign.**
+
+1. The device seals chunk _i_ and hashes that very buffer.
+2. **It opens the buffer again** with what the file's own sealed record says (key, nonce, size, number of chunks) and compares the result with what it read from disk.
+3. It asks for an address for part _i_ **with that hash**. The server writes the hash down. From then on part _i_ of this upload can have no other.
+4. It sends the buffer. The store refuses it if it hashes to anything else.
+5. At the end the device signs the root. **The server works out the root from the hashes it wrote down**, and publishes only if it is the same.
+6. The device opens the published row as a reader would, before it says Done.
+
+| What goes wrong                                                      | Who catches it                                                           |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Bytes damaged on the way                                             | The store (4)                                                            |
+| A hash of another buffer, or in the wrong place anywhere in the list | The store (4): that part never lands                                     |
+| The root put together wrongly                                        | The server (5)                                                           |
+| A chunk sealed under a wrong key, number or size                     | The device (2), before it is sent                                        |
+| The sealed record or the file's key wrong                            | The device (6), while the person still has the file                      |
+| Bytes that rot in the store later                                    | The copy job, which reads every object and now compares it with the list |
+
+So a wrong hash in the middle can't get in, and it doesn't rest on anyone checking a sample.
+
+**It was tried** against the Garage we run (v2.5.0), with the presigned addresses we use. The right hash is taken. A part that doesn't match is refused with 400, and so is an address used without its hash. One used with another hash gets 403. S3 documents the same. **R2 has not been tried.** Its page lists SHA-256 for parts in one table and doesn't name the header under `UploadPart`; it does name `Content-MD5` there. Trying it on a test bucket is the first thing to do. If only MD5 works, the address is made for the MD5 and the device takes both from one buffer: every row of the table still holds but the second, where the device's word is left.
+
+**What it costs**, for 8 MiB on this Mac, fastest of twelve:
+
+|                                   | Web   |
+| --------------------------------- | ----- |
+| Seal, as today                    | 32 ms |
+| Hash of the plain bytes, as today | 69 ms |
+| Open again (new)                  | 37 ms |
+| Hash of the sealed bytes (new)    | 4 ms  |
+
+- **The web gets faster.** Today it hashes the plain bytes so that a resumed upload can tell whether the file changed. The sealed chunk's hash does that too: the same bytes seal to the same chunk. So the 69 ms go and 41 come.
+- **Requests:** a file up to 32 MiB is sealed first and begins with its hashes, so it needs no request more than today. A larger one asks for addresses a few parts at a time, one chunk ahead, instead of 64 at once: 32 GiB takes about 1,000 requests, not 64. The phones seal first and still ask for 64.
+- **The bucket has to allow one more header.** Our Garage script allows all. R2's rule on hushos.com must be looked at, by the owner, before the switch. Self-hosters with their own store get a line in the guide, and the server tries it at start and says so.
+
+**This holds at every size,** since a part is always one chunk (section 6). A file that changes on disk while it is read is stored as it was read, as today.
 
 ### Uploads
 
 - **The signature moves from the start to the end.** Today the version is signed when the upload begins, before a byte is read. The hash isn't known until the last chunk is sealed. So `complete` carries the signature, and an upload without one is never published, also not by the hourly job.
-- **The phones** seal before they send, so they can sign then, and a background upload still finishes with the phone locked. That needs the iPhone to save the signature with the parts. Android seals as it sends and signs at the end, while the app is running, as now.
+- **The phones** seal before they send, so they can sign then, and a background upload still finishes with the phone locked. That needs the iPhone to save the signature with the parts. Step 6 waits for the next time the app is open. Android seals as it sends and signs at the end, while the app is running, as now.
 - **The browser** signs at the end. If HushOS was locked meanwhile, the file waits, sent, for the next unlock: "Unlock to finish 3 uploads." New, and unavoidable.
-- **The server checks the end of the object before it publishes:** it reads the list and the last chunk back from the store and refuses if they don't give the signed root. It needs no key for that. It is there to catch our own mistakes, not to be trusted.
-- **Resuming:** the record of an upload keeps each chunk's hash. A resumed chunk is sealed again and must give the same hash, or the file has changed and the upload starts over. That record is rewritten for each part today. With 131,000 hashes that is megabytes each time, so they become rows of their own.
+- **Resuming:** the server has the hash of every part. A resumed chunk is sealed again and must give the same one, or the file has changed and the upload starts over. That also means one key and nonce never go with two different chunks, by the server's check as well as the device's. The device's own record stops growing with the file.
 - **An upload begun before the switch** finishes in suite 3, with version 1. The server takes it until it expires.
-- **Copies and saved copies** are sealed again under a new object id, so they get their own hash. The copier's device checks the original's first.
+- **A copy inside a drive stays what it is today:** a new row for the same object, with the content key wrapped again (`copyFile`). No bytes move. The copier's device checks the original's signature, not its bytes, and signs its own statement naming the same object and the same `bytes`. An old file's copy says `["unread"]`, as the original does.
+- **Saving a copy from a share or a link**, into another drive, seals the bytes again under a new object id, as today. That copy gets its own hash, and the original is checked as it is read.
 
 ### What it does and doesn't stop
 
@@ -230,23 +308,25 @@ It stops someone who has the file's key but didn't write it, with the server's h
 
 A store takes an object in at most 10,000 parts (R2, S3), and today a part _is_ a sealed chunk of 8 MiB. So: just under 80 GiB.
 
-The question was whether the chunk can grow with the file. It can, but it is the wrong thing to grow. **A chunk has to be in memory whole before one byte of it may be shown.** A terabyte needs 128 MiB chunks. Four at a time is 512 MiB in a browser tab, and more while sealing, and jumping to a new place in a video would fetch 128 MiB.
+Three ways past it:
 
-**So the chunk stays at 8 MiB and a part holds more of them:** 1, 2, 4 and so on up to 128, the smallest number that fits.
+| Way                                     | What it costs                                                                                                                                                                                       |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The chunk grows with the file           | A chunk has to be in memory whole before one byte of it may be shown. A terabyte needs 128 MiB chunks: four at a time is 512 MiB in a browser tab, and jumping in a video fetches 128 MiB           |
+| A part holds several chunks             | A part's hash is no longer the one we sign, so the store's check (section 5) is lost exactly for the largest files. Browsers must hold parts of up to 1 GiB, and one that fails is sent again whole |
+| **A file is stored as several objects** | The server keeps and deletes more than one object for a large file                                                                                                                                  |
 
-| File                  | A part  | Parts | Chunk in memory if the part grows | If the chunk grew instead |
-| --------------------- | ------- | ----- | --------------------------------- | ------------------------- |
-| Up to 78 GiB          | 8 MiB   | 9,984 | 8 MiB                             | 8 MiB                     |
-| 100 GiB               | 16 MiB  | 6,400 | 8 MiB                             | 16 MiB                    |
-| 500 GiB               | 64 MiB  | 8,000 | 8 MiB                             | 64 MiB                    |
-| 1 TiB                 | 128 MiB | 8,192 | 8 MiB                             | 128 MiB                   |
-| 4.9 TiB, R2's largest | 1 GiB   | 5,056 | 8 MiB                             | 1 GiB                     |
+**The third is the one to build.** Every 8,192 chunks (64 GiB) start a new object. That is the whole rule, and it follows from the number of chunks, so there is nothing to record or sign.
 
-- **Nothing changes for a file under 78 GiB:** one chunk is one part.
-- **Reading isn't affected at all.** A reader asks for chunks by place and never knows what the parts were.
-- **The part's size needs no protection.** It is only how the bytes travelled.
-- **The chunk's size does,** and suite 4 records it: in the sealed envelope, in every chunk's own authentication, and in the signed root. The only value any app takes is 8 MiB. If a later app has a reason for another, the format has room and old apps refuse it cleanly.
-- **What it costs:** a part that fails is sent again whole, up to 1 GiB. Parts in the air are limited by bytes and not by number: four of 8 MiB as now, one of 1 GiB. A phone already keeps a part in a file. A browser has to build the larger part as a Blob, which browsers may keep on disk; that must be measured before a browser may send files over 78 GiB.
+- **A part is one chunk, always.** Memory, retries, resuming, the store's check and the list of hashes are the same for a photo and for ten terabytes.
+- **A file under 64 GiB is one object, as today.**
+- **No store's largest object matters any more**, and Garage, which slows with the number of blocks in an object, gets no object over 64 GiB.
+- **An uploading app doesn't know about it.** It sends part 1 to _n_, each to the address the server gives. The server turns part 8,193 into part 1 of the second object. It opens each object's upload when it is reached, so R2's 7 days count from there.
+- **A reading app** gets one address for each object instead of one. A chunk is in one object or the other, never across two.
+- **All or nothing:** the server finishes every object and only then publishes. If it stops in between, the job that finishes half-done completions today goes on.
+- **On the server** an object's address is used in five files (`storage.ts`, `jobs.ts` and `server.ts` in `packages/drive`, `drive.ts` and `reports.ts` in `packages/db`). Deleting, copying to the replica, evidence, moving to colder storage and the sweep for lost objects each learn that a row can have more than one. The row gains a count; the addresses follow from it.
+
+**The chunk's size** is recorded in the sealed envelope, in every chunk's own authentication, and in the signed root. The only value any app takes is 8 MiB. If a later app has a reason for another, the format has room and old apps refuse it cleanly.
 
 ### The stores' limits, from their own documentation
 
@@ -260,17 +340,19 @@ The question was whether the chunk can grow with the file. It can, but it is the
 
 Sealed parts are 16 bytes a chunk longer than a whole number of MiB, so on Garage every part ends in a small extra block. That is so today.
 
+Objects of 64 GiB are well inside all of these.
+
 ### What has to change besides the format
 
-| What                          | Today                                                                                                     | Then                                                                       |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| The upload window             | 24 hours from the start, whatever arrives                                                                 | 24 hours from the last part, 7 days at most (R2's own limit)               |
-| The server's size check       | At most 10,000 chunks, and the padded size                                                                | At most 10,000 parts, the padded size, and the exact length of the list    |
-| `DRIVE_MAX_FILE_BYTES`        | 32 GiB by default, 80 at most                                                                             | The store's largest by default. The person's space is the limit            |
-| Padding                       | A large file is rounded up by 1.6% at most, which counts as space                                         | The same. Above 4 TiB the steps are 64 GiB, so R2's real limit is 4.94 TiB |
-| The replica and evidence jobs | One object at a time in 64 MiB parts, 30 minutes for the whole job, and a file starts over if it runs out | Parts that grow, and a copy that goes on where it stopped                  |
-| iPhone                        | Seals the whole file to disk before sending, and hands iOS every part at once                             | A few parts at a time                                                      |
-| Android                       | One chunk at a time in memory; starts over if the app is stopped                                          | Goes on where it stopped, before it may send files over 32 GiB             |
+| What                          | Today                                                                                     | Then                                                                                              |
+| ----------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| The upload window             | 24 hours from the start, whatever arrives                                                 | 24 hours from the last part                                                                       |
+| The server's size check       | At most 10,000 chunks, and the padded size                                                | The padded size, thumbnail included                                                               |
+| `DRIVE_MAX_FILE_BYTES`        | 32 GiB by default, 80 at most                                                             | No limit by default. The person's space is the limit                                              |
+| Padding                       | A large file is rounded up by 1.6% at most, which counts as space                         | The same: a terabyte by up to 16 GiB                                                              |
+| The replica and evidence jobs | One object at a time, 30 minutes for the whole job, and a file starts over if it runs out | One object of 64 GiB at a time, each marked when it is done, and the bytes compared with the list |
+| iPhone                        | Seals the whole file to disk before sending, and hands iOS every part at once             | A few parts at a time                                                                             |
+| Android                       | One chunk at a time in memory; starts over if the app is stopped                          | Goes on where it stopped, before it may send files over 32 GiB                                    |
 
 A terabyte in 24 hours needs 102 Mbit/s without a pause, so the window is the first real limit most people would meet.
 
@@ -304,13 +386,14 @@ Where it fits as #686 has it: the writing key from the whole address and the pas
 
 Where it clashes, and what I propose:
 
-| #686                                                                                                   | Here                                                                                                                                                                                                                                                                     |
-| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Its own domains, `…/metadata-link` and `…/version-link`, and also the `["link", …]` field              | Only the field. One statement form for all writers; the context string does the separating. Two ways to say one thing can disagree                                                                                                                                       |
-| A key change signs a link's record again as "saved", and needs an exception so a manager can't launder | Not needed. The record stays as the origin with its link as writer, and the `rekeyed` statement names it. In families that path exists, and it loses nothing. The re-keying device checks both halves of a link's signature then, because later the generation has ended |
-| Personal drives don't write `rekeyed` records today                                                    | They must before edit links ship. The columns are there; the scope rule (`rekeyedFor`) is widened in the release that raises the floor                                                                                                                                   |
-| "Can add files" doesn't wait for this                                                                  | Right, but its sealed box should have a place for `contentRoot` from the first day. The maker's device signs a file it hasn't read; with the hash in the box, the server can't swap the bytes in between                                                                 |
-| Its write ticket lasts 30 minutes                                                                      | An upload is now signed at the end, so the page must renew the ticket while it sends                                                                                                                                                                                     |
+| #686                                                                                                                      | Here                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Its own domains, `…/metadata-link` and `…/version-link`, and also the `["link", …]` field                                 | Only the field. One statement form for all writers; the context string does the separating. Two ways to say one thing can disagree                                                                                                                                                                                                          |
+| A key change signs a link's present record again as "saved", with an exception in families so a manager can't launder one | `rekeyed`, with the link as the origin's writer. It says more (which link, checked by whom), it is what families write already, and it needs no exception. The device checks both halves of a link's signature here, since the generation may have ended later. `saved` is left for one thing: a file a person took in or saved from a link |
+| Its table of which link signatures count, by key and generation                                                           | Stands as it is, with "rekeyed" where it says "saved". The last row, an earlier version under a past key, is #688's list and is right                                                                                                                                                                                                       |
+| Personal drives don't write `rekeyed` records today                                                                       | They must before edit links ship. The columns are there; the scope rule (`rekeyedFor`) is widened in the release that raises the floor                                                                                                                                                                                                      |
+| "Can add files" doesn't wait for this                                                                                     | Right, but its sealed box should have a place for `contentRoot` from the first day. The maker's device signs a file it hasn't read; with the hash in the box, the server can't swap the bytes in between                                                                                                                                    |
+| Its write ticket lasts 30 minutes                                                                                         | An upload is now signed at the end, so the page must renew the ticket while it sends                                                                                                                                                                                                                                                        |
 
 A visitor on a link checks the bytes against the hash list but is not told who wrote them, as today: they have nothing to check a person against.
 
@@ -335,19 +418,23 @@ So **the server must refuse old apps before the first version 3 identity exists*
 
 ### Order
 
-1. **Every app reads everything new, and writes nothing.** Version 3 identities, upgrade links, suite 5, version 2 statements, suite 4, writers that are links.
-2. **Wait** until the counts by app version show almost nobody left. The owner decides what "almost" is.
-3. **The floor goes up,** everywhere, the same day the server starts taking version 3.
+1. **One release holds all of it, on every app and the server:** reading everything new, and writing it too, with the writing switched off. The server's answer says what is on. We run it switched on ourselves, on a server of our own, for as long as it takes.
+2. **Wait** until the counts by app version show almost nobody left on an older one. The owner decides what "almost" is.
+3. **One day, for everyone:** the server refuses every app older than that release, and from the same moment accounts upgrade. One version number, one date.
 4. **Each account upgrades on its next unlock**: one request, all or nothing. Two devices at once: the first wins, the other is told `stale` and takes the new one. Cut off halfway: nothing happened, or it is done.
 5. **Then the slow passes**, each resumable, 200 at a time: shares, a manager's seals, own signatures.
-6. **New files** go out as suite 4 with version 2 statements, on a second switch, some days after the first. If something is wrong with either, we know which.
+6. **New files** go out as suite 4 with version 2 statements some days later, by a second switch and with no new version needed. If something is wrong with either, we know which.
+
+If we find a mistake in the writing after the release, the version number and the date move to the release that fixes it.
+
+**Self-hosted servers** get both switches with a later server release, which has the lowest app version in it, and its notes say so at the top.
 
 **No writing in both forms.** It would double the data and leave the older form as the one a server serves.
 
 ### Going back, and letting go
 
-- **After the first upgrade the server can't go back to a release that doesn't know version 3.** The release before it does, by step 1, so one step back is safe. Two isn't.
-- **An account asleep for a year** is on version 2 until it signs in. It can always sign in and upgrade; version 2 reading stays for one's own identity. After a year, sharing _to_ it could stop until it does. Not before.
+- **After the first upgrade the server can't go back past the release of step 1**, which reads everything. Going back to that one is safe.
+- **A sleeping account** stays on version 2 until it signs in, however long that is, and can be shared with all the while (section 3). Reading version 2 stays for that.
 - **Version 1 signatures** stop counting in a release of their own, after the counts show the pass is through. It has to be well before Ed25519 is weak: after that, an old record can't be told from a forged one. Carried and frozen parts keep theirs and read as Unverified.
 
 ## 9. What breaks if we are careless
@@ -355,16 +442,17 @@ So **the server must refuse old apps before the first version 3 identity exists*
 | Case                                                    | What happens                                                                                                                 |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | One old phone, everything else updated                  | That phone says Update. Nothing on it is lost, offline files open as before                                                  |
-| Shared with someone who hasn't opened HushOS since      | Suite 4 to them, suite 5 once they have                                                                                      |
+| Shared with someone who hasn't opened HushOS since      | It works. It is sealed to their old key, and again once they are back                                                        |
 | An upload half done at the switch                       | Finishes in the old form                                                                                                     |
 | A family where only a member is online                  | Works. Their new seals wait for a manager                                                                                    |
 | A family key change running while a member upgrades     | The grants name the key version they were sealed to. The member opens with the kept old key; a manager's pass makes new ones |
 | Master key changed during the upgrade                   | One of the two gets `stale`. A master key change wraps the version 3 seeds and all of the history again                      |
 | Recovery phrase                                         | Brings back the new seeds like the old, since they are wrapped the same way                                                  |
 | "Start over with new keys"                              | As today: no link, so contacts are asked. This isn't an upgrade and must not look like one                                   |
+| An account with 1,000 earlier identities                | Upgrades: the limit makes room for this one                                                                                  |
 | The server says version 2 to a device that knows better | Refused                                                                                                                      |
 | The server withholds lattice signatures                 | "Couldn't check" on files. Sharing isn't affected                                                                            |
-| The server withholds the hash list                      | The file doesn't open. It could withhold the file too                                                                        |
+| The server withholds or loses the hash list             | The device can make it from the whole file. A server that wants to hide a file can withhold that too                         |
 | Random numbers fail while a phone makes its keys        | Same risk as today. The seed is opened again and compared before it is sent                                                  |
 
 ## 10. Tests
@@ -373,47 +461,51 @@ So **the server must refuse old apps before the first version 3 identity exists*
 - **The standard's own vectors** (ACVP) for ML-KEM-1024 and ML-DSA-87, on both libraries. They hold 768 and 65 now.
 - **Statements:** changing any one field, form or writer kind breaks both halves; a link's signature never holds as an account's, with the very same keys; an unknown kind names nobody.
 - **The tree:** a record in the wrong place, a path too long, a batch of 1, 2, 255, 256, 257.
-- **Bytes:** one bit flipped in each of a chunk, padding, thumbnail and list, at each end of a group; a chunk moved; an object cut; files of 0, 1, 8 MiB - 1, 8 MiB, 8 MiB + 1 and 8 GiB + 1 bytes.
-- **Large files:** the server's arithmetic at 78 GiB, 1 TiB and 4.94 TiB without the bytes, and one real one of 100 GiB on R2 and on Garage by hand.
+- **Bytes:** one bit flipped in each of a chunk, padding, thumbnail and list, in the middle and at the end; a chunk moved; an object cut; files of 0, 1, 8 MiB - 1, 8 MiB, 8 MiB + 1 bytes, with and without a thumbnail.
+- **An uploader with a fault put in**, one for each row of the table in section 5: a hash from another buffer in the middle, a wrong place, a wrong root, a chunk sealed with the wrong number or size, a byte changed on the way. None may publish. Against Garage in CI, and against R2 by hand before the switch.
+- **History:** a version on no list, on a list that was closed, and on a second `upgrade` list made after the pass was through.
+- **Large files:** the server's arithmetic at 64 GiB, one byte under and over, with and without a thumbnail, and at 1 and 10 TiB, all without the bytes; deleting, copying to the replica, reporting and restoring a file of three objects, with a small piece size in the test; and one real file of 100 GiB on R2 and on Garage by hand.
+- **Shares:** from version 3 to version 2 and to version 3; a suite 4 share by someone who has upgraded since; one signed by an old key that no followed link names.
+- **Copies:** a copy inside a drive moves no bytes and keeps the root.
 - **Database:** #679's carry, freeze and put-back with version 2 records, both halves present after each.
 - **Old and new together:** the last released app against the new server gets 426 on every route, sign-in and contacts included.
 
 ## 11. The weakest part
 
-**Signed bytes put a second thing between a person and their file.** Today a file opens if its key does. Then it also needs the list, and the list to be right. A bug in an uploader, one wrong length at one size, gives files that upload fine and never open, found out when someone needs them. The server's check before publishing (section 5) catches a wrong layout or list at the moment of upload, while the person still has the file. It doesn't catch a wrong hash in the middle. For the first releases the uploader should also read one chunk back at random.
+**The change-over depends on _everyone_ updating by a day.** There is no soft version of it that doesn't show false alarms, and a phone that can't update is out.
 
-Second: the change-over depends on _everyone_ updating by a day. There is no soft version of it that doesn't show false alarms.
+Second: what checks an upload now rests on the store refusing a wrong part. Garage does. R2, which holds hushos.com's files, has not been tried, and if it doesn't, one row of the table in section 5 falls back on our own code being right.
 
-Third: on this Mac the old and the new forms were compared on random data. No phone has been measured and no real drive listed.
+Third: no phone has been measured and no real drive listed. Section 4 says what that can and can't change.
 
 ## 12. Decisions for the owner
 
 1. **Follow a contact's upgrade silently, with no notice?** Recommended: yes. It is proven by the keys already checked, and a notice for every contact in one week would teach people to ignore the one that matters.
 2. **87 for files as well, sent only when needed?** Recommended: yes. In every row it would make a list of 20,000 files 201 MB. Kept apart it costs next to nothing there. The other way, 65 for files, saves about 1.4 GB per million files and means a second key for everyone.
-3. **Turn old apps away on a set day, on every screen?** Recommended: yes, with at least one release before it that can read everything, and a notice in the app two weeks ahead. Without it, people see false warnings about each other.
+3. **Turn old apps away on a set day, on every screen?** Recommended: yes. One release, one date, and a notice in the app two weeks ahead. Without it, people see false warnings about each other.
 4. **Leave the bytes of existing files unhashed?** Recommended: yes. Hashing them means downloading everyone's whole drive. The security page says from when it holds.
-5. **Files up to what the store takes (4.9 TiB on hosted), as long as there is space?** Recommended: yes, after suite 4, and with the web sending people to the Mac app for very large ones.
+5. **No limit on a file's size but the person's space?** Recommended: yes, after suite 4, and with the web sending people to the Mac app for very large ones.
 6. **Leave the hosted limit at 32 GiB until then?** Recommended: yes. If larger files are wanted sooner: fix the upload window and the replica job, then 64 GiB.
-7. **Keep the chunk at 8 MiB and grow the parts?** Recommended: yes. The other way costs memory and makes video slow to jump.
-8. **How long may an account sleep before others can't share with it?** Recommended: a year.
+7. **Keep the chunk at 8 MiB and store very large files in pieces of 64 GiB?** Recommended: yes. Nobody sees it. The other ways cost memory, or the check that a file arrived whole.
+8. _No longer a question:_ someone who hasn't opened HushOS for years can still be shared with.
 
 ## 13. Order of PRs
 
-Web, Rust, iOS and Android go together in each, unless it says otherwise. #679 goes in first, on every client.
+Web, Rust, iOS and Android go together in each, unless it says otherwise. #679 goes in first, on every client. So does history (#688): its lists are then there to sign. All writing below is behind two switches the server answers, `identity` and `files`, both off.
 
-1. **Sizes from one table** (`refactor/crypto-sizes`). No change in any byte.
-2. **Larger keys in the core and the web's crypto**, with the ACVP vectors. Unused.
-3. **Upgrade links:** reading, following silently, the compare screen. The prototype's tests.
-4. **Suite 5, family seals, reports:** reading.
-5. **Statements version 2:** writer kinds, the tree, the second table and its route, the columns on #679's rows. Reading and checking.
-6. **Suite 4:** the list, checked reads for previews, video, downloads, the Mac's file system. Reading.
-7. **The floor:** on the sign-in and contacts routes, and a lowest version in the code. Server and web.
-8. **Release: reads all, writes nothing.** Wait.
-9. **Writing identities:** the upgrade on unlock, the passes for shares and families, behind one switch.
-10. **Writing files:** suite 4, signing at the end, the server's check before publishing, the new upload record, `rekeyed` in personal drives, own records signed again. Behind the second switch.
-11. **Large parts:** the size check, the upload window, the replica job. Then the limit.
+1. **Sizes from one table** (#691). No change in any byte.
+2. **Larger keys in the core and the web's crypto**, with the ACVP vectors. Unused. And try a part's hash against a real R2 bucket.
+3. **The upgrade:** the link, following it silently, the compare screen, making it on unlock. The prototype's tests.
+4. **Suite 5, family seals, reports' keys:** reading, sealing, the passes, people listed once, the request limits.
+5. **Statements version 2:** the one form for names, versions and history, writer kinds, `rekeyed` in personal drives, the tree, the second table and its route, the columns on #679's rows, report snapshots, own records signed again.
+6. **Suite 4, reading:** the list and its route, checked reads for previews, video, downloads, the Mac's file system.
+7. **Suite 4, writing:** addresses made for a hash, opening again before sending, signing at the end, the server's check of the root.
+8. **Files in pieces:** the server's side, addresses for reading, the upload window, the replica job.
+9. **The lowest version:** in the code, on every route, sign-in and contacts included. Off with the switch.
+10. **The release.** Everything is in it.
+11. **The day:** the lowest version and the `identity` switch. Some days later `files`, and then the size limit goes.
 12. **Later:** the cutoff for version 1 signatures.
 
-Edit links (#686) can be built on 5 and ship after 10. "Can add files" needs nothing here but the place in its box.
+Edit links (#686) can be built on 5 and ship once `files` is on. "Can add files" needs nothing here but the place in its box.
 
 The security page, `docs/drive-design.md`, `docs/integrity-design.md` and `docs/identity-pq-design.md` change with the PRs that make them true, and not before.
