@@ -1,6 +1,6 @@
 # Version history
 
-Status: proposed 2026-12-22, for the owner. Nothing here is built. Read against main at `0e23a1387`, PR #679 at `9f51854b3` (its branch on this Mac, ahead of what is pushed), `docs/editable-links-design.md` (PR #686) at `fe6f94981` and `docs/identity-v3-design.md` (PR #690) at `09631ded4`.
+Status: proposed 2026-12-22, for the owner. Nothing here is built. Read against main at `0e23a1387`, PR #679 at `9f51854b3` (its branch on this Mac, ahead of what is pushed), `docs/editable-links-design.md` (PR #686) at `fe6f94981` and `docs/identity-v3-design.md` (PR #690) at `0991f6dee`.
 
 The weakest parts, first:
 
@@ -99,7 +99,7 @@ Earlier versions of one file that is worked on all the time, with the setting at
 
 The last row is a mail archive or a virtual machine in a synced folder. One such file would fill a Plus drive. So:
 
-- **One file's earlier versions take at most a tenth of the drive's space, and at most 50 GB.** Past that they go in the order of section 1. The newest earlier version always stays, however big. On Plus the last row stops near 20 GB, $0.51.
+- **One file's earlier versions take at most a tenth of the drive's space, and at most 50 GB.** Past that they go in the order of section 1. The newest earlier version always stays, however big, **and so does every protected one**: they stand over the limit, and only a drive that is itself too full takes them (section 3). A 12 GB file that an editor saves over twice keeps the owner's version, though its history is then 24 GB on Plus. On Plus the last row stops near 20 GB, $0.51, as long as one person saves it.
 - **A version that goes because of a limit leaves the replica after 3 days, not 30.** Otherwise the limit saves nothing on the replica: 720 GB of leftovers, $5 a month beside the $0.51. With 3 days it is 72 GB, $0.50. Three days are enough to notice a fault in the clearing, and everything else keeps its 30.
 
 Versions use the space of the plan, so nobody can store more than their plan holds, but for the week in section 3. A person with 20 busy documents adds 7 GB, or 23 cents a month with the leftovers. Large files saved often add far more; the limit is there for them. It is also why the setting isn't "until space runs out".
@@ -113,10 +113,10 @@ Versions count towards the space of the drive they are in: the person's own, or 
 **Earlier versions only ever use space nothing else needs.**
 
 - `used` is split in two: **live** (what files are now, the Trash included) and **earlier versions**. A new counter, `history_bytes`, changes in the same transactions as `used_bytes`.
-- **An upload is checked against live space only.** It never waits for clearing and never fails because of old versions. It isn't credited with the bytes it will replace: until it lands there are two copies, as now. A credit would have to be held by one upload at a time, since several can be open against one file and each may end up beside it as a second file. All it would buy is swapping a big file in a drive that files alone fill.
+- **An upload is checked against live space only.** It never fails because of old versions, and waits for them to be cleared only at twice the plan's size (below). It isn't credited with the bytes it will replace: until it lands there are two copies, as now. A credit would have to be held by one upload at a time, since several can be open against one file and each may end up beside it as a second file. All it would buy is swapping a big file in a drive that files alone fill.
 - **Room is made afterwards**, by the worker, whenever used is over the allowance: the versions replaced longest ago go first.
 - **An upload through a link makes no room.** For it, earlier versions count, and it is told there is no more room. Otherwise a stranger could upload an owner's history away.
-- **A restore moves bytes from earlier versions to live, and the replaced ones the other way,** in one transaction. If that makes live space grow past the allowance it is refused with "Not enough room", like an upload; if it doesn't grow, never, in an account over its allowance too. A file replaced by a small one, the room then filled, and the big one wanted back is the case that meets it. The old version stays where it is and can still be opened and downloaded. The same in a family's pool.
+- **A restore moves bytes from earlier versions to live, and the replaced ones the other way,** in one transaction. If that makes live space grow, it takes the same check as an upload, under the same lock: live, plus what uploads under way have reserved, plus the growth. Past the allowance it is refused with "Not enough room", and if live space doesn't grow, never, in an account over its allowance too. A file replaced by a small one, the room then filled, and the big one wanted back is the case that meets it. The old version stays where it is and can still be opened and downloaded. The same in a family's pool.
 
 **What making room never takes:**
 
@@ -130,8 +130,9 @@ The first two are `guard_until`; the last is asked when making room.
 
 This is the part that matters in an attack. If a program encrypts 150 GB of a 200 GB drive, the new files need the room of the old ones. Making room by deleting the oldest would delete the only good copies. With this, the uploads go through **and** the good versions stay for a week, over the plan's size, on us, however many times it rewrites them.
 
-- **What it costs us:** at most one more plan's worth. For Plus, 200 GB for 7 days is $1.20, once. Two accounts that keep replacing each other's files could hold it at $5 a month.
-- **It is bounded, and there the promise ends.** Past one plan's worth over the allowance, protected versions go too, in the order of section 1: the ones that had been there for months go last, and those a link replaced don't go. "30 days when somebody else saves over it" is therefore true in every drive that isn't a whole plan over its size, and the security page has to say it so.
+- **What it costs us:** for ransomware in a full Plus drive, 200 GB for 7 days, $1.20, once.
+- **The worst case is a second plan's worth for as long as somebody keeps at it.** Two accounts replacing each other's files all month: 200 GB more on Plus, $5 a month, and whatever they shed stays on the replica for 30 days (section 2).
+- **It is bounded, and there the promise ends.** The worker clears after the fact and may be behind, so clearing alone is no limit. Under the drive's lock an upload is refused once everything stored and everything reserved, itself included, would pass twice the allowance: "Making room. Try again in a few minutes." The apps try it again by themselves, as they do for a busy drive. This is the one time earlier versions hold up an upload, and it passes by itself, because past one plan's worth over the allowance protected versions go too, in the order of section 1: the ones that had been there for months go last, and those a link replaced don't go. "30 days when somebody else saves over it" is therefore true in every drive that isn't a whole plan over its size, and the security page has to say it so.
 - **After the week** a full drive does lose its own overwritten versions. The person has seven days to notice. With room to spare they stay as section 1 says.
 
 What still refuses an upload: files and Trash alone fill the plan. The "Not enough room" dialog then offers the Trash. "Remove earlier versions" leaves it, because it would no longer help.
@@ -177,6 +178,8 @@ Not measured: a walk on a phone, and the server's side. The iPhone opens about 1
 
 ```
 file_versions.key_id         which of the file's keys its record is sealed under: 16 bytes hashed from that key
+file_versions.key_epoch      that key's epoch. A re-keyed family record's origin and signature name it, so the
+                             record can't be checked without it once the file has moved on
 
 drive_history_keys           one row per file and past key that an earlier version still needs
   node_id, key_id       PK
@@ -195,7 +198,7 @@ A digest covers a version's id, object, suite, record, signer and signature.
 - **A key has a name of its own, not an epoch.** A file can have two keys at one epoch after a move, and a stale device can write a version under a key that is only among the kept ones. The device that uploads says which key it used, and each of those keys gets its own row.
 - **The server can check completeness.** The batch must bring exactly one row for each `key_id` its earlier versions name, no more and no fewer. A device can't forget one.
 
-A version from an older app, or from before this, has no `key_id`. The key change's work brings those records whole, the device tries the file's present, previous and kept keys as #679 does, and sends each one's `key_id` back. A device may also answer "I have no such key", for a `key_id` that somebody made up: the versions stay, read "Doesn't open", and the walk goes on. Kept envelopes go only once every version is named.
+A version from an older app, or from before this, has no `key_id`. The key change's work brings those records whole, the device tries the file's present, previous and kept keys as #679 does, and sends each one's `key_id` back. **There are never many of these.** From the release that keeps more versions, a new version without a `key_id` is refused with "Update HushOS", so a file has at most the two it had before and the first of one an old app made. A device may also answer "I have no such key", for a `key_id` that somebody made up: the versions stay, read "Doesn't open", and the walk goes on. Kept envelopes go only once every version is named.
 
 **Why not a wrapped key per version, sealed again each time?** That is what we have now, less the signature, and it has the same virtues as the ring: nothing depends on anything else. It was measured the same way: 7 microseconds to seal one again, so 200 versions of 10,000 files are 14 s, about 400 MB each way and 2,000,000 rows updated under the lock. A file has as many keys as it had key changes in the time its versions cover, usually none or one. So the ring is that idea with each key carried once.
 
@@ -245,25 +248,25 @@ Better besides: an old version keeps its writer's signature. Today a key change 
 
 ### Limits and answers
 
-| What                                                 | Limit                                                                                                                                                                                                                                                                                                                                  |
-| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /drive/nodes/:id/history`                       | 50 versions a page, newest first, with the past keys that page needs. About 40 KB. The identity upgrade's large signatures are asked for when a version is opened, not in the list.                                                                                                                                                    |
-| `POST /drive/workspaces/:id/versions/at`             | 1 to 200 files and a moment, or 1 to 200 version ids. For each file the version that was present then, its record, and the one past key it needs. About 200 KB.                                                                                                                                                                        |
-| `POST /drive/workspaces/:id/versions/restore`        | 1 to 200 files; each answered for itself; each names the version it expects to replace, removed or not, **and the epoch of the key its record is sealed under**. Both are checked under the drive's lock. A key change in between answers `stale`, since it leaves the version's id as it was; the device seals again. Body cap 1 MiB. |
-| `DELETE /drive/nodes/:id/history/beneath/:currentId` | One file's earlier versions, all of them                                                                                                                                                                                                                                                                                               |
-| Listings, the change feed, the device's copy         | The present version only, as today, so they don't grow                                                                                                                                                                                                                                                                                 |
+| What                                                 | Limit                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /drive/nodes/:id/history`                       | 50 versions a page, newest first, with the past keys that page needs. About 40 KB. The identity upgrade's large signatures are asked for when a version is opened, not in the list.                                                                                                                                                                                                                                      |
+| `POST /drive/workspaces/:id/versions/at`             | 1 to 200 files and a moment, or 1 to 200 version ids. For each file the version that was present then, its record, and the one past key it needs. About 200 KB.                                                                                                                                                                                                                                                          |
+| `POST /drive/workspaces/:id/versions/restore`        | 1 to 200 files; each answered for itself; each names the version it expects to replace, removed or not, **and the file's `change_seq` as the device read it**. Both are checked under the drive's lock. A key change in between, or a move that swaps the key at the same epoch, leaves the version's id as it was and raises `change_seq`: the answer is `stale`, and the device reads and seals again. Body cap 1 MiB. |
+| `DELETE /drive/nodes/:id/history/beneath/:currentId` | One file's earlier versions, all of them                                                                                                                                                                                                                                                                                                                                                                                 |
+| Listings, the change feed, the device's copy         | The present version only, as today, so they don't grow                                                                                                                                                                                                                                                                                                                                                                   |
 
 ### Apps that know one earlier version
 
 Checked in the code: the phones list every earlier version the server sends. The web shows one, and is always current.
 
-- **Saving** works unchanged. The rule is the server's.
+- **Saving** works unchanged until more versions are kept (PR 4). From then on a new version of a file has to name its key, and an app from before PR 3 is told to update. New files are taken from any app.
 - **The old list route keeps answering with every version**, up to the ceiling. It must not hide the ones an old app can't open: "Replace and delete the original" lists the versions, deletes those, and says the original is gone. If some were left out, that would be false.
-- **The old restore route swaps, and stops when more versions are kept.** It then says "Update HushOS to restore this version." A swapped version was the file twice, and a row has room for one time: its age, and what the file was on a day, would both be told wrong. An old app can't make a new version instead, because its record names the version it is for. Until that release it works as today, with the one version there is.
+- **The old restore route ends with the release that brings past keys** (PR 3): "Update HushOS to restore this version." It swaps two versions without sealing anything, so it could make present a version whose record is under a past key, which then opens for nobody who looks at the file. A swapped version was also the file twice, and a row has room for one time. An old app can't make a new version instead, because its record names the version it is for.
 - **A key change by an old app** is taken as before while every version of the file is under its present key, and is refused with "Update HushOS" for a file with a past key. The web or any updated device finishes it.
 - **"Waits here for 30 days"** in an old app is roughly right for the newest and wrong for the rest. Accepted.
 
-So reading ships one release before the server keeps more than one (section 11).
+So reading and restoring ship one release before the server keeps more than one (section 11).
 
 ## 6. Mistakes, hostile editors, ransomware
 
@@ -292,8 +295,8 @@ So reading ships one release before the server keeps more than one (section 11).
 
 What it will be: **Put back to a day**, in a folder's menu, for the owner or a manager. Pick a day in the last 30, and a time if you like. Not further back: past that there is one version a month, and files put back to different days of a month don't belong together. The device works out the list and shows it first: "212 files go back to 14 December. 9 come out of the Trash. 40 were added since and stay." Then it runs in batches of 200, can be stopped and taken up again, and does nothing that can't be undone: it restores versions, which adds versions, and takes things out of the Trash. "Move the 40 to the Trash too" is a switch, off.
 
-- No bytes move. 10,000 changed files are 50 requests to read the versions of that moment (`versions/at`), 50 to restore, and 20,000 records to open or seal: some seconds on a computer. The preview needs only the first 50. The version of a moment is the one replaced soonest after it, the present one if none was.
-- A file whose version of that moment has gone, because of a limit, is counted and left alone: "3 files couldn’t go back."
+- No bytes move. 10,000 changed files are 50 requests to read the versions of that moment (`versions/at`), 50 to restore, and 20,000 records to open or seal: some seconds on a computer. The preview needs only the first 50. **The version of a moment is the one that was the file then:** `ready_at` at or before it, and `superseded_at` after it or none. Never simply the next one kept: that would quietly put back something later.
+- A file with no such version has a gap there, because of a limit. It is counted and left alone, and so is one where two hold, which only a swap by the old restore in the days before can cause: "3 files couldn’t go back."
 - It does **not** undo renames or moves. What we keep of old names is not enough to promise it. The screen says so.
 - A file saved by someone else while it runs is left alone and counted.
 
@@ -328,19 +331,15 @@ A redaction or a removed location matters more with a year of history. The defau
 
 The upgrade makes file signatures hybrid, has them cover the stored bytes, and brings a new content format.
 
-**Which must come first:** #679, then the past keys (section 4), then keeping more versions. The identity upgrade can come before or after the last two. Neither blocks the other, on one condition: **the upgrade signs lists of earlier versions, not each version.**
+**Which must come first:** #679, then the past keys (section 4), then keeping more versions. The identity upgrade can come before or after the last two.
 
-Its design signs up to 256 records with one large signature, in a hash tree. That makes the condition easy to meet:
+**Its section 4 has the signed form for names, versions and history alike**, and the rules for files from before. This note doesn't define its own; the arrays in section 4 here show what is covered. If the upgrade is built first, past keys use that form from the start. What matters for history:
 
-- **The history statement becomes one more kind of record in that tree.** `hushos/drive/sig/history` gets a version 2 with the same `writer` field, and its digest is a leaf beside the file's name and present version. A key change of 200 files makes three signatures for 600 records.
-- **"Whoever wrote a record signs it again"** (its section 4, "Files from before") should mean names and present versions. For earlier ones, a device of the owner's or a manager's closes each file's lists once more, one for each key its versions are under, the present one included. Nearly always that is one list, and signs the lists in batches. 10,000 files with 200 versions each are 40 signatures and 10,000 records, instead of 7,800 signatures and 2,000,000 records. The writer's Ed25519 signature on each stays.
-- **That list also covers versions by members who left,** so nobody has to sign them as `rekeyed`.
-- **Its cutoff for version 1 signatures** has to except versions on a signed list. Otherwise a year of history turns Unverified that day. A version saved under the present key after that carries the new signature and needs no list.
-- **Old bytes stay unhashed**, in history as elsewhere. "Files added since" on the security page covers versions too.
-- **A restored version** is signed as `resealed` with the `bytes` of the one it came from: the content root, or `unread`. A suite 3 version restored after the switch stays suite 3, and must be allowed to.
-- **The content format.** Old versions keep the format they were stored in, for up to 10 years. Readers of suites 1 to 3 stay as long.
-
-The identity note doesn't have these yet; they go into its steps 5 and 10. If the upgrade is built first, write the history statement as version 2 from the start.
+- **Two kinds of list, and neither replaces the other.** A key change closes a key, once, with every version under it. The upgrade makes one list per file, of all its earlier versions, under whatever key. A version saved later under the present key isn't on that one, and needn't be: it carries the new signature, and its key's own list comes with the next key change.
+- **What each says.** A key's list says the version was there before that key ended, so somebody shut out can't plant one. The upgrade's says an old signature still counts, and is made once per drive. A version is checked against its key's list if the key is a past one, and against the upgrade's if its signature is the old kind.
+- **One thing to change there:** a key's list has `close` as `["key", underEpoch, sha256(keyEnvelope)]`. With a ring the envelope is made again at every key change, and the signature must outlive that. It should be `["key", keyId]`.
+- **A restored version** is `resealed` with the `bytes` of the one it came from, as that note says. A suite 3 version restored after the switch stays suite 3.
+- **Old bytes stay unhashed**, and old versions keep the format they were stored in, for up to 10 years.
 
 I'd build history first. It is the smaller piece, people see it, and the upgrade then finds the lists already there.
 
@@ -350,12 +349,13 @@ Each fails on something a person or an attacker would notice.
 
 - **Age:** the 30th and the 31st day; the last version of a month, with the worker run late, twice, and on the day the month's last turns 30 days old; months of UTC; a setting made shorter and longer.
 - **Not pushed out:** 1,000 saves today, and last week's version is there. Ten saves by a link over a person's file, then one by a person, and the person's versions are there, in a full drive too. The same with two members.
-- **Space:** a drive full of files and versions takes an upload; a rewrite of every file in a full drive leaves the version before each; a second and a tenth rewrite; a link's save clears nothing, at the file's space limit and at the drive's, and is refused at 1,000; one file over its tenth; the replica's 3 days and 30; five uploads at once against one file in a nearly full drive, each ending as its own file; a big version restored into a drive that files fill, refused, and a smaller one let in; `history_bytes` against the rows after every kind of write; two uploads at once for the last bytes, own drive and pool.
-- **Keys, TypeScript and Rust on shared fixtures:** a version opens across 1, 2 and 50 key changes, with and without a save between them; two past keys of one epoch; a batch that leaves out a key a version names is refused; a `key_id` nobody has doesn't stop a walk; a version with none, from an older app; a past key sealed for another file, epoch or drive doesn't open, and one whose hash isn't its `key_id` isn't used; one made for a folder is refused; a version planted under a past key is not confirmed; a list with a version deleted since still holds for the others.
+- **Space:** a drive full of files and versions takes an upload; a rewrite of every file in a full drive leaves the version before each; a second and a tenth rewrite; a link's save clears nothing, at the file's space limit and at the drive's, and is refused at 1,000; one file over its tenth, and an owner's 12 GB version saved over twice by an editor, still there; uploads with the worker stopped, held at twice the allowance and let in once it has run; a restore that grows beside an upload under way; the replica's 3 days and 30; five uploads at once against one file in a nearly full drive, each ending as its own file; a big version restored into a drive that files fill, refused, and a smaller one let in; `history_bytes` against the rows after every kind of write; two uploads at once for the last bytes, own drive and pool.
+- **Keys, TypeScript and Rust on shared fixtures:** a version opens across 1, 2 and 50 key changes, with and without a save between them; two past keys of one epoch; a batch that leaves out a key a version names is refused; a `key_id` nobody has doesn't stop a walk; a version with none, from an older app; a past key sealed for another file, epoch or drive doesn't open, and one whose hash isn't its `key_id` isn't used; one made for a folder is refused; a version planted under a past key is not confirmed; a list with a version deleted since still holds for the others; a family record re-keyed at epoch 5 still checks at epoch 9.
 - **Key changes:** the work and batch of a file with 1,000 versions weigh what one with 1 does; two devices; interrupted; #679's dead key given again, frozen file and carried version, each with history.
-- **Restore:** the bytes are charged once; deleting either of two versions that share bytes keeps the bytes; a save between looking and restoring is refused, and so is a key change between the two; it survives a key change; the present version removed by an operator, before and after a key change, and the one before comes back; the removed one can't be restored by its id; a batch whose named version has gone leaves that file as it is, with an older version there.
+- **Restore:** the bytes are charged once; deleting either of two versions that share bytes keeps the bytes; a save between looking and restoring is refused, and so is a key change or a repaired key between the two; it survives a key change; the present version removed by an operator, before and after a key change, and the one before comes back; the removed one can't be restored by its id; a batch whose named version has gone leaves that file as it is, with an older version there.
 - **Rights:** each delete by an editor, member, manager, paused member, viewer and link; a folder of theirs with someone else's file deep inside; a version whose writer isn't known; a viewer asks for an old version by its id.
-- **Old apps:** the old list names every version; the old restore, refused; the old batch.
+- **Putting a folder back:** a moment before, inside and after a gap; a version replaced in that very second.
+- **Old apps:** the old list names every version; the old restore, refused; an old app's save, before PR 4 and after; the old batch.
 - **Statements counted** for deleting a file with 1,000 versions forever.
 
 ## 11. Order of PRs
@@ -363,10 +363,10 @@ Each fails on something a person or an attacker would notice.
 Each covers the web, iPhone and Android, with the server, the core and the Mac where they share HushOSKit.
 
 1. **Who may delete** (section 6, "The rule"), with `written_by`, which it can't do without. Small, and closes half of a hole that is open today: an editor can no longer delete what they saved over, but two saves still push it out.
-   **Right after it, 1b:** a person's version that somebody else replaced stays 30 days whatever is saved next, on every client. It closes the other half, ahead of the rest.
+   **Then, if released apps cope, 1b:** beside the newest earlier version a file keeps one more, the last that a person wrote and somebody else saved over, for 30 days. Never more than two, so key changes stay as small as they are. It closes the other half against one person; two who take turns can still push it out, until PR 4. If released apps don't cope with a second earlier version, there is no 1b.
 2. **#679**, on every client. Already under way.
-3. **Past keys:** `key_id`, the ring and its lists in TypeScript and Rust, key changes that carry only the present version, restoring as a new version, the paged list route. The server still keeps one earlier version. **Released, and the phones' minimum for key changes raised, before the next.**
-4. **Keeping more:** the age rule, protection, space and limits, the old restore's end, deleting forever in fixed statements, the Versions screen, the setting, the storage page, and every text in section 8. This is the release people notice.
+3. **Past keys:** `key_id`, the ring and its lists in TypeScript and Rust, key changes that carry only the present version, restoring as a new version and the old restore's end, the paged list route. The server still keeps one earlier version. **Released, and the phones' minimum for key changes raised, before the next.**
+4. **Keeping more:** the age rule, protection, space and limits, the ceiling of twice the plan, deleting forever in fixed statements, the Versions screen, the setting, the storage page, and every text in section 8. This is the release people notice.
 5. **Put a folder back to a day.**
 6. **Compare two versions:** images and text.
 7. **A manager's look at past keys a member's walk made** (section 4, "Not closed").
@@ -379,12 +379,12 @@ Each covers the web, iPhone and Android, with the server, the core and the Mac w
 2. **Every version of the last 30 days, then one a month?** Recommended: yes, rather than one an hour, a day and a week. People lose the weekly ones between a month and a year back, and gain the whole month and a rule they can repeat.
 3. **Earlier versions use only space that is left, and make room by themselves?** Recommended: yes. An upload then never fails because of them.
 4. **Keep last week's good versions even when the drive is full, over the plan's size?** Recommended: yes. It is what saves someone from ransomware, and costs us at most about $1.20 for a full Plus drive, once.
-5. **Keep a person's version 30 days when somebody else saves over it, another member or a link?** Recommended: yes. For links it isn't optional. It ends only in a drive that is a whole plan over its size, and never because of a link.
+5. **Keep a person's version 30 days when somebody else saves over it, another member or a link?** Recommended: yes. For links it isn't optional. It ends only in a drive that is a whole plan over its size, or at 1,000 versions of one file, and never because of a link.
 6. **One file's versions: at most 1,000, a tenth of the plan's space, and 50 GB, with their replica copies gone after 3 days?** Recommended: yes. Otherwise one mail archive fills the drive and our bill.
 7. **Only the owner or a family manager deletes earlier versions and empties a family folder's Trash; others only what is theirs alone?** Recommended: yes, and now, ahead of the rest. Family members lose something they can do today.
 8. **People who can only view see the present version, not the past ones?** Recommended: yes. Say on the security page that this is the server's rule.
 9. **Put a folder back to a day: in the second release?** Recommended: yes. The first already keeps what it needs.
 10. **Moving a file into or out of a family folder leaves its earlier versions behind, with the number shown first?** Recommended: yes for now. It is a real loss, and the alternative is uploading all of them.
-11. **Old apps can't restore a version once we keep more, until they are updated?** Recommended: yes. The alternative is a history that is sometimes wrong.
+11. **Old apps can't restore a version once we keep more, until they are updated?** Recommended: yes. The alternative is a version put back that nobody can open. From the release after that, they can't save over a file either.
 12. **Build this before the identity upgrade, with signed lists for old versions agreed in both designs first?** Recommended: yes.
 13. **A family member who isn't a manager can move out of a family folder only what is theirs alone?** Recommended: yes. Otherwise moving is a way round decision 7. They can copy anything.
