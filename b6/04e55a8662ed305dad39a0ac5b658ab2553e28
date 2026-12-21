@@ -1,0 +1,21 @@
+packages/db/src/drive.ts
+  s_bcd03064a2e3c5::t_f6fbf05bb8c041 304-305
+packages/db/src/groups.test.ts
+  s_bcd03064a2e3c5::t_11c33debced181 1497-1561
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b604e55a8662ed305dad39a0ac5b658ab2553e28",
+  "prompts": {},
+  "sessions": {
+    "s_bcd03064a2e3c5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ad7e370c78a899c85",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
