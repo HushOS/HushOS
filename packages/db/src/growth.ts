@@ -1,4 +1,19 @@
-import { and, count, desc, eq, inArray, isNull, ne, or, type SQL, sql, sum } from 'drizzle-orm';
+import {
+    and,
+    count,
+    countDistinct,
+    desc,
+    eq,
+    inArray,
+    isNull,
+    ne,
+    notLike,
+    or,
+    type SQL,
+    sql,
+    sum,
+} from 'drizzle-orm';
+import { unionAll } from 'drizzle-orm/pg-core';
 import { db } from './client';
 import {
     accountIntents,
@@ -128,6 +143,12 @@ type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
  * the allowance counts: the limits and the Invite friends page add up the same figures as the
  * account's storage does.
  */
+const fromInvites = (userId: string) =>
+    and(
+        eq(personalWorkspaces.userId, userId),
+        eq(storageEntitlements.source, 'referral'),
+        isNull(storageEntitlements.revokedAt),
+    );
 async function heldRewards(tx: Transaction | typeof db, userId: string) {
     const rows = await tx
         .select({
@@ -139,13 +160,7 @@ async function heldRewards(tx: Transaction | typeof db, userId: string) {
             personalWorkspaces,
             eq(personalWorkspaces.workspaceId, storageEntitlements.workspaceId),
         )
-        .where(
-            and(
-                eq(personalWorkspaces.userId, userId),
-                eq(storageEntitlements.source, 'referral'),
-                isNull(storageEntitlements.revokedAt),
-            ),
-        );
+        .where(fromInvites(userId));
     // `referral:<referral id>:<side>`, as grantOnce writes it.
     return rows.map(({ reference, bytes }) => {
         const [, referralId, side] = reference.split(':');
@@ -291,23 +306,39 @@ export async function grantPaidReferralReward(input: {
 export async function getReferralSummary(userId: string) {
     const code = await ensureReferralCode(userId);
     const held = await heldRewards(db, userId);
-    const [present] = await db
-        .select({ value: count() })
-        .from(referrals)
-        .where(eq(referrals.referrerUserId, userId));
-    const brought = held.filter((row) => row.side !== 'referred').map((row) => row.referralId);
-    const known = await db
-        .select({ id: referrals.id })
-        .from(referrals)
-        .where(inArray(referrals.id, brought));
-    const left = new Set(brought).size - known.length;
+    // One statement, so a friend is counted once whether their account is there or just gone.
+    const friends = unionAll(
+        db
+            .select({ id: sql<string>`${referrals.id}::text`.as('id') })
+            .from(referrals)
+            .where(eq(referrals.referrerUserId, userId)),
+        db
+            .select({
+                id: sql<string>`split_part(${storageEntitlements.sourceReference}, ':', 2)`.as(
+                    'id',
+                ),
+            })
+            .from(storageEntitlements)
+            .innerJoin(
+                personalWorkspaces,
+                eq(personalWorkspaces.workspaceId, storageEntitlements.workspaceId),
+            )
+            // The account's own bonus, for having joined, is about whoever invited it.
+            .where(
+                and(
+                    fromInvites(userId),
+                    notLike(storageEntitlements.sourceReference, '%:referred'),
+                ),
+            ),
+    ).as('friends');
+    const [joined] = await db.select({ value: countDistinct(friends.id) }).from(friends);
     const [arrivedThrough] = await db
         .select({ kind: referrals.kind, createdAt: referrals.createdAt })
         .from(referrals)
         .where(eq(referrals.referredUserId, userId));
     return {
         code,
-        joined: (present?.value ?? 0) + left,
+        joined: joined?.value ?? 0,
         signup: totalOf(held, 'referrer'),
         paid: totalOf(held, 'referrer-paid'),
         arrivedThrough: arrivedThrough ?? null,

@@ -107,6 +107,11 @@ describe('referral rewards', () => {
         expect(await db.select().from(storageEntitlements)).toHaveLength(2);
         const summary = await growth.getReferralSummary(inviter.userId);
         expect(summary).toMatchObject({ joined: 1, signup: { count: 1, bytes: GIB } });
+        // The bonus for having joined is no friend of the joiner's own.
+        expect(await growth.getReferralSummary(joiner.userId)).toMatchObject({
+            joined: 0,
+            signup: { count: 0, bytes: 0n },
+        });
     });
 
     test('the referrer stops earning at the cap; the people they invite still do', async () => {
