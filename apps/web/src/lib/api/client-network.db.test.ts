@@ -100,3 +100,68 @@ test('a checkout is started with the exact address, which Polar reads tax and cu
     expect(reply.status).toBe(200);
     expect(checkouts).toEqual(['2001:db8:1:2::77']);
 });
+
+describe('reports by people who are not signed in', () => {
+    /* A link's page, and a report of what it shows, sealed to the one operator there is. */
+    async function reported() {
+        const fixtures = await import('../../../../../packages/drive/test/fixtures');
+        const { setTestAdmin } = await import('../../../../../packages/db/test/helpers');
+        const operator = await fixtures.member();
+        await setTestAdmin(operator.userId);
+        const owner = await fixtures.member();
+        const node = await fixtures.folder(owner, await fixtures.root(owner));
+        const token = await fixtures.link(owner, node);
+        return (reason: string) => {
+            const report = fixtures.minted('report', owner.workspaceId);
+            return edge.call(
+                'POST',
+                '/drive/reports',
+                {
+                    id: report.id,
+                    reportIdSeed: report.seed,
+                    workspaceId: owner.workspaceId,
+                    nodeId: node.id,
+                    keyEpoch: node.keyEpoch,
+                    category: 'other',
+                    reason,
+                    via: { link: token },
+                    reporterEmail: null,
+                    keys: [
+                        {
+                            operatorUserId: operator.userId,
+                            keyEnvelope: Buffer.alloc(112, 7).toString('base64url'),
+                        },
+                    ],
+                },
+                { api: '/api', headers: { 'hushos-client': 'web/99.0.0' } },
+            );
+        };
+    }
+
+    test('two people on one network each leave their own report, and one person leaves one', async () => {
+        const report = await reported();
+        edge.state.address = HOST(1);
+        expect((await report('What the first person saw.')).body).toMatchObject({
+            duplicate: false,
+        });
+        edge.state.address = HOST(2);
+        expect((await report('What the second person saw.')).body).toMatchObject({
+            duplicate: false,
+        });
+        expect((await report('The second person again.')).body).toMatchObject({ duplicate: true });
+        const { db } = await import('@hushos/db');
+        const { driveReports } = await import('@hushos/db/schema');
+        const kept = await db.select({ reason: driveReports.reason }).from(driveReports);
+        expect(kept).toHaveLength(2);
+        expect(new Set(kept.map((row) => row.reason))).toEqual(
+            new Set(['What the first person saw.', 'What the second person saw.']),
+        );
+    });
+
+    test('are counted for the whole network each hour', async () => {
+        const report = await reported();
+        const { statuses, neighbour } = await rotating(21, () => report('Again.'));
+        expect(statuses).toEqual([...Array<number>(20).fill(200), 429]);
+        expect(neighbour).toBe(200);
+    });
+});

@@ -286,7 +286,10 @@ export function describeFailure(error: unknown) {
 export function requestAddress(request: Request) {
     return clientNetwork(requestIp(request));
 }
-/* The exact address, for what needs it and no limit does: Polar works out tax and currency from it. */
+/*
+ * The exact address, for what needs it and no limit does: Polar works out tax and currency from
+ * it, and an anonymous report is told from another person's on the same network by it.
+ */
 export function requestIp(request: Request) {
     return clientAddress(request, useRequest().ip);
 }

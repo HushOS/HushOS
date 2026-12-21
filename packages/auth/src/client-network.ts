@@ -22,6 +22,17 @@ export function clientNetwork(address: string) {
         .join(':')}::/64`;
 }
 
+/*
+ * An address as some proxies write it, with the connection's port (`203.0.113.7:52341`,
+ * `[2001:db8::1]:52341`), without that port and its brackets: a client gets another port with
+ * every connection. An IPv6 address outside brackets has no port that could be told apart.
+ */
+export function withoutPort(address: string) {
+    const [, host] =
+        /^\[(.+)\](?::\d{1,5})?$/.exec(address) ?? /^([^:]+):\d{1,5}$/.exec(address) ?? [];
+    return host && (isIPv4(host) || isIPv6(host)) ? host : address;
+}
+
 /* The eight groups of a valid IPv6 address, however it is shortened. */
 function expand(address: string) {
     const read = (part: string) =>

@@ -1,4 +1,5 @@
 import { authEnv } from '@hushos/env/auth';
+import { withoutPort } from './client-network';
 import {
     AuthError,
     ENROLLMENT_SECONDS,
@@ -62,7 +63,8 @@ export { clientNetwork } from './client-network';
 /*
  * The address a request came from. Rate limits count its network (`clientNetwork`). Behind a reverse proxy, set
  * TRUSTED_PROXY_HEADER so the proxy's header is used; the last value in a
- * comma-separated list is the one the nearest proxy appended. Without it the
+ * comma-separated list is the one the nearest proxy appended, read without its
+ * port when it has one. Without it the
  * socket address is used, which behind a proxy is the proxy itself.
  */
 export function clientAddress(request: Request, remoteAddress?: string) {
@@ -70,7 +72,7 @@ export function clientAddress(request: Request, remoteAddress?: string) {
     if (header) {
         const value = request.headers.get(header);
         const last = value?.split(',').at(-1)?.trim();
-        if (last && last.length <= 64) return last;
+        if (last && last.length <= 64) return withoutPort(last);
     }
     return remoteAddress?.trim() || 'unknown';
 }

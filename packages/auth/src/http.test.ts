@@ -65,6 +65,16 @@ describe('client address', () => {
         expect(http.clientAddress(req, '10.0.0.2')).toBe('203.0.113.9');
     });
 
+    test('reads the address without the port some proxies write, which changes with every connection', () => {
+        const from = (value: string) =>
+            http.clientAddress(request({ 'x-forwarded-for': value }), '10.0.0.2');
+        expect(from('203.0.113.7:52341')).toBe('203.0.113.7');
+        expect(from('[2001:db8::1]:52341')).toBe('2001:db8::1');
+        expect(from('[2001:db8::1]')).toBe('2001:db8::1');
+        // Its last group is no port: the address stays whole.
+        expect(from('2001:db8::1:5234')).toBe('2001:db8::1:5234');
+    });
+
     test('falls back to the socket when the header is missing, empty, or oversized', () => {
         expect(http.clientAddress(request({}), '10.0.0.2')).toBe('10.0.0.2');
         expect(http.clientAddress(request({ 'x-forwarded-for': ' ' }), '10.0.0.2')).toBe(
