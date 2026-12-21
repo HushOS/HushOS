@@ -5,7 +5,7 @@ import { parseShareRecord, shareRecordStatement } from '@hushos/crypto/family-sh
 import { verifyHybrid, digest } from '@hushos/crypto/signatures';
 import { db } from './client';
 import type { Tx } from './drive';
-import { inFrozen } from './kept';
+import { isFrozen } from './kept';
 import {
     driveLinks,
     driveNodes,
@@ -267,15 +267,20 @@ export async function rekeyDue(tx: Tx, items: readonly { workspaceId: string; no
  * frozen, or in something that is, stays due and isn't named: a change started for it has nothing to do.
  */
 export async function listRekeysDue(workspaceId: string) {
-    const due = await db
-        .select({ nodeId: familyRekeysDue.nodeId })
-        .from(familyRekeysDue)
-        .innerJoin(driveNodes, eq(driveNodes.id, familyRekeysDue.nodeId))
-        .where(and(eq(familyRekeysDue.workspaceId, workspaceId), isNull(driveNodes.purgedAt)))
-        .orderBy(familyRekeysDue.dueSince);
-    const open: typeof due = [];
-    for (const item of due) if (!(await inFrozen(db, item.nodeId))) open.push(item);
-    return open;
+    const due = await db.execute<{ node_id: string }>(sql`
+        with recursive up as (
+            select d.node_id as origin, n.id, n.parent_id, n.key_epoch, 1 as depth
+            from family_rekeys_due d join drive_nodes n on n.id = d.node_id
+            where d.workspace_id = ${workspaceId} and n.purged_at is null
+            union all
+            select up.origin, p.id, p.parent_id, p.key_epoch, up.depth + 1
+            from drive_nodes p join up on p.id = up.parent_id where up.depth < 128
+        )
+        select d.node_id from family_rekeys_due d join drive_nodes n on n.id = d.node_id
+        where d.workspace_id = ${workspaceId} and n.purged_at is null
+          and not exists (select 1 from up where up.origin = d.node_id and ${isFrozen('up')})
+        order by d.due_since`);
+    return due.rows.map((row) => ({ nodeId: row.node_id }));
 }
 
 /* Whether `nodeId` is due for new keys in `workspaceId`: a member may start its key change. */

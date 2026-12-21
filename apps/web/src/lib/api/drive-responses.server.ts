@@ -794,7 +794,10 @@ export const freezeNodesResponse = t.Object({
                 t.Literal('stale'),
                 t.Literal('not-found'),
                 t.Literal('parent-not-ready'),
+                t.Literal('forbidden'),
             ]),
+            // The item's change number once frozen.
+            changeSeq: t.Optional(t.Integer()),
         }),
     ),
 });

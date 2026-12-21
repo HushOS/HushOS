@@ -313,7 +313,8 @@ export type LookPage = Omit<KeptPage, 'items' | 'nextCursor'> & {
     left: string[];
 };
 export type HadPath = { nodeId: string; keyEpoch: number; changeSeq: number };
-export type FreezeOutcome = 'ok' | 'stale' | 'not-found' | 'parent-not-ready';
+/* `forbidden`: not this account's to set aside (a member who doesn't manage the family). */
+export type FreezeOutcome = 'ok' | 'stale' | 'not-found' | 'parent-not-ready' | 'forbidden';
 export type KeptPage = {
     items: KeptItemView[];
     above: KeptItemView[];
@@ -1075,7 +1076,7 @@ export interface DriveApi {
         workspaceId: string,
         nodeId: string,
         nodes: { id: string; changeSeq: number }[],
-    ): Promise<{ results: { id: string; status: FreezeOutcome }[] }>;
+    ): Promise<{ results: { id: string; status: FreezeOutcome; changeSeq?: number }[] }>;
     /*
      * Items of the running change in the shape of its work, whether or not they are work (up to 200).
      * One that isn't in the change, or is frozen, is left out.

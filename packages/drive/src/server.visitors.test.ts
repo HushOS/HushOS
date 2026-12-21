@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { db } from '../../db/src/client';
 import { closeDatabase, resetDatabase } from '../../db/test/helpers';
-import { file, folder, keysOf, link, member, root, type Account } from '../test/fixtures';
+import { file, folder, keysOf, link, member, root, share, type Account } from '../test/fixtures';
 import * as server from './server';
 
 /*
@@ -43,6 +43,36 @@ beforeEach(async () => {
     top = await root(owner);
 });
 afterAll(closeDatabase);
+
+/* Frozen, as a key change leaves an item no key opens: one marked kept row at its key's epoch. */
+async function freezeRow(node: { id: string; keyEpoch: number; parentId: string | null }) {
+    await db.$client.query(
+        `insert into drive_kept_keys
+            (node_id, replaced_seq, workspace_id, key_envelope, key_epoch, parent_id,
+             parent_key_epoch, by_other, repaired, frozen)
+         values ($1, 1, $2, $3, $4, $5, 1, false, false, true)`,
+        [node.id, owner.workspaceId, randomBytes(72), node.keyEpoch, node.parentId],
+    );
+}
+
+describe('a frozen item', () => {
+    test('is said to be frozen to its owner only: not to a grantee, nor to a link visitor', async () => {
+        const shared = await folder(owner, top);
+        const inner = await folder(owner, shared);
+        const bob = await member();
+        await share(owner, shared, bob, 'viewer');
+        const token = await link(owner, shared);
+        await freezeRow(inner);
+        const own = await server.listChildren(owner.userId, owner.workspaceId, shared.id);
+        expect(own.children.map((node) => node.frozen)).toEqual([true]);
+        const theirs = await server.listChildren(bob.userId, owner.workspaceId, shared.id);
+        const visited = await server.linkChildren(token, ADDRESS, shared.id);
+        for (const listing of [theirs, visited]) {
+            expect(listing.children.map(({ id }) => id)).toEqual([inner.id]);
+            expect(keysOf(listing).has('frozen')).toBe(false);
+        }
+    });
+});
 
 describe('link visitors', () => {
     test('open, listing and download carry no signer, no signature and no change sequence', async () => {

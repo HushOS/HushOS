@@ -42,7 +42,7 @@ export async function isHolder(tx: Tx | typeof db, workspaceId: string, userId: 
  * kept row marked `frozen` at the key epoch it has, and not on its envelope or its place: whoever moves
  * it gives it neither new keys nor a way round this.
  */
-export const isFrozen = (node: 'drive_nodes' | 'n') => sql`exists (
+export const isFrozen = (node: 'drive_nodes' | 'n' | 'up') => sql`exists (
     select 1 from drive_kept_keys f
     where f.node_id = ${sql.raw(node)}.id and f.frozen and f.key_epoch = ${sql.raw(node)}.key_epoch)`;
 
@@ -283,7 +283,8 @@ export async function keepName(tx: Tx, input: Replacing): Promise<boolean> {
 }
 
 /* An id list as one parameter. */
-const uuids = (ids: readonly string[]) => sql`string_to_array(${ids.join(',')}, ',')::uuid[]`;
+export const uuids = (ids: readonly string[]) =>
+    sql`string_to_array(${ids.join(',')}, ',')::uuid[]`;
 
 /* Everything kept for items: they are deleted forever, or `settled`: the owner's device found nothing lost. */
 export async function dropKept(

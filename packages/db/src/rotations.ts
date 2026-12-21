@@ -23,7 +23,15 @@ import {
     type VersionRow,
 } from './drive';
 import { rekeyedFor } from '@hushos/crypto/rekeyed-scope';
-import { dropKeptNames, dropReplacedKeys, inFrozen, isFrozen, isHolder, keepSteps } from './kept';
+import {
+    dropKeptNames,
+    dropReplacedKeys,
+    inFrozen,
+    isFrozen,
+    isHolder,
+    keepSteps,
+    uuids,
+} from './kept';
 import { grantedByMember } from './membership';
 import {
     metadataRekeyedStatement,
@@ -1266,6 +1274,7 @@ export async function rotateNodeIn(
 }
 
 export type FreezeOutcome = 'ok' | 'stale' | 'not-found' | 'parent-not-ready' | 'forbidden';
+export type Frozen = { id: string; status: FreezeOutcome; changeSeq?: number };
 
 /*
  * Sets aside items whose key opens under nothing, so the change closes around them (kept.ts, isFrozen;
@@ -1281,11 +1290,12 @@ export async function freezeNodes(input: {
     userId: string;
     nodes: readonly { id: string; changeSeq: number }[];
 }) {
-    const results: { id: string; status: FreezeOutcome }[] = [];
-    for (const { id, changeSeq } of input.nodes) {
-        const status = await db.transaction((tx) => freezeNodeIn(tx, input, id, changeSeq));
-        results.push({ id, status });
-    }
+    const results: Frozen[] = [];
+    for (const { id, changeSeq } of input.nodes)
+        results.push({
+            id,
+            ...(await db.transaction((tx) => freezeNodeIn(tx, input, id, changeSeq))),
+        });
     return results;
 }
 async function freezeNodeIn(
@@ -1293,33 +1303,52 @@ async function freezeNodeIn(
     input: { workspaceId: string; rootId: string; targetEpoch: number; userId: string },
     nodeId: string,
     seen: number,
-): Promise<FreezeOutcome> {
+): Promise<{ status: FreezeOutcome; changeSeq?: number }> {
     const { workspaceId, rootId, targetEpoch, userId } = input;
     await lockWorkspace(tx, workspaceId, userId);
     const rotation = await activeRotation(tx, workspaceId);
+    const as = (status: FreezeOutcome) => ({ status });
     if (!rotation || rotation.nodeId !== rootId || rotation.targetEpoch !== targetEpoch)
-        return 'not-found';
-    if (!(await isHolder(tx, workspaceId, userId))) return 'forbidden';
+        return as('not-found');
+    if (!(await isHolder(tx, workspaceId, userId))) return as('forbidden');
     const chain = await walk(tx, nodeId);
     const root = nodeId === rootId;
     if (
         !changeable(chain, workspaceId) ||
         !(root || chain.ancestors.some((ancestor) => ancestor.id === rootId))
     )
-        return 'not-found';
+        return as('not-found');
     // Nothing is above a top folder to set it aside from; a family's is its member list's to re-key.
-    if (chain.node.parent_id === null) return 'forbidden';
-    if (Number(chain.node.change_seq) !== seen) return 'stale';
-    if (!root && chain.ancestors.at(-1)!.keyEpoch < targetEpoch) return 'parent-not-ready';
-    if (await inFrozen(tx, nodeId, nodeId)) return 'stale';
+    if (chain.node.parent_id === null) return as('forbidden');
+    if (Number(chain.node.change_seq) !== seen) return as('stale');
+    if (!root && chain.ancestors.at(-1)!.keyEpoch < targetEpoch) return as('parent-not-ready');
+    if (await inFrozen(tx, nodeId, nodeId)) return as('stale');
     // Started for a frozen item that turned out not to open after all: it goes on as it was.
     if (root && rotation.frozen)
         await tx
             .update(driveRotations)
             .set({ frozen: false })
             .where(eq(driveRotations.id, rotation.id));
-    if (await inFrozen(tx, nodeId)) return 'ok';
+    if (await inFrozen(tx, nodeId)) return { status: 'ok', changeSeq: seen };
     const changeSeq = await nextChangeSeq(tx, workspaceId);
+    /*
+     * One this change gave a key already, which opens for nobody (a member's batch in a family): its
+     * envelope from before goes back, and is what is frozen. Else the finish would clear it with the
+     * other previous envelopes, and with it the only key to what is inside.
+     */
+    const [before] = await tx.select().from(driveNodes).where(eq(driveNodes.id, nodeId));
+    if (before!.prevKeyEnvelope)
+        await tx
+            .update(driveNodes)
+            .set({
+                keyEnvelope: before!.prevKeyEnvelope,
+                keyEpoch: before!.prevKeyEpoch!,
+                parentKeyEpoch: before!.prevParentKeyEpoch!,
+                prevKeyEnvelope: null,
+                prevKeyEpoch: null,
+                prevParentKeyEpoch: null,
+            })
+            .where(eq(driveNodes.id, nodeId));
     await keepSteps(
         tx,
         workspaceId,
@@ -1341,7 +1370,7 @@ async function freezeNodeIn(
         frozen: true,
     });
     await tx.update(driveNodes).set({ changeSeq }).where(eq(driveNodes.id, nodeId));
-    return 'ok';
+    return { status: 'ok', changeSeq };
 }
 
 /*
@@ -1363,7 +1392,20 @@ export async function finishRotation(input: {
         // read earlier may have re-keyed a fresh folder since the check above, making what hangs
         // under it work, and clearing the previous keys now would lose the key that opens it.
         if ((await rotationWorkIn(tx, { ...input, limit: 1 })).nodes.length) return false;
-        const ids = (await subtree(tx, input.rootId)).map((row) => row.id);
+        const all = (await subtree(tx, input.rootId)).map((row) => row.id);
+        /*
+         * What is frozen, and all in it, keeps its previous envelopes: it was no work, and one in it
+         * this change gave a key that opens for nobody may open by nothing else. A thaw starts from them.
+         */
+        const spared = await tx.execute<{ id: string }>(sql`
+            with recursive down as (
+                select n.id from drive_nodes n where n.id = any(${uuids(all)}) and ${isFrozen('n')}
+                union
+                select c.id from drive_nodes c join down on c.parent_id = down.id
+            )
+            select id from down`);
+        const frozen = new Set(spared.rows.map((row) => row.id));
+        const ids = all.filter((id) => !frozen.has(id));
         for (let at = 0; at < ids.length; at += 1000) {
             const slice = ids.slice(at, at + 1000);
             await tx

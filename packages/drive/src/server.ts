@@ -3480,12 +3480,8 @@ export async function freezeNodes(
         userId,
         nodes,
     });
-    return {
-        results: results.map(({ id, status }) => {
-            if (status === 'forbidden') throw notKeptHolder();
-            return { id, status };
-        }),
-    };
+    // Each answered for itself: one refused says nothing of those frozen before it.
+    return { results };
 }
 
 /* ------------------------------------------------------------------------- */

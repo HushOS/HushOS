@@ -2578,7 +2578,7 @@ To roll back to the previous release:
 - Adds false-by-default columns: `drive_nodes.metadata_unopened`, `file_versions.unopened`, `drive_kept_keys.frozen` and `held`, `drive_kept_names.unopened` and `held`, `drive_rotations.frozen`, and a partial index on the frozen kept keys. The defaults are constants, so nothing is rewritten; each `ALTER` takes its table for a moment, and waits at most five seconds for it.
 - A key change no longer stays open for good on one item that doesn't open: the owner's device carries a name or a version that opens under no key as it is, and freezes an item whose own key opens under none (docs/drive-design.md, "Items that don't open in a key change"). A frozen item and what is in it take no new folder, upload, name, share or move until it has new keys: 409 `frozen`.
 - A personal drive's key changes take targets above 10,000 from now on, so a folder made while one runs can't be above it.
-- A container of the previous release beside the new ones reads the new columns as nothing: it walks a frozen item as work again and can't finish that change, and it takes writes into a frozen folder. Roll quickly.
+- A container of the previous release beside the new ones reads the new columns as nothing: it walks a frozen item as work again and can't finish that change, takes writes into a frozen folder, and confirms a frozen item's repair, which ends the freeze with no new keys. Roll quickly.
 - To roll back, the columns can stay. Frozen items are then work again for every key change, as before this release.
 
 #### Accounts that invited someone (`20261221225431_referrals_outlive_inviter`)

@@ -421,6 +421,9 @@ describe('a frozen item', () => {
         expect(await theirs.work()).toEqual([]);
         expect(await theirs.finish()).toBe(true);
 
+        // Nor is it served to anyone by itself, as work is, while it is frozen.
+        const asked = { workspaceId: folder.workspaceId, rootId: from.id, itemIds: [item.id] };
+        expect(await rotations.rotationItems(asked)).toEqual([]);
         const thaw = await start(folder, item, { thaw: true });
         expect(await thaw.work()).toEqual([item.id]);
         expect(await thaw.freeze(item)).toBe('ok');
@@ -607,6 +610,55 @@ describe('in a frozen folder', () => {
         const after = (await drive.getStorage(my.workspaceId))!;
         expect([after.used, after.reserved]).toEqual([used.used, used.reserved]);
         expect((await drive.listVersions(my.workspaceId, file.id))!.versions).toHaveLength(1);
+    });
+
+    test('nothing is copied or attached into it, and nothing in it comes back to the top folder', async () => {
+        const { item, inner, file, loose } = await scene();
+        // An upload onto the loose file that another one overtook: it is attached elsewhere, or nowhere.
+        const first = await my.upload({ onto: loose });
+        await (await my.upload({ onto: loose })).finish();
+        await expect(first.finish()).rejects.toThrow('conflicted');
+        await freeze(item);
+        const ws = my.workspaceId;
+        const sourceVersionId = (await rowOf(loose.id)).currentVersionId!;
+        const epoch = (await drive.allocateKeyEpochs(ws, 1))!.from;
+        const made = (id = randomUUID()) => ({
+            id,
+            parentId: inner.id,
+            keyEpoch: epoch,
+            parentKeyEpoch: inner.epoch,
+            keyEnvelope: garbage(),
+            metadataEnvelope: garbage(296),
+        });
+        const copied = await signed.copyFile({
+            workspaceId: ws,
+            userId: owner.userId,
+            sourceNodeId: loose.id,
+            sourceVersionId,
+            node: { id: randomUUID(), parentId: inner.id, envelopes: made() },
+            version: { id: randomUUID(), contentKeyEnvelope: garbage(84) },
+        });
+        expect(copied.status).toBe('frozen');
+        const attached = await signed.attachUpload(ws, first.uploadId, {
+            mode: 'sibling',
+            userId: owner.userId,
+            contentKeyEnvelope: garbage(84),
+            node: made(),
+        });
+        expect(attached.status).toBe('frozen');
+        for (const id of [file.id, inner.id])
+            expect(
+                await statusOf(
+                    drive.trashNode({ workspaceId: ws, nodeId: id, writer: owner.userId }),
+                ),
+            ).toBe('ok');
+        const toTop = await drive.restoreNode({
+            workspaceId: ws,
+            writer: owner.userId,
+            nodeId: file.id,
+            toRoot: { parentKeyEpoch: root.epoch, keyEnvelope: garbage(), keyEpoch: file.epoch },
+        });
+        expect(toTop.status).toBe('frozen');
     });
 
     test('an earlier version isn’t brought back; the Trash and back in place go', async () => {
@@ -831,6 +883,27 @@ describe('a folder given a dead key by a batch', () => {
         expect(await later.finish()).toBe(true);
     });
 
+    test('frozen as it is, it is frozen with the envelope it had before, which the finish leaves it', async () => {
+        const { folder, top, from, child, run } = await dead();
+        // Her batch gave what is in it a key as well, under the folder's dead one.
+        const dead_ = { ...from, key: generateKey(), epoch: run.targetEpoch };
+        expect((await run.send(child, dead_, { by: carol.userId })).status).toBe('ok');
+        const before = (await rowOf(child.id)).prevKeyEnvelope;
+        expect(before).not.toBeNull();
+        // A look cut short can't call it shut for certain: it is frozen all the same.
+        expect(await run.freeze(from)).toBe('ok');
+        expect(await run.work()).toEqual([]);
+        expect(await run.finish()).toBe(true);
+        expect(await rowOf(from.id)).toMatchObject({ keyEpoch: from.epoch, prevKeyEnvelope: null });
+        expect(await folder.opens(from.id, top.key)).toEqual(from.key);
+        // What is in it keeps the envelope from before, the only one that opens.
+        expect((await rowOf(child.id)).prevKeyEnvelope).toEqual(before);
+        // So a later look finds that it opens, and it gets new keys.
+        expect(await judged(folder, [from], { topKey: top.key })).toEqual([
+            { ...rekey, name: 'carried' },
+        ]);
+    });
+
     test('only a manager, only for a fresh epoch, and only while the key before it is held', async () => {
         const { folder, top, from, child, run } = await dead();
         const at = async (by: string, epoch: number) =>
@@ -983,9 +1056,15 @@ describe('a look', () => {
         expect(cut.looks).toHaveLength(200);
         expect(cut.looks.every((each) => each.do === 'freeze' && !each.sure)).toBe(true);
         // Beside items under another folder, those are answered for and the others named.
+        const near = items.slice(0, 2).map(({ id }) => id);
+        const far = buried.slice(0, 2).map(({ id }) => id);
         const both = await look(my, [...items.slice(0, 2), ...buried.slice(0, 2)]);
-        expect(both.looks.length + both.page.left.length).toBe(4);
-        expect(both.page.left.length).toBeGreaterThan(0);
+        // Those under one folder answered together, and those under the other left for the next look.
+        const answered = both.looks.map(({ id }) => id).sort();
+        const split = [answered, [...both.page.left].sort()];
+        expect([[...near].sort(), [...far].sort()]).toContainEqual(split[0]);
+        expect(split[0]).not.toEqual(split[1]);
+        expect([...split[0]!, ...split[1]!].sort()).toEqual([...near, ...far].sort());
     });
 
     test('judgeKept and the look agree on an item that was put right', async () => {
