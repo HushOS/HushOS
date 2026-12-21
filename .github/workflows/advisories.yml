@@ -40,6 +40,15 @@ jobs:
                   curl --fail --silent --show-error --location --max-time 120 --output "$RUNNER_TEMP/osv-scanner" "$SCANNER"
                   echo "$SHA256  $RUNNER_TEMP/osv-scanner" | sha256sum --check
                   chmod +x "$RUNNER_TEMP/osv-scanner"
+            # osv-scanner.toml passes over xlsx's advisories, which the vendored release has fixed and
+            # every version on npm has not. None found at all fails too: then the entries can go.
+            - name: Only the vendored xlsx
+              run: |
+                  found=$(grep -oE '\["xlsx@[^"]*"' bun.lock | sed -E 's#@(\.\./)+#@#' | sort -u)
+                  if [ "$found" != '["xlsx@vendor/xlsx-0.20.3.tgz"' ]; then
+                      echo "::error file=bun.lock::xlsx must be vendor/xlsx-0.20.3.tgz alone. Found: ${found:-none}"
+                      exit 1
+                  fi
             # Every lockfile by name, so one that moves or goes missing fails the run.
             - name: Scan
               run: |
