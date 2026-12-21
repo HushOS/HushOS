@@ -1,7 +1,8 @@
 ---
-title: 'Two-step sign-in (2FA) with a passkey, an authenticator app or another device'
-description: Add a second step after your password, so a stolen password is not enough to sign in. Use a passkey or security key, a code from an authenticator app, or approve the sign-in on a device you already use. You choose which is asked first.
+title: 'Two-step sign-in, without a phone number'
+description: 'Add a second step to your password: a passkey, a code from an app, or a yes from a device you already use. How to choose, and what to do if you lose one.'
 date: 2026-11-16
+updated: 2026-12-22
 author: HushOS
 cover: CODE
 tone: sage
@@ -10,9 +11,9 @@ tone: sage
 import { Cta } from '../../components/site/mdx';
 import { Phones, Shot } from '../../components/site/screenshot';
 
-Turn on two-step sign-in and your password alone no longer signs anyone in to your HushOS account. After the password, HushOS asks for one more thing that only you have: a passkey, a code from an authenticator app, or a yes from a device you already use.
+Someone who learns your password still can't get in. That's what the second step is for. After your password, HushOS asks for one thing only you have: a passkey, a code from an app, or a yes from a device you're already using.
 
-Turn it on under **Account → Two-step sign-in**. All three ways work on the web today. In the iPhone and Android apps, authenticator codes work from version 1.6 and, on hushos.com, passkeys from 1.7. Approving on another device works in the apps from version 1.8.
+Turn it on under **Account → Two-step sign-in**, on the web or in the iPhone and Android apps.
 
 <Shot
     name="two-step-settings"
@@ -32,7 +33,7 @@ The first one you turn on switches the step on and gives you ten backup codes.
 
 ## You choose which is asked first
 
-One way is your default, and a sign-in starts with it whenever it can be used there: your passkey is asked for straight away, or your other device is. It starts as the first way you turned on, and **Make default** in Account moves it. The others are one press away under **Use another way**, which changes the way for that sign-in only.
+A sign-in starts with your default way, when it can be used there. That's the first one you turned on, until you press **Make default** on another in Account. The others are one press away under **Use another way**.
 
 <Shot
     name="two-step-step"
@@ -66,7 +67,7 @@ When another device is your default, or you choose it, the new screen asks your 
     />
 </div>
 
-From version 1.10 of the apps, signing in on a phone works the same way: the app opens on your default and asks your other devices at once.
+Signing in on a phone works the same way.
 
 <Phones
     screen="two-step"
@@ -76,7 +77,7 @@ From version 1.10 of the apps, signing in on a phone works the same way: the app
     phoneClassName="w-32 min-[375px]:w-40 sm:w-72"
 />
 
-A device of yours that's already signed in with two-step sign-in shows the request, with what is being asked, the device asking and roughly where it is. Type the code from the new screen, press **Approve**, and the new device is signed in. The phone apps, from version 1.8, can scan the new screen instead.
+A device of yours that's already signed in with two-step sign-in shows the request, with what is being asked, the device asking and roughly where it is. Type the code from the new screen, press **Approve**, and the new device is signed in. A phone can scan the new screen instead.
 
 <Shot
     name="two-step-approve"
@@ -87,7 +88,7 @@ A device of yours that's already signed in with two-step sign-in shows the reque
     className="mx-auto mt-6 block max-w-md"
 />
 
-On a phone, the request opens as a sheet, from the banner on Home or from Devices in Account. From version 1.10 it looks like this:
+On a phone, open the request from the banner on Home, or from Devices in Account:
 
 <Phones
     screen="approve"
@@ -134,6 +135,8 @@ Your authenticator secret is stored encrypted under a key that hushos.com keeps 
 
 ## Running your own server?
 
-Two-step sign-in is on every self-hosted server too, with nothing to set. The rough location in an approval request comes from headers your proxy sets (`TRUSTED_COUNTRY_HEADER`, `TRUSTED_REGION_HEADER`, `TRUSTED_CITY_HEADER`); without them the request names the device and what is asked. The [self-hosting guide](https://github.com/HushOS/HushOS/blob/main/docs/self-hosting.md) has the details.
+Two-step sign-in is on every self-hosted server too, with nothing to set. The rough location in an approval request comes from headers your proxy sets (`TRUSTED_COUNTRY_HEADER`, `TRUSTED_REGION_HEADER`, `TRUSTED_CITY_HEADER`); without them the request names the device and what is asked. Passkeys work in the browser on your own server; the phone apps can use them only at hushos.com. The [self-hosting guide](https://github.com/HushOS/HushOS/blob/main/docs/self-hosting.md) has the details.
+
+Read next: [why we never see your password](/blog/why-your-password-never-leaves-your-device) and [notifications that don't tell anyone else](/blog/notifications).
 
 <Cta title="Make your account">At hushos.com, in about a minute.</Cta>

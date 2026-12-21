@@ -1,7 +1,8 @@
 ---
-title: 'How HushOS 1.0 was built: the engineering behind an encrypted drive'
-description: The engineering behind HushOS 1.0. Keys that can't be moved or swapped, storage that can't be overshot, sharing sealed to people, search that never leaves your device, and what building it twice taught us.
+title: 'How an encrypted drive is built'
+description: Keys that can't be swapped, storage that can't be overshot, and search that never leaves your device. The engineering, and what building it twice taught us.
 date: 2026-09-18
+updated: 2026-12-22
 order: 1
 author: HushOS
 cover: BUILD
@@ -10,7 +11,7 @@ tone: lime
 
 import { Note } from '../../components/site/mdx';
 
-This is the companion to the [1.0 announcement](/blog/hushos-1-0), for readers who want the engineering. The announcement says what HushOS does. This says how it is built so that those things hold, and what we learned by building it twice.
+This is the engineering behind HushOS: the handful of rules everything else rests on, how the code keeps them, and what we got wrong the first time we built it. What HushOS does, in plain words, is in [its own post](/blog/hushos-1-0).
 
 ## The rules HushOS is built on
 
@@ -54,3 +55,5 @@ So we started over. Every item on that list is one of the rules above.
     [security page](/security) explains each claim on this site in enough detail to check it against
     the code.
 </Note>
+
+Read next: [why we never see your password](/blog/why-your-password-never-leaves-your-device) and [one Rust core behind both phone apps](/blog/one-core).
