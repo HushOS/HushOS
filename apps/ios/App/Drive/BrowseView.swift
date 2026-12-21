@@ -289,7 +289,11 @@ struct FolderView: View {
         // Selecting, the system's bottom bar takes the tab bar's place, as in Files and Photos.
         .toolbar {
             if selecting {
-                SelectBar(store: store, items: selectedItems, trashing: trashingSelection, action: $action, moving: $movingMany) { endSelecting() }
+                // What every picked item allows, worked out once for the whole bar: it reads each item's place, which can
+                // look through every folder this phone has listed, and a family folder may hold thousands.
+                let picked = selectedItems
+                SelectBar(store: store, items: picked, can: store.capabilities(of: picked), trashing: trashingSelection,
+                          action: $action, moving: $movingMany) { endSelecting() }
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -738,14 +742,14 @@ struct AccessBanner: View {
 private struct SelectBar: ToolbarContent {
     let store: DriveStore
     let items: [Opened]
+    /* What every selected item allows (FolderCapabilities); nothing while none is selected. Worked out once, by the caller. */
+    let can: FolderCapabilities?
     /* This selection's Move to Trash is under way: the bar stays, pending, with the selection, until the last request answers. */
     let trashing: Bool
     @Binding var action: NodeAction?
     @Binding var moving: Bool
     let done: () -> Void
 
-    /* What every selected item allows (FolderCapabilities); nothing while none is selected. */
-    private var can: FolderCapabilities? { store.capabilities(of: items) }
     private var one: Opened? { items.count == 1 ? items.first : nil }
 
     var body: some ToolbarContent {
