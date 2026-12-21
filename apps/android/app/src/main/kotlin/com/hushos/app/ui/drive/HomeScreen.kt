@@ -215,8 +215,9 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
     LaunchedEffect(rows.isNotEmpty()) { if (rows.isNotEmpty()) OpenMarks.firstRows("Recent") }
     val loading = "recents" in state.loading
     val looking = filterTag != null && tagged == null
-    // A brand-new account: nothing anywhere yet, so Home offers the way to start instead of an empty Recent.
-    val firstRun = !loading && state.recents.isEmpty() && model.searchesEverything() && model.searchable().isEmpty()
+    // A brand-new account: nothing anywhere yet, so Home offers the way to start instead of an empty Recent. A drive's own
+    // top folder is among its rows, and is not something the person has.
+    val firstRun = !loading && state.recents.isEmpty() && model.searchesEverything() && model.searchable().none { it.node.parentId != null }
     val heading = filterTag?.name ?: "Recent"
     Scaffold(
         contentWindowInsets = WindowInsets(0),
