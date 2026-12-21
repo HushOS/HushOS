@@ -570,6 +570,8 @@ final class FakeDrive: @unchecked Sendable {
      * Under the server's lock.
      */
     func finishedElsewhere(_ root: String) throws {
+        // The keys as the server holds them, those a batch of this device's landed included.
+        for node in subtree(root) { keys[node.id] = try serverKey(node.id) }
         for node in subtree(root).sorted(by: { ancestors(of: $0.id).count < ancestors(of: $1.id).count }) where node.keyEpoch < target {
             guard let key = keys[node.id] else { continue }
             try rekeyedElsewhere(node.id, parentEpoch: node.id == root ? nil : target)
@@ -589,7 +591,8 @@ final class FakeDrive: @unchecked Sendable {
                                        plaintextSize: nil, ciphertextSize: nil, readyAt: nil, signer: version.signer, signature: signature)
             var updated = NodeView(id: row.id, workspaceId: row.workspaceId, parentId: row.parentId, kind: row.kind, keyEpoch: row.keyEpoch, parentKeyEpoch: row.parentKeyEpoch,
                                    keyEnvelope: row.keyEnvelope, metadataVersion: row.metadataVersion, metadataEnvelope: row.metadataEnvelope,
-                                   currentVersion: resealed, trashedAt: row.trashedAt, changeSeq: row.changeSeq, createdAt: nil, updatedAt: nil)
+                                   // Past every number the feed gave out (FeedServer keeps its own).
+                                   currentVersion: resealed, trashedAt: row.trashedAt, changeSeq: (row.changeSeq ?? 0) + 100, createdAt: nil, updatedAt: nil)
             updated.metadataSigner = row.metadataSigner
             updated.metadataSignature = row.metadataSignature
             nodes[node.id] = updated

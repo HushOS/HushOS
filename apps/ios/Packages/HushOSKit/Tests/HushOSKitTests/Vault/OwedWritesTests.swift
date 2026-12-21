@@ -89,11 +89,11 @@ extension OnFakeDrive {
     }
 
     /*
-     * This phone's key change after a stop, whose first batch finds it already ended by another device (the web): refused as
-     * not running (404), or with no answer. It is ended here too: owed no more, nothing said, and no change at the next launch.
+     * This phone's key change after a stop, whose first look at the work, or first batch, finds it already ended by another
+     * device (the web): refused as not running (404), or with no answer. It is ended here too: owed no more, nothing said, and no change at the next launch.
      * Fails if the phone keeps it owed, and walks every key of the folder again.
      */
-    @Test(arguments: [false, true]) func aKeyChangeEndedElsewhereIsOwedNoMore(unanswered: Bool) async throws {
+    @Test(arguments: ["work", "nodes"], [false, true]) func aKeyChangeEndedElsewhereIsOwedNoMore(at route: String, unanswered: Bool) async throws {
         let feed = try FeedServer()
         let server = feed.drive
         let vault = try await vault(feed)
@@ -101,7 +101,7 @@ extension OnFakeDrive {
         _ = await vault.rotationsOwed.add(server.a, in: server.workspace)
         let sent = Tally()
         server.intercept = { method, parts, _ in
-            guard method == "POST", parts.suffix(2) == ["rotation", "nodes"], sent.count == 0 else { return nil }
+            guard parts.suffix(2) == ["rotation", route], sent.count == 0 else { return nil }
             sent.add()
             try server.locked { try server.finishedElsewhere(server.a) }
             if unanswered { throw URLError(.timedOut) }
@@ -114,6 +114,24 @@ extension OnFakeDrive {
         let epoch = server.nodes[server.a]?.keyEpoch
         for root in await vault.keyChangesOwed() { _ = await vault.changeKeys(of: root) }
         #expect(server.nodes[server.a]?.keyEpoch == epoch, "a new change was started")
+        try await holdsWhatTheServerDoes(vault, server)
+    }
+
+    /*
+     * After a change another device ended: A and what is in it as the server has them now, no key from before kept, and a folder
+     * made in A goes under its new key at the first try. Fails if this phone goes on from the rows and keys it had.
+     */
+    private func holdsWhatTheServerDoes(_ vault: Vault, _ server: FakeDrive) async throws {
+        #expect(await vault.previousKeysKept(in: server.workspace) == 0)
+        let folder = try await vault.resolve(server.a)
+        #expect(folder.node.keyEpoch == server.nodes[server.a]?.keyEpoch)
+        #expect(await vault.nodeKey(of: folder) == server.currentKey(server.a))
+        let children = try await vault.children(of: server.a)
+        #expect(children.map(\.id) == [server.f] && children.first?.node.keyEpoch == server.nodes[server.f]?.keyEpoch)
+        let sends = Tally()
+        server.onRequest = { if $0.httpMethod == "POST", $0.url?.lastPathComponent == "folders" { sends.add() } }
+        let made = try await vault.createFolder(in: server.a, name: "After")
+        #expect(sends.count == 1 && made.node.parentKeyEpoch == folder.node.keyEpoch)
     }
 
     /*
@@ -194,6 +212,7 @@ extension OnFakeDrive {
         #expect(sent.count == 2)
         #expect(await vault.keyChangesOwed().isEmpty)
         #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[server.f]?.keyEpoch == 2, "a new change was started")
+        try await holdsWhatTheServerDoes(vault, server)
     }
 
     /* The answer lost while the change still runs: it stays owed, for the next launch. Fails if no answer is taken for an end. */
