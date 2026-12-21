@@ -224,7 +224,7 @@ Anyone who can write in a shared folder can leave a row in it that no phone open
 - `contents(of:)` is a folder's items and its `UnreadableItem`s; `children(of:)` the items alone. An `UnreadableItem` is never an `Opened`: no key and no write can take it.
 - Move to Trash alone takes one (`Vault.trash(_: UnreadableItem)`, its Undo `restore`): by its id in the workspace it was listed in, nothing sealed. Without it a damaged item can't be removed from a phone, and a key change can't finish.
     - Only rows of the folder's own workspace are listed as unreadable, so no other drive's item is trashed by its id.
-    - This account's Trash lists only what opens here and says how many it doesn't show (`TrashList.unread`). They are counted, and Delete All takes them, offered under the list when they are all it holds (`TrashWords.empties`). A family's Trash leaves them.
+    - This account's Trash lists only what opens here and says how many it doesn't show (`TrashList.unread`). They are counted, and Empty Trash takes them, offered under the list when they are all it holds (`TrashWords.empties`). A family's Trash leaves them.
 - `Damage.ofRow` turns any refusal while reading one row (a content key of the wrong length) into that row's.
 - The catalogue keeps such rows in `catalogueClosed` and tries them again at each sync that brings anything (one may have waited for its folder).
     - Such a row still has a parent and a trashed mark. The feed's tree holds both (`feed.place(id:)`), so a trashed folder that doesn't open still hides what is below it.
