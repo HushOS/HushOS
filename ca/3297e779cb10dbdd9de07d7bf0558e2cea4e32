@@ -1,0 +1,141 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_df84a5a516bb3d 443,449
+apps/android/app/src/androidTest/kotlin/com/hushos/app/ImagesPdfDeviceTest.kt
+  s_4677cab5ae2f49::t_efe15b31fb3cd2 95
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/ImageEditing.kt
+  s_4677cab5ae2f49::t_4f973d45b19917 384,386,388,390,392,396-397,402,404,453
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ImageClean.kt
+  s_4677cab5ae2f49::t_c8614456937eec 94-97,100-101,103,105,108,403
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ImageConvert.kt
+  s_4677cab5ae2f49::t_a8729d9e6b0412 41,66-71
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ImagesPdf.kt
+  s_4677cab5ae2f49::t_9bce71c0c4902d 74-76,125
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/PdfPages.kt
+  s_4677cab5ae2f49::t_0c2b67510f247d 85,87,91,141-143,146,151,226
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ConvertImagesSheet.kt
+  s_4677cab5ae2f49::t_c64491242d52e6 82,104
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImagesPdfSheet.kt
+  s_4677cab5ae2f49::t_110892bc9d113e 190-191
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/PdfPagesSheet.kt
+  s_4677cab5ae2f49::t_cb55b083131b38 171,174,254
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TextEditor.kt
+  s_4677cab5ae2f49::t_871b5d6e1dc9d8 129,131,137
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/ImageEditingTest.kt
+  s_4677cab5ae2f49::t_82ab7f73cbf950 531,664
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharingTest.kt
+  s_4677cab5ae2f49::t_de9cac8be050b9 1327,1351
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/ImageCleanTest.kt
+  s_4677cab5ae2f49::t_1c0481bee86911 231,244-245,342
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/ImageConvertTest.kt
+  s_4677cab5ae2f49::t_4986b68a7e0c7b 99
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/ImagesPdfTest.kt
+  s_4677cab5ae2f49::t_b488eb3295eeb4 92,194,202
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/PdfPagesTest.kt
+  s_4677cab5ae2f49::t_a3616c849b22a7 89,95,117,154,198
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_fe549432ec20a6 326,331
+apps/ios/App/Viewers/ConvertImagesSheet.swift
+  s_4677cab5ae2f49::t_69e90ac898faf7 58,82
+apps/ios/App/Viewers/ImagesPdfSheet.swift
+  s_4677cab5ae2f49::t_6577f824e0eaa0 89,93
+apps/ios/App/Viewers/PdfPagesSheet.swift
+  s_4677cab5ae2f49::t_80a0d9436d03fc 93,98,240
+apps/ios/App/Viewers/TextEditorView.swift
+  s_4677cab5ae2f49::t_63e66d4476663b 1214,1216,1222
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageEditing.swift
+  s_4677cab5ae2f49::t_9007c32b88f5d4 62,64-65,455-456,467-468,539,541
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ImageClean.swift
+  s_4677cab5ae2f49::t_e10470ddde1029 250,254-256,259,263,267,271,275,279,421
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ImageConvert.swift
+  s_4677cab5ae2f49::t_5505068bb4526a 29,52-56
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ImagesPdf.swift
+  s_4677cab5ae2f49::t_6f05a883d963bf 44,82-84
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/PdfPages.swift
+  s_4677cab5ae2f49::t_66040ac004de07 43,106-107,109,115,123,291,397
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/ImageEditingTests.swift
+  s_4677cab5ae2f49::t_3b5e3b1b663087 948,950,1191
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySharingTests.swift
+  s_4677cab5ae2f49::t_a789a2f147831a 1941
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ImageCleanTests.swift
+  s_4677cab5ae2f49::t_b303c1647d48b7 251-253,256,282-283,319
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ImagesPdfTests.swift
+  s_4677cab5ae2f49::t_5356b03391df8f 120,124
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/PdfPagesTests.swift
+  s_4677cab5ae2f49::t_63a18974b7f533 84,87,185
+apps/web/src/components/drive/dialogs/convert-images-dialog.tsx
+  s_4677cab5ae2f49::t_ae98be425235b7 130,155,157-158,207
+apps/web/src/components/drive/dialogs/images-pdf-dialog.tsx
+  s_4677cab5ae2f49::t_eed4bf8b1f61ea 257,262-263
+apps/web/src/components/drive/dialogs/pdf-pages-dialog.tsx
+  s_4677cab5ae2f49::t_a11cf368d480ba 201,431-432,437,628
+apps/web/src/components/drive/photo-details.tsx
+  s_4677cab5ae2f49::t_07384d2ad2891d 190
+apps/web/src/components/drive/sharing/share-dialog.test.tsx
+  s_4677cab5ae2f49::t_ee02da5f2c08eb 650,965,996,1022,1069,1085,1108
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_4677cab5ae2f49::t_d2a410157bf2b8 1533
+apps/web/src/components/drive/viewers/image-editor.tsx
+  s_4677cab5ae2f49::t_b31b81f052e4b5 186,188,196,199,203,205,209,212,216,218,223,228
+apps/web/src/components/drive/viewers/pdf-viewer.tsx
+  s_4677cab5ae2f49::t_8786f6270e9c37 178,243,273
+apps/web/src/components/drive/viewers/text-editor.tsx
+  s_4677cab5ae2f49::t_8a627805c22959 249,253,255,261
+apps/web/src/components/drive/viewers/viewer-parts.tsx
+  s_4677cab5ae2f49::t_89fa51a7d4acdd 22
+apps/web/src/components/shared/copy-value.tsx
+  s_4677cab5ae2f49::t_4280b6f0cbca41 41
+apps/web/src/lib/images-pdf/limits.ts
+  s_4677cab5ae2f49::t_339759f1737982 68
+apps/web/src/lib/images-pdf/make.ts
+  s_4677cab5ae2f49::t_394a4b0287e7da 40,45,47,51,174,177
+apps/web/src/lib/images/clean-copy.ts
+  s_4677cab5ae2f49::t_58037ff8b87238 47,50,52,55,58,60,108
+apps/web/src/lib/images/clean-plan.ts
+  s_4677cab5ae2f49::t_c156f527a3bc62 64,68,70,73
+apps/web/src/lib/images/convert.ts
+  s_4677cab5ae2f49::t_ab0cda883c0e69 62,64,66,68,70,146,148,265,269
+apps/web/src/lib/images/edit-run.ts
+  s_4677cab5ae2f49::t_50da62b0b22ada 33,38
+apps/web/src/lib/images/limits.ts
+  s_4677cab5ae2f49::t_e84ef7c3b2eac4 102
+apps/web/src/lib/pdf-tools/make.ts
+  s_4677cab5ae2f49::t_eee2d064354891 117,123-124,126,147,192,499
+apps/web/src/lib/pdf-tools/names.ts
+  s_4677cab5ae2f49::t_723e68ccb7990f 102
+apps/web/src/lib/pdf-tools/outputs.ts
+  s_4677cab5ae2f49::t_18411c9aee9338 75
+docs/editing-design.md
+  s_4677cab5ae2f49::t_85275d43f03864 263,265-266,283,331,397,401,406,409-410,424,430-432
+docs/file-tools-design.md
+  s_4677cab5ae2f49::t_be94e19332a3d9 57,171-172,576,586,588,596,603,612-613,623,633,783,787,790,801
+e2e/clean-copies.spec.ts
+  s_4677cab5ae2f49::t_27b76755c35e78 301,351,373,379
+e2e/editing-image-motion.spec.ts
+  s_4677cab5ae2f49::t_29245936106d98 111
+e2e/editing-image-redactions.spec.ts
+  s_4677cab5ae2f49::t_61dd4c5a1207bf 59,94,169
+e2e/editing-images.spec.ts
+  s_4677cab5ae2f49::t_9f994befa773c4 245,259
+e2e/family-sharing.spec.ts
+  s_4677cab5ae2f49::t_817d8da97bc75c 432
+e2e/images-convert.spec.ts
+  s_4677cab5ae2f49::t_a1b16724704624 223,243
+e2e/pdf-tools.spec.ts
+  s_4677cab5ae2f49::t_450e21e2ef38cf 316,325
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ca3297e779cb10dbdd9de07d7bf0558e2cea4e32",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
