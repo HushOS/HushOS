@@ -286,10 +286,14 @@ struct FolderView: View {
             // Kept folders catch up on a pull too, a share's included.
             await store.syncKeptNow()
         }
-        .safeAreaInset(edge: .bottom) {
+        // Selecting, the system's bottom bar takes the tab bar's place, as in Files and Photos.
+        .toolbar {
             if selecting {
-                SelectBar(items: selectedItems, trashing: trashingSelection, action: $action, moving: $movingMany) { endSelecting() }
-            } else if can.upload, let clip = store.clipboard, let first = clip.items.first {
+                SelectBar(store: store, items: selectedItems, trashing: trashingSelection, action: $action, moving: $movingMany) { endSelecting() }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if !selecting, can.upload, let clip = store.clipboard, let first = clip.items.first {
                 PasteBar(
                     text: clip.items.count > 1 ? "Paste \(clip.items.count) items here" : "Paste “\(first.name)” here",
                     reason: store.pasteProblem(into: folderId),
@@ -298,12 +302,13 @@ struct FolderView: View {
                 )
             }
         }
-        // Notices never cover the paste or selection bar: they are lifted by its height.
-        .onChange(of: selecting || store.clipboard != nil, initial: true) { _, shown in
-            NoticeCenter.shared.bars[folderId] = shown ? (selecting ? 64 : 72) : nil
+        // Notices never cover the paste bar: they are lifted by its height. The bottom bar while selecting is where the
+        // tab bar was, which they already clear.
+        .onChange(of: !selecting && store.clipboard != nil, initial: true) { _, shown in
+            NoticeCenter.shared.bars[folderId] = shown ? 72 : nil
         }
         .onDisappear { NoticeCenter.shared.bars[folderId] = nil }
-        .onAppear { if selecting || store.clipboard != nil { NoticeCenter.shared.bars[folderId] = selecting ? 64 : 72 } }
+        .onAppear { if !selecting && store.clipboard != nil { NoticeCenter.shared.bars[folderId] = 72 } }
         .sheet(isPresented: $movingMany) {
             MovePicker(items: selectedItems).environment(store)
                 .onDisappear { endSelecting() }
@@ -726,11 +731,12 @@ struct AccessBanner: View {
 }
 
 /*
- * The toolbar while selecting, in the tab bar's place. Every button has a visible
- * label that is also its accessible name: Share, Move, Copy, More, Move to Trash.
+ * The bar while selecting: the system's bottom bar in the tab bar's place, as Files and Photos have it. iOS lays the
+ * five out as icons; each keeps its word as its accessible name (Share, Move, Copy, More, Move to Trash, the web's and
+ * Android's), shown on a long press at the largest text sizes.
  */
-private struct SelectBar: View {
-    @Environment(DriveStore.self) private var store
+private struct SelectBar: ToolbarContent {
+    let store: DriveStore
     let items: [Opened]
     /* This selection's Move to Trash is under way: the bar stays, pending, with the selection, until the last request answers. */
     let trashing: Bool
@@ -740,85 +746,71 @@ private struct SelectBar: View {
 
     /* What every selected item allows (FolderCapabilities); nothing while none is selected. */
     private var can: FolderCapabilities? { store.capabilities(of: items) }
+    private var one: Opened? { items.count == 1 ? items.first : nil }
 
-    var body: some View {
-        let one = items.count == 1 ? items.first : nil
-        let can = self.can
-        HStack(spacing: 0) {
-            slot("Share", "person.badge.plus", disabled: one == nil || can?.share != true || trashing) {
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .bottomBar) {
+            Button("Share", systemImage: "person.badge.plus") {
                 if let item = items.first { action = .share(item) }
                 done()
             }
-            slot("Move", "folder", disabled: can?.change != true || trashing) { moving = true }
-            slot("Copy", "doc.on.doc", disabled: can?.copy != true || trashing) {
+            .disabled(one == nil || can?.share != true || trashing)
+            Spacer()
+            Button("Move", systemImage: "folder") { moving = true }
+                .disabled(can?.change != true || trashing)
+            Spacer()
+            Button("Copy", systemImage: "doc.on.doc") {
                 // The paste bar that appears is the confirmation; a notice would only cover it.
                 store.copy(items)
                 done()
             }
-            Menu {
-                Group {
-                    Button("Send a copy", systemImage: "square.and.arrow.up") { if let one { action = .sendCopy(one) }; done() }
-                        .disabled(one == nil || one?.isFolder == true || can?.open != true)
-                    Button("Rename", systemImage: "pencil") { if let one { Rename.ask(one, store: store) }; done() }
-                        .disabled(one == nil || can?.change != true)
-                    Button("Tags", systemImage: "tag") { if let one { action = .tags(one) }; done() }
-                        .disabled(one == nil || can?.tags != true)
-                    Button("Colour", systemImage: "paintpalette") { action = .colour(items); done() }
-                        .disabled(items.contains { !$0.isFolder } || can?.change != true)
-                    // Convert, then One PDF: every one an image a PDF takes, in a folder this person may add to.
-                    Menu("Convert", systemImage: "photo.on.rectangle") {
-                        Button("Format or size", systemImage: "photo") { action = .convert(items); done() }
-                        Button("One PDF", systemImage: "doc.richtext") { action = .onePdf(items); done() }
+            .disabled(can?.copy != true || trashing)
+            Spacer()
+            Menu("More", systemImage: "ellipsis") { more.menuItems() }
+                .disabled(items.isEmpty || trashing)
+            Spacer()
+            if trashing {
+                // Pending in the button's place until the last request answers.
+                ProgressView().accessibilityLabel("Moving to Trash")
+            } else {
+                Button("Move to Trash", systemImage: "trash", role: .destructive) {
+                    let picked = items
+                    Task {
+                        await store.trash(picked)
+                        done()
                     }
-                    .disabled(!items.allSatisfy(ImagesPdf.takes) || can?.editTools != true)
-                    // Edit pages: every one a PDF (several are merged), in a folder this person may add to.
-                    Button("Edit pages", systemImage: "square.stack") { action = .editPages(items); done() }
-                        .disabled(!items.allSatisfy(PdfPages.takes) || can?.editTools != true)
-                    // Extract: one zip, in a folder this person may add to.
-                    Button("Extract", systemImage: "archivebox") { if let one { action = .extract(one) }; done() }
-                        .disabled(one.map { !Extract.takes($0) } ?? true || can?.editTools != true)
-                    // Compress: any selection, into a zip in the folder they are in, where this person may add one.
-                    Button("Compress", systemImage: "doc.zipper") { action = .compress(items); done() }
-                        .disabled(!Compress.takes(items) || can?.editTools != true)
-                }.menuItems()
-            } label: {
-                label("More", "ellipsis")
-            }
-            .disabled(items.isEmpty || trashing)
-            .foregroundStyle(items.isEmpty || trashing ? Alpine.primary.opacity(0.35) : Alpine.primary)
-            // Every slot is the same width, so the pending label and ring move nothing in the bar.
-            slot(trashing ? "Moving to Trash" : "Move to Trash", "trash", disabled: can?.change != true || trashing, danger: true, pending: trashing) {
-                let picked = items
-                Task {
-                    await store.trash(picked)
-                    done()
                 }
+                .tint(Alpine.danger)
+                .disabled(can?.change != true)
             }
         }
-        .padding(4)
-        .frame(height: 62)
-        .glassEffect(.regular, in: .capsule)
-        .highContrastEdge(Capsule())
-        .padding(.horizontal, Alpine.Space.s4).padding(.bottom, Alpine.Space.s2)
     }
 
-    private func slot(_ title: String, _ symbol: String, disabled: Bool, danger: Bool = false, pending: Bool = false, run: @escaping () -> Void) -> some View {
-        Button(action: run) { label(title, symbol, pending: pending) }
-            .buttonStyle(.plain)
-            .foregroundStyle((danger ? Alpine.danger : Alpine.primary).opacity(disabled && !pending ? 0.35 : 1))
-            .disabled(disabled)
-    }
-
-    private func label(_ title: String, _ symbol: String, pending: Bool = false) -> some View {
-        VStack(spacing: 3) {
-            Group {
-                if pending { ProgressView().controlSize(.small) } else { Image(systemName: symbol).font(.system(size: 19, weight: .medium)) }
-            }
-            .frame(height: 22)
-            Text(title).font(.system(size: 10, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+    @ViewBuilder private var more: some View {
+        let one = one, can = can
+        Button("Send a copy", systemImage: "square.and.arrow.up") { if let one { action = .sendCopy(one) }; done() }
+            .disabled(one == nil || one?.isFolder == true || can?.open != true)
+        Button("Rename", systemImage: "pencil") { if let one { Rename.ask(one, store: store) }; done() }
+            .disabled(one == nil || can?.change != true)
+        Button("Tags", systemImage: "tag") { if let one { action = .tags(one) }; done() }
+            .disabled(one == nil || can?.tags != true)
+        Button("Colour", systemImage: "paintpalette") { action = .colour(items); done() }
+            .disabled(items.contains { !$0.isFolder } || can?.change != true)
+        // Convert, then One PDF: every one an image a PDF takes, in a folder this person may add to.
+        Menu("Convert", systemImage: "photo.on.rectangle") {
+            Button("Format or size", systemImage: "photo") { action = .convert(items); done() }
+            Button("One PDF", systemImage: "doc.richtext") { action = .onePdf(items); done() }
         }
-        .frame(maxWidth: .infinity, minHeight: 54)
-        .contentShape(Rectangle())
+        .disabled(!items.allSatisfy(ImagesPdf.takes) || can?.editTools != true)
+        // Edit pages: every one a PDF (several are merged), in a folder this person may add to.
+        Button("Edit pages", systemImage: "square.stack") { action = .editPages(items); done() }
+            .disabled(!items.allSatisfy(PdfPages.takes) || can?.editTools != true)
+        // Extract: one zip, in a folder this person may add to.
+        Button("Extract", systemImage: "archivebox") { if let one { action = .extract(one) }; done() }
+            .disabled(one.map { !Extract.takes($0) } ?? true || can?.editTools != true)
+        // Compress: any selection, into a zip in the folder they are in, where this person may add one.
+        Button("Compress", systemImage: "doc.zipper") { action = .compress(items); done() }
+            .disabled(!Compress.takes(items) || can?.editTools != true)
     }
 }
 

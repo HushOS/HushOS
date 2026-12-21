@@ -289,7 +289,7 @@ struct HomeView: View {
 /*
  * The one Trash: My files' and, for someone in a family, the family folders' beside it (TrashPlace), the same screen over
  * either. What differs is the place's: its rows, the words about the family, and the rows in folders this phone can't
- * change, which offer nothing, take no part in a selection and stay through Delete All, as the line under the list says.
+ * change, which offer nothing, take no part in a selection and stay through Empty Trash, as the line under the list says.
  */
 struct TrashView: View {
     @Environment(DriveStore.self) private var store
@@ -311,19 +311,21 @@ struct TrashView: View {
 
     /*
      * Select all and Done while selecting; otherwise only Select, as Files' and Photos' Recently
-     * Deleted have it. Emptying is Delete All in the bar that selecting shows, never a red word
-     * up here beside the title.
+     * Deleted have it. Emptying is Empty Trash in the bottom bar that selecting shows, never a red
+     * word up here beside the title.
      */
     @ViewBuilder private var trashActions: some View {
         let rows = plan.going
         if selecting {
             let all = !rows.isEmpty && selection.count == rows.count
-            Button { selection = all ? [] : Set(rows.map(\.id)) } label: { HeaderWord(text: all ? "Deselect All" : "Select All") }
+            Button { selection = all ? [] : Set(rows.map(\.id)) } label: { HeaderWord(text: all ? "Deselect all" : "Select all") }
             Button { endSelecting() } label: { HeaderWord(text: "Done") }
         } else if state.emptying == nil, !rows.isEmpty {
             Button { selecting = true } label: { HeaderWord(text: "Select") }
         }
     }
+
+    private var title: String { selecting && !selection.isEmpty ? "\(selection.count) selected" : "Trash" }
 
     private func endSelecting() {
         selecting = false
@@ -360,9 +362,9 @@ struct TrashView: View {
                 }
             }
             ForEach(state.list.rows) { row in trashRow(row, state) }
-            // Nothing listed to select, yet something in it: what doesn't open here, which Delete All takes.
+            // Nothing listed to select, yet something in it: what doesn't open here, which Empty Trash takes.
             if plan.going.isEmpty, state.emptying == nil, TrashWords.empties(plan, in: place) {
-                asking(Button("Delete All", role: .destructive) { confirmEmpty = true }.foregroundStyle(Alpine.danger), plan)
+                asking(Button("Empty Trash", role: .destructive) { confirmEmpty = true }.foregroundStyle(Alpine.danger), plan)
             }
         }
         .alpineRow() } header: {
@@ -373,8 +375,9 @@ struct TrashView: View {
         } }
         .alpineGrouped()
         .listStyle(.insetGrouped)
-        .navigationTitle("Trash")
-        .screenChrome(title: "Trash") { trashActions }
+        // How many are picked, in the title as Files says it, rather than squeezed between the bar's two words.
+        .navigationTitle(title)
+        .screenChrome(title: title) { trashActions }
         // While picking, Done ends it; Back would leave with a selection made.
         .navigationBarBackButtonHidden(selecting)
         .refreshable {
@@ -396,7 +399,9 @@ struct TrashView: View {
             opened = nil
             store.trashes[old]?.restoreProblem = nil
         }
-        .overlay(alignment: .bottom) { if selecting { selectionBar(state, plan) } }
+        // Selecting, the system's bottom bar takes the tab bar's place, as in Files' and Photos' Recently Deleted.
+        .toolbar(selecting ? .hidden : .automatic, for: .tabBar)
+        .toolbar { if selecting { selectionBar(state, plan) } }
         .alert(deleting.map { "Delete “\($0.item.name)” forever?" } ?? "", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button("Cancel", role: .cancel) { deleting = nil }
             Button("Delete forever", role: .destructive) {
@@ -528,7 +533,7 @@ struct TrashView: View {
     /* The button that empties the Trash, with what it asks first. */
     private func asking(_ button: some View, _ plan: EmptyTrashPlan) -> some View {
         button.confirmationDialog(TrashWords.emptyTitle(plan, in: place), isPresented: $confirmEmpty, titleVisibility: .visible) {
-            Button("Delete All", role: .destructive) {
+            Button("Empty Trash", role: .destructive) {
                 let place = place
                 endSelecting()
                 Task { await store.emptyTrash(in: place) }
@@ -539,23 +544,27 @@ struct TrashView: View {
     }
 
     /*
-     * The bar Files and Photos show in Recently Deleted: with nothing picked it acts on everything (Restore All,
-     * Delete All), with rows picked on those. Once acted on, select mode ends, as in Files, and the notice says how it went.
+     * The bar Files and Photos show in Recently Deleted, in the system's bottom bar: with nothing picked it acts on
+     * everything (Restore all, Empty Trash), with rows picked on those; the title says how many. Once acted on, select
+     * mode ends, as in Files, and the notice says how it went. Words, not icons: the web's and Android's.
      */
-    @ViewBuilder private func selectionBar(_ state: DriveStore.TrashState, _ plan: EmptyTrashPlan) -> some View {
+    @ToolbarContentBuilder private func selectionBar(_ state: DriveStore.TrashState, _ plan: EmptyTrashPlan) -> some ToolbarContent {
         let all = selection.isEmpty
         let picked = plan.going.filter { selection.contains($0.id) }
-        HStack(spacing: 18) {
-            if !all { Text("\(selection.count) selected").font(.footnote).foregroundStyle(Alpine.inkMuted) }
-            Spacer()
-            Button {
+        let off = plan.going.isEmpty || !state.working.isEmpty || state.emptying != nil
+        ToolbarItem(placement: .bottomBar) {
+            Button(all ? "Restore all" : "Restore") {
                 let place = place
                 endSelecting()
                 Task { await store.restore(all ? plan.going : picked, in: place) }
-            } label: { Label(all ? "Restore All" : "Restore", systemImage: "arrow.uturn.backward") }
-            asking(Button(role: .destructive) {
+            }
+            .disabled(off)
+        }
+        ToolbarSpacer(.flexible, placement: .bottomBar)
+        ToolbarItem(placement: .bottomBar) {
+            asking(Button(all ? "Empty Trash" : "Delete forever", role: .destructive) {
                 if all { confirmEmpty = true } else { confirmDelete = true }
-            } label: { Label(all ? "Delete All" : "Delete", systemImage: "trash.slash") }, plan)
+            }.tint(Alpine.danger), plan)
             // On the button, so iOS 26's popover points at it, not at the top of the list.
             .confirmationDialog(
                 selection.count == 1 ? "Delete this item forever?" : "Delete \(selection.count) items forever?",
@@ -569,13 +578,8 @@ struct TrashView: View {
             } message: {
                 Text(TrashWords.delete(picked, in: place))
             }
+            .disabled(off)
         }
-        .labelStyle(.titleAndIcon)
-        .font(.subheadline.weight(.medium))
-        .disabled(plan.going.isEmpty || !state.working.isEmpty || state.emptying != nil)
-        .padding(.horizontal, 20).padding(.vertical, 12)
-        .glassEffect(.regular, in: .capsule)
-        .padding(.horizontal, 16).padding(.bottom, 16)
     }
 }
 
