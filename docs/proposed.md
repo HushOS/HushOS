@@ -24,13 +24,13 @@ Open: file names on the home screen show what is private to anyone holding the p
 
 ### 7. Team plan
 
-One bill for the whole team, folders that belong to the team rather than to whoever made them, and one place to add and remove people. The pricing page's Business tab and the For teams page show it as "coming soon", with what teams can do today beside it and "Talk to us".
+One bill for the whole team, folders that belong to the team rather than to whoever made them, and one place to add and remove people. The pricing page's Business tab and the For teams page show it as "planned", with what teams can do today beside it and "Talk to us".
 
 Open: a new kind of workspace, admin roles, and handing over keys when someone leaves.
 
 ### 8. Desktop apps
 
-Listed under "Coming soon" on the For teams page. There is no plan behind it yet.
+Listed under "Planned" on the For teams page. There is no plan behind it yet.
 
 ## Shipped
 

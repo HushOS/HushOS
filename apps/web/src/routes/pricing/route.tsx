@@ -711,7 +711,7 @@ function Business() {
                     <span className="flex items-baseline gap-2 text-[17px] font-bold">
                         Team
                         <span className="text-[15px] font-semibold text-muted-foreground">
-                            · coming soon
+                            · planned
                         </span>
                     </span>
                     <span className="text-[28px] leading-tight font-extrabold tracking-[-0.025em] text-balance sm:text-[32px]">
