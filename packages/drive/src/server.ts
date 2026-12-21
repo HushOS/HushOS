@@ -512,11 +512,7 @@ const frozen = () =>
     );
 const notFound = () => new DriveError('not-found', 'This item no longer exists.', 404);
 const rotating = () =>
-    new DriveError(
-        'rotating',
-        'HushOS is finishing a key change for this folder. Try again in a moment.',
-        409,
-    );
+    new DriveError('rotating', 'This folder is being updated. Try again in a moment.', 409);
 /* Sharing is not offered in family folders (docs/groups-design.md 3.4); the repository refuses it. */
 const familySharing = () =>
     new DriveError(
