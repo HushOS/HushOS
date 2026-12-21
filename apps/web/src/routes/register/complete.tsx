@@ -15,16 +15,11 @@ import { forgetSession } from '@/lib/auth/session';
 import { cue } from '@/lib/platform/sounds';
 import { signOut as signOutOfBrowser } from '@/lib/auth/sign-out';
 
-const signupFields = z
-    .object({
-        name: z.string().trim().min(1, 'Enter your name.').max(100),
-        password: newPasswordValue,
-        confirmPassword: z.string(),
-    })
-    .refine((value) => value.password === value.confirmPassword, {
-        message: 'The passwords don’t match.',
-        path: ['confirmPassword'],
-    });
+/* One password field: Show is beside it, so it can be read back instead of typed twice. */
+const signupFields = z.object({
+    name: z.string().trim().min(1, 'Enter your name.').max(100),
+    password: newPasswordValue,
+});
 
 export const Route = createFileRoute('/register/complete')({
     loader: () => getCurrentEnrollment(),
@@ -98,7 +93,7 @@ function CompleteForm({ enrollment }: { enrollment: { email: string } }) {
     const [error, setError] = useState('');
     const [pending, setPending] = useState(false);
     const form = useForm({
-        defaultValues: { name: '', password: '', confirmPassword: '' },
+        defaultValues: { name: '', password: '' },
         validationLogic: revalidateLogic(),
         validators: { onDynamic: signupFields },
         onSubmit: async ({ value }) => {
@@ -109,7 +104,11 @@ function CompleteForm({ enrollment }: { enrollment: { email: string } }) {
                 // Kept, and busy, until the recovery step replaces the form.
                 cue('success');
                 router.options.context.queryClient.clear();
-                await router.navigate({ to: '/setup/recovery-key', replace: true });
+                await router.navigate({
+                    to: '/setup/recovery-key',
+                    search: { reason: 'signup' },
+                    replace: true,
+                });
             } catch (cause) {
                 cue('error');
                 setError(authError(cause));
@@ -121,7 +120,8 @@ function CompleteForm({ enrollment }: { enrollment: { email: string } }) {
     });
     return (
         <AuthLayout
-            title="Set up your account"
+            step={3}
+            title="Your name and password"
             art="READY"
             description={
                 <>
@@ -183,24 +183,6 @@ function CompleteForm({ enrollment }: { enrollment: { email: string } }) {
                                     />
                                 )}
                             </>
-                        )}
-                    </form.Field>
-                    <form.Field name="confirmPassword">
-                        {(field) => (
-                            <AuthInput
-                                label="Confirm password"
-                                id="confirmPassword"
-                                name={field.name}
-                                type="password"
-                                autoComplete="new-password"
-                                value={field.state.value}
-                                onChange={(event) => field.handleChange(event.target.value)}
-                                onBlur={field.handleBlur}
-                                errors={field.state.meta.errors}
-                                disabled={pending}
-                                required
-                                maxLength={PASSWORD_MAX_LENGTH}
-                            />
                         )}
                     </form.Field>
                     <AuthActions

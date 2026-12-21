@@ -2,7 +2,14 @@ import type { SessionUser } from '@hushos/auth/protocol';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { CopyIcon, DownloadIcon, PrinterIcon, QrCodeIcon } from 'lucide-react';
+import {
+    ChevronDownIcon,
+    CopyIcon,
+    DownloadIcon,
+    PencilLineIcon,
+    PrinterIcon,
+    QrCodeIcon,
+} from 'lucide-react';
 import { type ReactNode, useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { AuthLayout, AuthNote } from '@/components/auth/auth-layout';
@@ -13,7 +20,12 @@ import { Spinner } from '@/components/shared/motion';
 import { returnTarget } from '@/lib/auth/return-to';
 import { saveBlob } from '@/lib/platform/save-file';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { UnlockDevice } from '@/components/auth/unlock-device';
 import { authClient } from '@/lib/auth/auth-client';
 import { useAuthView } from '@/lib/auth/auth-view';
@@ -23,7 +35,8 @@ import { cue } from '@/lib/platform/sounds';
 import { copySecret } from '@/lib/platform/clipboard';
 import { phraseShownOnItsPage } from '@/lib/account/new-phrase';
 
-export type RecoveryReason = 'master-key' | 'recovery-key';
+/* What brought someone to their new words: sign-up's last step, or a key replaced in settings. */
+export type RecoveryReason = 'signup' | 'master-key' | 'recovery-key';
 
 /*
  * The phrase is a query: one attempt per account, credential and lock, asked
@@ -118,11 +131,16 @@ export function RecoveryPhrase({
         loadError,
     } = useRecoveryBackup(user);
     const [error, setError] = useState('');
-    const [savedAt, setSavedAt] = useState<number | null>(null);
-    const saved = savedAt === lockRevision;
+    // How the words were kept, for this unlock only: as a kit, or by hand, which is checked. A
+    // kit downloaded or printed stays the answer whatever else is pressed after it.
+    const [kept, setKept] = useState<{ how: 'kit' | 'words'; at: number } | null>(null);
+    const saved = kept?.at === lockRevision ? kept.how : null;
+    const keep = (how: 'kit' | 'words') =>
+        setKept({ how: saved === 'kit' ? 'kit' : how, at: lockRevision });
+    const qr = useQrOpen();
     const [copied, setCopied] = useState(false);
     const [pending, setPending] = useState(false);
-    /* After the kit, three words picked back out of it, before the first save is confirmed. */
+    /* Words kept by hand: three of them picked back out, before the first save is confirmed. */
     const [checking, setChecking] = useState(false);
     useEffect(() => {
         if (!copied) return;
@@ -136,6 +154,7 @@ export function RecoveryPhrase({
             await copySecret(backup.phrase);
             cue('success', { volume: 0.4 });
             setCopied(true);
+            keep('words');
         } catch {
             cue('error');
             setError('Copying isn’t available here. Download the kit instead.');
@@ -145,6 +164,14 @@ export function RecoveryPhrase({
         if (!backup) return;
         downloadKit(user, backup);
         setError('');
+        keep('kit');
+    }
+    // The page stays as it is: leaving it would blank the sheet some browsers are still drawing,
+    // and nothing says whether a print was cancelled. Continue is the person's own word for it.
+    function print() {
+        window.print();
+        setError('');
+        keep('kit');
     }
     async function finish() {
         if (!backup || (!backup.confirmed && !saved)) return;
@@ -175,11 +202,13 @@ export function RecoveryPhrase({
                 error={error}
                 onBack={() => setChecking(false)}
                 onDone={() => void finish()}
+                step={reason === 'signup' ? 4 : undefined}
             />
         );
     return (
         <AuthLayout
             wide
+            step={reason === 'signup' ? 4 : undefined}
             title={fresh ? 'Your new recovery phrase' : 'Save your recovery kit'}
             art="24"
             description="These 24 words get you back in if you forget your password. HushOS can’t recover them for you."
@@ -196,49 +225,66 @@ export function RecoveryPhrase({
                     {error && <AuthNote tone="danger">{error}</AuthNote>}
                     <PhraseGrid phrase={backup.phrase} />
                     <KitSheet email={user.email} phrase={backup.phrase} />
-                    <PhraseQr phrase={backup.phrase}>
-                        <Button variant="outline" onClick={download}>
-                            <DownloadIcon />
-                            Download kit
-                        </Button>
-                        <Button variant="outline" onClick={() => window.print()}>
-                            <PrinterIcon />
-                            Print
-                        </Button>
-                        <Button variant="ghost" onClick={() => void copy()}>
-                            <CopyIcon />
-                            {copied ? 'Copied' : 'Copy words'}
-                        </Button>
-                    </PhraseQr>
+                    <div className="flex flex-col gap-3">
+                        <div className="flex flex-wrap gap-2">
+                            {/* One blue button: Download, until the words are kept and Continue takes it. */}
+                            <Button
+                                variant={saved || confirmed ? 'outline' : 'default'}
+                                onClick={download}
+                            >
+                                <DownloadIcon />
+                                Download kit
+                            </Button>
+                            <Button variant="outline" onClick={print}>
+                                <PrinterIcon />
+                                Print
+                            </Button>
+                            <DropdownMenu>
+                                <DropdownMenuTrigger
+                                    render={<Button variant="ghost" className="sm:ml-auto" />}
+                                >
+                                    <span aria-live="polite">
+                                        {copied ? 'Copied' : 'Other ways'}
+                                    </span>
+                                    <ChevronDownIcon />
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-56">
+                                    <DropdownMenuItem onClick={() => void copy()}>
+                                        <CopyIcon />
+                                        Copy words
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
+                                        onClick={() => {
+                                            if (!qr.open) keep('words');
+                                            qr.setOpen(!qr.open);
+                                        }}
+                                    >
+                                        <QrCodeIcon />
+                                        {qr.open ? 'Hide QR code' : 'Show QR code'}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem onClick={() => keep('words')}>
+                                        <PencilLineIcon />
+                                        I’ll write them down
+                                    </DropdownMenuItem>
+                                </DropdownMenuContent>
+                            </DropdownMenu>
+                        </div>
+                        {qr.open && <QrPanel phrase={backup.phrase} />}
+                    </div>
                     {!confirmed || setup ? (
-                        <>
-                            {!confirmed && (
-                                <label
-                                    htmlFor="saved"
-                                    className="flex cursor-pointer items-start gap-2.5 border-t border-rule pt-4 text-sm leading-snug"
-                                >
-                                    <Checkbox
-                                        id="saved"
-                                        checked={saved}
-                                        onCheckedChange={(value) =>
-                                            setSavedAt(value === true ? lockRevision : null)
-                                        }
-                                        className="mt-px"
-                                    />
-                                    I’ve saved my kit or written the words down, somewhere private.
-                                </label>
-                            )}
-                            <div className="flex justify-end">
-                                <Button
-                                    size="lg"
-                                    className="max-sm:w-full"
-                                    disabled={(!confirmed && !saved) || pending}
-                                    onClick={() => (confirmed ? void finish() : setChecking(true))}
-                                >
-                                    {pending ? 'Opening HushOS…' : 'Continue'}
-                                </Button>
-                            </div>
-                        </>
+                        <div className="flex justify-end border-t border-rule pt-4">
+                            <Button
+                                size="lg"
+                                variant={saved || confirmed ? 'default' : 'outline'}
+                                className="max-sm:w-full"
+                                disabled={(!confirmed && !saved) || pending}
+                                onClick={() =>
+                                    confirmed || saved === 'kit' ? void finish() : setChecking(true)
+                                }
+                            >
+                                {pending ? 'Opening HushOS…' : 'Continue'}
+                            </Button>
+                        </div>
                     ) : null}
                 </div>
             ) : !backup && (error || loadError) && unlockedUserId !== user.id ? (
@@ -270,17 +316,8 @@ export function RecoveryPhrase({
  * that sees it. Square modules, as on paper; it is the one code that has to scan.
  */
 export function PhraseQr({ phrase, children }: { phrase: string; children: ReactNode }) {
-    const [open, setOpen] = useState(false);
+    const { open, setOpen } = useQrOpen();
     const panel = useId();
-    // Hidden again when the tab is, so a tab left open never shows it in a later screen share.
-    useEffect(() => {
-        if (!open) return;
-        const hide = () => {
-            if (document.visibilityState === 'hidden') setOpen(false);
-        };
-        document.addEventListener('visibilitychange', hide);
-        return () => document.removeEventListener('visibilitychange', hide);
-    }, [open]);
     // The kit's other actions come first, in one row with this toggle; the code opens under them.
     return (
         <div className="flex flex-col gap-3">
@@ -290,28 +327,43 @@ export function PhraseQr({ phrase, children }: { phrase: string; children: React
                     variant="ghost"
                     aria-expanded={open}
                     aria-controls={panel}
-                    onClick={() => setOpen((value) => !value)}
+                    onClick={() => setOpen(!open)}
                 >
                     <QrCodeIcon />
                     {open ? 'Hide QR code' : 'Show QR code'}
                 </Button>
             </div>
-            {open && (
-                <div
-                    id={panel}
-                    className="flex w-fit flex-col items-center gap-2 rounded-xl bg-muted p-4"
-                >
-                    {/* White under the code in either theme, so a camera reads it. */}
-                    <div className="rounded-md bg-white p-2">
-                        {/* Three whole pixels a module (about 200 to 240px for 24 words), so a phone camera reads it off a screen. */}
-                        <QrCode value={phrase} cell={3} title="Recovery phrase" kind="recovery" />
-                    </div>
-                    <p className="max-w-[20rem] text-center text-[13px] text-muted-foreground">
-                        To recover in the HushOS app, scan this when it asks for your kit. Like the
-                        words, it opens your account for anyone who can also get into your email.
-                    </p>
-                </div>
-            )}
+            {open && <QrPanel id={panel} phrase={phrase} />}
+        </div>
+    );
+}
+
+/* Whether the code shows. Hidden again when the tab is, so a tab left open never shows it in a later screen share. */
+function useQrOpen() {
+    const [open, setOpen] = useState(false);
+    useEffect(() => {
+        if (!open) return;
+        const hide = () => {
+            if (document.visibilityState === 'hidden') setOpen(false);
+        };
+        document.addEventListener('visibilitychange', hide);
+        return () => document.removeEventListener('visibilitychange', hide);
+    }, [open]);
+    return { open, setOpen };
+}
+
+function QrPanel({ id, phrase }: { id?: string; phrase: string }) {
+    return (
+        <div id={id} className="flex w-fit flex-col items-center gap-2 rounded-xl bg-muted p-4">
+            {/* White under the code in either theme, so a camera reads it. */}
+            <div className="rounded-md bg-white p-2">
+                {/* Three whole pixels a module (about 200 to 240px for 24 words), so a phone camera reads it off a screen. */}
+                <QrCode value={phrase} cell={3} title="Recovery phrase" kind="recovery" />
+            </div>
+            <p className="max-w-[20rem] text-center text-[13px] text-muted-foreground">
+                To recover in the HushOS app, scan this when it asks for your kit. Like the words,
+                it opens your account for anyone who can also get into your email.
+            </p>
         </div>
     );
 }
@@ -423,9 +475,12 @@ function CheckWords({
     phrase,
     pending,
     error,
+    step,
     onBack,
     onDone,
 }: {
+    /* Sign-up's bar stays at its last step. */
+    step?: 4;
     phrase: string;
     pending: boolean;
     error: string;
@@ -439,6 +494,7 @@ function CheckWords({
     const done = questions.every((question) => right(question.position));
     return (
         <AuthLayout
+            step={step}
             art="CHECK"
             title="Check you saved it"
             description="Pick the missing words from your kit."
@@ -455,7 +511,7 @@ function CheckWords({
                         <legend className="mb-1.5 text-[13px] font-semibold">
                             Word {question.position}
                         </legend>
-                        <div className="flex gap-1 rounded-md bg-muted p-1">
+                        <div className="flex gap-1.5 sm:gap-2">
                             {question.options.map((word) => (
                                 <button
                                     key={word}
@@ -468,13 +524,14 @@ function CheckWords({
                                         }))
                                     }
                                     className={cn(
-                                        'h-9 min-w-0 flex-1 cursor-pointer rounded-sm font-mono text-sm outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring',
+                                        'h-11 min-w-0 flex-1 cursor-pointer rounded-md border border-input bg-card font-mono text-[13px] outline-none sm:text-sm focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring',
+                                        pick !== word && 'hover:bg-hover',
                                         pick === word &&
                                             !wrong &&
-                                            'bg-card font-semibold text-primary shadow-sm ring-1 ring-primary',
+                                            'border-primary bg-highlight font-semibold text-primary ring-1 ring-primary',
                                         pick === word &&
                                             wrong &&
-                                            'bg-destructive-soft font-semibold text-destructive ring-1 ring-destructive',
+                                            'border-destructive bg-destructive-soft font-semibold text-destructive ring-1 ring-destructive',
                                     )}
                                 >
                                     {word}

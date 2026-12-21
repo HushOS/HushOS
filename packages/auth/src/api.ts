@@ -312,7 +312,14 @@ export interface AuthApi {
         purpose: 'register' | 'recover',
         email: string,
         intent?: SignupIntent,
-    ): Promise<{ message: string }>;
+        /* `handle`: this tab's half of the code in a sign-up's email; none, and the link is the way. */
+    ): Promise<{ message: string; handle?: string }>;
+    /* The code from a sign-up's email, with the handle this tab was given for it. */
+    verifySignupCode(input: {
+        email: string;
+        handle: string;
+        code: string;
+    }): Promise<{ enrollment: Enrollment & { purpose: string } }>;
     verifyEmail(token: string): Promise<{ enrollment: Enrollment & { purpose: string } }>;
     enrollment(purpose: 'register' | 'recover'): Promise<{ enrollment: Enrollment | null }>;
     registerStart(input: { registrationRequest: string }): Promise<RegistrationChallenge>;

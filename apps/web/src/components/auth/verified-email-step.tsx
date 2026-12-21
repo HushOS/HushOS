@@ -77,13 +77,17 @@ export function VerifiedEmailStep({
             }
             description={
                 !error
-                    ? 'This page needs the link we emailed you. It works once, for 30 minutes.'
+                    ? purpose === 'register'
+                        ? 'This page needs the code or the link we emailed you. They work once, for 30 minutes.'
+                        : 'This page needs the link we emailed you. It works once, for 30 minutes.'
                     : otherFlow
                       ? purpose === 'register'
-                          ? 'It resets a password rather than creating an account. Open the newest email, or ask for a new link here.'
+                          ? 'It resets a password rather than creating an account. Open the newest email, or ask for a new one here.'
                           : 'It creates an account rather than resetting a password. Open the newest email, or ask for a new link here.'
                       : expired
-                        ? 'Links work once, for 30 minutes. Send yourself a new one and open the newest email.'
+                        ? purpose === 'register'
+                            ? 'Links work once, for 30 minutes. Send yourself a new email and use the newest one.'
+                            : 'Links work once, for 30 minutes. Send yourself a new one and open the newest email.'
                         : error
             }
         >
@@ -93,7 +97,7 @@ export function VerifiedEmailStep({
                         to={purpose === 'register' ? '/register' : '/recover'}
                         className={buttonVariants({ size: 'lg' })}
                     >
-                        Send a new link
+                        {purpose === 'register' ? 'Send a new email' : 'Send a new link'}
                     </Link>
                 }
             />

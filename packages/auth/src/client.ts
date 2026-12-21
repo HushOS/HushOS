@@ -1292,6 +1292,8 @@ export function createAuthClient(
             intent?: SignupIntent,
         ) => api.requestEmail(purpose, email, intent),
         verifyEmail: (token: string) => api.verifyEmail(token),
+        verifySignupCode: (input: { email: string; handle: string; code: string }) =>
+            api.verifySignupCode(input),
         enrollment: (purpose: 'register' | 'recover' = 'register') => api.enrollment(purpose),
         deleteAccount: (password: string, twoStep?: StepInput) =>
             exclusive(async () => {

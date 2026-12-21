@@ -4,7 +4,7 @@ import { planTierName } from '@hushos/billing/protocol';
 import { revalidateLogic, useForm } from '@tanstack/react-form';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
-import { useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { z } from 'zod';
 import { AuthInput } from '@/components/auth/auth-input';
 import {
@@ -14,16 +14,9 @@ import {
     AuthNote,
     authLink,
 } from '@/components/auth/auth-layout';
-import { ConsentField } from '@/components/auth/consent-field';
-import {
-    Accordion,
-    AccordionContent,
-    AccordionItem,
-    AccordionTrigger,
-} from '@/components/ui/accordion';
 import { Button } from '@/components/ui/button';
 import { authClient } from '@/lib/auth/auth-client';
-import { agreeValue, authError, emailValue } from '@/lib/platform/form';
+import { authError, emailValue } from '@/lib/platform/form';
 import { getOfferLandingServerFn, getReferralLandingServerFn } from '@/lib/billing/growth';
 import { pickCurrency, type LocaleHint } from '@/lib/billing/currency';
 import { familySignupCurrency } from '@/lib/families/family-signup';
@@ -45,13 +38,31 @@ import { readSent, rememberSent, subscribeSent } from '@/lib/auth/link-sent';
 import { cue } from '@/lib/platform/sounds';
 
 /*
- * The first step of signing up and of resetting a password: an email, and a
- * link sent to it. The address is kept for this tab only, so "Check your
- * inbox" can name it and send another link; it never goes in the URL, and it
- * goes once the link is used or someone signs out (lib/auth/link-sent.ts).
+ * The first step of signing up and of resetting a password: an email address,
+ * and an email sent to it: a code and a link to sign up (code-step.tsx), a link
+ * alone to reset. The address is kept for this tab only, so the next page can
+ * name it and send another; it never goes in the URL, and it goes once the
+ * email is used or someone signs out (lib/auth/link-sent.ts).
  */
 
-type Sent = { email: string; purpose: 'register' | 'recover'; intent?: SignupIntent };
+type Sent = {
+    email: string;
+    purpose: 'register' | 'recover';
+    intent?: SignupIntent;
+    /* This tab's half of the emailed code; without it, only the link will do. */
+    handle?: string;
+};
+
+/* What this tab last sent for `purpose`: null on the server, and where nothing is kept. */
+export function useSent(purpose: Sent['purpose']): Sent | null {
+    const raw = useSyncExternalStore(subscribeSent, readSent, () => null);
+    try {
+        const parsed = raw ? (JSON.parse(raw) as Sent) : null;
+        return parsed?.purpose === purpose ? parsed : null;
+    } catch {
+        return null;
+    }
+}
 
 export function EmailStep({
     purpose,
@@ -63,22 +74,25 @@ export function EmailStep({
     const router = useRouter();
     const [error, setError] = useState('');
     const [pending, setPending] = useState(false);
-    // The code sits behind "Have a code?", so it never reads as a password or a sign-in code; it
-    // is open when a link filled one in, and opens whenever the code is what stops the form.
+    // The invite code sits behind "I have an invite code", so it never reads as a password or as
+    // the emailed code; it is open when a link filled one in, and opens whenever it is what stops
+    // the form. Opened by a press, the cursor goes to it.
     const [codeOpen, setCodeOpen] = useState(Boolean(intent?.referral));
+    const inviteCode = useRef<HTMLDivElement>(null);
+    const [codeAsked, setCodeAsked] = useState(false);
+    useEffect(() => {
+        if (codeAsked) inviteCode.current?.querySelector('input')?.focus();
+    }, [codeAsked]);
     const codeValue = z
         .string()
         .trim()
         .regex(/^[A-Za-z0-9_-]{0,64}$/, 'A code is letters, digits, dashes and underscores.');
     const form = useForm({
         // A code from an invite link or a creator's page is filled in; anyone can type one.
-        defaultValues: { email: '', agree: false, code: intent?.referral ?? '' },
+        defaultValues: { email: '', code: intent?.referral ?? '' },
         validationLogic: revalidateLogic(),
         validators: {
-            onDynamic:
-                purpose === 'register'
-                    ? z.object({ email: emailValue, agree: agreeValue, code: codeValue })
-                    : z.object({ email: emailValue, agree: z.boolean(), code: codeValue }),
+            onDynamic: z.object({ email: emailValue, code: codeValue }),
         },
         onSubmitInvalid: ({ formApi }) => {
             if (formApi.getFieldMeta('code')?.errors.length) setCodeOpen(true);
@@ -111,9 +125,9 @@ export function EmailStep({
                     signup = { ...intent, referral: code, source: 'referral' };
                 }
                 const email = value.email.trim();
-                await authClient.requestEmail(email, purpose, signup);
-                rememberSent({ email, purpose, intent: signup });
-                // Kept, and busy, until the check-your-email page replaces the form.
+                const { handle } = await authClient.requestEmail(email, purpose, signup);
+                rememberSent({ email, purpose, intent: signup, handle });
+                // Kept, and busy, until the next page replaces the form.
                 cue('success');
                 await router.navigate({
                     to: purpose === 'register' ? '/register/check-email' : '/recover/check-email',
@@ -129,11 +143,12 @@ export function EmailStep({
     const register = purpose === 'register';
     return (
         <AuthLayout
+            step={register ? 1 : undefined}
             title={register ? 'Create your account' : 'Reset your password'}
             art={register ? 'START' : 'RESET'}
             description={
                 register
-                    ? 'We’ll email you a link to confirm it’s you.'
+                    ? 'We’ll email you a code to confirm it’s you.'
                     : 'You’ll need your recovery kit, or the 24 words on it. We’ll email you a link to start.'
             }
             footer={
@@ -185,82 +200,86 @@ export function EmailStep({
                         )}
                     </form.Field>
                     {register && (
-                        <Accordion
-                            value={codeOpen ? ['code'] : []}
-                            onValueChange={(open) => setCodeOpen(open.includes('code'))}
-                        >
-                            <AccordionItem value="code">
-                                <AccordionTrigger className="justify-start gap-1.5 py-1 font-normal text-foreground **:data-[slot=accordion-trigger-icon]:ml-0">
-                                    Have a code?
-                                </AccordionTrigger>
-                                <AccordionContent keepMounted className="pt-2 pb-0">
-                                    <form.Field name="code">
-                                        {(field) => (
-                                            <AuthInput
-                                                label="Code"
-                                                optional
-                                                hint="From a friend or an offer. A friend’s code gives you both more space."
-                                                id="code"
-                                                name={field.name}
-                                                type="text"
-                                                autoComplete="off"
-                                                autoCapitalize="none"
-                                                spellCheck={false}
-                                                placeholder="k7m2p4qz"
-                                                className="font-mono"
-                                                value={field.state.value}
-                                                onChange={(event) =>
-                                                    field.handleChange(event.target.value)
-                                                }
-                                                onBlur={field.handleBlur}
-                                                errors={field.state.meta.errors}
-                                                disabled={pending}
-                                                maxLength={64}
-                                                data-1p-ignore
-                                                data-lpignore="true"
-                                            />
-                                        )}
-                                    </form.Field>
-                                </AccordionContent>
-                            </AccordionItem>
-                        </Accordion>
-                    )}
-                    {register && (
-                        <form.Field name="agree">
-                            {(field) => (
-                                <ConsentField
-                                    checked={field.state.value}
-                                    onChange={field.handleChange}
-                                    onBlur={field.handleBlur}
-                                    errors={field.state.meta.errors}
-                                    disabled={pending}
-                                />
-                            )}
-                        </form.Field>
+                        // Hidden, not gone, while closed: a code typed and put away still counts.
+                        <div ref={inviteCode} id="invite-code-field" hidden={!codeOpen}>
+                            <form.Field name="code">
+                                {(field) => (
+                                    <AuthInput
+                                        label="Invite code"
+                                        optional
+                                        hint="From a friend or an offer. A friend’s code gives you both more space."
+                                        id="code"
+                                        name={field.name}
+                                        type="text"
+                                        autoComplete="off"
+                                        autoCapitalize="none"
+                                        spellCheck={false}
+                                        placeholder="k7m2p4qz"
+                                        className="font-mono"
+                                        value={field.state.value}
+                                        onChange={(event) => field.handleChange(event.target.value)}
+                                        onBlur={field.handleBlur}
+                                        errors={field.state.meta.errors}
+                                        disabled={pending}
+                                        maxLength={64}
+                                        data-1p-ignore
+                                        data-lpignore="true"
+                                    />
+                                )}
+                            </form.Field>
+                        </div>
                     )}
                     <AuthActions
                         action={
                             <Button size="lg" type="submit" disabled={pending}>
-                                {pending ? 'Sending…' : 'Send link'}
+                                {pending ? 'Sending…' : register ? 'Continue' : 'Send link'}
                             </Button>
                         }
                     />
+                    {register && (
+                        <div className="flex flex-col items-start gap-3 text-[13px] text-muted-foreground">
+                            <p>
+                                By continuing you agree to the{' '}
+                                <Link to="/terms" target="_blank" className={policyLink}>
+                                    Terms
+                                </Link>{' '}
+                                and{' '}
+                                <Link to="/privacy" target="_blank" className={policyLink}>
+                                    Privacy Policy
+                                </Link>
+                                .
+                            </p>
+                            <button
+                                type="button"
+                                aria-expanded={codeOpen}
+                                aria-controls="invite-code-field"
+                                onClick={() => {
+                                    setCodeOpen(!codeOpen);
+                                    setCodeAsked(!codeOpen);
+                                }}
+                                className={`cursor-pointer ${policyLink}`}
+                            >
+                                I have an invite code
+                            </button>
+                        </div>
+                    )}
                 </AuthFields>
             </form>
         </AuthLayout>
     );
 }
 
-export function CheckEmailStep({ purpose }: { purpose: 'register' | 'recover' }) {
+/* The inbox page, for an email whose link is the way on. */
+export function CheckEmailStep({
+    purpose,
+    note = '',
+}: {
+    purpose: 'register' | 'recover';
+    /* Why the link, when a code was asked for a moment ago. */
+    note?: string;
+}) {
     // Rendered on the server without storage; the address arrives once the page hydrates.
-    const raw = useSyncExternalStore(subscribeSent, readSent, () => null);
-    let sent: Sent | null = null;
-    try {
-        const parsed = raw ? (JSON.parse(raw) as Sent) : null;
-        sent = parsed?.purpose === purpose ? parsed : null;
-    } catch {
-        sent = null;
-    }
+    const sent = useSent(purpose);
     const [resent, setResent] = useState(false);
     const [pending, setPending] = useState(false);
     const [error, setError] = useState('');
@@ -269,9 +288,11 @@ export function CheckEmailStep({ purpose }: { purpose: 'register' | 'recover' })
         setPending(true);
         setError('');
         try {
-            await authClient.requestEmail(sent.email, sent.purpose, sent.intent);
+            const { handle } = await authClient.requestEmail(sent.email, sent.purpose, sent.intent);
             cue('success');
             setResent(true);
+            // Codes are open again: the page that asked for the link becomes the one for the code.
+            if (handle) rememberSent({ ...sent, handle });
         } catch (cause) {
             cue('error');
             setError(authError(cause));
@@ -281,6 +302,7 @@ export function CheckEmailStep({ purpose }: { purpose: 'register' | 'recover' })
     }
     return (
         <AuthLayout
+            step={purpose === 'register' ? 2 : undefined}
             title="Check your inbox"
             art="MAIL"
             description={
@@ -296,6 +318,7 @@ export function CheckEmailStep({ purpose }: { purpose: 'register' | 'recover' })
                 </>
             }
         >
+            {note && !resent && !error && <AuthNote tone="info">{note}</AuthNote>}
             {resent && sent && <AuthNote tone="success">New link sent to {sent.email}.</AuthNote>}
             {error && <AuthNote tone="danger">{error}</AuthNote>}
             <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
@@ -320,6 +343,9 @@ export function CheckEmailStep({ purpose }: { purpose: 'register' | 'recover' })
         </AuthLayout>
     );
 }
+
+/* A link in the small print, in its own size. */
+const policyLink = 'font-semibold text-foreground underline underline-offset-2 hover:text-primary';
 
 /*
  * The plan picked on the pricing page, said once at the top of sign-up: what it
