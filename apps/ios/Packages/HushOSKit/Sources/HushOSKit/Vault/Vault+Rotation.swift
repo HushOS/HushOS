@@ -395,14 +395,14 @@ extension Vault {
         let trusted: TrustedSigners
         do { trusted = try await signers() } catch { throw RotationError.untrusted }
         // Whether a change of this item runs already: one started before a stop may have given its key to the person stopped.
-        let runningBefore = try? await api.workspace().rotation
+        // Without an answer it may, so the change started below answers for no stop but by its top sealed here.
+        let standing = Set(owed(root).map(\.token))
+        let look = standing.isEmpty ? nil : try? await api.workspace()
         let started: RotationView?
         do { started = try await api.startRotation(workspaceId: root.workspaceId, nodeId: root.id) } catch DriveAPIError.notFound {
             throw RotationItemGone()
         } catch DriveAPIError.rotating { started = nil }
-        if let started, runningBefore.map({ $0.nodeId.lowercased() != root.id.lowercased() || $0.targetEpoch != started.targetEpoch }) ?? true {
-            startedAfresh[Self.change(root, started.targetEpoch)] = Set(owed(root).map(\.token))
-        }
+        if let started, let look, !Self.runs(root, started.targetEpoch, look) { startedAfresh[Self.change(root, started.targetEpoch)] = standing }
         guard let started else {
             guard let other = try await api.workspace().rotation, other.nodeId.lowercased() != root.id, other.nodeId != finished else { throw RotationError.blocked }
             do {
@@ -422,11 +422,13 @@ extension Vault {
             return walked
         } catch let error where Self.mayHaveEnded(error) {
             // Refused as no key change running (404), or no answer at all: another device (the web, say) may have walked this one
-            // to its end meanwhile. Asked again; ended there, it is ended here too. It answers for the stops before it only if it
-            // was started after them, with none of this item's running: else whoever began it may have read the share stopped.
-            guard let view = try? await api.workspace() else { throw error }
-            if let running = view.rotation, running.nodeId.lowercased() == root.id.lowercased(), running.targetEpoch == started.targetEpoch { throw error }
-            if let before = startedAfresh.removeValue(forKey: Self.change(root, started.targetEpoch)) { rotationsOwed.remove(before) }
+            // to its end meanwhile (the server ends one only once every item under it has its key). Asked again; ended there, it is
+            // ended here too. It answers for the stops whose top was sealed here, and for those before it if it was started after
+            // them, with none of this item's running: else whoever began it may have read the share stopped.
+            guard let view = try? await api.workspace(), view.workspaceId.lowercased() == root.workspaceId.lowercased(),
+                  !Self.runs(root, started.targetEpoch, view) else { throw error }
+            let afresh = startedAfresh.removeValue(forKey: Self.change(root, started.targetEpoch)) ?? []
+            rotationsOwed.remove(afresh.union(owed(root).filter { $0.epoch == started.targetEpoch }.map(\.token)))
             // Envelopes changed under it elsewhere: its top is read again from the server, no key from before the change is kept
             // for it, and the next sync brings the rest as the server has them now.
             let ws = root.workspaceId.lowercased()
@@ -438,6 +440,11 @@ extension Vault {
     }
 
     private static func change(_ root: RekeyRoot, _ target: UInt64) -> String { "\(root.workspaceId.lowercased())/\(root.id.lowercased())/\(target)" }
+
+    /* Whether the drive as the server showed it runs the change of `root` to `target`. */
+    private static func runs(_ root: RekeyRoot, _ target: UInt64, _ view: WorkspaceView) -> Bool {
+        view.rotation.map { $0.nodeId.lowercased() == root.id.lowercased() && $0.targetEpoch == target } ?? false
+    }
 
     /* A batch or a look that says nothing of the change itself: the route's 404 (no change running), or no answer. */
     static func mayHaveEnded(_ error: Error) -> Bool {

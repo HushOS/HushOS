@@ -521,7 +521,7 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
     } catch (error: Exception) {
         // Refused as no key change running (404), or no answer at all: another device (the web, say) may have walked this one to
         // its end meanwhile. Asked again; ended there, it is ended here too, and owed no more. Still running, it stops as before.
-        if ((error !is NotFound && error !is Unreachable) || !endedElsewhere(rootId, target)) throw error
+        if ((error !is NotFound && error !is Unreachable) || !endedElsewhere(ws, rootId, target)) throw error
     }
     // Envelopes changed under every folder: what this device listed is stale.
     nodes.forgetRows()
@@ -532,9 +532,11 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
 
 /*
  * Whether the server no longer runs the change from `rootId` to `target`: it holds one change a drive at a time, and ends one
- * only once every node under it has its key. Unanswered, it is taken as still running.
+ * only once every node under it has its key. Unanswered, or in a drive that isn't this account's (the server is asked about
+ * this one alone), it is taken as still running.
  */
-private fun Vault.endedElsewhere(rootId: String, target: ULong): Boolean {
+private fun Vault.endedElsewhere(ws: String, rootId: String, target: ULong): Boolean {
+    if (!ws.equals(workspaceId, ignoreCase = true)) return false
     val running = try { api.runningRotation() } catch (_: Exception) { return false }
     return running == null || !running.first.equals(rootId, ignoreCase = true) || running.second != target
 }

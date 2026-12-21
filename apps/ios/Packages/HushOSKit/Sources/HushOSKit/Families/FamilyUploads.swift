@@ -128,7 +128,7 @@ public struct FamilyUploads: Sendable {
      */
     public func seal(_ upload: inout FamilyUpload, in directory: URL, thumbnail: Data?,
                      waiting: @escaping @Sendable (Date) -> Void = { _ in }) async -> FamilyUploadStep {
-        let began = Began(upload.keyChangeSince)
+        let began = KeyChangeWait.Began(upload.keyChangeSince)
         do {
             // The folder looked up under the keys the family's member list gives now; a key change this process hasn't
             // followed yet (a folder served under a key it doesn't hold) is the same wait as sealing's.
@@ -248,12 +248,4 @@ public struct FamilyUploads: Sendable {
     }
 
     private func remove(_ directory: URL) { try? FileManager.default.removeItem(at: directory) }
-
-    private final class Began: @unchecked Sendable {
-        private let lock = NSLock()
-        private var date: Date?
-        init(_ date: Date?) { self.date = date }
-        func set(_ value: Date) { lock.withLock { if date == nil { date = value } } }
-        var value: Date? { lock.withLock { date } }
-    }
 }

@@ -106,6 +106,15 @@ public enum KeyChangeWait {
         return false
     }
 
+    /* When an upload began waiting, as the closures of its wait tell it: the first word stands. */
+    final class Began: @unchecked Sendable {
+        private let lock = NSLock()
+        private var date: Date?
+        init(_ date: Date?) { self.date = date }
+        func set(_ value: Date) { lock.withLock { if date == nil { date = value } } }
+        var value: Date? { lock.withLock { date } }
+    }
+
     /* How an upload waits: when it began waiting (the queue keeps it across launches), the pause between looks, and who is told. */
     public struct Policy: Sendable {
         public var since: Date?

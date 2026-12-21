@@ -142,6 +142,60 @@ extension OnFakeDrive {
         #expect(await vault.keyChangesOwed().isEmpty)
     }
 
+    /*
+     * As above, but the look at whether a change runs already got no answer: what isn't known counts as begun before the stop.
+     * Fails if a lost answer is taken for none running, and the person stopped keeps keys that still open the folder.
+     */
+    @Test func aKeyChangeMaybeBegunBeforeTheStopIsFollowedByAnother() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        server.locked { server.startedElsewhere(server.a) }
+        _ = await vault.rotationsOwed.add(server.a, in: server.workspace)
+        let (looks, sent) = (Tally(), Tally())
+        server.intercept = { method, parts, _ in
+            if method == "GET", parts.last == "workspace", looks.count == 0 {
+                looks.add()
+                throw URLError(.timedOut)
+            }
+            guard method == "POST", parts.suffix(2) == ["rotation", "nodes"], sent.count == 0 else { return nil }
+            sent.add()
+            try server.locked { try server.finishedElsewhere(server.a) }
+            return (404, ["code": "not-found", "message": "No key change is running."])
+        }
+        _ = await vault.changeKeys(of: try #require(await vault.keyChangesOwed().first))
+        #expect(looks.count == 1 && sent.count == 1)
+        #expect(server.nodes[server.a]?.keyEpoch == 3 && server.nodes[server.f]?.keyEpoch == 3, "no change of its own followed")
+        #expect(await vault.keyChangesOwed().isEmpty)
+    }
+
+    /*
+     * A change begun before the stop whose top this phone sealed after it, finished by another device: the key given out is
+     * one the person stopped never had, so it answers for the stop. Fails if every key is changed once more for nothing.
+     */
+    @Test func aKeyChangeWhoseTopWasSealedHereAndEndedElsewhereIsOwedNoMore() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        server.locked { server.startedElsewhere(server.a) }
+        _ = await vault.rotationsOwed.add(server.a, in: server.workspace)
+        let sent = Tally()
+        server.intercept = { method, parts, _ in
+            guard method == "POST", parts.suffix(2) == ["rotation", "nodes"] else { return nil }
+            sent.add()
+            // The first batch, the top, lands; the next finds the change over.
+            guard sent.count == 2 else { return nil }
+            try server.locked { try server.finishedElsewhere(server.a) }
+            return (404, ["code": "not-found", "message": "No key change is running."])
+        }
+        _ = await vault.changeKeys(of: try #require(await vault.keyChangesOwed().first))
+        #expect(sent.count == 2)
+        #expect(await vault.keyChangesOwed().isEmpty)
+        #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[server.f]?.keyEpoch == 2, "a new change was started")
+    }
+
     /* The answer lost while the change still runs: it stays owed, for the next launch. Fails if no answer is taken for an end. */
     @Test func aKeyChangeStillRunningAfterNoAnswerStaysOwed() async throws {
         let feed = try FeedServer()

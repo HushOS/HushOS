@@ -1461,6 +1461,32 @@ extension Vault {
         }
     }
 
+    /* What one look at a queued upload came to: sealed, or waiting for a key change since then. */
+    public enum QueuedSeal: Sendable {
+        case sealed(SealedUpload)
+        case waits(since: Date)
+    }
+
+    /*
+     * One look at a queued upload into this person's own drive. A key change that hasn't reached the folder or the file yet is
+     * never waited out here: `waits` comes back at once, so the queue's other files go on, with nothing sealed and the
+     * plaintext copy where it was. The queue keeps `since` and looks again at a later pass, which seals afresh under the keys
+     * the folder has then; one still held half an hour after `since` is thrown as given up.
+     */
+    public func sealQueued(fileURL: URL, name: String, mime: String?, in parentId: String, replacingId: String?, thumbnail: Data?,
+                           into directory: URL, since: Date?, now: @escaping @Sendable () -> Date = { Date() }) async throws -> QueuedSeal {
+        struct NextPass: Error {}
+        var replacing: Opened?
+        if let replacingId { replacing = try await resolve(replacingId) }
+        let began = KeyChangeWait.Began(since)
+        do {
+            return .sealed(try await sealUpload(fileURL: fileURL, name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail, into: directory,
+                                                waiting: .init(since: since, pause: { _ in throw NextPass() }, waiting: { began.set($0) }, now: now)))
+        } catch is NextPass {
+            return .waits(since: began.value ?? now())
+        }
+    }
+
     private func sealUploadOnce(fileURL: URL, name: String, mime: String?, in parentId: String, replacing: Opened?,
                                 thumbnail: Data?, into directory: URL, waited: Bool) async throws -> SealedUpload {
         let begun = try await begin(source: .file(fileURL), name: name, mime: mime, parentId: parentId, replacing: replacing,

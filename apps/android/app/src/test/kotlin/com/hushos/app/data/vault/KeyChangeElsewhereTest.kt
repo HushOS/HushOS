@@ -166,6 +166,58 @@ class KeyChangeElsewhereTest {
     @Test fun aChangeEndedElsewhereIsNotOwedAfterA404() = endedElsewhere(unanswered = false)
     @Test fun aChangeEndedElsewhereIsNotOwedAfterNoAnswer() = endedElsewhere(unanswered = true)
 
+    /*
+     * The change was running already when the share was stopped (another device began it, and may have read that share), and
+     * ends elsewhere as this phone's batch goes. It answers for nothing stopped before: a change of the phone's own follows,
+     * and everything opens under it. Fails if the end of a change begun before the stop is taken to answer for it, and the
+     * person stopped keeps keys that still open the folder.
+     */
+    @Test
+    fun aChangeBegunBeforeTheStopAndEndedElsewhereIsFollowedByAnother() {
+        // The folder itself has its new key already, sealed for whoever it was shared with then.
+        server.startRun(plansId, server.node(plansId).keyEpoch + 1)
+        server.rekeyedElsewhere(plansId, plansId)
+        val before = server.rotationTarget(plansId)!!
+        val owed = PendingRotations.of(context)
+        owed.add(server.workspace, plansId)
+        ownChange(unanswered = false) {
+            server.finishedElsewhere(plansId)
+            404 to JSONObject().put("code", "not-found").put("message", "No key change is running.")
+        }
+        vault.rotate(vault.item(plansId)!!)
+        val own = server.rotationTarget(plansId)!!
+        assertTrue("no change of its own followed", own > before)
+        assertEquals(own, server.node(plansId).keyEpoch)
+        assertEquals(own, server.node(planId).keyEpoch)
+        assertEquals("plan.md", server.record(planId).name)
+        assertNull("still owed", owed.entry(server.workspace, plansId))
+        assertEquals(listOf("plan.md"), vault.listChildren(plansId).map { it.name })
+    }
+
+    /*
+     * Asked whether the change still runs, no answer comes either: nothing says it ended, so it stays owed. Fails if a lost
+     * answer is taken for the end of a change nobody may have finished.
+     */
+    @Test
+    fun aChangeNobodyAnswersForStaysOwed() {
+        val owed = PendingRotations.of(context)
+        owed.add(server.workspace, plansId)
+        var lost = false
+        server.extraRoutes = { method, segments, _, _ ->
+            when {
+                method == "POST" && segments == listOf("drive", "nodes", plansId, "rotation", "nodes") -> {
+                    lost = true
+                    404 to JSONObject().put("code", "not-found").put("message", "No key change is running.")
+                }
+                lost && method == "GET" && segments == listOf("drive", "workspace") -> 503 to JSONObject().put("message", "Down")
+                else -> null
+            }
+        }
+        assertThrows(Exception::class.java) { vault.rotate(vault.item(plansId)!!) }
+        assertTrue(lost)
+        assertNotNull(owed.entry(server.workspace, plansId))
+    }
+
     /* The batch lands and its answer is lost while the change still runs: it stays owed, to be finished later. Fails if no answer is taken for an end. */
     @Test
     fun aChangeStillRunningAfterNoAnswerStaysOwed() {
