@@ -177,14 +177,14 @@ export const color = {
      */
     primaryFill: {
         light: '#2C428E',
-        dark: '#4259B8',
+        dark: '#5C70C5',
         lightHigh: '#1A2C6B',
         darkHigh: '#3A52A8',
         use: 'Behind white content in the brand colour: swipe actions, prominent buttons where the platform draws the label white.',
     },
     dangerFill: {
         light: '#B3261E',
-        dark: '#C4332A',
+        dark: '#D43F35',
         lightHigh: '#7E120C',
         darkHigh: '#A8201A',
         use: 'Behind white content for a destructive action: the Move to Trash swipe, a Delete forever button.',

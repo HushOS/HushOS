@@ -49,9 +49,9 @@ public enum Alpine {
     /// Behind destructive notices.
     public static let dangerSoft = Color(alpineLight: 0xFFF8E3E1, dark: 0xFF3A1F1D, lightHigh: 0xFFF8E3E1, darkHigh: 0xFF3D1512)
     /// Behind white content in the brand colour: swipe actions, prominent buttons where the platform draws the label white.
-    public static let primaryFill = Color(alpineLight: 0xFF2C428E, dark: 0xFF4259B8, lightHigh: 0xFF1A2C6B, darkHigh: 0xFF3A52A8)
+    public static let primaryFill = Color(alpineLight: 0xFF2C428E, dark: 0xFF5C70C5, lightHigh: 0xFF1A2C6B, darkHigh: 0xFF3A52A8)
     /// Behind white content for a destructive action: the Move to Trash swipe, a Delete forever button.
-    public static let dangerFill = Color(alpineLight: 0xFFB3261E, dark: 0xFFC4332A, lightHigh: 0xFF7E120C, darkHigh: 0xFFA8201A)
+    public static let dangerFill = Color(alpineLight: 0xFFB3261E, dark: 0xFFD43F35, lightHigh: 0xFF7E120C, darkHigh: 0xFFA8201A)
     /// Text and icons on primaryFill and dangerFill.
     public static let onFill = Color(alpineLight: 0xFFFFFFFF, dark: 0xFFFFFFFF, lightHigh: 0xFFFFFFFF, darkHigh: 0xFFFFFFFF)
     /// Snackbar and toast container.

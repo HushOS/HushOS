@@ -501,9 +501,9 @@ struct TrashView: View {
             }
             .buttonStyle(.plain)
             .disabled(working)
-            // One action at each edge: Restore from the leading edge, Delete forever from the trailing one,
-            // with no full swipe there, since deleting for good is asked first.
-            .swipeActions(edge: .leading) {
+            // One action at each edge: Restore from the leading edge, Delete forever from the trailing one. No full
+            // swipe on either: in a family's Trash a restore is everyone's, and deleting for good is asked first.
+            .swipeActions(edge: .leading, allowsFullSwipe: false) {
                 SwipeAction("Restore", symbol: "arrow.uturn.backward") { restore(row) }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {

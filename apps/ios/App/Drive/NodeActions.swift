@@ -50,8 +50,8 @@ enum NodeAction: Identifiable {
 extension View {
     /*
      * Long-press for the menu; one swipe action at each edge, as Mail draws them: Send a copy from the
-     * leading edge for a file, Move to Trash from the trailing edge (a full swipe trashes). Move and Rename
-     * are in the menu.
+     * leading edge for a file, Move to Trash from the trailing edge (a full swipe trashes). Move and Rename,
+     * which the trailing edge offered before (can.change, list.move), are in the long-press menu on the same terms.
      */
     func nodeActions(_ item: Opened, action: Binding<NodeAction?>, store: DriveStore, select: (() -> Void)? = nil) -> some View {
         let list = store.listCapabilities(of: item), can = list.item
