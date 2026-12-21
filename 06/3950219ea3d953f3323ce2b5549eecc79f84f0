@@ -1,0 +1,37 @@
+apps/web/src/components/family-scenes/who-sees-what.tsx
+  s_4677cab5ae2f49::t_eff71ea97528ba 1-97
+apps/web/src/components/site/copy-counter.tsx
+  s_4677cab5ae2f49::t_496b07b83db97e 1-159
+apps/web/src/components/site/scan-or-photo.tsx
+  s_4677cab5ae2f49::t_9c11fec897aafc 1-75
+apps/web/src/components/site/security-demos.tsx
+  s_4677cab5ae2f49::t_cc01d1664ac13f 174-179,227
+apps/web/src/components/site/two-locks.tsx
+  s_4677cab5ae2f49::t_0395188da77f8f 1-85
+apps/web/src/content/blog/family-plans.mdx
+  s_4677cab5ae2f49::t_9ef39f37501ef6 2-3,20,22-24,28-34,36,38,42-43,46,48,52,54,79,83,85,89,93,95,101,103,105,107,109,111,113,115,117,119-121,123-125,127,129-135,137,139-145,156-159
+apps/web/src/content/blog/hushos-1-0.mdx
+  s_4677cab5ae2f49::t_d04764f6a02cfe 2-3,6,10,13,15,17,19,23-34,44,46-47,49-51,61-66,69,71-72,74,80,84,86,93,95,97,113,115,119,141,145,147,160,166-173
+apps/web/src/content/blog/is-it-safe-to-email-your-passport.mdx
+  s_4677cab5ae2f49::t_1159246ef43e0d 1-96
+apps/web/src/content/blog/post-quantum-sharing.mdx
+  s_4677cab5ae2f49::t_e3862d7e2895ad 2-3,12,14-44,69,71,73,75
+apps/web/src/content/blog/scan-documents.mdx
+  s_4677cab5ae2f49::t_4d5f86a71cec65 2-3,12,16-18,35-47,51-54,58,60
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "063950219ea3d953f3323ce2b5549eecc79f84f0",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
