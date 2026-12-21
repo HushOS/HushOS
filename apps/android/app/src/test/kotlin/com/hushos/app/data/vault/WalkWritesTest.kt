@@ -184,6 +184,20 @@ class WalkWritesTest {
         linkSecretOpen(LinkContext(server.workspace, plansId, now.second.toULong(), id), server.keyOf(plansId), base64urlDecode(now.first))
     }
 
+    /*
+     * A link the server lists that the ledger doesn't hold even when read again: its maker hasn't saved it yet (the ledger goes
+     * after the grant). The node isn't sent, so the link isn't ended, and the change waits. Fails if the node goes without it,
+     * which has the server end the link and leaves its owner a dead address.
+     */
+    @Test
+    fun aNodeListingALinkTheLedgerDoesntHoldYetWaits() {
+        folder()
+        server.rotationLinks[plansId] = mutableListOf(JSONObject().put("id", UUID.randomUUID().toString()).put("secretEnvelope", base64urlEncode(randomBytes(80u)))
+            .put("hasPassword", false).put("kdfVersion", JSONObject.NULL))
+        assertThrows(RotationStuck::class.java) { vault.rotate(vault.item(plansId)!!) }
+        assertFalse(server.rotationBatches.any { plansId in it })
+    }
+
     /* The change stops with Plans at its new key and plan.md not yet reached: the folder's previous epoch, and its key now. */
     private fun stoppedAfterTheFolder(): Long {
         folder()

@@ -219,6 +219,9 @@ extension RotationWorkNode {
         shares.filter { ledger.holdsShare(node: node.id, grantee: $0.granteeUserId) }
     }
 
+    /* Whether the ledger holds every share and link listed for this node. */
+    func holdsAll(_ ledger: SharingLedger) -> Bool { ledgerShares(ledger).count == shares.count && ledgerLinks(ledger).count == links.count }
+
     /* The links to seal again: only those the ledger says were made for this node. */
     func ledgerLinks(_ ledger: SharingLedger) -> [Link] {
         links.filter { ledger.holdsLink($0.id, node: node.id) }
@@ -571,10 +574,13 @@ extension Vault {
                 var shares: [[String: Any]] = []
                 // Read again when it lists a share or link the ledger held doesn't (one made during this walk): left out, the server
                 // would end it.
-                let unknown = sharing.map { entry.ledgerShares($0.ledger).count < entry.shares.count || entry.ledgerLinks($0.ledger).count < entry.links.count } ?? true
-                if (!entry.shares.isEmpty || !entry.links.isEmpty) && unknown {
+                let heldLedger = sharing?.ledger
+                if (!entry.shares.isEmpty || !entry.links.isEmpty), heldLedger.map({ !entry.holdsAll($0) }) ?? true {
                     let settings = try await loadSettings()
                     sharing = (try await identityKeys(), settings.contacts, settings.ledger)
+                    // Still not in it: its maker (another device) may not have saved it yet, as the ledger goes after the grant. Left
+                    // for a later page, and past the walk's rounds the change waits, as for any node it can't send.
+                    if !entry.holdsAll(settings.ledger) { continue }
                 }
                 for share in sharing.map({ entry.ledgerShares($0.ledger) }) ?? [] {
                     // Sealed only to the pinned keys: a grantee whose served keys moved on is left out until this person checks again.

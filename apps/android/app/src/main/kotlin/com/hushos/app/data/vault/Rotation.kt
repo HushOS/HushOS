@@ -407,10 +407,14 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
                 }
                 // A share or link made since the ledger was read (one made during this walk is): read again, or it would be left
                 // out, and the server ends what a key change doesn't carry.
-                if (entry.shares.any { !ledger.hasShare(node.id, it.getString("granteeUserId")) } || entry.links.any { !ledger.hasLink(it.getString("id"), node.id) }) {
+                fun unknown() = entry.shares.any { !ledger.hasShare(node.id, it.getString("granteeUserId")) } || entry.links.any { !ledger.hasLink(it.getString("id"), node.id) }
+                if (unknown()) {
                     settings = loadSettings()
                     ledger = settings.ledger
                     sealTo = granteeSealer(settings)
+                    // Still not in it: its maker may not have saved it yet (the ledger goes after the grant). Left for a later page,
+                    // and past the walk's rounds the change waits, as for any node it can't send.
+                    if (unknown()) continue
                 }
                 val plan = planReseal(node.id, entry.shares, entry.links, ledger, sealTo)
                 skipped.addAll(plan.skipped)
