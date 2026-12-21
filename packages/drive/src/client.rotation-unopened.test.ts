@@ -3,7 +3,9 @@ import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createCryptoSession, type CryptoRequests, type CryptoResults } from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { createIdentity } from '@hushos/crypto/identity';
-import { createWorkspaceGrant } from '../../crypto/src/drive/workspace';
+import { openNodeKey, wrapNodeKey } from '../../crypto/src/drive/drive';
+import { createWorkspaceGrant, openWorkspaceKey } from '../../crypto/src/drive/workspace';
+import { db } from '../../db/src/client';
 import { metadataStatement } from '../../db/src/signatures';
 import {
     closeDatabase,
@@ -16,7 +18,14 @@ import {
 import { minted, share, type Account } from '../test/fixtures';
 import type { DriveApi, NodeView } from './api';
 import { DriveApiError } from './api';
-import { createDriveClient, RotationUnopenedError, type Rpc } from './client';
+import {
+    createDriveClient,
+    restBetweenLooks,
+    RotationUnopenedError,
+    type DriveClientOptions,
+    type Rpc,
+    type SharingLedger,
+} from './client';
 import { MAX_FOLDER_BATCH } from './protocol';
 import * as server from './server';
 
@@ -175,7 +184,13 @@ async function plant(parent: Placed, count: number) {
  * `look`: it may look at what fails (the owner's own may). Without, it walks as one that can't does: a
  * family member's, or one against a server from before.
  */
-async function browser(call: Call = mine, { look = false } = {}) {
+async function browser(
+    call: Call = mine,
+    {
+        look = false,
+        client: more = {},
+    }: { look?: boolean; client?: Partial<DriveClientOptions> } = {},
+) {
     const ws = owner.workspaceId;
     const requests: { what: string; of: string }[] = [];
     const tried: string[] = [];
@@ -193,11 +208,15 @@ async function browser(call: Call = mine, { look = false } = {}) {
         workspace: async () => ({ ...(await server.getWorkspace(owner.userId)), grant }),
         children: (_ws: string, id: string, after?: string) =>
             asked('children', id, server.listChildren(owner.userId, ws, id, after)),
-        startRotation: (_ws: string, id: string) =>
-            asked('start', id, server.startRotation(owner.userId, ws, id)),
+        startRotation: (_ws: string, id: string, options?: { frozen?: boolean }) =>
+            asked(
+                'start',
+                id,
+                server.startRotation(owner.userId, ws, id, options?.frozen === true),
+            ),
         rotationWork: (_ws: string, id: string, after?: string | null) =>
             asked('work', after ?? 'top', server.rotationWork(owner.userId, ws, id, after)),
-        kept: (_ws: string, ask: { after?: string }) =>
+        kept: (_ws: string, ask: { after?: string; item?: string }) =>
             asked('kept', ws, server.kept(owner.userId, ws, ask)),
         rename: (_ws: string, id: string, input: Parameters<typeof server.renameNode>[3]) =>
             asked('rename', id, server.renameNode(owner.userId, ws, id, input)),
@@ -222,7 +241,7 @@ async function browser(call: Call = mine, { look = false } = {}) {
             tried.push(...(input as { nodes: { id: string }[] }).nodes.map((node) => node.id));
         return worker.answer(operation, input);
     }) as Rpc;
-    const client = createDriveClient(rpc, api, { signers: async () => ({}) });
+    const client = createDriveClient(rpc, api, { signers: async () => ({}), ...more });
     await client.open(owner.userId);
     return { client, api, requests, tried, hooks, worker };
 }
@@ -240,8 +259,17 @@ function whatDoesNotOpen(stopped: unknown) {
 }
 
 /* Which of `nodes` have the running change's keys, and open with them on a device that never saw any of it. */
+/* The target of the drive's latest key change, finished or not. */
+async function lastTarget() {
+    const found = await db.$client.query<{ target_epoch: number }>(
+        'select target_epoch from drive_rotations where workspace_id = $1 order by started_at desc limit 1',
+        [owner.workspaceId],
+    );
+    return found.rows[0]!.target_epoch;
+}
+/* Which of `nodes` have the latest change's keys, and open with them on a device that never saw any of it. */
 async function rekeyed(...nodes: NodeView[]) {
-    const { rotation } = await server.getWorkspace(owner.userId);
+    const target = await lastTarget();
     const fresh = createDriveClient((await unlocked()) as Rpc, (await browser()).api, {
         signers: async () => ({}),
     });
@@ -249,7 +277,7 @@ async function rekeyed(...nodes: NodeView[]) {
     const names: string[] = [];
     for (const node of nodes) {
         const { folder: row } = await fresh.listFolder(node.id);
-        if (row.keyEpoch === rotation!.targetEpoch && !row.openError) names.push(row.name);
+        if (row.keyEpoch === target && !row.openError) names.push(row.name);
     }
     return names;
 }
@@ -567,7 +595,8 @@ describe('a key change resumed among items that don’t open', () => {
         await brokenOffAfter(plans);
         if (what === 'in the Trash') await server.trashNode(owner.userId, ws, plans.id);
         else {
-            // Made under a folder the change has reached, at an epoch past its target, and an old item moved in.
+            // Made under a folder the change has reached, at the highest epoch a client may name (now
+            // below every target), and an old item moved in.
             const { children } = await server.listChildren(owner.userId, ws, shared.id);
             const parentKeyEpoch = children.find((node) => node.id === other.id)!.keyEpoch;
             const { id, seed } = minted('node', ws);
@@ -575,7 +604,7 @@ describe('a key change resumed among items that don’t open', () => {
                 ...(await seal(id, 'Noise', { id: other.id, keyEpoch: 1 })),
                 idSeed: seed,
             };
-            const keyEpoch = parentKeyEpoch + 1;
+            const keyEpoch = 10_000;
             const noise = { keyEpoch, parentKeyEpoch, keyEnvelope: b64(randomBytes(72)) };
             await server.createFolders(owner.userId, ws, [
                 { ...made, ...noise, parentId: other.id },
@@ -602,6 +631,20 @@ describe('a key change by the owner’s device, which looks at what fails', () =
             .filter((node) => node.frozen)
             .map(({ id }) => id);
 
+    test('says one doesn’t open only of it as it was when this device looked', async () => {
+        const [planted] = await plant(shared, 1);
+        const { client } = await looking();
+        expect(await changeKeys(client)).toMatchObject({ rotated: 1 });
+        const row = async () =>
+            (await client.listFolder(shared.id)).children.find((node) => node.id === planted)!;
+        expect(client.opensNowhere(await row())).toBe(true);
+        // Its envelope is as it was, but it has been moved about since: another look first.
+        await server.trashNode(owner.userId, owner.workspaceId, planted!);
+        await server.restoreNodes(owner.userId, owner.workspaceId, [planted!]);
+        const back = await row();
+        expect([back.frozen, client.opensNowhere(back)]).toEqual([true, false]);
+    });
+
     test('freezes 250 planted items, re-keys everything else, and finishes', async () => {
         const planted = await plant(shared, 250);
         const plans = await folder(shared, 'Plans');
@@ -609,7 +652,7 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         const { client, requests } = await looking();
         expect(await changeKeys(client)).toMatchObject({ rotated: 3 });
         expect(await running()).toBeNull();
-        expect(await rekeyed(shared, plans, drafts)).toEqual([]);
+        expect(await rekeyed(shared, plans, drafts)).toEqual(['Project', 'Plans', 'Drafts']);
         expect((await frozenIn(shared.id)).sort()).toEqual([...planted].sort());
         // A look for each page of them, and one freeze each.
         expect(requests.filter(({ what }) => what === 'look').length).toBeLessThanOrEqual(4);
@@ -661,7 +704,9 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         const { client: resumed } = await browser(await unlocked(), { look: true });
         expect(await resumed.resumeRotation()).toMatchObject({ rotated: 1 });
         expect(await running()).toBeNull();
-        expect(await rekeyed(inPlans)).toEqual([]);
+        // In the Trash, nothing lists it: its key, opened from the top, is the change's.
+        expect((await rowNow(inPlans.id)).key_epoch).toBe(await lastTarget());
+        expect((await keyNow(inPlans.id)).length).toBe(32);
     });
 
     test('a walk that can’t look ends as before, and the owner’s next one finishes it', async () => {
@@ -671,5 +716,225 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         const { client: owners } = await browser(await unlocked(), { look: true });
         expect(await owners.resumeRotation()).toMatchObject({ rotated: 0 });
         expect(await running()).toBeNull();
+    });
+});
+
+type Row = {
+    key_envelope: Buffer;
+    parent_id: string | null;
+    parent_key_epoch: number;
+    key_epoch: number;
+    prev_key_epoch: number | null;
+    prev_key_envelope: Buffer | null;
+    prev_parent_key_epoch: number | null;
+};
+async function rowNow(id: string) {
+    const found = await db.$client.query<Row>(
+        'select key_envelope, parent_id, parent_key_epoch, key_epoch, prev_key_epoch, prev_key_envelope, prev_parent_key_epoch from drive_nodes where id = $1',
+        [id],
+    );
+    return found.rows[0]!;
+}
+/*
+ * The key a row of the drive has at `epoch` (its present one by default, or the one before while a key
+ * change runs), opened from the workspace's key down, as the server holds it now.
+ */
+async function keyNow(id: string, epoch?: number): Promise<Uint8Array> {
+    const row = await rowNow(id);
+    const before = epoch !== undefined && epoch !== row.key_epoch;
+    const at = before ? row.prev_parent_key_epoch! : row.parent_key_epoch;
+    const parent = row.parent_id
+        ? await keyNow(row.parent_id, at)
+        : await openWorkspaceKey(root, owner.userId, grant);
+    return openNodeKey(before ? row.prev_key_envelope! : row.key_envelope, parent, {
+        workspaceId: owner.workspaceId,
+        nodeId: id,
+        parentId: row.parent_id ?? owner.workspaceId,
+        parentKeyEpoch: at,
+        keyEpoch: before ? row.prev_key_epoch! : row.key_epoch,
+    });
+}
+
+describe('what a key change carried, and what it froze, afterwards', () => {
+    const running = async () => (await server.getWorkspace(owner.userId)).rotation;
+
+    test('a name a change carried is opened by no reader, though its key opens it', async () => {
+        const plans = await folder(shared, 'Plans');
+        await db.$client.query('update drive_nodes set metadata_unopened = true where id = $1', [
+            plans.id,
+        ]);
+        const { client } = await browser(await unlocked());
+        const { children } = await client.listFolder(shared.id);
+        const row = children.find((node) => node.id === plans.id)!;
+        expect([row.metadataUnopened, row.openError !== null, row.name]).toEqual([
+            true,
+            true,
+            'Unreadable item',
+        ]);
+    });
+
+    test('Try again gives new keys to one that opens through the keys kept for it, its folder re-keyed since', async () => {
+        const item = await folder(shared, 'Item');
+        const inner = await folder(item, 'Inner');
+        // Carol's garbage over its key: the key it had is kept, with the path above it.
+        await server.moveNode(editor.userId, owner.workspaceId, item.id, {
+            parentId: shared.id,
+            parentKeyEpoch: shared.keyEpoch,
+            keyEnvelope: b64(randomBytes(72)),
+        });
+        // A walk broken off once its folder had new keys; a device whose look was cut froze it then.
+        const { client: first, hooks } = await browser();
+        let reached = false;
+        hooks.beforeBatch = async (ids) => {
+            if (reached) throw new TypeError('Failed to fetch');
+            reached = ids.includes(shared.id);
+        };
+        expect(await changeKeys(first)).toMatchObject({ message: 'Failed to fetch' });
+        const { children: before } = await server.listChildren(
+            owner.userId,
+            owner.workspaceId,
+            shared.id,
+        );
+        const changeSeq = before.find((node) => node.id === item.id)!.changeSeq!;
+        const [frozen] = (
+            await server.freezeNodes(owner.userId, owner.workspaceId, shared.id, [
+                { id: item.id, changeSeq },
+            ])
+        ).results;
+        expect(frozen!.status).toBe('ok');
+        expect(await (await browser()).client.resumeRotation()).toMatchObject({ rotated: 0 });
+        expect(await running()).toBeNull();
+
+        const { client } = await browser(await unlocked(), { look: true });
+        const { children } = await client.listFolder(shared.id);
+        const row = children.find((node) => node.id === item.id)!;
+        expect([row.frozen, client.opensNowhere(row)]).toEqual([true, false]);
+        expect(await client.tryAgain(row)).toBe('opened');
+        expect(await running()).toBeNull();
+        const { client: fresh } = await browser(await unlocked());
+        const { folder: now, children: inside } = await fresh.listFolder(item.id);
+        expect([now.name, now.frozen, now.openError]).toEqual(['Item', undefined, null]);
+        expect(inside.map((node) => [node.name, node.keyEpoch])).toEqual([['Inner', now.keyEpoch]]);
+        expect(inner.id).toBe(inside[0]!.id);
+    });
+
+    test('a child an app wrapped under its folder’s new key with the old one’s label gets new keys, not frozen', async () => {
+        const child = await folder(shared, 'Child');
+        const grand = await folder(child, 'Grand');
+        // Wrapped the same way, but its name opens under no key, or is marked as carried before:
+        // nothing is carried for such a one.
+        const other = await folder(shared, 'Other');
+        const marked = await folder(shared, 'Marked');
+        const { client, hooks } = await browser(mine, { look: true });
+        let reached = false;
+        hooks.beforeBatch = async (ids) => {
+            if (reached) throw new TypeError('Failed to fetch');
+            reached = ids.includes(shared.id);
+        };
+        expect(await changeKeys(client)).toMatchObject({ message: 'Failed to fetch' });
+        // As a released app wrote them: under the folder's new key, with the epoch it had before.
+        const sharedRow = await rowNow(shared.id);
+        const label = sharedRow.prev_key_epoch!;
+        for (const each of [child, other, marked]) {
+            const wrapped = await wrapNodeKey(await keyNow(each.id), await keyNow(shared.id), {
+                workspaceId: owner.workspaceId,
+                nodeId: each.id,
+                parentId: shared.id,
+                parentKeyEpoch: label,
+                keyEpoch: each.keyEpoch,
+            });
+            await db.$client.query(
+                'update drive_nodes set key_envelope = $2, parent_key_epoch = $3 where id = $1',
+                [each.id, Buffer.from(wrapped), label],
+            );
+        }
+        await db.$client.query('update drive_nodes set metadata_envelope = $2 where id = $1', [
+            other.id,
+            randomBytes(24 + 256 + 16),
+        ]);
+        await db.$client.query('update drive_nodes set metadata_unopened = true where id = $1', [
+            marked.id,
+        ]);
+
+        const { client: resumed } = await browser(await unlocked(), { look: true });
+        expect(await resumed.resumeRotation()).toMatchObject({ rotated: 2 });
+        expect(await running()).toBeNull();
+        expect(await rekeyed(child, grand)).toEqual(['Child', 'Grand']);
+        expect((await rowNow(child.id)).key_epoch).toBe(sharedRow.key_epoch);
+        const { children } = await server.listChildren(owner.userId, owner.workspaceId, shared.id);
+        expect(
+            children
+                .filter((node) => node.frozen)
+                .map(({ id }) => id)
+                .sort(),
+        ).toEqual([other.id, marked.id].sort());
+    });
+
+    test('a look the server refuses for a while is asked again, and the change ends', async () => {
+        await plant(shared, 2);
+        restBetweenLooks(5);
+        const { client, api } = await browser(mine, { look: true });
+        const lookAt = api.lookAt.bind(api);
+        let refused = 0;
+        api.lookAt = async (...args) => {
+            if (refused++ === 0) throw new DriveApiError('Too many requests.', 'conflict', 429);
+            return lookAt(...args);
+        };
+        expect(await changeKeys(client)).toMatchObject({ rotated: 1 });
+        expect(refused).toBeGreaterThan(1);
+        expect(await running()).toBeNull();
+    });
+});
+
+describe('a share made while a key change runs', () => {
+    const running = async () => (await server.getWorkspace(owner.userId)).rotation;
+
+    test('made in another tab after the walk read the owner’s ledger, it is sealed again, not ended', async () => {
+        const plans = await folder(shared, 'Plans');
+        const theirs = await createIdentity(
+            crypto.getRandomValues(new Uint8Array(32)),
+            editor.userId,
+        );
+        if (theirs.version !== 2) throw new Error('a version 2 identity');
+        // The owner's ledger as stored: what the walk reads, and what another tab writes.
+        const stored = {
+            shares: { [shared.id]: [editor.userId] } as Record<string, string[]>,
+            links: {},
+        };
+        const ledger: SharingLedger = {
+            read: async () => structuredClone(stored),
+            addShare: async (nodeId, who) => void (stored.shares[nodeId] ??= []).push(who),
+            removeShare: async () => {},
+            addLink: async () => {},
+            removeLink: async () => {},
+        };
+        const { client, hooks } = await browser(mine, {
+            client: {
+                ledger,
+                // As the pin check passes them: the editor's own keys.
+                trustGrantee: async () => ({
+                    encryptionPublicKey: theirs.encryptionPublicKey,
+                    kemPublicKey: theirs.kem.publicKey,
+                }),
+            },
+        });
+        let made: string | null = null;
+        hooks.beforeBatch = async (ids) => {
+            if (made || !ids.includes(plans.id)) return;
+            // Another tab shares Plans now, at the key it has, and writes it in the ledger.
+            const [row] = (
+                await server.listChildren(owner.userId, owner.workspaceId, shared.id)
+            ).children.filter((node) => node.id === plans.id);
+            made = await share(owner, row!, editor, 'viewer');
+            await ledger.addShare(plans.id, editor.userId);
+        };
+        expect(await changeKeys(client)).toMatchObject({ rotated: expect.any(Number) });
+        expect(await running()).toBeNull();
+        expect(made).not.toBeNull();
+        const found = await db.$client.query<{ revoked_at: Date | null; key_epoch: number }>(
+            'select revoked_at, key_epoch from drive_shares where id = $1',
+            [made],
+        );
+        expect(found.rows[0]).toEqual({ revoked_at: null, key_epoch: await lastTarget() });
     });
 });

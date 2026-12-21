@@ -458,6 +458,7 @@ export async function openAreas(
                             keyEnvelope: root.keyEnvelope,
                             metadataVersion: root.metadataVersion,
                             metadataEnvelope: root.metadataEnvelope,
+                            ...(root.metadataUnopened ? { metadataUnopened: true } : {}),
                             prevKeyEnvelope: root.prevKeyEnvelope,
                             prevKeyEpoch: root.prevKeyEpoch,
                             prevParentKeyEpoch: root.prevParentKeyEpoch,

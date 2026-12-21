@@ -156,6 +156,8 @@ export function versionEnvelopeOf(version: VersionView): DriveVersionEnvelope {
         contentKeyEnvelope: version.contentKeyEnvelope,
         contentSuite: version.contentSuite,
         plaintextSize: version.plaintextSize === null ? null : Number(version.plaintextSize),
+        // A key change carried it as it was: the worker tries no key on it.
+        ...(version.unopened ? { unopened: true } : {}),
     };
 }
 
@@ -175,6 +177,12 @@ export async function givenAgain(
     for (let at = 0; at < ids.length; at += MAX_LOOK)
         nodes.push(...(await api.rotationItems(ws, rootId, ids.slice(at, at + MAX_LOOK))).nodes);
     return { epochs, nodes };
+}
+/* How long a walk rests when the server has had too many looks from this account (429). */
+export let LOOK_REST_MS = 10_000;
+/* For tests: a shorter rest. */
+export function restBetweenLooks(ms: number) {
+    LOOK_REST_MS = ms;
 }
 /* The most items a look asks about at once (MAX_KEPT_CONFIRM on the server's side too). */
 const MAX_LOOK = 200;
@@ -1050,6 +1058,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                           keyEnvelope: node.keyEnvelope,
                           metadataVersion: node.metadataVersion,
                           metadataEnvelope: node.metadataEnvelope,
+                          ...(node.metadataUnopened ? { metadataUnopened: true } : {}),
                           prevKeyEnvelope: node.prevKeyEnvelope,
                           prevKeyEpoch: node.prevKeyEpoch,
                           prevParentKeyEpoch: node.prevParentKeyEpoch,
@@ -3661,13 +3670,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
     }
     /*
-     * Frozen items a look on this device found nothing opens, by the key envelope they had then: only
+     * Frozen items a look on this device found nothing opens, at the change number each had then: only
      * those may be deleted forever from where they are said not to open. A server's word is not enough.
      */
-    const shutHere = new Map<string, string>();
+    const shutHere = new Map<string, number>();
     /* Whether this device found that nothing opens the item as it is now. */
-    const opensNowhere = (node: Pick<NodeView, 'id' | 'keyEnvelope' | 'frozen'>) =>
-        node.frozen === true && shutHere.get(node.id) === node.keyEnvelope;
+    const opensNowhere = (node: Pick<NodeView, 'id' | 'changeSeq' | 'frozen'>) =>
+        node.frozen === true && node.changeSeq !== null && shutHere.get(node.id) === node.changeSeq;
     /* How a kept name that goes back is signed: by what it verifies as, as the rename that puts one back is. */
     async function putBackForm(item: LookPage['items'][number], version: number) {
         const name = item.names.find((each) => each.metadataVersion === version)!;
@@ -3701,7 +3710,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const [verdict] = looks;
         const item = page.items[0];
         if (!verdict || !item) return 'unsure';
-        if (verdict.do === 'freeze' && verdict.sure) shutHere.set(node.id, item.node.keyEnvelope);
+        if (verdict.do === 'freeze' && verdict.sure) shutHere.set(node.id, verdict.changeSeq);
         if (verdict.do !== 'rekey')
             return verdict.do === 'freeze' && verdict.sure ? 'shut' : 'unsure';
         const outcome = await changeKeptKeys(item.node);
@@ -4974,7 +4983,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         else if (rootParentId) await listFolder(rootParentId);
         // What may be sealed again: the owner's ledger, never the server's list alone.
         // What the owner recorded as it stands now: a rotation seals again only what the ledger holds.
-        const ledger = (await options.ledger?.read({ fresh: true })) ?? { shares: {}, links: {} };
+        let ledger = (await options.ledger?.read({ fresh: true })) ?? { shares: {}, links: {} };
+        /*
+         * Read again before a batch that names a share or link it doesn't hold: one made in another
+         * tab or on another device since the walk began. Else that batch would leave it out, and
+         * the server ends what a change doesn't carry: the person shared with loses it silently.
+         */
+        const unknownTo = (nodes: readonly RotationWorkNode[]) =>
+            nodes.some(
+                (n) =>
+                    n.shares.some((share) => !ledger.shares[n.id]?.includes(share.granteeUserId)) ||
+                    n.links.some((link) => ledger.links[link.id] !== n.id),
+            );
         // Who this person trusts: every record is checked before it is signed again, and without the
         // trust set the rotation stops here and is retried, never run unchecked. Asked again for each
         // batch, right before it is sealed: what it verifies is signed as this person's own for good.
@@ -5046,9 +5066,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         canLook = false;
                         return moved;
                     }
+                    // Too many looks in a minute: a rest, and the same ones again.
+                    if (error instanceof DriveApiError && error.status === 429) {
+                        await new Promise((done) => setTimeout(done, LOOK_REST_MS));
+                        asking.unshift(...batch);
+                        continue;
+                    }
                     throw error;
                 }
                 asking.unshift(...page.left);
+                // The folders above, as they are now, opened here as a listing would: one in the
+                // Trash is listed by nothing, and what is in it takes its key from it all the same.
+                await decorate(page.above.map(({ node }) => node));
                 const judged = await rpc('driveLookNodes', {
                     workspaceId: ws,
                     page: lookInput(page),
@@ -5057,13 +5086,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 firstLook = false;
                 had = judged.had;
                 const freezing: { id: string; changeSeq: number }[] = [];
+                const sure = new Set<string>();
                 const again: string[] = [];
                 for (const verdict of judged.looks) {
                     lookedAt.add(`${verdict.id}:${verdict.changeSeq}`);
                     const item = page.items.find(({ node }) => node.id === verdict.id)!;
                     if (verdict.do === 'freeze') {
                         freezing.push({ id: verdict.id, changeSeq: verdict.changeSeq });
-                        if (verdict.sure) shutHere.set(verdict.id, item.node.keyEnvelope);
+                        if (verdict.sure) sure.add(verdict.id);
                         continue;
                     }
                     if (verdict.do !== 'rekey') continue;
@@ -5080,6 +5110,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 if (freezing.length) {
                     const { results } = await api.freezeNodes(ws, rootId, freezing);
                     moved ||= results.some(({ status }) => status === 'ok');
+                    // At the change number the freeze gave it: anything since, and this look says nothing.
+                    for (const { id, status, changeSeq } of results)
+                        if (status === 'ok' && changeSeq !== undefined && sure.has(id))
+                            shutHere.set(id, changeSeq);
                 }
             }
             return moved;
@@ -5093,6 +5127,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         function parentEpoch(n: { parentId: string | null }) {
             const held = n.parentId === null ? undefined : openedNodes.get(n.parentId)?.epoch;
             return held !== undefined && held > targetEpoch ? held : targetEpoch;
+        }
+        /*
+         * What the root's new key is wrapped under: its folder's key as this device holds it, which is
+         * the one it names unless that folder has had new keys since (a frozen item given new keys).
+         */
+        function rootWrap(n: { parentId: string | null; parentKeyEpoch: number }) {
+            const held = n.parentId === null ? undefined : openedNodes.get(n.parentId)?.epoch;
+            return held ?? n.parentKeyEpoch;
         }
         /* After a look found a way through: the work read again from the top, those items tried again. */
         async function lookedAgain() {
@@ -5197,6 +5239,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 held = list.waits ?? null;
                 unvouched = list.unvouched === true;
             }
+            if (!group && options.ledger && unknownTo(open))
+                ledger = (await options.ledger.read({ fresh: true })) ?? ledger;
             // A family folder's walk refuses any share or link the server lists on a node, the
             // walker's own included (design 3.4): none is made there, so none is sealed again or
             // filtered down to the ledger's and the rest left to close. The worker and the core
@@ -5219,7 +5263,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         id: n.id,
                         kind: n.kind,
                         parentId: parentRef(n),
-                        parentKeyEpoch: n.id === rootId ? n.parentKeyEpoch : parentEpoch(n),
+                        parentKeyEpoch: n.id === rootId ? rootWrap(n) : parentEpoch(n),
                         // One the change gave a dead key goes from its previous one, to a fresh epoch.
                         ...(againAt.has(n.id)
                             ? {
@@ -5335,6 +5379,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 const sealed = await rpc('driveRotateNodes', {
                     ...input,
                     signers: await trustedSigners(),
+                    // A holder's walk only, which may look: see CryptoRequests.
+                    ...(canLook ? { relabel: true } : {}),
                 });
                 listAfter = sealed.familyShares;
                 if (sealed.familyShares) {
@@ -5369,7 +5415,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         id: source.id,
                         changeSeq: source.changeSeq ?? 0,
                         parentKeyEpoch:
-                            source.id === rootId ? source.parentKeyEpoch : parentEpoch(source),
+                            source.id === rootId ? rootWrap(source) : parentEpoch(source),
                         keyEnvelope: result.keyEnvelope,
                         rotated: result.rewrap
                             ? null
@@ -6092,6 +6138,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         keyEnvelope: string;
         metadataVersion: number;
         metadataEnvelope: string;
+        /* As served: a key change carried the name, and no key is tried on it. */
+        metadataUnopened?: true;
     }) {
         const { nodes } = await rpc('driveOpenNodes', {
             workspaceId: node.workspaceId,
@@ -6104,6 +6152,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     keyEnvelope: node.keyEnvelope,
                     metadataVersion: node.metadataVersion,
                     metadataEnvelope: node.metadataEnvelope,
+                    ...(node.metadataUnopened ? { metadataUnopened: true } : {}),
                 },
             ],
         });
