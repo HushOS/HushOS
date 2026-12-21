@@ -198,7 +198,7 @@ function PdfPagesForm({
                         if (tooManyPages(pages)) {
                             setReading({
                                 status: 'failed',
-                                message: `These PDFs have more than ${PDF_TOOLS_MAX_PAGES.toLocaleString('en')} pages together, too many to edit here.`,
+                                message: `These PDFs have over ${PDF_TOOLS_MAX_PAGES.toLocaleString('en')} pages, too many to edit here.`,
                             });
                             return;
                         }
@@ -428,14 +428,13 @@ function PdfPagesForm({
             <div className="flex min-w-0 flex-col gap-5">
                 {stage === 'ceiling' && (
                     <p className="text-sm text-destructive" role="alert">
-                        These PDFs are too many or too large to edit here: at most{' '}
-                        {PDF_TOOLS_MAX_FILES} files and {formatBytes(PDF_TOOLS_MAX_BYTES)}.
+                        At most {PDF_TOOLS_MAX_FILES} files and {formatBytes(PDF_TOOLS_MAX_BYTES)}{' '}
+                        can be edited at once.
                     </p>
                 )}
                 {stage === 'offer' && reading.status === 'waiting' && (
                     <p className="text-sm">
-                        {one ? 'This PDF is' : 'These PDFs are'} {formatBytes(total)}. Editing{' '}
-                        {one ? 'it' : 'them'} uses a lot of memory and may be slow on this device.
+                        Editing {formatBytes(total)} may be slow here.
                     </p>
                 )}
                 {reading.status === 'reading' && (
@@ -626,8 +625,7 @@ function PdfPagesForm({
                 )}
                 {ready && effective === 'images' && imagesAre === 'offer' && (
                     <p className="text-sm">
-                        Saving {items.length} pages as images takes a while and uses a lot of
-                        memory.
+                        Saving {items.length} pages as images may be slow.
                     </p>
                 )}
                 {ready && effective === 'images' && imagesAre === 'ceiling' && (

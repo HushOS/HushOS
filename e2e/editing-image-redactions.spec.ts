@@ -56,7 +56,7 @@ test('a redaction saves a new file by default, and the original stays as it was'
     const asked = page.getByRole('alertdialog');
     await expect(asked).toContainText('Save the redacted image');
     await expect(asked).toContainText(
-        'A new version would keep the unredacted original in this file’s history, where anyone who can open the file can see it.',
+        'A new version keeps the original in Versions, where anyone who can open the file sees it.',
     );
     await asked.getByRole('button', { name: 'Save as a new file' }).click();
     await expect(status(page)).toContainText('Saved as “grid (redacted).png”', { timeout: 60_000 });
@@ -91,7 +91,7 @@ test('Replace and delete the original asks first, then leaves no earlier version
     const confirm = page.getByRole('alertdialog');
     await expect(confirm).toContainText('Delete the original for good?');
     await expect(confirm).toContainText(
-        'The unredacted original and its earlier versions are deleted for good.',
+        'The original and its earlier versions are deleted for good.',
     );
     // Cancel: nothing saved, nothing deleted.
     await confirm.getByRole('button', { name: 'Cancel' }).click();
@@ -166,7 +166,7 @@ test('a Replace and delete whose purge doesn’t finish keeps the editor open un
         timeout: 60_000,
     });
     await expect(note).toContainText(
-        'Saved. An earlier version couldn’t be deleted: delete it from Versions.',
+        'Saved, but earlier versions are still there. Delete them in Versions.',
     );
     await expect(stage(page)).toBeVisible();
     await note.getByRole('button', { name: 'OK' }).click();

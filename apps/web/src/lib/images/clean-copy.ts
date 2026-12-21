@@ -44,20 +44,20 @@ import { vipsModule } from './vips-module';
 
 /* Someone else saved a version of the original since the dialog opened: nothing was replaced. */
 export const CLEAN_STALE = (name: string) =>
-    `“${name}” changed since you opened it, so nothing was replaced or shared. Try again.`;
+    `“${name}” changed, so nothing was shared. Try again.`;
 /* The cleaned version landed but an earlier one is still there: sharing it would hand that one over. */
 export const PURGE_INCOMPLETE = (name: string) =>
-    `“${name}” was saved without location and camera details, but its earlier versions couldn’t all be deleted, so nothing was shared. Delete them from Versions, then try again.`;
+    `“${name}” was cleaned but not shared: earlier versions are still there. Delete them in Versions, then try again.`;
 export const PURGE_UNSUPPORTED = (name: string) =>
-    `“${name}” was saved without location and camera details, but this server can’t yet delete its earlier versions safely, so nothing was deleted or shared. Whoever runs it needs to update HushOS.`;
+    `“${name}” was cleaned but not shared: this server can’t delete its earlier versions until it’s updated.`;
 /* The save landed but which version it made can't be told: nothing is deleted or shared on a guess. */
 export const VERSION_UNKNOWN = (name: string) =>
-    `“${name}” was saved without location and camera details, but HushOS couldn’t tell which version that is, so nothing was deleted or shared. Check Versions, then try again.`;
+    `“${name}” was cleaned but not shared: HushOS couldn’t tell which version is new. Check Versions, then try again.`;
 /* A moving image: only its first frame would come out. */
 export const ANIMATED = (name: string) =>
-    `“${name}” moves, and only its first frame would be kept, so it wasn’t cleaned or shared.`;
+    `“${name}” is animated, so it can’t be cleaned. Nothing was shared.`;
 export const MOTION = (name: string) =>
-    `“${name}” is a motion photo, and its video would be lost, so it wasn’t cleaned or shared.`;
+    `“${name}” is a motion photo, so it can’t be cleaned. Nothing was shared.`;
 
 export type Cleaned = {
     /* What the dialog shares or links now: the new copy, or the original once replaced. */
@@ -105,7 +105,7 @@ export async function cleanForSharing(queryClient: QueryClient, job: CleanJob): 
     const stands = sessionNow();
     if (!cleanPlan(node)) throw new Error(CLEAN_GONE(node.name));
     if ((nodeSize(node) ?? 0) > CONVERT_MAX_BYTES)
-        throw new Error(`“${node.name}” is larger than 64 MB, too large to clean here.`);
+        throw new Error(`“${node.name}” is over 64 MB, too large to clean.`);
     const stopped = () => {
         if (signal.aborted) throw new ToolCancelled();
     };

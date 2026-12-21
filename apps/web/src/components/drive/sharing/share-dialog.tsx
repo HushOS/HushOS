@@ -1530,7 +1530,7 @@ function ReplaceQuestion({
                     Replace “{node.name}” and delete the original?
                 </DialogTitle>
                 <DialogDescription>
-                    The original, with its location and camera details, and its earlier versions are
+                    The original and its earlier versions are
                     deleted for good.
                     {who ? ` ${who}` : ''}
                 </DialogDescription>

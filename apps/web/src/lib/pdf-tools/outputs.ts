@@ -72,7 +72,7 @@ export function outputSizes(
 export class PageTooLarge extends Error {
     constructor(readonly page: number) {
         super(
-            `Page ${page} is too large to save as an image at this resolution. Choose 150 dpi, or fewer pages.`,
+            `Page ${page} is too large. Choose 150 dpi or fewer pages.`,
         );
         this.name = 'PageTooLarge';
     }

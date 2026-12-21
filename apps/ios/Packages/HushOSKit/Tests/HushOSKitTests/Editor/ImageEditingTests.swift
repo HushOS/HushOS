@@ -945,9 +945,9 @@ extension ImageSaveState {
         #expect(ImageEditing.who(people: ["Sam"], links: false) == "Sam")
         #expect(ImageEditing.who(people: [], links: false) == nil)
         #expect(ImageEditing.confirmText(.redaction, who: "Sam and anyone with the link")
-            == "The unredacted original and its earlier versions are deleted for good. Sam and anyone with the link could already have opened or kept it.")
+            == "The original and its earlier versions are deleted for good. Sam and anyone with the link could already have opened or kept it.")
         #expect(ImageEditing.confirmText(.location, who: nil)
-            == "The original, with its location and camera details, and its earlier versions are deleted for good.")
+            == "The original and its earlier versions are deleted for good.")
     }
 }
 
@@ -1188,7 +1188,7 @@ final class VersionDeleteProtocol: URLProtocol {
      */
     @Test func anAnimatedImageIsRefusedWithItsWords() throws {
         let refused = ImageEditing.Refused(ImageEditing.animated)
-        #expect(ImageEditing.animated == "This image is animated, so HushOS can’t edit it without losing its frames.")
+        #expect(ImageEditing.animated == "This image is animated, so it can’t be edited.")
         let apng = Self.apng()
         #expect(throws: refused) { try ImageEditing.open(apng) }
         #expect(throws: refused) { try ImageEditing.edit(apng, operations: [.rotate(turns: 1)]) }

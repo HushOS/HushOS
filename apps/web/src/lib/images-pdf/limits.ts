@@ -65,4 +65,4 @@ export function pdfNameFor(first: string) {
 
 /* Images from more than one folder (search results, Home): refused, never converted in part. */
 export const MIXED_FOLDERS =
-    'These images are in different folders. Make a PDF from one folder at a time.';
+    'Choose items from one folder at a time.';

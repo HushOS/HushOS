@@ -40,7 +40,7 @@ public enum PdfPages {
         return (item.name as NSString).pathExtension.lowercased() == "pdf"
     }
 
-    public static let mixedFolders = "These PDFs are in different folders. Edit pages from one folder at a time."
+    public static let mixedFolders = "Choose items from one folder at a time."
 
     public static func oneFolder(_ files: [Opened]) -> Bool {
         guard let first = files.first else { return false }
@@ -103,16 +103,16 @@ public enum PdfPages {
     public static func words(code: String, name: String?) -> String {
         switch code {
         case "encrypted":
-            return name.map { "“\($0)” has a password. Remove it in another app, then try again." }
-                ?? "This PDF has a password. Remove it in another app, then try again."
+            return name.map { "“\($0)” has a password. Remove it in another app first." }
+                ?? "This PDF has a password. Remove it in another app first."
         case "too-many-pages":
-            return "\(name.map { "“\($0)”" } ?? "This PDF") has more than 2,000 pages, too many to edit here."
+            return "“\(name.map { "“\($0)”" } ?? "This PDF")” has over 2,000 pages, too many to edit here."
         case "too-many-pages-together":
             return tooManyTogether
         case "too-complex":
             return "\(name.map { "“\($0)”" } ?? "This PDF") is too complex to edit here."
         case "too-large":
-            return "“\(name ?? "The PDF")” would be too large to make on this phone. Split it into smaller files."
+            return "“\(name ?? "The PDF")” would be too large. Split it into smaller files."
         default:
             return name.map { "“\($0)” is damaged, or isn’t something HushOS can read." }
                 ?? "This PDF is damaged, or isn’t something HushOS can read."
@@ -120,7 +120,7 @@ public enum PdfPages {
     }
 
     /* More pages than a run takes, only with the PDFs together: the web's words. */
-    public static let tooManyTogether = "These PDFs have more than 2,000 pages together, too many to edit here."
+    public static let tooManyTogether = "These PDFs have over 2,000 pages, too many to edit here."
 
     public static let signedWarning = "Its digital signature won’t be valid in the new file."
     public static let formWarning = "Bookmarks and form fields may not carry over."
@@ -288,7 +288,7 @@ public enum PdfPages {
             let size = pdfImageSize(width: info.width, height: info.height, rotate: page.rotate, dpi: dpi)
             let (pixels, overflow) = UInt64(size[0]).multipliedReportingOverflow(by: UInt64(size[1]))
             guard !overflow, pixels <= maxPixels else {
-                throw ImagesPdfRefused("Page \(index + 1) is too large to save as an image at this resolution. Choose 150 dpi, or fewer pages.")
+                throw ImagesPdfRefused("Page \(index + 1) is too large. Choose 150 dpi or fewer pages.")
             }
             return (Int(size[0]), Int(size[1]))
         }
@@ -394,7 +394,7 @@ extension PdfPages {
 
     /* What a version that lost a race says: nothing published. */
     public static func stale(_ name: String) -> String {
-        "Someone saved a newer version of “\(name)” first, so nothing was saved. Edit its pages again."
+        "Someone saved a newer “\(name)”, so nothing was saved. Edit its pages again."
     }
 
     /*

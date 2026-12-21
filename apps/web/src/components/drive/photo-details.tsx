@@ -187,7 +187,7 @@ function Place({
                 type: 'error',
                 title: 'Copy failed',
                 description:
-                    'Your browser blocked clipboard access. Select the value and copy it instead.',
+                    'Select the value and copy it instead.',
             });
         }
     }

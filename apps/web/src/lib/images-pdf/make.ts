@@ -37,18 +37,18 @@ const THUMBNAIL_EDGE = 512;
 /* The person's words for each refusal the worker may send, image by image. */
 export function imagesPdfRefusals(names: readonly string[]): Record<string, string> {
     const words: Record<string, string> = {
-        'too-large': 'The PDF would be larger than 256 MB. Choose fewer images.',
+        'too-large': 'The PDF would be too large. Choose fewer images.',
     };
     names.forEach((name, index) => {
         words[`damaged:${index}`] =
             `“${name}” is damaged, or isn’t an image HushOS can put in a PDF.`;
-        words[`unsupported:${index}`] = `“${name}” is a kind of JPEG HushOS can’t put in a PDF.`;
+        words[`unsupported:${index}`] = `HushOS can’t put “${name}” in a PDF.`;
         words[`heic:${index}`] =
-            `This browser can’t open HEIC photos such as “${name}”. Use Safari, or HushOS on your phone.`;
+            `This browser can’t open HEIC photos such as “${name}”. Use Safari or the HushOS app.`;
         words[`too-many-pixels:${index}`] = `“${name}” is too large to put in a PDF here.`;
         words[`animated:${index}`] = `“${name}” is animated. HushOS can’t put it in a PDF.`;
         words[`too-large-to-decode:${index}`] =
-            `“${name}” is too large to convert here. Save it as a JPEG or PNG first.`;
+            `“${name}” is too large here. Save it as a JPEG or PNG first.`;
     });
     return words;
 }
@@ -171,12 +171,10 @@ export async function makeImagesPdf(queryClient: QueryClient, job: ImagesPdfJob)
         if (!saving) throw new Error(TOOL_FAILED);
         await saving;
         // Saved either way: a record this device wouldn't retire only means the next open asks about it.
-        const retired = await endRun(save);
+        await endRun(save);
         row.update({
             phase: 'done',
-            line: retired
-                ? `Saved in ${job.folderName}`
-                : `Saved in ${job.folderName}. You may be asked about it next time.`,
+            line: `Saved in ${job.folderName}`,
             progress: null,
         });
     } catch (error) {

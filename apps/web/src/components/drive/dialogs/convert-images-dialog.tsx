@@ -127,7 +127,7 @@ function ConvertForm({
         size === 'original' ? null : size === 'custom' ? parseLongest(custom) : Number(size);
     const customProblem =
         size === 'custom' && longest === null
-            ? `Enter a whole number of pixels from ${LONGEST_MIN} to ${LONGEST_MAX.toLocaleString()}.`
+            ? `Enter ${LONGEST_MIN} to ${LONGEST_MAX.toLocaleString()} pixels.`
             : '';
     const count = images.length;
     const only = count === 1 ? images[0]! : null;
@@ -152,10 +152,10 @@ function ConvertForm({
                 {stage === 'ceiling' ? (
                     <p className="text-sm text-destructive" role="alert">
                         {selection === 'ceiling'
-                            ? `Convert at most ${CONVERT_MAX_IMAGES} images at a time, each up to 64 MB.`
+                            ? `At most ${CONVERT_MAX_IMAGES} images, each up to 64 MB.`
                             : only
-                              ? 'This image is larger than 100 megapixels, too large to convert here.'
-                              : 'One of these images is larger than 100 megapixels, too large to convert here.'}
+                              ? 'This image is too large to convert here.'
+                              : 'One of these images is too large to convert here.'}
                     </p>
                 ) : (
                     <>
@@ -204,9 +204,7 @@ function ConvertForm({
                         )}
                         {stage === 'offer' && (
                             <p className="text-sm">
-                                {only ? 'This image is' : 'Some of these images are'} larger than 24
-                                megapixels. Converting uses a lot of memory and may be slow on this
-                                device.
+                                Converting large images may be slow here.
                             </p>
                         )}
                     </>

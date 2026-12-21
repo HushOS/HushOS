@@ -59,15 +59,15 @@ export function convertRefusals(names: readonly string[]): Record<string, string
     names.forEach((name, index) => {
         words[`damaged:${index}`] = `“${name}” is damaged, or isn’t an image HushOS can convert.`;
         words[`heic:${index}`] =
-            `This browser can’t open HEIC photos such as “${name}”. Use Safari, or HushOS on your phone.`;
+            `This browser can’t open HEIC photos such as “${name}”. Use Safari or the HushOS app.`;
         words[`too-many-pixels:${index}`] =
-            `“${name}” is larger than 100 megapixels, too large to convert here.`;
+            `“${name}” is too large to convert here.`;
         words[`too-large-source:${index}`] =
-            `“${name}” is larger than 64 MB, too large to convert here.`;
+            `“${name}” is too large to convert here.`;
         words[`too-large:${index}`] =
-            `“${name}” would be larger than 256 MB converted. Choose a smaller size or another format.`;
+            `“${name}” would be too large. Choose a smaller size or another format.`;
         words[`too-much-memory:${index}`] =
-            `“${name}” is too large to convert to this format in the browser. Choose a smaller size or another format.`;
+            `“${name}” would be too large. Choose a smaller size or another format.`;
     });
     return words;
 }
@@ -143,9 +143,9 @@ export async function convertImages(queryClient: QueryClient, job: ConvertJob) {
         )
             throw new Error(MIXED_FOLDERS);
         if (count === 0 || count > CONVERT_MAX_IMAGES)
-            throw new Error(`Convert at most ${CONVERT_MAX_IMAGES} images at a time.`);
+            throw new Error(`At most ${CONVERT_MAX_IMAGES} images, each up to 64 MB.`);
         if (job.images.some((node) => (nodeSize(node) ?? 0) > CONVERT_MAX_BYTES))
-            throw new Error('One of these images is larger than 64 MB, too large to convert here.');
+            throw new Error('One of these images is too large to convert here.');
         save = await startSaveRun(queryClient, {
             targets: [job.folder],
             results: job.images.map((node) => ({ sourcesSize: nodeSize(node) ?? 0 })),
@@ -262,13 +262,11 @@ export async function convertImages(queryClient: QueryClient, job: ConvertJob) {
         row.update({ phase: 'saving', line: 'Saving', progress: null });
         await Promise.all(saving);
         // Saved either way: a record this device wouldn't retire only means the next open asks about it.
-        const retired = await endRun(run);
+        await endRun(run);
         const outcome = `${saved} ${saved === 1 ? 'image' : 'images'} converted`;
         row.update({
             phase: 'done',
-            line: retired
-                ? `Saved in ${job.folderName}`
-                : `Saved in ${job.folderName}. You may be asked about it next time.`,
+            line: `Saved in ${job.folderName}`,
             progress: null,
             outcome,
         });

@@ -114,16 +114,16 @@ export function inspectPdfs(nodes: readonly DriveNode[]) {
     return { result, cancel: () => run.cancel() };
 }
 
-export const TOO_MANY_TOGETHER = `These PDFs have more than ${PDF_TOOLS_MAX_PAGES.toLocaleString('en')} pages together, too many to edit here.`;
+export const TOO_MANY_TOGETHER = `These PDFs have over ${PDF_TOOLS_MAX_PAGES.toLocaleString('en')} pages, too many to edit here.`;
 
 /* The person's words for a refused PDF: one alone, or one of several by its name. */
 export function refusalWords(reason: SourceRefusal, name: string | null): string {
     if (reason === 'encrypted')
         return name
-            ? `“${name}” has a password. Remove it in another app, then try again.`
-            : 'This PDF has a password. Remove it in another app, then try again.';
+            ? `“${name}” has a password. Remove it in another app first.`
+            : 'This PDF has a password. Remove it in another app first.';
     if (reason === 'too-many-pages')
-        return `${name ? `“${name}”` : 'This PDF'} has more than ${PDF_TOOLS_MAX_PAGES.toLocaleString('en')} pages, too many to edit here.`;
+        return `${name ? `“${name}”` : 'This PDF'} has over ${PDF_TOOLS_MAX_PAGES.toLocaleString('en')} pages, too many to edit here.`;
     if (reason === 'too-complex')
         return `${name ? `“${name}”` : 'This PDF'} is too complex to edit here.`;
     return name
@@ -144,7 +144,7 @@ export function buildRefusals(
     });
     outputs.forEach((name, index) => {
         words[`too-large:${index}`] =
-            `“${name}” would be larger than 256 MB. Split it into smaller files.`;
+            `“${name}” would be too large. Split it into smaller files.`;
     });
     return words;
 }
@@ -189,7 +189,7 @@ export type PdfPagesJob = {
 
 /* What a version that lost a race says: nothing published, and what to do. */
 export const STALE = (name: string) =>
-    `Someone saved a newer version of “${name}” first, so nothing was saved. Edit its pages again.`;
+    `Someone saved a newer “${name}”, so nothing was saved. Edit its pages again.`;
 
 const lower = (label: string) => label.charAt(0).toLowerCase() + label.slice(1);
 
@@ -496,7 +496,7 @@ function renderRefusals(sources: readonly string[], pages: number): Record<strin
     });
     for (let index = 0; index < pages; index++)
         words[`too-many-pixels:${index}`] =
-            `Page ${index + 1} is too large to save as an image at this resolution. Choose 150 dpi, or fewer pages.`;
+            `Page ${index + 1} is too large. Choose 150 dpi or fewer pages.`;
     return words;
 }
 

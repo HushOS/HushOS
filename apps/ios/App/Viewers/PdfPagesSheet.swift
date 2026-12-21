@@ -90,12 +90,12 @@ struct PdfPagesSheet: View {
             Form {
                 if stage == .ceiling {
                     Section {
-                        Text("These PDFs are too many or too large to edit on this phone: at most \(PdfPages.limits.maxFiles) files and \(ByteCountFormatter.string(fromByteCount: Int64(PdfPages.limits.maxInputBytes), countStyle: .file)).")
+                        Text("At most \(PdfPages.limits.maxFiles) files and \(ByteCountFormatter.string(fromByteCount: Int64(PdfPages.limits.maxInputBytes), countStyle: .file)) can be edited at once.")
                             .foregroundStyle(Alpine.danger)
                     }
                 } else if phase == .asking {
                     Section {
-                        Text("\(one ? "This PDF is" : "These PDFs are") \(ByteCountFormatter.string(fromByteCount: Int64(total), countStyle: .file)). Editing \(one ? "it" : "them") uses a lot of memory and may be slow on this phone.")
+                        Text("Editing \(ByteCountFormatter.string(fromByteCount: Int64(total), countStyle: .file)) may be slow here.")
                     }
                 } else if phase == .reading {
                     Section { ProgressView { Text("Reading the pages") } }
@@ -237,7 +237,7 @@ struct PdfPagesSheet: View {
                 if effective != .images && flags.signed { Text(PdfPages.signedWarning) }
                 if effective != .images && flags.form { Text(PdfPages.formWarning) }
                 if effective == .images, PdfPages.imagesStage(pages: items.count) == .offer {
-                    Text("Saving \(items.count) pages as images takes a while and uses a lot of memory.")
+                    Text("Saving \(items.count) pages as images may be slow.")
                 }
                 if effective == .images, PdfPages.imagesStage(pages: items.count) == .ceiling {
                     Text("Save at most \(PdfPages.limits.imagesMaxPages) pages as images at a time.").foregroundStyle(Alpine.danger)

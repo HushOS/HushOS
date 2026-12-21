@@ -254,14 +254,13 @@ function ImagesPdfForm({
                 </p>
                 {stage === 'offer' && (
                     <p className="text-sm">
-                        These images are {formatBytes(total)}. Making the PDF uses a lot of memory
-                        and may be slow on this device.
+                        The images come to {formatBytes(total)}. Making the PDF may be slow here.
                     </p>
                 )}
                 {stage === 'ceiling' && (
                     <p className="text-sm text-destructive" role="alert">
-                        These images are too many or too large for one PDF here: at most{' '}
-                        {IMAGES_PDF_MAX_IMAGES} images and {formatBytes(IMAGES_PDF_MAX_BYTES)}.
+                        One PDF holds at most {IMAGES_PDF_MAX_IMAGES} images and{' '}
+                        {formatBytes(IMAGES_PDF_MAX_BYTES)}.
                     </p>
                 )}
             </div>

@@ -1938,7 +1938,7 @@ extension OnFakeDrive {
                 _ = try await cleaned.granting { target, version in _ = try await vault.share(target, to: grace, role: "viewer", expectedVersionId: version) }
                 Issue.record("shared")
             } catch {
-                #expect(ErrorWords.say(error)?.hasSuffix(" “IMG (cleaned).jpg” was changed or shared by someone else meanwhile, so it was kept.") == true)
+                #expect(ErrorWords.say(error)?.hasSuffix(" “IMG (cleaned).jpg” was changed or shared meanwhile, so it was kept.") == true)
             }
             #expect(m.server.node(cleaned.item.id) != nil, "their save was deleted")
             #expect(!m.server.requested("/api/drive/nodes/\(cleaned.item.id)/trash", method: "POST"))

@@ -99,4 +99,4 @@ export function rangesOf(count: number, cuts: Iterable<number>) {
 
 /* PDFs from more than one folder (search results, Home): refused, never edited in part. */
 export const MIXED_FOLDERS =
-    'These PDFs are in different folders. Edit pages from one folder at a time.';
+    'Choose items from one folder at a time.';

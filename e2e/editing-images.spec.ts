@@ -242,7 +242,7 @@ test('the checkbox alone is a change: off until ticked, saved without its detail
 test('an animated image is refused before anything could flatten it', async () => {
     await openEditor(page, 'two.webp');
     await expect(dialog(page)).toContainText(
-        'This image is animated, so HushOS can’t edit it without losing its frames.',
+        'This image is animated, so it can’t be edited.',
         { timeout: 60_000 },
     );
     await expect(stage(page)).toHaveCount(0);
@@ -256,7 +256,7 @@ test('HEIC opens for editing where the browser decodes it, and is refused in wor
     await openEditor(page, 'photo.heic');
     if (browserName !== 'webkit') {
         await expect(dialog(page)).toContainText(
-            'This browser can’t open HEIC photos. Use Safari, or HushOS on your phone.',
+            'This browser can’t open HEIC photos. Use Safari or the HushOS app.',
             { timeout: 60_000 },
         );
         await closeEditor(page);

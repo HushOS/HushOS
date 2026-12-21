@@ -26,7 +26,7 @@ public enum ImageConvert {
         items.count > Int(limits.maxImages) || items.contains { ($0.size ?? 0) > limits.maxBytes }
     }
 
-    public static let mixedFolders = "These images are in different folders. Convert images from one folder at a time."
+    public static let mixedFolders = "Choose items from one folder at a time."
 
     public static let longestSides: [UInt32] = [1024, 2048, 4096]
 
@@ -49,11 +49,11 @@ public enum ImageConvert {
     /* The person's words for a refusal, naming the image. */
     public static func words(code: String, name: String) -> String {
         switch code {
-        case "too-many-pixels": "“\(name)” is too large to convert on this phone."
-        case "too-large-source": "“\(name)” is larger than 64 MB, too large to convert here."
-        case "too-large": "“\(name)” would be larger than 256 MB converted. Choose a smaller size or another format."
-        case "animated": "“\(name)” moves, and only its first frame would be kept, so it wasn’t cleaned or shared."
-        case "motion": "“\(name)” is a motion photo, and its video would be lost, so it wasn’t cleaned or shared."
+        case "too-many-pixels": "“\(name)” is too large to convert here."
+        case "too-large-source": "“\(name)” is too large to convert here."
+        case "too-large": "“\(name)” would be too large. Choose a smaller size or another format."
+        case "animated": "“\(name)” is animated, so it can’t be cleaned. Nothing was shared."
+        case "motion": "“\(name)” is a motion photo, so it can’t be cleaned. Nothing was shared."
         default: "“\(name)” is damaged, or isn’t an image HushOS can convert."
         }
     }

@@ -19,7 +19,7 @@ export const viewerWords = {
     elsewhereMedia: 'Download it to play it in another app.',
     broken: 'This file can’t be shown',
     brokenText:
-        'It may be damaged or use something the viewer doesn’t support. Download it to try another app.',
+        'It may be damaged. Download it to try another app.',
     nothing: 'Nothing to show in this file. Download it to open it in another app.',
 };
 
