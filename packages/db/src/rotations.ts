@@ -14,6 +14,7 @@ import {
     selectNodes,
     signerOf,
     NO_METADATA_ORIGIN,
+    NO_NAME_BEFORE,
     walk,
     walkAll,
     type NodeRow,
@@ -481,6 +482,21 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
     return {
         nodes,
         nextCursor: result.rows.length > limit && last ? { depth: last.depth, id: last.id } : null,
+    };
+}
+
+/* A node's name record as it stands, as the one from before a member's batch (prevMetadataEnvelope). */
+function nameBefore(node: typeof driveNodes.$inferSelect) {
+    return {
+        prevMetadataEnvelope: node.metadataEnvelope,
+        prevMetadataSignerId: node.metadataSignerId,
+        prevMetadataSignature: node.metadataSignature,
+        prevMetadataOriginEnvelope: node.metadataOriginEnvelope,
+        prevMetadataOriginKeyEnvelope: node.metadataOriginKeyEnvelope,
+        prevMetadataOriginSignerId: node.metadataOriginSignerId,
+        prevMetadataOriginSignature: node.metadataOriginSignature,
+        prevMetadataRekeySignature: node.metadataRekeySignature,
+        prevMetadataUnopened: node.metadataUnopened,
     };
 }
 
@@ -1038,6 +1054,9 @@ export async function rotateNodeIn(
             // The first rotation of this node keeps its old envelope; a re-rotation
             // within the same run (never expected) would keep the oldest one.
             prevKeyEnvelope: node.prevKeyEnvelope ?? node.keyEnvelope,
+            // A member's batch gives a key nobody else can check: the name from before goes beside
+            // the envelope from before, for a freeze to put back (freezeNodeIn).
+            ...(group && !holder && !node.prevKeyEnvelope ? nameBefore(node) : {}),
             prevKeyEpoch: node.prevKeyEpoch ?? node.keyEpoch,
             prevParentKeyEpoch: node.prevParentKeyEpoch ?? node.parentKeyEpoch,
             keyEnvelope: item.keyEnvelope,
@@ -1347,6 +1366,21 @@ async function freezeNodeIn(
                 prevKeyEnvelope: null,
                 prevKeyEpoch: null,
                 prevParentKeyEpoch: null,
+                // With the name it had, where a member's batch replaced that too.
+                ...(before!.prevMetadataEnvelope
+                    ? {
+                          metadataEnvelope: before!.prevMetadataEnvelope,
+                          metadataSignerId: before!.prevMetadataSignerId,
+                          metadataSignature: before!.prevMetadataSignature,
+                          metadataOriginEnvelope: before!.prevMetadataOriginEnvelope,
+                          metadataOriginKeyEnvelope: before!.prevMetadataOriginKeyEnvelope,
+                          metadataOriginSignerId: before!.prevMetadataOriginSignerId,
+                          metadataOriginSignature: before!.prevMetadataOriginSignature,
+                          metadataRekeySignature: before!.prevMetadataRekeySignature,
+                          metadataUnopened: before!.prevMetadataUnopened ?? false,
+                      }
+                    : {}),
+                ...NO_NAME_BEFORE,
             })
             .where(eq(driveNodes.id, nodeId));
     await keepSteps(
@@ -1410,7 +1444,12 @@ export async function finishRotation(input: {
             const slice = ids.slice(at, at + 1000);
             await tx
                 .update(driveNodes)
-                .set({ prevKeyEnvelope: null, prevKeyEpoch: null, prevParentKeyEpoch: null })
+                .set({
+                    prevKeyEnvelope: null,
+                    prevKeyEpoch: null,
+                    prevParentKeyEpoch: null,
+                    ...NO_NAME_BEFORE,
+                })
                 .where(inArray(driveNodes.id, slice));
             await tx
                 .update(driveShares)

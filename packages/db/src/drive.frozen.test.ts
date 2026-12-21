@@ -898,10 +898,51 @@ describe('a folder given a dead key by a batch', () => {
         expect(await folder.opens(from.id, top.key)).toEqual(from.key);
         // What is in it keeps the envelope from before, the only one that opens.
         expect((await rowOf(child.id)).prevKeyEnvelope).toEqual(before);
-        // So a later look finds that it opens, and it gets new keys.
-        expect(await judged(folder, [from], { topKey: top.key })).toEqual([
-            { ...rekey, name: 'carried' },
-        ]);
+        // So a later look finds that it opens, with the name it had, and it gets new keys.
+        expect(await judged(folder, [from], { topKey: top.key })).toEqual([rekey]);
+    });
+
+    test('frozen as it is, it has its name back, and Try again after its folder had new keys keeps it', async () => {
+        const { folder, top } = await family();
+        const mid = await folder.folder(top, 'Mid');
+        const from = await folder.folder(mid, 'From');
+        const run = await start(folder, from);
+        // A member's batch gives it a key that opens for nobody, and a name under that key.
+        expect((await run.send(from, mid, { by: carol.userId, envelope: garbage() })).status).toBe(
+            'ok',
+        );
+        expect(await run.freeze(from)).toBe('ok');
+        expect(await run.finish()).toBe(true);
+        const frozen = await rowOf(from.id);
+        expect(frozen.prevMetadataEnvelope).toBeNull();
+        expect(
+            await folder.name(frozen.metadataEnvelope!, from.id, frozen.metadataVersion, from.key),
+        ).toBe('From');
+        // Its folder has new keys since: only the steps kept with it reach its key now.
+        const above = await start(folder, mid);
+        const nowMid = await above.rekey(mid, top);
+        expect(await above.finish()).toBe(true);
+        expect(await judged(folder, [from], { topKey: top.key })).toEqual([rekey]);
+        // Try again: a thaw gives it new keys, its name sealed again from the one that opens.
+        const thaw = await start(folder, from, { thaw: true });
+        const now = await thaw.rekey(from, nowMid);
+        expect(await thaw.finish()).toBe(true);
+        expect(await rowOf(from.id)).toMatchObject({ keyEpoch: thaw.targetEpoch });
+        expect(await folder.opens(from.id, nowMid.key)).toEqual(now.key);
+    });
+
+    test('the name from before a member’s batch is kept for the change only', async () => {
+        const { folder, top, from, child, run } = await dead();
+        expect((await rowOf(from.id)).prevMetadataEnvelope).not.toBeNull();
+        // Nor for a manager's batch, whose keys their own device checked.
+        expect((await rowOf(child.id)).prevMetadataEnvelope).toBeNull();
+        const epoch = await next(folder);
+        const sent = { againAt: epoch, metadataEnvelope: null };
+        const now = await run.rekey(from, top, { epoch, sent });
+        await run.rekey(child, now);
+        expect((await rowOf(child.id)).prevMetadataEnvelope).toBeNull();
+        expect(await run.finish()).toBe(true);
+        expect((await rowOf(from.id)).prevMetadataEnvelope).toBeNull();
     });
 
     test('only a manager, only for a fresh epoch, and only while the key before it is held', async () => {

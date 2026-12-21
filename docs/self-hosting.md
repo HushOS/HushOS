@@ -2573,6 +2573,13 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### A member's replaced name kept during a key change (`20261221180009_names_before`)
+
+- Adds nullable `drive_nodes.prev_metadata_*` columns, with no default, so nothing is rewritten; the `ALTER`s take the table for a moment, and wait at most five seconds for it.
+- During a key change only, a batch by a family member who doesn't manage the family keeps the name record it replaces, as the previous key envelope is kept. If that batch's key opens for nobody, freezing the item puts both back, so it keeps its name. The finish clears them.
+- A container of the previous release ignores the columns: a freeze it makes puts back the key envelope only, as before.
+- To roll back, the columns can stay.
+
 #### Items that don't open in a key change (`20261220131354_frozen_items`)
 
 - Adds false-by-default columns: `drive_nodes.metadata_unopened`, `file_versions.unopened`, `drive_kept_keys.frozen` and `held`, `drive_kept_names.unopened` and `held`, `drive_rotations.frozen`, and a partial index on the frozen kept keys. The defaults are constants, so nothing is rewritten; each `ALTER` takes its table for a moment, and waits at most five seconds for it.

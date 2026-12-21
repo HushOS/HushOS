@@ -760,6 +760,19 @@ export const NO_VERSION_ORIGIN = {
  * not, so writing a record again never hides that its origin was dropped
  * (drive_origin_drops keeps the evidence either way).
  */
+/* No name from before a member's batch kept (driveNodes.prevMetadataEnvelope): after a key change, or a purge. */
+export const NO_NAME_BEFORE = {
+    prevMetadataEnvelope: null,
+    prevMetadataSignerId: null,
+    prevMetadataSignature: null,
+    prevMetadataOriginEnvelope: null,
+    prevMetadataOriginKeyEnvelope: null,
+    prevMetadataOriginSignerId: null,
+    prevMetadataOriginSignature: null,
+    prevMetadataRekeySignature: null,
+    prevMetadataUnopened: null,
+} as const;
+
 export const PURGED_METADATA_ORIGIN = {
     ...NO_METADATA_ORIGIN,
     metadataDroppedSignerId: null,
@@ -3821,6 +3834,7 @@ async function purgeOne(
             metadataSignerId: null,
             metadataSignature: null,
             ...PURGED_METADATA_ORIGIN,
+            ...NO_NAME_BEFORE,
             changeSeq,
             updatedAt: now,
         })

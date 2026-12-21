@@ -86,6 +86,21 @@ export const driveNodes = pgTable(
          * opening, whatever key the item has later. A new name clears it.
          */
         metadataUnopened: boolean('metadata_unopened').notNull().default(false),
+        /*
+         * During a key change only, after a batch by a family member who doesn't manage the family:
+         * the name record as it stood before, as the previous key envelope is kept. If the key that
+         * batch gave opens for nobody, a freeze puts both back (rotations.ts, freezeNodeIn); the
+         * finish clears them with the previous envelopes.
+         */
+        prevMetadataEnvelope: bytea('prev_metadata_envelope'),
+        prevMetadataSignerId: uuid('prev_metadata_signer'),
+        prevMetadataSignature: bytea('prev_metadata_signature'),
+        prevMetadataOriginEnvelope: bytea('prev_metadata_origin_envelope'),
+        prevMetadataOriginKeyEnvelope: bytea('prev_metadata_origin_key_envelope'),
+        prevMetadataOriginSignerId: uuid('prev_metadata_origin_signer'),
+        prevMetadataOriginSignature: bytea('prev_metadata_origin_signature'),
+        prevMetadataRekeySignature: bytea('prev_metadata_rekey_signature'),
+        prevMetadataUnopened: boolean('prev_metadata_unopened'),
         currentVersionId: uuid('current_version_id').references(
             (): AnyPgColumn => fileVersions.id,
             { onDelete: 'set null' },
