@@ -1,0 +1,121 @@
+DESIGN.md
+  s_4677cab5ae2f49::t_afadc5f3c13975 701-703,813
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/TrashBatches.kt
+  s_4677cab5ae2f49::t_5dca00cb3b40b2 39,41
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/TableEditing.kt
+  s_4677cab5ae2f49::t_e2216a0e5bf447 22,24
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/TextEditing.kt
+  s_4677cab5ae2f49::t_bd6d138f33b102 48-50,140
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ArchiveWords.kt
+  s_4677cab5ae2f49::t_e4db761a822fef 32,51
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Screens.kt
+  s_4677cab5ae2f49::t_1305d64c38040c 397,413,483
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/TrashPlace.kt
+  s_4677cab5ae2f49::t_c9fec12552ca0c 152,154-155,159,161,167,170-171,186,191,193,199,201,203,206,219,221
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ArchiveScreen.kt
+  s_4677cab5ae2f49::t_404a177de36a51 441,499,648
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TextEditor.kt
+  s_4677cab5ae2f49::t_e50f6d5c8a577b 144-145
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/TextEditingTest.kt
+  s_4677cab5ae2f49::t_347159d68a4c0a 200
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/TrashBatchTest.kt
+  s_4677cab5ae2f49::t_f143af3b319ac0 211,260
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/TrashPlaceTest.kt
+  s_4677cab5ae2f49::t_e1b4bc69338ab2 128-130,132,139,141-143,146,161-162,166,171,192
+apps/ios/App/Drive/RecentsView.swift
+  s_4677cab5ae2f49::t_ac7f894127c9e4 359,469
+apps/ios/App/Viewers/ArchiveView.swift
+  s_4677cab5ae2f49::t_cf1d57f1a25d4f 573,606
+apps/ios/App/Viewers/TextEditorView.swift
+  s_4677cab5ae2f49::t_521d09b953aeca 1230-1231
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/TrashBatch.swift
+  s_4677cab5ae2f49::t_08fc09bf30e2e1 277,279
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/TrashPlace.swift
+  s_4677cab5ae2f49::t_2b22975a5b73c1 224,226-227,233,236,243-246,266-267,271,275,286,289
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/TableEditing.swift
+  s_4677cab5ae2f49::t_832ef00a56d254 14,16
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/TextEditing.swift
+  s_4677cab5ae2f49::t_659e496d027ae8 57-59,144
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ArchiveWords.swift
+  s_4677cab5ae2f49::t_7699a75d409a80 43,48
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/TrashBatchTests.swift
+  s_4677cab5ae2f49::t_d8864678c13bd4 249,297
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/TrashPlaceTests.swift
+  s_4677cab5ae2f49::t_2297fd39be1725 118,120-121,129-130,132,149,152,157,159,172
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/TextEditingTests.swift
+  s_18e473b0126046::t_054958e8c9d484 250
+apps/web/src/components/drive/dialogs/versions-dialog.tsx
+  s_4677cab5ae2f49::t_6860d198fb7ddc 315
+apps/web/src/components/drive/trash-view.tsx
+  s_4677cab5ae2f49::t_d938eac3c84326 150-151,324
+apps/web/src/components/drive/viewers/json-view.tsx
+  s_4677cab5ae2f49::t_e3645efc0cc701 135
+apps/web/src/components/drive/viewers/preview.tsx
+  s_4677cab5ae2f49::t_03ba03d129c4f6 1280
+apps/web/src/components/drive/viewers/text-editor.tsx
+  s_4677cab5ae2f49::t_30ebab74866c87 245,247,267,269
+apps/web/src/components/drive/viewers/viewer-parts.tsx
+  s_4677cab5ae2f49::t_119a8d4a290831 21,40,42,47,50,54,60,66,74,102
+apps/web/src/lib/drive/trash-batch.test.ts
+  s_4677cab5ae2f49::t_f3d4f69be8cbb1 84
+apps/web/src/lib/drive/trash-place.test.ts
+  s_4677cab5ae2f49::t_5008085338cb38 615,618,627,631,641,672,676,681,691,700
+apps/web/src/lib/drive/trash-place.ts
+  s_4677cab5ae2f49::t_96362b87cfab22 365,377,381,397,401,422,440-441,444,446-448,454-455,460,463,467,477-478,480-481
+apps/web/src/lib/drive/trash-selection.test.ts
+  s_4677cab5ae2f49::t_3bd870fc47e034 88
+apps/web/src/lib/drive/trash-selection.ts
+  s_4677cab5ae2f49::t_37dcd13e73aa9a 101
+apps/web/src/lib/editor/table-edit.ts
+  s_4677cab5ae2f49::t_889a8ac49d3840 130,132
+apps/web/src/lib/editor/text-edit.ts
+  s_4677cab5ae2f49::t_352397eb1b4a79 33-35
+apps/web/src/lib/editor/text-save.ts
+  s_4677cab5ae2f49::t_c8d5b9060102bf 149
+docs/editing-design.md
+  s_4677cab5ae2f49::t_794bced3e40099 96,163,229,233,249,283,406,424
+docs/file-tools-design.md
+  s_6f72f59762761d::t_f4172c632c9e22 766
+e2e/drive.spec.ts
+  s_4677cab5ae2f49::t_ea3f01ec104227 381,388
+e2e/editing-files.spec.ts
+  s_4677cab5ae2f49::t_6bad50732eeddc 149-150
+e2e/editing-tables-move.spec.ts
+  s_4677cab5ae2f49::t_0ad7505e395b89 304,334,422
+e2e/editing-tables.spec.ts
+  s_4677cab5ae2f49::t_a4a8344bd264e9 115
+e2e/families.spec.ts
+  s_4677cab5ae2f49::t_9cb71a171fff8c 4353,4364
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f1e8cbf1b354f2f55b80a9a445fa4a025d8909b2",
+  "prompts": {},
+  "sessions": {
+    "s_18e473b0126046": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29ad9-4c4e-7b53-b364-1b62bfded067",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_6f72f59762761d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29ad9-98d4-77e3-8f91-86e450678804",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
