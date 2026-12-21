@@ -1,7 +1,7 @@
 ---
 title: How HushOS protects your files
 heading: How HushOS protects your files.
-updated: 2026-12-01
+updated: 2026-12-22
 summary: How HushOS signs you in, makes and keeps your keys, locks your files, shares them, and handles reports, in plain words with the exact terms underneath so you can check each claim against the code.
 lede: What happens to a file from the moment you add it, in plain words. Each step keeps the exact terms underneath for anyone who wants to check them against the code. Where this page and the code disagree, the code is right and this page has a bug.
 ---
@@ -444,9 +444,9 @@ Independent chunks are what make ranged previews and resumed uploads plain arith
 
 <Step id="sharing" n={5} title={contents.sharing}>
 
-Sharing a folder or file with another HushOS account locks a copy of its key for that one person, on your device, so only their devices can open it. The lock uses two methods together, one of them designed to resist future quantum computers, so a copy of our database taken today stays shut even if the older method is broken later.
+Sharing a folder or file with another HushOS account locks a copy of its key for that one person, on your device, so only their devices can open it. The lock uses two methods together, one of them designed to resist future quantum computers, so breaking the older one later isn’t enough to open a share in a copy of our database taken today. Signing in isn’t post-quantum yet: [what the server can see](#sees) says what that means for your password.
 
-Every share is locked with a fresh key made for it alone and signed by the person sharing, so a key stolen later doesn’t open what was shared before, and nobody else can pass a share off as theirs.
+Every share is locked with a fresh key made for it alone and signed by the person sharing, so nobody else can pass a share off as theirs, and stealing the sharer’s sharing keys later doesn’t open what they shared before. The keys of the person you share with are different: stolen, they open every copy locked for that person that the thief can get hold of, old ones included.
 
 We hand out the keys people share to, so HushOS lets you check them. When you add someone, or something they shared shows up for you, their keys are remembered the first time your device sees them, and you can share with them at once. If you remove someone, what they share afterwards waits until you open it yourself. Comparing twelve words, at any time, confirms the keys are really theirs: Check it’s them in Contacts. If they replace their sharing keys in HushOS, the change is signed by their old keys, and your device checks that signature and follows it when you next share with them, open something of theirs or check them. It never follows in the background, so the server can’t learn whom you’ve added by watching what your device looks up. Any other change is shown to you, and nothing is shared with or sealed again to the new keys, and nothing that person shared opens (what they shared before included), until you continue or check it’s them. Links never pause.
 
@@ -558,7 +558,7 @@ Anyone who can see something through a share or a link can report it. Reporting 
         ['Who can report', 'Anyone with access through a share or a link'],
         [
             'What is sealed',
-            'The reported item’s key, sealed on the reporter’s device to each operator’s X25519 and ML-KEM-768 keys together. If an operator has no ML-KEM key yet, nothing is sealed and the report waits until they sign in once; it is never sealed to X25519 alone. The operators and their keys come from the server',
+            'The reported item’s key, sealed on the reporter’s device to each operator’s X25519 and ML-KEM-768 keys together. If an operator has no ML-KEM key yet, nothing is sealed and the report waits until they sign in once. Our apps never seal a report to X25519 alone; the server would still accept one that another program sealed that way. The operators and their keys come from the server',
         ],
         [
             'What is kept',
@@ -621,7 +621,29 @@ An operator opens a report under their own identity. Which operators a report is
         ],
         [
             'Later, with a quantum computer',
-            'Shares and reports are sealed with X25519 and ML-KEM-768 together, so opening one still needs the ML-KEM private key even if X25519 is broken, and the signatures that decide whose keys to trust (identities, their replacements, shares) need ML-DSA-65 too. Reports filed before reports became hybrid are sealed under X25519 alone, and file and folder signatures are still Ed25519 alone.',
+            <>
+                Files, names and keys are locked with 256-bit keys, which such a machine isn’t
+                expected to break. Shares and reports are sealed with X25519 and ML-KEM-768
+                together, so opening one still needs the ML-KEM private key even if X25519 is
+                broken, and the signatures that decide whose keys to trust (identities, their
+                replacements, shares) need ML-DSA-65 too.
+                <span className="mt-2 block">
+                    Signing in with your password is not post-quantum yet, because OPAQUE rests on
+                    Ristretto255. The server answers a sign-in for any email with one reply, and
+                    whoever has such a machine could use that reply, even one kept from today, to
+                    test guesses at the password on their own computers. Each guess still costs a
+                    slow Argon2id run. A right guess signs them in if it is still the password,
+                    unless two-step sign-in asks for more; with a copy of our database too, it
+                    unlocks that account’s keys, two-step sign-in or not. A password nobody can
+                    guess stays safe, so use a long, unique one.
+                </span>
+                <span className="mt-2 block">
+                    Reports filed before reports became hybrid are sealed under X25519 alone, and
+                    file and folder signatures are still Ed25519 alone. The signatures a device, a
+                    passkey or a recovery phrase gives the server aren’t post-quantum either:
+                    forging one could pass a check, but it opens no file by itself.
+                </span>
+            </>,
         ],
     ]}
 />
@@ -653,7 +675,7 @@ Either way, your device sends locked files straight to the object store, and the
 
 <Exact>
 
-Every page carries a Content Security Policy: scripts run only from the app’s own origin, under a per-request nonce, with WebAssembly allowed and `eval` not. The page may connect only to itself and to the object store. Every response carries `X-Content-Type-Options`, `X-Frame-Options: DENY`, a referrer policy, a cross-origin opener policy, a permissions policy that switches off camera, microphone, location and payment, and, over HTTPS, HSTS for a year.
+Every page carries a Content Security Policy: scripts run only from the app’s own origin, and the one inline script under a per-request nonce, with WebAssembly allowed and `eval` not. A page may connect only to its own server, to the object store, and to any other address whoever runs the server adds. On hushos.com that is one more store, which holds copies of reported content. Public pages, such as this one, the home page and the blog, may also load a script from the server’s analytics host and connect to it, if it has one: hushos.com does, at analytics.hushos.com. The policy for the app, for sign-in, sign-up and recovery, and for shared links names no analytics host. A self-hosted copy adds no address and has no analytics unless whoever runs it sets them. Every response carries `X-Content-Type-Options`, `X-Frame-Options: DENY`, a referrer policy, a cross-origin opener policy, a permissions policy that switches off camera, microphone, location and payment, and, over HTTPS, HSTS for a year.
 
 </Exact>
 
@@ -681,6 +703,7 @@ Every page carries a Content Security Policy: scripts run only from the app’s 
 - Two-step sign-in is a rule the server keeps. It stops a stolen password at an honest server; it does nothing against someone who controls the server, or a device already signed in. A fake sign-in page can ask for your authenticator code too and use it within seconds, and it can show you the real code for another device to approve. It cannot use a passkey or security key, which answers only to hushos.com, but it can ask you to use another way instead: a passkey stops it only when the passkey is what you use.
 - Whoever runs the server chooses which operator keys a report is sealed to, so they can open anything reported to them.
 - Replacing sharing keys with stolen keys would look like a real replacement to the people you share with, and their devices follow it. Comparing twelve words again, from Check it’s them, shows the new keys’ words.
+- A file’s signature covers its name, its version and the key that locks its contents, not the stored contents themselves. Someone who can already open a file, working with whoever controls the storage, could swap its contents, and they would still show under the writer’s name.
 - Signatures say who wrote an item, not that it is the newest version: the server could still serve an older, signed state of it. A report filed before reports became hybrid is sealed under X25519 alone.
 
 </Section>

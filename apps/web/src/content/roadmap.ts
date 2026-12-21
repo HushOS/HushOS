@@ -50,7 +50,7 @@ export type RoadmapSection = {
 };
 
 /* The day this file last changed what the page says (YYYY-MM-DD). */
-export const updated = '2026-12-03';
+export const updated = '2026-12-22';
 
 export const sections: RoadmapSection[] = [
     {
@@ -227,7 +227,7 @@ export const sections: RoadmapSection[] = [
                 month: 'September 2026',
                 area: 'Platform',
                 title: 'Post-quantum sharing',
-                body: 'Shares between accounts are sealed with X25519 and ML-KEM-768 together, so a copy of our database taken today stays shut to a quantum computer later.',
+                body: 'Shares between accounts are sealed with X25519 and ML-KEM-768 together, so breaking X25519 with a quantum computer later isn’t enough to open one in a copy of our database taken today.',
                 links: [{ kind: 'blog', slug: 'post-quantum-sharing', label: 'How it works' }],
             },
             {
