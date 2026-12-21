@@ -1,6 +1,6 @@
 # Version history
 
-Status: proposed 2026-12-22, for the owner. Nothing here is built. Read against main at `0e23a1387`, PR #679 at `9f51854b3` (its branch on this Mac, ahead of what is pushed) and `docs/editable-links-design.md` (PR #686) at `fb677ebfd`. The identity upgrade's own design wasn't written yet, so section 9 says what this needs from it.
+Status: proposed 2026-12-22, for the owner. Nothing here is built. Read against main at `0e23a1387`, PR #679 at `9f51854b3` (its branch on this Mac, ahead of what is pushed), `docs/editable-links-design.md` (PR #686) at `597f5204f` and `docs/identity-v3-design.md` (PR #690) at `09631ded4`.
 
 The weakest parts, first:
 
@@ -70,11 +70,11 @@ Programs that save by themselves through the Mac app have no session, and each s
 - **100 versions a day per file.** Past that, of those kept only 24 hours, the one that was the file for the shortest time goes first.
 - **1,000 per file in all.** The dates can't reach it alone: a file saved every five minutes day and night for ten years holds about 435, the day's limit included (simulated). Only versions replaced by others add to that. At the ceiling the shortest-lived that isn't protected goes first, and a save by a link is refused.
 
-**Links.** This replaces the version rule in section 8 of the editable links note, and keeps its promise:
+**Links.** This is the version rule that section 8 of the editable links note waits for:
 
 - Every version a person wrote and a link's save replaced is kept 30 days, even when the drive is full. Not only the last one: a person may make a small change on top of vandalised text without noticing.
 - It is settled when the version is replaced, so later saves, by a link or by anyone, change nothing.
-- A link's own versions follow the ordinary dates and count towards the link's allowance. So "one earlier version from a link" isn't needed.
+- A link's own versions follow the ordinary dates and count towards the link's allowance. They need no rule of their own.
 
 **Between members** the rule is the same, for 30 days, and affordable: two people taking turns at a document eight times a workday keep 232 versions instead of 113 (simulated). For a 2 MB document that is 464 MB.
 
@@ -101,7 +101,7 @@ The last row is a mail archive or a virtual machine in a synced folder. One such
 
 Versions use the space of the plan, so nobody can store more than their plan holds, but for the week in section 3. A person with 20 busy documents adds 4.5 GB, or 12 cents a month. Large files saved often add far more; the cap is there for them. It is also why the setting isn't "until space runs out".
 
-Rows: I estimate 0.7 KB a version in Postgres, and about 5 KB with the coming signatures. The emptied row of a deleted version stays today for as long as its file does. With this many, they are to be removed after 90 days.
+Rows: I estimate 0.7 KB a version in Postgres, and about 1 KB after the identity upgrade, which keeps its large signatures out of the rows. The emptied row of a deleted version stays today for as long as its file does. With this many, they are to be removed after 90 days.
 
 ## 3. Whose space, and when it runs out
 
@@ -161,7 +161,9 @@ Measured on `driveRotateNodes` in #679's worktree (TypeScript, in Bun on this Ma
 A folder of 10,000 files with 20 versions each: 200,000 records, about 110 seconds of processor time, 92 MB down, 63 MB up, and 200,000 updates under the lock. A family's records carry their origin as well, for more again. Two things break before the time does:
 
 - **A page of work has no size limit.** It is 200 files with all their versions: 200 files of 250 versions are 21 MB in one answer, on a phone.
-- **The new signatures.** ML-DSA-65 took 21 ms to sign and 3.4 ms to check in the web's library here, start-up and load included. At one per version the same folder is well over an hour and close to 2 GB.
+- **The lock.** 200,000 updates one by one, while nobody can save anything in that drive.
+
+The identity upgrade adds a third: a second signature for every version's record. It signs up to 256 records at once, so that is 800 large signatures more, not 200,000, but still a hash path for each.
 
 Not measured: a walk on a phone, and the server's side. The iPhone opens about 10,000 records in 0.3 s (`docs/fast-open-design.md`), so its ciphers aren't the limit; the network and memory are.
 
@@ -205,28 +207,37 @@ Better besides: an old version keeps its writer's signature. Today a key change 
 
 ## 5. What everything else does
 
-| Case                               | What happens                                                                                                                                                                                                                                                                                                                                                              |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Restore**                        | A **new version** on top, pointing at the same stored bytes. Nothing is swapped, so the version it replaced, and the one restored, stay in the list with their dates. The device seals the record under the file's present key and signs it by the rules of a copy. No bytes move, and it takes no space: a file is charged once for bytes several of its versions share. |
-| **Move in a drive**                | The history goes along untouched: a move wraps one key.                                                                                                                                                                                                                                                                                                                   |
-| **Move between spaces**            | Only the present version, as today. The dialog gives the number: "Its 38 earlier versions are deleted." Bringing them would download and upload every one.                                                                                                                                                                                                                |
-| **Copy, save a copy, sealed copy** | The present version only, as today.                                                                                                                                                                                                                                                                                                                                       |
-| **Shares**                         | An editor sees the history and can restore. **A viewer sees the present version only.** Today a viewer can open the earlier one; a year of drafts is a different thing to hand over. The server enforces it: it never sends a viewer old records, history keys or addresses of old bytes.                                                                                 |
-| **Links**                          | A visitor sees the present version, on every kind of link, as today.                                                                                                                                                                                                                                                                                                      |
-| **A cleaned photo**                | Unchanged: shared only while the cleaned version is the only one. "Replace and delete the original" becomes one request that deletes all earlier versions, only while the clean one is present.                                                                                                                                                                           |
-| **Family folders**                 | Every member sees and restores. Who deletes: section 6.                                                                                                                                                                                                                                                                                                                   |
-| **Trash**                          | A file keeps its versions there, with their dates.                                                                                                                                                                                                                                                                                                                        |
-| **Deleting forever**               | All versions and history keys go with the file, and the space at once. `purgeOne` deletes version by version, several statements each: 200 files could mean 200,000 versions in one request. It becomes a fixed number of statements per file, tested by counting them, as #672 does.                                                                                     |
-| **Reports and holds**              | Unchanged. A report snapshots the version its sender could see, and its bytes stay while a hold needs them, whatever happens to the version. The date and the space rule may remove the row; the deletion queue still skips the object. Operators are not given history keys.                                                                                             |
+| Case                               | What happens                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Restore**                        | A **new version** on top, pointing at the same stored bytes. Nothing is swapped, so the version it replaced, and the one restored, stay in the list with their dates. The device seals the record under the file's present key and signs it by the rules of a copy. No bytes move, and it takes no space: a file is charged once for bytes several of its versions share. **It doesn't need the present version**: see below the table. |
+| **Move in a drive**                | The history goes along untouched: a move wraps one key.                                                                                                                                                                                                                                                                                                                                                                                 |
+| **Move between spaces**            | Only the present version, as today. The dialog gives the number: "Its 38 earlier versions are deleted." Bringing them would download and upload every one.                                                                                                                                                                                                                                                                              |
+| **Copy, save a copy, sealed copy** | The present version only, as today.                                                                                                                                                                                                                                                                                                                                                                                                     |
+| **Shares**                         | An editor sees the history and can restore. **A viewer sees the present version only.** Today a viewer can open the earlier one; a year of drafts is a different thing to hand over. The server enforces it: it never sends a viewer old records, history keys or addresses of old bytes.                                                                                                                                               |
+| **Links**                          | A visitor sees the present version, on every kind of link, as today.                                                                                                                                                                                                                                                                                                                                                                    |
+| **A cleaned photo**                | Unchanged: shared only while the cleaned version is the only one. "Replace and delete the original" becomes one request that deletes all earlier versions, only while the clean one is present.                                                                                                                                                                                                                                         |
+| **Family folders**                 | Every member sees and restores. Who deletes: section 6.                                                                                                                                                                                                                                                                                                                                                                                 |
+| **Trash**                          | A file keeps its versions there, with their dates.                                                                                                                                                                                                                                                                                                                                                                                      |
+| **Deleting forever**               | All versions and history keys go with the file, and the space at once. `purgeOne` deletes version by version, several statements each: 200 files could mean 200,000 versions in one request. It becomes a fixed number of statements per file, tested by counting them, as #672 does.                                                                                                                                                   |
+| **Reports and holds**              | Unchanged. A report snapshots the version its sender could see, and its bytes stay while a hold needs them, whatever happens to the version. The date and the space rule may remove the row; the deletion queue still skips the object. Operators are not given history keys.                                                                                                                                                           |
+
+**Restoring when the present version was removed.** After a report an operator may remove a file's present version alone (editable links note, section 7). The file stays, says "This version was removed", and what came before must come back. So:
+
+- The restore names the version it expects to replace, by its id. It never opens it, asks for its record or its bytes, or refuses because it is gone.
+- The device takes the file's key from the file, and the version to restore from its own record. Neither depends on the removed one.
+- The removed version doesn't become an earlier version. It isn't listed or restorable, takes no space from the person, and isn't "the newest earlier version" that is kept 30 days: the one before it is. Its bytes stay only for the hold.
+- Removing it leaves the dates of the others alone. Those that somebody else's save replaced count from that save.
+- A key change of such a file sends its name and its history key, and no version. "The present one" in section 4 is then none.
+- **A removed version can't be restored later** either, by its id or through an old app. A removed file as a whole stays as it is today: nothing in it is restored.
 
 ### Limits and answers
 
-| What                                                 | Limit                                                                                                                           |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /drive/nodes/:id/history`                       | 50 versions a page, newest first, with the history keys that page needs. About 40 KB now, about 300 KB with the new signatures. |
-| `POST /drive/workspaces/:id/versions/restore`        | 1 to 200 files; each answered for itself; each names the version it expects to replace. Body cap 2 MiB.                         |
-| `DELETE /drive/nodes/:id/history/beneath/:currentId` | One file's earlier versions, all of them                                                                                        |
-| Listings, the change feed, the device's copy         | The present version only, as today, so they don't grow                                                                          |
+| What                                                 | Limit                                                                                                                                                                                  |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /drive/nodes/:id/history`                       | 50 versions a page, newest first, with the history keys that page needs. About 40 KB. The identity upgrade's large signatures are asked for when a version is opened, not in the list. |
+| `POST /drive/workspaces/:id/versions/restore`        | 1 to 200 files; each answered for itself; each names the version it expects to replace, removed or not. Body cap 1 MiB.                                                                |
+| `DELETE /drive/nodes/:id/history/beneath/:currentId` | One file's earlier versions, all of them                                                                                                                                               |
+| Listings, the change feed, the device's copy         | The present version only, as today, so they don't grow                                                                                                                                 |
 
 ### Apps that know one earlier version
 
@@ -269,7 +280,11 @@ What it will be: **Put back to a day**, in a folder's menu, for the owner or a m
 - It does **not** undo renames or moves. What we keep of old names is not enough to promise it. The screen says so.
 - A file saved by someone else while it runs is left alone and counted.
 
-"Turn off and undo" for an edit link is the same batch with another list: files a link changed go back to the last version a person wrote.
+**"Turn off and undo" for an edit link** uses the same batch with another list, and its rules are in `docs/editable-links-design.md`, section 8, "Turn off and undo". What they need from here:
+
+- A file goes back only to **the exact version the link's save replaced** (`before_link_version`), and only while that one is stored. If it has gone, the file is left as it is. An older version that happens to be kept longer, a Monday's say, is never put in its place: the person can choose it in Versions.
+- So the batch names, for each file, the version to restore and the one it replaces. It never means "the newest before a date", and the server never picks another one. "Put back to a day" chooses its versions on the device and sends exact ones too.
+- That a version is kept for a year by its dates doesn't make undo last a year for every file. Undo counts what is there.
 
 ## 7. The screen
 
@@ -296,14 +311,21 @@ A redaction or a removed location matters more with a year of history. The defau
 
 The upgrade makes file signatures hybrid, has them cover the stored bytes, and brings a new content format.
 
-**Which must come first:** #679, then the history keys (section 4), then keeping more versions. The identity upgrade can come before or after the last two. Neither blocks the other, on one condition: **the upgrade never signs earlier versions one by one.**
+**Which must come first:** #679, then the history keys (section 4), then keeping more versions. The identity upgrade can come before or after the last two. Neither blocks the other, on one condition: **the upgrade signs each file's list of earlier versions, not each version.**
 
-- **Vouching for old versions.** The upgrade plans for the owner's device to sign a binding for each existing record, before a cutoff. With a year of versions that is the hour of section 4 again. The signed list is the answer there too: **one hybrid signature per file, over the list of all its earlier versions.** So the statement `hushos/drive/sig/history` gets a version 2 with the new signature, and the upgrade closes each file's list once.
-- **Asked of the new file statements:** the epoch the record is sealed under; the writer as a person or a link, as the editable links note asks; and one signature per file in a key change that covers its name, its present version and its history key, instead of three at some 20 ms each.
+Its design signs up to 256 records with one large signature, in a hash tree. That makes the condition easy to meet:
+
+- **The history statement becomes one more kind of record in that tree.** `hushos/drive/sig/history` gets a version 2 with the same `writer` field, and its digest is a leaf beside the file's name and present version. A key change of 200 files makes three signatures for 600 records.
+- **"Whoever wrote a record signs it again"** (its section 4, "Files from before") should mean names and present versions. For earlier ones, a device of the owner's or a manager's closes each file's list once, also at the file's present epoch, and signs the lists in batches. 10,000 files with 200 versions each are 40 signatures and 10,000 records, instead of 7,800 signatures and 2,000,000 records. The writer's Ed25519 signature on each stays.
+- **That list also covers versions by members who left,** so nobody has to sign them as `rekeyed`.
+- **Its cutoff for version 1 signatures** has to except versions on a signed list. Otherwise a year of history turns Unverified that day.
+- **Old bytes stay unhashed**, in history as elsewhere. "Files added since" on the security page covers versions too.
+- **A restored version** is signed as `resealed` with the `bytes` of the one it came from: the content root, or `unread`. A suite 3 version restored after the switch stays suite 3, and must be allowed to.
 - **The content format.** Old versions keep the format they were stored in, for up to 10 years. Readers of suites 1 to 3 stay as long.
-- If the upgrade is built first, write the history statement in its hybrid form from the start, and skip version 1.
 
-I'd build history first. It is the smaller piece, people see it, and without the signed list the upgrade has no cheap way to cover versions.
+The identity note doesn't have these yet; they go into its steps 5 and 10. If the upgrade is built first, write the history statement as version 2 from the start.
+
+I'd build history first. It is the smaller piece, people see it, and the upgrade then finds the lists already there.
 
 ## 10. Tests that must exist
 
@@ -314,7 +336,7 @@ Each fails on something a person or an attacker would notice.
 - **Space:** a drive full of files and versions takes an upload; a rewrite of every file in a full drive leaves the version before each; a second and a tenth rewrite; a link's upload evicts nothing; one file over its tenth; `history_bytes` against the rows after every kind of write; two uploads at once for the last bytes, own drive and pool.
 - **Keys, TypeScript and Rust on shared fixtures:** a version opens across 1, 2 and 50 key changes; a history key for another file, epoch or drive doesn't open; one made for a folder is refused; a version planted under a past key is not confirmed; a list with a version deleted since still holds for the others.
 - **Key changes:** the work and batch of a file with 1,000 versions weigh what one with 1 does; two devices; interrupted; #679's dead key given again, frozen file and carried version, each with history.
-- **Restore:** the bytes are charged once; deleting either of two versions that share bytes keeps the bytes; a save between looking and restoring is refused; it survives a key change.
+- **Restore:** the bytes are charged once; deleting either of two versions that share bytes keeps the bytes; a save between looking and restoring is refused; it survives a key change; the present version removed by an operator, before and after a key change, and the one before comes back; the removed one can't be restored by its id; a batch whose named version has gone leaves that file as it is, with an older version there.
 - **Rights:** each delete by an editor, member, manager, paused member, viewer and link; a viewer asks for an old version by its id.
 - **Old apps:** the old list names every version; the old restore under a past key; the old batch.
 - **Statements counted** for deleting a file with 1,000 versions forever.
@@ -331,12 +353,7 @@ Each covers the web, iPhone and Android, with the server, the core and the Mac w
 6. **Compare two versions:** images and text.
 7. **A manager's look at history keys a member's walk made** (section 4, "Not closed").
 
-**With the editable links note (#686).** PR 4 here brings the version rule: it replaces the one in its section 8, and leaves its step 6. PR 3 brings the batch restore that "Turn off and undo" uses. So its step 6 waits for 3 and 4. "Add files" waits for nothing here. What has to change in that note:
-
-- Section 8: "Beside those, one earlier version from a link is kept" becomes: a link's versions follow the ordinary dates and count towards its allowance.
-- Section 8: "needs no keys for step 2 and 3" holds for step 2 only. Putting a file back seals its record again, by the device of whoever turns the link off, 200 files a request.
-- Section 15: step 5 loses "more than one earlier version" and step 6 "the version rule". Both name PR 4 here.
-- Decision 8 there and decision 5 here are one decision.
+**With the editable links note (#686).** PR 4 here brings the version rule, and PR 3 the batch restore that "Turn off and undo" uses. So its step 6, "Can edit", waits for both; "Can add files" waits for nothing here. `before_link_version`, undo itself and removing a single version after a report are its own. Its decision 8 and decision 5 here are one decision.
 
 ## 12. Decisions for the owner
 
@@ -351,4 +368,4 @@ Each covers the web, iPhone and Android, with the server, the core and the Mac w
 9. **Put a folder back to a day: in the second release?** Recommended: yes. The first already keeps what it needs.
 10. **Moving a file into or out of a family folder leaves its earlier versions behind, with the number shown first?** Recommended: yes for now. It is a real loss, and the alternative is uploading all of them.
 11. **Store the drive's midnight, so "a day" is the person's day?** Recommended: yes. It tells us the time zone, which their address already does.
-12. **Build this before the identity upgrade, with one signature per file for old versions agreed in both designs first?** Recommended: yes.
+12. **Build this before the identity upgrade, with one signed list per file for old versions agreed in both designs first?** Recommended: yes.
