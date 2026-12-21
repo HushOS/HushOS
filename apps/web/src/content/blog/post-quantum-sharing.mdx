@@ -1,7 +1,8 @@
 ---
-title: 'Post-quantum encrypted cloud storage: shares between HushOS accounts sealed with ML-KEM-768'
-description: HushOS is end-to-end encrypted cloud storage with post-quantum sharing. Every share between accounts is sealed with ML-KEM-768 beside X25519 and signed with ML-DSA-65 beside Ed25519, and your files are locked with 256-bit keys, so a copy of our database taken today stays shut to a quantum computer later. There is nothing to set up.
+title: 'Encrypted cloud storage with post-quantum sharing, sealed with ML-KEM-768'
+description: HushOS is end-to-end encrypted cloud storage with post-quantum sharing. Every share between accounts is sealed with ML-KEM-768 beside X25519 and signed with ML-DSA-65 beside Ed25519, so breaking X25519 with a quantum computer later isn't enough to open one. Your files are locked with 256-bit keys, and there is nothing to set up.
 date: 2026-09-18
+updated: 2026-12-22
 order: 2
 author: HushOS
 cover: ML-KEM
@@ -10,7 +11,7 @@ tone: graphite
 
 import { Cta, Ledger } from '../../components/site/mdx';
 
-Looking for cloud storage with post-quantum encryption? HushOS is end-to-end encrypted cloud storage, and sharing between accounts is post-quantum by default, on the free plan too. Every share between accounts is sealed with ML-KEM-768 (FIPS 203) beside X25519 and signed with ML-DSA-65 (FIPS 204) beside Ed25519, and every file is locked on your device with a 256-bit key, so a copy of our database taken today stays shut even if the older methods are broken years from now. You do nothing to get this: the keys are made on your device at sign-up and used for every share. [How HushOS protects your files](/security) lists exactly which parts are post-quantum.
+Looking for cloud storage with post-quantum sharing? HushOS is end-to-end encrypted cloud storage, and sharing between accounts is post-quantum by default, on the free plan too. Every share between accounts is sealed with ML-KEM-768 (FIPS 203) beside X25519 and signed with ML-DSA-65 (FIPS 204) beside Ed25519, so breaking the older methods years from now isn't enough to open a share in a copy of our database taken today. The files themselves are locked on your device with 256-bit keys. You do nothing to get this: the keys are made on your device at sign-up and used for every share. Signing in isn't post-quantum yet, so use a long, unique password. [How HushOS protects your files](/security#sees) lists exactly which parts are post-quantum and which aren't.
 
 <Ledger
     rows={[
@@ -37,7 +38,7 @@ Looking for cloud storage with post-quantum encryption? HushOS is end-to-end enc
 
 ## Where a quantum computer would aim
 
-Every file in HushOS is encrypted with a symmetric cipher, and symmetric ciphers with 256-bit keys are not what a quantum computer breaks. The place a quantum computer could hurt a service like this is sharing: when you share a folder with someone, your device seals that folder's key to their public key. If that seal rested on X25519 alone, a copy of the database taken today, plus a large enough quantum computer some years from now, would open every share ever made.
+Every file in HushOS is encrypted with a symmetric cipher, and symmetric ciphers with 256-bit keys are not what a quantum computer breaks. A quantum computer could hurt a service like this in two places. One is signing in with a password, where a long, unique password is what protects you. The other, and what this post is about, is sharing: when you share a folder with someone, your device seals that folder's key to their public key. If that seal rested on X25519 alone, a copy of the database taken today, plus a large enough quantum computer some years from now, would open every share ever made.
 
 So it does not rest on X25519 alone. Your device makes a fresh X25519 key for the share and agrees a secret with the other person's identity key, and it encapsulates a second secret to the ML-KEM-768 key every identity carries. The two secrets are combined into one key, so the envelope opens only for someone who holds both private halves, and it stays shut unless both problems fall.
 
@@ -57,6 +58,6 @@ The twelve words two people compare are worked out from all four keys, so one co
 
 The same holds when you stop sharing with someone. Your device re-keys the folder and re-seals it to whoever remains, and it takes their keys through your pins, not from the server directly.
 
-The full construction, and what a quantum computer would mean for the rest of HushOS, is in [how HushOS protects your files](/security). `docs/identity-pq-design.md` in the repository fixes the byte layout.
+The full construction, and what a quantum computer would mean for the rest of HushOS, is in [how HushOS protects your files](/security#sees). `docs/identity-pq-design.md` in the repository fixes the byte layout.
 
 <Cta title="Share something">It is sealed to the person you pick, twice over, on your device.</Cta>

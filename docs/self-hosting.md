@@ -838,7 +838,7 @@ Every page carries one:
 - WebAssembly is allowed (`wasm-unsafe-eval`, for OPAQUE, libsodium, argon2 and pdf.js); `eval` is not.
 - Previews draw from blob and data URLs the page makes itself.
 - Workers and the media player frame come from the app.
-- The page may connect only to itself, to the object store as presigned URLs address it (derived from `STORAGE_ENDPOINT`, `STORAGE_BUCKET` and `STORAGE_FORCE_PATH_STYLE`), and to whatever `CSP_CONNECT_SRC` adds.
+- The page may connect only to itself, to the object store as presigned URLs address it (derived from `STORAGE_ENDPOINT`, `STORAGE_BUCKET` and `STORAGE_FORCE_PATH_STYLE`), to whatever `CSP_CONNECT_SRC` adds and, on public pages, to the analytics script's origin when [Analytics](#analytics) is set.
 
 | Variable                                       | Purpose                                                                                                                                                                     |
 | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -1,4 +1,3 @@
-import type { FamilyPlan } from '@hushos/billing/api';
 import { createFileRoute, Link, notFound } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { Cover } from '@/components/site/cover';
@@ -6,7 +5,7 @@ import { familyCost } from '@/components/site/pricing/fit-answer';
 import { container, H1, H2, Lede, SitePage, StartFree, TextLink } from '@/components/site/site';
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
 import { catalogueQueryOptions } from '@/lib/billing/billing';
-import { familyPrice, familyTierName } from '@/lib/billing/plans';
+import { familyTierName, yearlyFamilies } from '@/lib/billing/plans';
 import { comparisons } from '@/lib/site/compare';
 import { formatDate } from '@/lib/site/content';
 import {
@@ -17,6 +16,7 @@ import {
 } from '@/lib/site/family-compare';
 import { formatMoney, formatQuota } from '@/lib/platform/format';
 import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
+import { breadcrumbs, jsonLd, organization } from '@/lib/site/structured-data';
 
 /*
  * What a family pays for private cloud storage: HushOS's family plans, from the
@@ -38,41 +38,58 @@ type Row = {
     vs?: string;
 };
 
-/* HushOS's yearly family tiers in US dollars, smallest first, as the catalogue sorts them. */
-function hushosFamilies(families: FamilyPlan[]) {
-    return families
-        .filter((plan) => plan.interval === 'year')
-        .flatMap((plan) => {
-            const price = familyPrice(plan, 'usd');
-            return price?.currency === 'usd' ? [{ plan, price }] : [];
-        });
-}
-
 const dollars = (cents: number) => formatMoney(cents, 'usd');
 
 export const Route = createFileRoute('/family-cloud-storage')({
     loader: async ({ context }) => {
-        // Only where family plans are sold, the same flag the footer, sitemap and llms.txt read.
-        if (!context.familiesSold) throw notFound();
+        // The links to this page ask the same of the catalogue (familyPageExists).
         const catalogue = await context.queryClient.ensureQueryData(catalogueQueryOptions);
-        const families = catalogue.enabled ? hushosFamilies(catalogue.families) : [];
+        const families = catalogue.enabled ? yearlyFamilies(catalogue.families) : [];
         if (!families.length) throw notFound();
         return { origin: publicOrigin(), families };
     },
     head: ({ loaderData }) => {
         if (!loaderData) return {};
         const { origin, families } = loaderData;
-        const first = families[0]!;
-        const description = `HushOS family plans start at ${dollars(first.price.base)} a year for ${first.plan.includedMembers} people and ${formatQuota(first.plan.quotaBytes)}, end-to-end encrypted, up to ${first.plan.maxMembers} people. Compared with Proton, iCloud+ and Microsoft 365 family plans.`;
+        const { maxMembers } = families[0]!.plan;
+        const title = `Private family cloud storage for up to ${maxMembers} people: prices`;
+        const description =
+            'What private storage costs a family, compared: HushOS, Proton, iCloud+ and Microsoft. How many people fit, who can open the files, and what six pay.';
+        const plans = [
+            ...families.map(({ plan }) => `HushOS ${familyTierName(plan)}`),
+            ...otherFamilyPlans.map(({ plan }) => plan),
+        ];
         return {
             meta: pageSocialMeta({
                 origin,
                 path: '/family-cloud-storage',
                 card: 'family-cloud-storage',
-                title: TITLE,
+                title,
                 description,
             }),
             links: [{ rel: 'canonical', href: `${origin}/family-cloud-storage` }],
+            scripts: [
+                jsonLd(
+                    organization(origin),
+                    {
+                        '@type': 'WebPage',
+                        url: `${origin}/family-cloud-storage`,
+                        name: title,
+                        description,
+                        publisher: { '@id': `${origin}/#organization` },
+                        mainEntity: {
+                            '@type': 'ItemList',
+                            name: 'Family plans side by side',
+                            itemListElement: plans.map((name, index) => ({
+                                '@type': 'ListItem',
+                                position: index + 1,
+                                name,
+                            })),
+                        },
+                    },
+                    breadcrumbs(origin, [{ name: TITLE, path: '/family-cloud-storage' }]),
+                ),
+            ],
         };
     },
     component: FamilyComparePage,
@@ -307,7 +324,15 @@ function FamilyComparePage() {
                             <p className="max-w-[40em] text-[17px] leading-[1.6] text-pretty">
                                 Make your own account free, then start a family from it and invite
                                 everyone. Each person keeps their own files and joins the family’s
-                                folders.
+                                folders.{' '}
+                                <Link
+                                    to="/blog/$slug"
+                                    params={{ slug: 'family-plans' }}
+                                    className="text-link"
+                                >
+                                    How a family plan works
+                                </Link>
+                                .
                             </p>
                         </div>
                         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">

@@ -201,6 +201,31 @@ export function personalPlanEnding(
 }
 
 /* A family plan's name without its billing period: "Family Pro (monthly)" → "Family Pro". */
+/*
+ * The yearly family plans priced in US dollars, smallest first, as the catalogue sorts them: what
+ * /family-cloud-storage compares. With none there is no such page, so every link to it asks this.
+ */
+export function yearlyFamilies(families: readonly FamilyPlan[]) {
+    return families
+        .filter((plan) => plan.interval === 'year')
+        .flatMap((plan) => {
+            const price = familyPrice(plan, 'usd');
+            return price?.currency === 'usd' ? [{ plan, price }] : [];
+        });
+}
+
+/* The pricing page's title: up to the largest space sold, or only what is free where nothing is. */
+export function pricingTitle({
+    plans,
+    families,
+    freeQuotaBytes,
+}: Pick<Catalogue, 'plans' | 'families' | 'freeQuotaBytes'>) {
+    const sizes = [...plans, ...families].map((plan) => Number(plan.quotaBytes));
+    return sizes.length
+        ? `HushOS pricing: private storage from free to ${formatQuota(Math.max(...sizes))}`
+        : `HushOS pricing: ${formatQuota(freeQuotaBytes)} of private storage, free`;
+}
+
 export const familyTierName = (plan: Pick<FamilyPlan, 'name'>) => planTierName(plan);
 
 export type FamilyOffer = {

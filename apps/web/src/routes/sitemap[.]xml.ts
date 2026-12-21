@@ -1,31 +1,34 @@
 import { appEnv } from '@hushos/env/app';
-import { readFamiliesSold } from '@/lib/billing/billing';
+import { readBillingEnabled, readFamiliesSold } from '@/lib/billing/billing';
 import { comparisons } from '@/lib/site/compare';
 import { createFileRoute } from '@tanstack/react-router';
 import { posts } from '@/lib/site/content';
 import { publicOrigin } from '@/lib/site/social';
+import { frontmatter as about } from '@/content/about.mdx?meta';
+import { frontmatter as privacy } from '@/content/legal/privacy.mdx?meta';
+import { frontmatter as terms } from '@/content/legal/terms.mdx?meta';
 import { updated as roadmapUpdated } from '@/content/roadmap';
+import { frontmatter as security } from '@/content/security.mdx?meta';
 
 /*
- * A page gets a lastmod only where the code records when its content last
- * changed, and only the roadmap does: AGENTS.md has every roadmap change move
- * its `updated`. A post's `date` is when it was published and a comparison's
- * `checked` is when the other service's facts were verified; both stay put
- * through later edits, so those pages go without one. Search engines stop
- * trusting a lastmod that doesn't move when the page does.
+ * A page gets a lastmod only where the code records when its words last
+ * changed: the `updated` of the roadmap, the security page, the legal pages
+ * and any post that has been revised. A post's `date` is when it was published
+ * and a comparison's `checked` is when the other service's facts were read;
+ * both can stay put through an edit, so those pages go without one. Search
+ * engines stop trusting a lastmod that doesn't move when the page does.
  */
 const pages: { path: string; lastmod?: string }[] = [
     { path: '/' },
-    { path: '/about' },
+    { path: '/about', lastmod: String(about.updated) },
     ...comparisons.map((entry) => ({ path: `/vs/${entry.slug}` })),
     { path: '/blog' },
-    ...posts.map((post) => ({ path: `/blog/${post.slug}` })),
-    { path: '/security' },
+    ...posts.map(({ slug, meta }) => ({ path: `/blog/${slug}`, lastmod: meta.updated })),
+    { path: '/security', lastmod: String(security.updated) },
     { path: '/roadmap', lastmod: roadmapUpdated },
-    { path: '/pricing' },
-    { path: '/terms' },
-    { path: '/privacy' },
-    { path: '/design.md' },
+    { path: '/support' },
+    { path: '/terms', lastmod: String(terms.updated) },
+    { path: '/privacy', lastmod: String(privacy.updated) },
 ];
 
 export const Route = createFileRoute('/sitemap.xml')({
@@ -33,10 +36,14 @@ export const Route = createFileRoute('/sitemap.xml')({
         handlers: {
             GET: async () => {
                 const origin = publicOrigin();
-                // The family comparison exists only where family plans are sold,
-                // and the phone apps page only where this server names a store listing.
+                // Pricing and teams exist only where plans are sold, the family comparison
+                // only where family plans are, and the phone apps page only where this server
+                // names a store listing.
                 const listed = [
                     ...pages,
+                    ...((await readBillingEnabled())
+                        ? [{ path: '/pricing' }, { path: '/teams' }]
+                        : []),
                     ...(appEnv.APP_STORE_URL || appEnv.PLAY_STORE_URL ? [{ path: '/apps' }] : []),
                     ...((await readFamiliesSold()) ? [{ path: '/family-cloud-storage' }] : []),
                 ];

@@ -2,6 +2,8 @@ export type PostMeta = {
     title: string;
     description: string;
     date: string;
+    /* The day the words last changed in a way a reader would notice, for search engines; never shown. */
+    updated?: string;
     /* Among posts of the same day, lower comes first. */
     order?: number;
     author: string;

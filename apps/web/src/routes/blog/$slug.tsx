@@ -6,7 +6,8 @@ import type { MDXComponents } from 'mdx/types';
 import type { ComponentProps, ReactNode } from 'react';
 import { formatDate, posts } from '@/lib/site/content';
 import { postBodies, postHeadings } from '@/lib/site/post-bodies';
-import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
+import { cardUrl, pageSocialMeta, publicOrigin } from '@/lib/site/social';
+import { breadcrumbs, day, jsonLd, organization } from '@/lib/site/structured-data';
 
 export const Route = createFileRoute('/blog/$slug')({
     loader: ({ params }) => {
@@ -27,30 +28,48 @@ export const Route = createFileRoute('/blog/$slug')({
                           type: 'article',
                       }),
                       { name: 'author', content: loaderData.meta.author },
-                      { property: 'article:published_time', content: loaderData.meta.date },
+                      {
+                          property: 'article:published_time',
+                          content: day(loaderData.meta.date),
+                      },
+                      ...(loaderData.meta.updated
+                          ? [
+                                {
+                                    property: 'article:modified_time',
+                                    content: day(loaderData.meta.updated),
+                                },
+                            ]
+                          : []),
                       { property: 'article:author', content: loaderData.meta.author },
                   ],
                   links: [
                       { rel: 'canonical', href: `${loaderData.origin}/blog/${loaderData.slug}` },
                   ],
                   scripts: [
-                      {
-                          type: 'application/ld+json',
-                          children: JSON.stringify({
-                              '@context': 'https://schema.org',
+                      jsonLd(
+                          organization(loaderData.origin),
+                          {
                               '@type': 'Article',
                               headline: loaderData.meta.title,
                               description: loaderData.meta.description,
-                              datePublished: loaderData.meta.date,
-                              author: { '@type': 'Organization', name: loaderData.meta.author },
-                              publisher: {
+                              image: cardUrl(loaderData.origin, `blog-${loaderData.slug}`),
+                              datePublished: day(loaderData.meta.date),
+                              dateModified: day(loaderData.meta.updated ?? loaderData.meta.date),
+                              // Every post is HushOS's own, so its author is the organization.
+                              author: {
                                   '@type': 'Organization',
-                                  name: 'HushOS',
-                                  logo: `${loaderData.origin}/brand/hushos-logo.svg`,
+                                  name: loaderData.meta.author,
+                                  url: `${loaderData.origin}/about`,
                               },
+                              publisher: { '@id': `${loaderData.origin}/#organization` },
+                              isPartOf: { '@id': `${loaderData.origin}/blog#blog` },
                               mainEntityOfPage: `${loaderData.origin}/blog/${loaderData.slug}`,
-                          }),
-                      },
+                          },
+                          breadcrumbs(loaderData.origin, [
+                              { name: 'Blog', path: '/blog' },
+                              { name: loaderData.meta.title, path: `/blog/${loaderData.slug}` },
+                          ]),
+                      ),
                   ],
               }
             : {},
