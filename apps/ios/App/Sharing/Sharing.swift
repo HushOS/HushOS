@@ -1010,8 +1010,8 @@ private struct PersonAccessSheet: View {
                     role("editor", "Can edit", item.isFolder ? "Add, rename and delete inside" : "Open, download and replace")
                 } footer: {
                     VStack(alignment: .leading, spacing: Alpine.Space.s1) {
-                        if let on = sharedOn(share.createdAt) { Text("Shared \(on)") }
-                        if pin == nil { Text("Add \(first) to Contacts to change what they can do.") }
+                        if let on = sharedOn(share.createdAt) { Text("Shared \(on)").foregroundStyle(Alpine.inkMuted) }
+                        if pin == nil { Text("Add \(first) to Contacts to change what they can do.").foregroundStyle(Alpine.inkMuted) }
                     }
                     .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
                 }

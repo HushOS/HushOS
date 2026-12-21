@@ -124,9 +124,8 @@ struct SharedView: View {
 
     private var peopleButton: some View {
         Button { showingPeople = true } label: {
-            Label("People", systemImage: "person.2").labelStyle(.titleAndIcon)
+            Label("Contacts", systemImage: "person.2").labelStyle(.titleAndIcon)
         }
-        .accessibilityLabel("Contacts")
     }
 
     private var header: some View {
@@ -842,7 +841,7 @@ struct ReportSheet: View {
                     Section {
                         TextField("Your email (optional)", text: $email).keyboardType(.emailAddress).textInputAutocapitalization(.never).alpineRow()
                     } footer: {
-                        Text("Only if you want to hear back.")
+                        Text("Only if you want to hear back.").foregroundStyle(Alpine.inkMuted)
                     }
                     if !error.isEmpty { Section { Text("Couldn’t send the report. \(error)").foregroundStyle(Alpine.danger).alpineRow() } }
                     Section {

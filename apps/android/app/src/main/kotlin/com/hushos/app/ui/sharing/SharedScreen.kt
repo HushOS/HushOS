@@ -182,7 +182,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
     }
     LaunchedEffect(Unit) { model.refreshShares() }
     // The top folder reads as Files, as everywhere else in the app.
-    fun nameOf(item: Opened?) = when { item == null -> "Item outside this workspace"; item.id == state.rootId -> "Files"; else -> item.name }
+    fun nameOf(item: Opened?) = when { item == null -> "Item outside this drive"; item.id == state.rootId -> "Files"; else -> item.name }
     fun open(item: Opened) {
         if (item.isFolder) openedId = item.id else if (!model.showArchive(item) && !model.showViewer(item, state.shares.orEmpty().mapNotNull { it.root })) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } }
     }

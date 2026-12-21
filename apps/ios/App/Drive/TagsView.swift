@@ -293,7 +293,7 @@ private struct NewTagSheet: View {
                     TextField("Name", text: $name).focused($typing).submitLabel(.done).foregroundStyle(Alpine.ink).alpineRow()
                 } footer: {
                     if let problem { Text(problem).foregroundStyle(Alpine.danger) }
-                    else if places.count == 1, place != nil { Text("Only you see it.") }
+                    else if places.count == 1, place != nil { Text("Only you see it.").foregroundStyle(Alpine.inkMuted) }
                 }
                 if places.count > 1 || place == nil {
                     Section {
@@ -303,7 +303,7 @@ private struct NewTagSheet: View {
                         }
                         .foregroundStyle(Alpine.ink).alpineRow()
                     } footer: {
-                        if let place { Text(place.workspace == nil ? "Only you see it." : "Everyone in the family sees it.") }
+                        if let place { Text(place.workspace == nil ? "Only you see it." : "Everyone in the family sees it.").foregroundStyle(Alpine.inkMuted) }
                         else { Text("Choose where it’s for.").foregroundStyle(Alpine.danger) }
                     }
                 }
