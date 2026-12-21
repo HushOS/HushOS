@@ -1,0 +1,47 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_497d8997161c73 25,517-518,532-545,548-550
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyUploads.kt
+  s_4677cab5ae2f49::t_79165a6bd481c7 23,25,138,140-141,149
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/Problems.kt
+  s_4677cab5ae2f49::t_d5b6160b3d4288 23-24,42-43
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Rotation.kt
+  s_4677cab5ae2f49::t_14d547e47c7cd3 9-10,320-326,328-337,339-359,361-468,470-472,475-503,506-515,517-519,521-524,533-541
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_fb9ae653d84a03 652-663
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyUploadsTest.kt
+  s_4677cab5ae2f49::t_af79cabfc1dc9a 451
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/KeyChangeElsewhereTest.kt
+  s_4677cab5ae2f49::t_c9082df063405d 1-178
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_871418943db40a 446-451,457-470,474,1123-1133
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Families.swift
+  s_4677cab5ae2f49::t_c79c07bf97a579 75,78-80,88-89
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Rotation.swift
+  s_4677cab5ae2f49::t_868f5d6627c6ba 397-398,403-405,419-447
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_80219ce3f9d0f0 970,972-973,1424-1426,1441-1445,1449,1455,1457
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_89830da1d4ba5b 121-125
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/KeyChangeElsewhereTests.swift
+  s_4677cab5ae2f49::t_a9ed84835c674f 1-74
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/OwedWritesTests.swift
+  s_4677cab5ae2f49::t_67bc313b6d4f1f 91-162
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/RotationTests.swift
+  s_4677cab5ae2f49::t_4695a0353bf054 539-540,543,545,549,561-599,904-909
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f15b4ee53e8df5e8af2fb6300da4f1a9a9ac4d77",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
