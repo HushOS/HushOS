@@ -587,8 +587,7 @@ export function readSettingsForWrite(userId: string) {
  * if the server were hiding them. Adding a contact saves settings the person
  * chose to, and from then on they open here.
  */
-export const FAMILY_SETTINGS_NEEDED =
-    'Add someone in Contacts first, then try again.';
+export const FAMILY_SETTINGS_NEEDED = 'Add someone in Contacts first, then try again.';
 
 /* The settings as families read them (lib/groups/client.ts): refused, plainly, when none opened. */
 export async function readSettingsForFamilies(userId: string, { fresh = false } = {}) {
@@ -1710,9 +1709,7 @@ export async function continueWith(
 export async function pinContact(queryClient: QueryClient, userId: string, lookup: Lookup) {
     const { contact } = lookup;
     if (!lookup.upgraded || !contact.mlDsaPublicKey || !contact.kemPublicKey)
-        throw new Error(
-            `${contact.name} needs to sign in to HushOS again first.`,
-        );
+        throw new Error(`${contact.name} needs to sign in to HushOS again first.`);
     const keys = await pinOfServed({
         ...contact,
         mlDsaPublicKey: contact.mlDsaPublicKey,
@@ -1855,9 +1852,7 @@ export async function trustGrantee(
             sealUnsaved,
         });
         if (standing.kind === 'new' || (standing.kind === 'changed' && standing.pin === null))
-            throw new GranteeRefusedError(
-                'Add them to Contacts first.',
-            );
+            throw new GranteeRefusedError('Add them to Contacts first.');
         if (standing.kind === 'not-upgraded')
             throw new GranteeRefusedError(notUpgradedWords(standing.pin.name));
         if (standing.kind === 'succession')
@@ -1987,8 +1982,7 @@ export class GranterWaitingError extends Error {
  * device has acted on before (its guard holds them, their pin gone), so a
  * removal sticks.
  */
-const removedWords = (first: string) =>
-    `You removed ${first}. Open this to add them again.`;
+const removedWords = (first: string) => `You removed ${first}. Open this to add them again.`;
 
 export async function trustGranter(
     granter: { id: string; name: string; email: string } & Served,

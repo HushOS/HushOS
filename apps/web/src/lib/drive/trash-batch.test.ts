@@ -80,11 +80,7 @@ function server({
     };
     const inTrash = (id: string) => trashed.has(id) || chain(id).some((up) => trashed.has(up));
     const busy = () =>
-        new DriveApiError(
-            'Too many tries. Wait a minute, then try again.',
-            'conflict',
-            409,
-        );
+        new DriveApiError('Too many tries. Wait a minute, then try again.', 'conflict', 409);
     const request = async () => {
         const index = requests++;
         await new Promise((resolve) => setTimeout(resolve, 1));

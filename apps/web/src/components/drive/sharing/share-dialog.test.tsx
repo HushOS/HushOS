@@ -415,7 +415,9 @@ describe('Remove location and camera details', () => {
         );
         // A new file by default, named before anything is made.
         expect(screen.getByRole('radio', { name: 'Save as a new file' })).toBeChecked();
-        expect(screen.getByText(/“IMG_0001 \(cleaned\)\.jpg”, beside the original/)).toBeVisible();
+        expect(
+            screen.getByText(/“IMG_0001 \(cleaned\)\.jpg”, saved beside the original/),
+        ).toBeVisible();
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(1));
@@ -757,7 +759,9 @@ describe('Remove location and camera details', () => {
             await screen.findByRole('checkbox', { name: 'Remove location and camera details' }),
         );
         expect(screen.queryByRole('radio')).toBeNull();
-        expect(screen.getByText(/“IMG_0002 \(cleaned\)\.jpg”, beside the original/)).toBeVisible();
+        expect(
+            screen.getByText(/“IMG_0002 \(cleaned\)\.jpg”, saved beside the original/),
+        ).toBeVisible();
     });
 });
 
@@ -1017,11 +1021,7 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
                 sending();
                 await settled();
                 expect(said.mock.calls.map(([notice]) => notice.title)).toEqual(
-                    left
-                        ? [
-                              '“IMG_0001 (cleaned).jpg” is still in the folder.',
-                          ]
-                        : [],
+                    left ? ['“IMG_0001 (cleaned).jpg” is still in the folder.'] : [],
                 );
             }
             said.mockRestore();

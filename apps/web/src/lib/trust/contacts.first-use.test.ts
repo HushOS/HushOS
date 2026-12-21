@@ -286,7 +286,7 @@ describe('adding someone and sharing with them', () => {
         full.fail.pending = new DOMException('full', 'QuotaExceededError');
         await expect(addContact(query, ME, MAYA_EMAIL)).rejects.toThrow(GUARD_UNSAVED);
         expect(full.server.saves).toBe(0);
-        await expect(trustGrantee(ME, MAYA, full.maya)).rejects.toThrow(/not in your contacts/);
+        await expect(trustGrantee(ME, MAYA, full.maya)).rejects.toThrow(/Add them to Contacts/);
     });
 });
 

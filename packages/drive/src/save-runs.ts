@@ -100,8 +100,7 @@ export function resultSignatures(sources: ResultSources): UploadSignatures {
 
 /* Why a run did not start: nothing was made. */
 /* A reply naming another item than the one written: no answer to file (Android's checkWritten). */
-export const OTHER_ITEM =
-    'HushOS answered with a different item, so nothing was saved.';
+export const OTHER_ITEM = 'HushOS answered with a different item, so nothing was saved.';
 
 /* A result asked into a folder of another workspace than the run's: refused, nothing made. */
 export const OUTSIDE_RUN = 'Save this one on its own.';
@@ -162,8 +161,7 @@ export class RunStopped extends Error {
 }
 
 export const NO_ROOM = 'There isn’t enough room for this. Nothing was saved.';
-export const NO_ROOM_SHARED =
-    'There isn’t enough room in this shared folder. Nothing was saved.';
+export const NO_ROOM_SHARED = 'There isn’t enough room in this shared folder. Nothing was saved.';
 export const RUN_CANCELLED = 'Cancelled. Nothing was saved.';
 export const RUN_FAILED = 'This couldn’t be saved, so nothing was kept.';
 /* What a run says when this device would not keep its record (the browser's storage full): it stops. */
@@ -234,7 +232,7 @@ export function stoppedWords(
         reason === 'failed'
             ? sentence(options.failure ?? 'This couldn’t be saved.')
             : reason === 'no-room' && options.shared
-              ? 'There isn’t enough room in this shared folder for this.'
+              ? 'There isn’t enough room in this shared folder.'
               : OPENINGS[reason];
     if (!kept && !uncertain && !remains)
         return reason === 'failed' && !options.failure

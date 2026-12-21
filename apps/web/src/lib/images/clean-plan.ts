@@ -66,8 +66,7 @@ export const CLEAN_GONE = (name: string) =>
 /* A copy that wasn't shared, and why it is still there (its clean-up is the guarded one, removeUnsharedCopy). */
 export const COPY_CHANGED = (name: string) =>
     `“${name}” was changed or shared meanwhile, so it was kept.`;
-export const COPY_LEFT = (name: string) =>
-    `“${name}” is still in the folder.`;
+export const COPY_LEFT = (name: string) => `“${name}” is still in the folder.`;
 /* Its share or link went out and no answer says whether it was made: the copy stays, since it may be. */
 export const COPY_UNKNOWN = (name: string) =>
     `“${name}” may have been shared, so it was kept. Check who can open it.`;

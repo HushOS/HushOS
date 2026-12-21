@@ -1,5 +1,4 @@
 import { formatBytes } from '@/lib/platform/format';
-import { ZIP_LIMITS } from './zip-format';
 
 /*
  * What the archive viewer says (docs/file-tools-design.md, section 1 (a) and (g), whose strings are used
@@ -11,8 +10,7 @@ export const archiveWords = {
     link: 'Link, not opened',
     nested: 'Extract it first, or download it.',
     method: 'HushOS can’t open this item. Download the archive to open it elsewhere.',
-    encryption:
-        'HushOS can’t open this item. Download the archive to open it elsewhere.',
+    encryption: 'HushOS can’t open this item. Download the archive to open it elsewhere.',
     encryptedDirectory: 'This archive is encrypted. HushOS can’t open it.',
     hidden: (count: number) =>
         count === 1
@@ -48,13 +46,11 @@ const ITEM_DAMAGED = 'This item is damaged, or isn’t something HushOS can read
 /* Why an archive or an entry was refused, in the person's words. Anything else is the tools' TOOL_FAILED. */
 export const refusalWords: Record<string, string> = {
     damaged: 'This archive is damaged, or isn’t an archive HushOS can read.',
-    'directory-too-large':
-        'This archive is too large to open here. Download it instead.',
+    'directory-too-large': 'This archive is too large to open here. Download it instead.',
     'too-many-entries': 'This archive is too large to open here. Download it instead.',
     'encrypted-directory': archiveWords.encryptedDirectory,
     split: 'This is one part of a split archive. HushOS can’t open it.',
-    overlap:
-        'This may be a zip bomb, so HushOS won’t open it.',
+    overlap: 'This may be a zip bomb, so HushOS won’t open it.',
     local: 'This item doesn’t match the archive’s list, so HushOS won’t open it.',
     method: archiveWords.method,
     encryption: archiveWords.encryption,
@@ -70,8 +66,7 @@ export const refusalWords: Record<string, string> = {
     'too-large': 'Too large to preview here. Download it to open it.',
     ratio: 'This may be a zip bomb, so HushOS won’t open it.',
     nested: archiveWords.nested,
-    'gzip-ratio':
-        'This may be a zip bomb, so HushOS won’t open it.',
+    'gzip-ratio': 'This may be a zip bomb, so HushOS won’t open it.',
     unreadable: 'Couldn’t read this archive. Check your connection, then try again.',
 };
 

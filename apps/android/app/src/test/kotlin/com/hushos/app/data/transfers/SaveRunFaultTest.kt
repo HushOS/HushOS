@@ -367,9 +367,9 @@ class SaveRunFaultTest {
         val signedOut = world.signedOut
         val outcome = played.outcome
         val message = if (outcome is Outcome.Stopped && !dead) outcome.stopped.message.orEmpty() else null
-        // What a stop left has a row; only "can no longer remove it", and a sign-out's "may still be
+        // What a stop left has a row; only "can’t change that folder any more", and a sign-out's "may still be
         // there", excuse an unnamed node.
-        val excused = message != null && ("can no longer remove it" in message || (signedOut && "may still be there" in message))
+        val excused = message != null && ("can’t change that folder any more" in message || (signedOut && "may still be there" in message))
         if (outcome is Outcome.Stopped && message != null) {
             val stopped = outcome.stopped
             val said = stopped.keptVersions + stopped.uncertainVersions

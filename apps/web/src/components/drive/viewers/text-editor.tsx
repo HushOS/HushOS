@@ -243,14 +243,12 @@ export const editorWords = {
     saved: 'Saved',
     savedCopy: (name: string) => `Saved as “${name}”`,
     savedCopyEnded: 'Saved as a copy. Open it to keep editing.',
-    savedCopyEndedLater:
-        'Saved as a copy, without your latest typing. Copy that before you close.',
+    savedCopyEndedLater: 'Saved as a copy, without your latest typing. Copy that before you close.',
     failed: 'This file couldn’t be opened for editing.',
     movedAway: 'This file was moved or deleted.',
     tryAgain: 'Try again',
     staleTitle: 'This file changed',
-    staleText:
-        'Someone saved a newer version. Yours isn’t saved yet.',
+    staleText: 'Someone saved a newer version. Yours isn’t saved yet.',
     goneTitle: 'This file was moved or deleted',
     goneText: 'Your changes aren’t saved. Save them as a new file.',
     onTop: 'Save on top',

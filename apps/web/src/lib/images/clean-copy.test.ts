@@ -403,8 +403,7 @@ describe('a cleaned copy', () => {
     });
 
     test('stopped by a closed sheet as it lands, with a clean-up that couldn’t finish, is said', async () => {
-        const left =
-            'Cancelled. Some of it may still be there. HushOS will ask again.';
+        const left = 'Cancelled. Some of it may still be there. HushOS will ask again.';
         for (const cleanup of ['left', 'deleted']) {
             const stop = new AbortController();
             run.file.mockImplementationOnce(async () => {

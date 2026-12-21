@@ -589,10 +589,10 @@ async function violations(scenario: string, plan: Plan) {
     const dead = app.state.dead;
     const signedOut = app.state.signedOut;
     const message = outcome.kind === 'stopped' && !dead ? outcome.stopped.message : null;
-    // "You'll be asked about it next time" promises a row the next open removes it by; only
-    // "can no longer remove it", and a sign-out's "may still be there", excuse an unnamed node.
+    // "HushOS will ask again" promises a row the next open removes it by; only
+    // "can’t change that folder any more", and a sign-out's "may still be there", excuse an unnamed node.
     const excused =
-        (message?.includes('can no longer remove it') ?? false) ||
+        (message?.includes('can’t change that folder any more') ?? false) ||
         (signedOut && (message?.includes('may still be there') ?? false));
     if (message && outcome.kind === 'stopped') {
         const { keptVersions, uncertainVersions } = outcome.stopped;
@@ -628,7 +628,7 @@ async function violations(scenario: string, plan: Plan) {
     } else {
         // Named by a row itself, or inside a folder a row names (it goes with that folder).
         const forgets = plan !== null && FORGETS.includes(plan.fault);
-        let inTrash = forgets && (message?.includes('is in the Trash, not deleted') ?? false);
+        let inTrash = forgets && (message?.includes('in the Trash, not deleted') ?? false);
         const left = (id: string) =>
             !excused && !(inTrash && srv.lineage(id).some((at) => srv.trashed(at)));
         for (const id of published)
@@ -720,11 +720,11 @@ describe('the save path under failure at every wait', { timeout: 120_000 }, () =
                     await results;
                     await settle();
                     const named = new Set((await disk.list()).flatMap((row) => row.nodeIds));
-                    // Only "can no longer remove it" (or a sign-out's "may still be there") excuses an
-                    // unnamed node; "you'll be asked about it next time" promises a row naming it.
+                    // Only "can’t change that folder any more" (or a sign-out's "may still be there") excuses an
+                    // unnamed node; "HushOS will ask again" promises a row naming it.
                     const message = app.state.dead ? '' : stopped.message;
                     const excused =
-                        message.includes('can no longer remove it') ||
+                        message.includes('can’t change that folder any more') ||
                         (app.state.signedOut && message.includes('may still be there'));
                     for (const id of srv.published())
                         if (!srv.lineage(id).some((at) => named.has(at)) && !excused)

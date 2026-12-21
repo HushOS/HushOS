@@ -213,8 +213,7 @@ function MovePicker({
         return `Moving revokes ${parts.join(' and ')}.`;
     })();
     const outOfFamily =
-        across &&
-        reachable?.find((place) => place.workspaceId === sourceWorkspace)?.family != null;
+        across && reachable?.find((place) => place.workspaceId === sourceWorkspace)?.family != null;
 
     return (
         <>
@@ -360,12 +359,8 @@ function MovePicker({
                     {revoked && <p>{revoked}</p>}
                     {outOfFamily && (
                         <>
-                            <p>
-                                It’s removed for everyone in the family, and skips their Trash.
-                            </p>
-                            <p>
-                                Files will say you added them.
-                            </p>
+                            <p>It’s removed for everyone in the family, and skips their Trash.</p>
+                            <p>Files will say you added them.</p>
                         </>
                     )}
                 </div>

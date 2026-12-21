@@ -229,10 +229,9 @@ test('a link with a size, a gzip past 200:1 and a sparse entry are refused with 
     );
     await close(page);
     await open(page, 'zeros.tar.gz');
-    await expect(dialog(page)).toContainText(
-        'This may be a zip bomb, so HushOS won’t open it.',
-        { timeout: 60_000 },
-    );
+    await expect(dialog(page)).toContainText('This may be a zip bomb, so HushOS won’t open it.', {
+        timeout: 60_000,
+    });
     await close(page);
     await open(page, 'sparse.tar');
     await items(page)

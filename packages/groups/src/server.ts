@@ -2541,11 +2541,7 @@ export async function hold(userId: string, groupId: string, targetId: string) {
         case 'placed':
             return { heldUntil: result.expiresAt.toISOString() };
         case 'held':
-            throw new GroupError(
-                'held',
-                'Another manager paused your changes for now.',
-                409,
-            );
+            throw new GroupError('held', 'Another manager paused your changes for now.', 409);
         case 'not-member':
             throw notMember();
         case 'forbidden':
@@ -2705,11 +2701,7 @@ export async function putPreviousRoot(
         case 'forbidden':
             throw forbidden();
         case 'held':
-            throw new GroupError(
-                'held',
-                'Another manager paused your changes for now.',
-                409,
-            );
+            throw new GroupError('held', 'Another manager paused your changes for now.', 409);
         case 'area':
             throw invalid('area');
         case 'not-rotating':

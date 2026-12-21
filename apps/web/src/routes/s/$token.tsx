@@ -189,7 +189,8 @@ function NewHere() {
                         New to HushOS?
                     </h2>
                     <p className="text-sm leading-relaxed text-pretty text-muted-foreground">
-                        HushOS is private storage. This was locked before it reached us, so we can only open it if someone reports it.
+                        HushOS is private storage. This was locked before it reached us, so we can
+                        only open it if someone reports it.
                     </p>
                 </div>
                 {/* Back to this link after signing up, key and all, as Sign in does. */}
@@ -397,9 +398,7 @@ function Unlock({
             <h1 className="text-[22px] font-extrabold tracking-[-0.02em]">
                 This link has a password
             </h1>
-            <p className="text-sm text-muted-foreground">
-                Ask whoever shared it for the password.
-            </p>
+            <p className="text-sm text-muted-foreground">Ask whoever shared it for the password.</p>
             <form
                 className="flex w-full flex-col gap-3 pt-2 text-left"
                 noValidate

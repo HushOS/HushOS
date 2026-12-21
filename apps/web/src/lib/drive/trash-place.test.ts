@@ -614,9 +614,7 @@ describe('emptying the family folders’ Trash', () => {
         expect(words.emptyText(plan)).toBe(
             '1 item is deleted for everyone in the family. 1 item this device can’t change stays. This can’t be undone.',
         );
-        expect(staysLine(plan)).toBe(
-            'Items this device can’t change stay up to 30 days.',
-        );
+        expect(staysLine(plan)).toBe('Items this device can’t change stay up to 30 days.');
     });
 
     test('a folder whose keys changed points to Check again, which this device can do', () => {
@@ -677,8 +675,7 @@ describe('emptying the family folders’ Trash', () => {
         );
         expect(emptyResult({ ...plan, asked: 2, gone: 2, why: '' })).toMatchObject({
             type: 'warning',
-            description:
-                'Trash in family folders that couldn’t be opened is still there.',
+            description: 'Trash in family folders that couldn’t be opened is still there.',
         });
     });
 
@@ -696,9 +693,7 @@ describe('emptying the family folders’ Trash', () => {
 test('Empty Trash names only its own list: My files’ beside the family’s, and for everyone only there', () => {
     const plan = emptyPlan([row('a', { workspaceId: MINE })], () => null);
     expect(myTrashWords(true).emptyTitle).toBe('Empty My files’ Trash?');
-    expect(myTrashWords(true).emptyText(plan)).toBe(
-        '1 item is deleted. This can’t be undone.',
-    );
+    expect(myTrashWords(true).emptyText(plan)).toBe('1 item is deleted. This can’t be undone.');
     // Someone in no family has one Trash, and reads nothing about another.
     expect(myTrashWords(false).emptyText(plan)).not.toContain('My files');
     for (const items of [[row('a')], [row('a'), row('b')], [row('f', { kind: 'folder' })]]) {

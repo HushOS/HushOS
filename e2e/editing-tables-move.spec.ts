@@ -418,9 +418,7 @@ test('a move refused keeps the cell being typed into, and is still said', async 
     await expect(line(page)).toBeVisible();
     await send('touchEnd');
     // 6 MB of text, and 12 MB as the UTF-16 file a save would write, which wouldn't open again.
-    await expect(dialog(page).getByRole('alert')).toHaveText(
-        'The table would be too large.',
-    );
+    await expect(dialog(page).getByRole('alert')).toHaveText('The table would be too large.');
     await grid(page).evaluate((element) => {
         element.scrollLeft = 0;
     });

@@ -397,9 +397,7 @@ export function emptyResult(outcome: Stays & { asked: number; gone: number; why:
             ? `${count(outcome.stays)} this device can’t change ${outcome.stays === 1 ? 'is' : 'are'} still there.`
             : null,
         outcome.stays > 0 && outcome.keysChanged ? CHECK_AGAIN : null,
-        outcome.unopened
-            ? 'Trash in family folders that couldn’t be opened is still there.'
-            : null,
+        outcome.unopened ? 'Trash in family folders that couldn’t be opened is still there.' : null,
     ].filter(Boolean);
     if (failed > 0)
         return {
@@ -463,20 +461,14 @@ export const FAMILY_TRASH_WORDS: TrashWords = {
                 ? `${count(plan.stays)} this device can’t change ${plan.stays === 1 ? 'stays' : 'stay'}.`
                 : null,
             plan.stays > 0 && plan.keysChanged ? CHECK_AGAIN : null,
-            plan.unopened
-                ? 'Trash in family folders that couldn’t be opened stays.'
-                : null,
+            plan.unopened ? 'Trash in family folders that couldn’t be opened stays.' : null,
             'This can’t be undone.',
         ]
             .filter(Boolean)
             .join(' ');
     },
     deleteText: (items) =>
-        items.length === 1
-            ? items[0]!.node.kind === 'folder'
-                ? 'Everything inside goes too, for everyone in the family.'
-                : 'For everyone in the family.'
-            : items.some((item) => item.node.kind === 'folder')
-              ? 'Everything inside goes too, for everyone in the family.'
-              : 'For everyone in the family.',
+        items.some((item) => item.node.kind === 'folder')
+            ? 'Everything inside goes too, for everyone in the family. This can’t be undone.'
+            : `${items.length === 1 ? 'It’s' : 'They’re'} deleted for everyone in the family. This can’t be undone.`,
 };

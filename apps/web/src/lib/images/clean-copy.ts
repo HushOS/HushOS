@@ -43,8 +43,7 @@ import { vipsModule } from './vips-module';
  */
 
 /* Someone else saved a version of the original since the dialog opened: nothing was replaced. */
-export const CLEAN_STALE = (name: string) =>
-    `“${name}” changed, so nothing was shared. Try again.`;
+export const CLEAN_STALE = (name: string) => `“${name}” changed, so nothing was shared. Try again.`;
 /* The cleaned version landed but an earlier one is still there: sharing it would hand that one over. */
 export const PURGE_INCOMPLETE = (name: string) =>
     `“${name}” was cleaned but not shared: earlier versions are still there. Delete them in Versions, then try again.`;

@@ -203,9 +203,7 @@ function ConvertForm({
                             <p className="text-sm text-muted-foreground">Reading the images</p>
                         )}
                         {stage === 'offer' && (
-                            <p className="text-sm">
-                                Converting large images may be slow here.
-                            </p>
+                            <p className="text-sm">Converting large images may be slow here.</p>
                         )}
                     </>
                 )}

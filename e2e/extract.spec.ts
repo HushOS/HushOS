@@ -288,10 +288,7 @@ test('paths and links are cleaned as section 3 says, and what was left out is na
 test('a bomb, a declared ratio and a compression it can’t read are refused before anything is made', async () => {
     const before = await liveNodes();
     for (const [name, words] of [
-        [
-            'overlap.zip',
-            'This may be a zip bomb, so HushOS won’t open it.',
-        ],
+        ['overlap.zip', 'This may be a zip bomb, so HushOS won’t open it.'],
         ['ratio.zip', 'This may be a zip bomb, so HushOS won’t open it.'],
         ['methods.zip', 'HushOS can’t open this archive. Download it instead.'],
     ] as const) {

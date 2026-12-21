@@ -526,7 +526,7 @@ object SaveRuns {
         }
         val opening = when (reason) {
             SaveRunStopped.Reason.CANCELLED -> "Cancelled."
-            SaveRunStopped.Reason.NO_ROOM -> if (shared) "There isn’t enough room in this shared folder for this." else "There isn’t enough room for this."
+            SaveRunStopped.Reason.NO_ROOM -> if (shared) "There isn’t enough room in this shared folder." else "There isn’t enough room for this."
             SaveRunStopped.Reason.SIGNED_OUT -> "You signed out before this was saved."
             SaveRunStopped.Reason.FAILED -> sentence(failure ?: "This couldn’t be saved.")
         }

@@ -23,8 +23,7 @@ export type WriteTarget = {
 
 export const FOLDER_GONE = 'This family folder isn’t open here any more. Open the family again.';
 /* A family folder whose family's latest sync this device did not accept (a fork, a refusal, a key that no longer opens). */
-export const FAMILY_NOT_ACCEPTED =
-    'Open the family again to make changes.';
+export const FAMILY_NOT_ACCEPTED = 'Open the family again to make changes.';
 
 type Forgetter = (workspaceId: string, knows: (nodeId: string) => boolean) => void;
 type Entry<C> = {

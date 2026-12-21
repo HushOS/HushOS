@@ -209,7 +209,7 @@ test('refuses items that aren’t in the folder written into', async () => {
         name: 'a.zip',
     });
     expect(save.plans).toEqual([]);
-    expect(rows.lines.at(-1)).toMatch(/different folders/);
+    expect(rows.lines.at(-1)).toMatch(/one folder at a time/);
 });
 
 test('a zip that can be held is saved whole once its last piece comes', async () => {

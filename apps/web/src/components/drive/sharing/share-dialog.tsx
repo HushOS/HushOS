@@ -786,9 +786,7 @@ function ShareForm({
             <>
                 <DialogHeader>
                     <DialogTitle>Turn off this link?</DialogTitle>
-                    <DialogDescription>
-                        It stops working for everyone who has it.
-                    </DialogDescription>
+                    <DialogDescription>It stops working for everyone who has it.</DialogDescription>
                 </DialogHeader>
                 <DialogFooter>
                     <Button

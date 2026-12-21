@@ -186,8 +186,7 @@ function Place({
             toast.add({
                 type: 'error',
                 title: 'Copy failed',
-                description:
-                    'Select the value and copy it instead.',
+                description: 'Select the value and copy it instead.',
             });
         }
     }

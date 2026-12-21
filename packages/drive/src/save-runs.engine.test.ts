@@ -1015,10 +1015,10 @@ async function violations(name: string, plan: Plan) {
     const published = srv.published(!srv.editor && !onlyTrashed);
     const signedOut = app.state.signedOut;
     const message = outcome.kind === 'stopped' && !dead ? outcome.stopped.message : null;
-    // "You'll be asked about it next time" promises a row; only "can no longer remove it", and a
+    // "HushOS will ask again" promises a row; only "can’t change that folder any more", and a
     // sign-out's "may still be there" (its journal went with the account), excuse an unnamed node.
     const excused =
-        (message?.includes('can no longer remove it') ?? false) ||
+        (message?.includes('can’t change that folder any more') ?? false) ||
         (signedOut && (message?.includes('may still be there') ?? false));
     if (message) {
         const stopped = (outcome as { stopped: RunStopped }).stopped;
@@ -1067,7 +1067,7 @@ async function violations(name: string, plan: Plan) {
         if (name.startsWith('a race') && outcome.kind === 'stopped' && !dead && plan === null)
             found.push(`a real race ended as a failure: ${outcome.stopped.message}`);
         const forgets = plan !== null && FORGETS.includes(plan.fault);
-        let inTrash = forgets && (message?.includes('is in the Trash, not deleted') ?? false);
+        let inTrash = forgets && (message?.includes('in the Trash, not deleted') ?? false);
         const left = (id: string) =>
             !excused &&
             !(inTrash && srv.lineage(id).some((at) => srv.nodes.get(at)?.state === 'trash'));

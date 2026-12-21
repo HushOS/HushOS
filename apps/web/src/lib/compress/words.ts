@@ -14,8 +14,7 @@ export const compressRefusals: Record<string, string> = {
     'too-many-items': `Over ${COMPRESS_LIMITS.items.toLocaleString('en-US')} items is too many to compress here.`,
     'listing-mismatch':
         'HushOS was sent the wrong list for this folder. Nothing was made. Try again.',
-    'directory-too-large':
-        'These names are too long for one zip. Choose fewer items.',
+    'directory-too-large': 'These names are too long for one zip. Choose fewer items.',
     'too-large': `Over ${formatBytes(COMPRESS_LIMITS.inputBytes)} is too much to compress here.`,
 };
 
@@ -31,8 +30,7 @@ export const compressWords = {
                 ? `, ${folders === 1 ? '1 folder' : `${folders.toLocaleString('en-US')} folders`}`
                 : ''
         }, ${formatBytes(total)}`,
-    large: (total: number) =>
-        `Compressing ${formatBytes(total)} takes a while.`,
+    large: (total: number) => `Compressing ${formatBytes(total)} takes a while.`,
     unreadable: (name: string) => `“${name}” can’t be read, so it can’t go into a zip.`,
     mixedFolders: 'Choose items from one folder at a time.',
     badName: 'Drive can’t save a file under that name.',

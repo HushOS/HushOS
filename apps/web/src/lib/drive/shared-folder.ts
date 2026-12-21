@@ -24,7 +24,7 @@ export const SHARE_ENDED = 'It was moved, deleted, or isn’t shared with you an
 export const SHARE_VIEW_ONLY = 'You can’t do that here. Ask whoever shared it.';
 /* A move out of someone else's drive, or into it from elsewhere: never made, whatever was picked. */
 export const SHARE_STAYS = 'Something shared with you can only move inside the shared folder.';
-export const SHARE_NO_ROOM = 'There isn’t enough room in this shared folder for this.';
+export const SHARE_NO_ROOM = 'There isn’t enough room in this shared folder.';
 
 /*
  * Who this person is in a shared folder, as the server decides it: the grant nearest an item

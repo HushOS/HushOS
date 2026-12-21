@@ -141,9 +141,7 @@ async function fileSystemSink(file: { name: string }) {
 
 function blobSink(file: { name: string; size: number | null }): DownloadSink {
     if (file.size !== null && file.size > BLOB_LIMIT)
-        throw new Error(
-            'This file is too large to download in this browser. Try another.',
-        );
+        throw new Error('This file is too large to download in this browser. Try another.');
     const parts: Uint8Array[] = [];
     let total = 0;
     return {

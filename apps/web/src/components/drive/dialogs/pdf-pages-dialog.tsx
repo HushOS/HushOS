@@ -433,9 +433,7 @@ function PdfPagesForm({
                     </p>
                 )}
                 {stage === 'offer' && reading.status === 'waiting' && (
-                    <p className="text-sm">
-                        Editing {formatBytes(total)} may be slow here.
-                    </p>
+                    <p className="text-sm">Editing {formatBytes(total)} may be slow here.</p>
                 )}
                 {reading.status === 'reading' && (
                     <output className="block text-sm text-muted-foreground">
@@ -624,9 +622,7 @@ function PdfPagesForm({
                     </div>
                 )}
                 {ready && effective === 'images' && imagesAre === 'offer' && (
-                    <p className="text-sm">
-                        Saving {items.length} pages as images may be slow.
-                    </p>
+                    <p className="text-sm">Saving {items.length} pages as images may be slow.</p>
                 )}
                 {ready && effective === 'images' && imagesAre === 'ceiling' && (
                     <p className="text-sm text-destructive" role="alert">

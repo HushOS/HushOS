@@ -1277,7 +1277,8 @@ function TextFrame({
                 {/* A file of unknown size can still stop at the limit; there is no card to offer then. */}
                 {truncated && stage === 'fine' && (
                     <p className="border-t border-rule px-6 py-3 text-[13px] text-muted-foreground">
-                        Showing the first {formatBytes(PREVIEW_LIMITS.text)}. Download it for the rest.
+                        Showing the first {formatBytes(PREVIEW_LIMITS.text)}. Download it for the
+                        rest.
                     </p>
                 )}
             </div>

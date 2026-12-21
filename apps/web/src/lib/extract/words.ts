@@ -28,8 +28,7 @@ export const extractRefusals: Record<string, string> = {
     password: 'This archive needs its password.',
     'wrong-password': 'That password doesn’t open this archive.',
     'password-unproven': 'That password didn’t open an item. Check it and try again.',
-    'too-deep-here':
-        'This folder is too deep. Extract it nearer the top.',
+    'too-deep-here': 'This folder is too deep. Extract it nearer the top.',
 };
 
 export const extractWords = {

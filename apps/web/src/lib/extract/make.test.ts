@@ -178,7 +178,7 @@ test('a folder that is not the archive’s own, in its own workspace, is never w
     await extractArchive(new QueryClient(), { archive, folder: elsewhere, password: null });
     expect(worker.onOutput).toBeNull();
     expect(save.started).toBeNull();
-    expect(rows.lines.at(-1)).toMatch(/isn’t in that folder any more/);
+    expect(rows.lines.at(-1)).toMatch(/The archive was moved/);
     // Nor a folder the archive isn't in.
     await extractArchive(new QueryClient(), {
         archive,

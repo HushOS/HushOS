@@ -77,8 +77,7 @@ export class MarksUnreadableError extends Error {
 }
 
 /* Saving a mark failed: what was just opened is not taken, since a later visit could not tell. */
-export const MARKS_UNSAVED =
-    'HushOS couldn’t save its record of your account here. Try again.';
+export const MARKS_UNSAVED = 'HushOS couldn’t save its record of your account here. Try again.';
 export class MarksUnsavedError extends Error {
     override name = 'MarksUnsavedError';
     constructor(cause?: unknown) {

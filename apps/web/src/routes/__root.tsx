@@ -140,10 +140,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     shellComponent: RootDocument,
     component: Outlet,
     notFoundComponent: () => (
-        <StatusPage
-            title="This page doesn’t exist."
-            description="The page may have moved."
-        />
+        <StatusPage title="This page doesn’t exist." description="The page may have moved." />
     ),
     errorComponent: ({ reset }) => (
         <StatusPage

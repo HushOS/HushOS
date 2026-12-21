@@ -145,9 +145,7 @@ export function editTargetOf(listing: FolderListing, file: DriveNode) {
         folder.workspaceId !== file.workspaceId ||
         folder.kind !== 'folder'
     )
-        throw new Error(
-            'HushOS answered with a different item, so nothing was saved.',
-        );
+        throw new Error('HushOS answered with a different item, so nothing was saved.');
     const listed =
         listing.children.find(
             (child) =>

@@ -13,8 +13,7 @@ export function isExtractable(node: DriveNode) {
 }
 
 /* An archive asked to be extracted into a folder that isn't the one it is in, in its own workspace: nothing is made. */
-export const DESTINATION_MISMATCH =
-    'The archive was moved. Open its folder again.';
+export const DESTINATION_MISMATCH = 'The archive was moved. Open its folder again.';
 
 /*
  * Whether `folder` is the folder `archive` is in, in the archive's own workspace: a listing answered

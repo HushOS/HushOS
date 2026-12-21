@@ -60,10 +60,8 @@ export function convertRefusals(names: readonly string[]): Record<string, string
         words[`damaged:${index}`] = `“${name}” is damaged, or isn’t an image HushOS can convert.`;
         words[`heic:${index}`] =
             `This browser can’t open HEIC photos such as “${name}”. Use Safari or the HushOS app.`;
-        words[`too-many-pixels:${index}`] =
-            `“${name}” is too large to convert here.`;
-        words[`too-large-source:${index}`] =
-            `“${name}” is too large to convert here.`;
+        words[`too-many-pixels:${index}`] = `“${name}” is too large to convert here.`;
+        words[`too-large-source:${index}`] = `“${name}” is too large to convert here.`;
         words[`too-large:${index}`] =
             `“${name}” would be too large. Choose a smaller size or another format.`;
         words[`too-much-memory:${index}`] =

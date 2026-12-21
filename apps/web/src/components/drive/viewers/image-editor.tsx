@@ -201,19 +201,16 @@ export const imageEditorWords = {
     replace: 'Replace and delete the original',
     confirmTitle: 'Delete the original for good?',
     confirmRedacted: 'The original and its earlier versions are deleted for good.',
-    confirmLocation:
-        'The original and its earlier versions are deleted for good.',
+    confirmLocation: 'The original and its earlier versions are deleted for good.',
     couldHaveIt: (who: string) => `${who} could already have opened or kept it.`,
     replaceButton: 'Replace and delete',
     purged: 'Saved. Earlier versions deleted.',
     purgeLeft: 'Saved, but earlier versions are still there. Delete them in Versions.',
     purgeLeftTitle: 'The original is still in this file’s history',
-    purgeUnsupported:
-        'Saved, but earlier versions are still there. Delete them in Versions.',
+    purgeUnsupported: 'Saved, but earlier versions are still there. Delete them in Versions.',
     ok: 'OK',
     staleTitle: 'This file changed',
-    staleText:
-        'Someone saved a newer version. Yours isn’t saved yet.',
+    staleText: 'Someone saved a newer version. Yours isn’t saved yet.',
     goneTitle: 'This file was moved or deleted',
     goneText: 'Your changes aren’t saved. Save them as a new file.',
     onTop: 'Save on top',
@@ -224,8 +221,7 @@ export const imageEditorWords = {
     discard: 'Discard changes',
     theirsGone: 'This file is no longer there.',
     finishing: 'Finishing your save, then closing',
-    tooManyChanges:
-        'An edit holds 1,000 changes. Save it, then open the image again to go on.',
+    tooManyChanges: 'An edit holds 1,000 changes. Save it, then open the image again to go on.',
 };
 
 type Phase =

@@ -143,8 +143,7 @@ export function buildRefusals(
             words[`${reason}:${index}`] = refusalWords(reason, named);
     });
     outputs.forEach((name, index) => {
-        words[`too-large:${index}`] =
-            `“${name}” would be too large. Split it into smaller files.`;
+        words[`too-large:${index}`] = `“${name}” would be too large. Split it into smaller files.`;
     });
     return words;
 }

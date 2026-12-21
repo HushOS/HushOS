@@ -688,11 +688,7 @@ function EntryPane({
     // An unknown kind is no preview at any size (the viewer looks at small ones as text).
     else if (!entry.stored && kind !== 'none' && entry.size > entryLimit(kind))
         body = (
-            <Notice
-                icon={icon}
-                title={viewerWords.tooLarge(entry.size)}
-                onDownload={onDownload}
-            />
+            <Notice icon={icon} title={viewerWords.tooLarge(entry.size)} onDownload={onDownload} />
         );
     else
         body = (

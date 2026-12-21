@@ -16,8 +16,7 @@ export const viewerWords = {
     noPreview: 'This kind of file has no preview yet.',
     tooLarge: (size: number) => `This file is ${formatBytes(size)}, too large to preview here.`,
     broken: 'This file can’t be shown',
-    brokenText:
-        'It may be damaged. Download it to try another app.',
+    brokenText: 'It may be damaged. Download it to try another app.',
     nothing: 'Nothing to show. Download it to open it elsewhere.',
 };
 
@@ -70,8 +69,7 @@ const largeWords: Record<
 };
 
 /* An image chosen with Open anyway that the browser then couldn't decode. */
-export const tooBigToDecode =
-    'This image may be too large for this device. Download it instead.';
+export const tooBigToDecode = 'This image may be too large for this device. Download it instead.';
 
 /*
  * The large-file card (docs/file-tools-design.md, "The large-file card").
@@ -98,9 +96,7 @@ export function LargeFile({
 }) {
     const words = largeWords[kind];
     if (stage === 'ceiling')
-        return (
-            <Notice icon={icon} title={words.ceiling(size)} onDownload={onDownload} />
-        );
+        return <Notice icon={icon} title={words.ceiling(size)} onDownload={onDownload} />;
     return (
         <Notice icon={icon} title={words.lead(size)} text={words.risk}>
             <div className="mt-1 flex flex-wrap justify-center gap-2">

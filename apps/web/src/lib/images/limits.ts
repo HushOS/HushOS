@@ -98,8 +98,7 @@ export function parseLongest(text: string) {
 }
 
 /* Images from more than one folder (search results, Home): refused, never converted in part. */
-export const MIXED_FOLDERS =
-    'Choose items from one folder at a time.';
+export const MIXED_FOLDERS = 'Choose items from one folder at a time.';
 
 export function oneFolder(images: readonly DriveNode[]) {
     const [first] = images;
