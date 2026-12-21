@@ -1,0 +1,83 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ArchiveWords.kt
+  s_dbd118015eb811::t_78bbec5c657e3f 15-18,23,35,40,64-65,67-69,78,81,83
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/Compress.kt
+  s_dbd118015eb811::t_433189c353478c 49,54-58,62,65,126
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/EntryStream.kt
+  s_4677cab5ae2f49::t_8bce482c043324 141
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/Extract.kt
+  s_dbd118015eb811::t_1332dc9253c844 70-75,79-84
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/CompressSheet.kt
+  s_4677cab5ae2f49::t_b1958444302481 66
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ExtractSheet.kt
+  s_dbd118015eb811::t_9be8c7462cfc00 71-72,80
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/ArchiveTreeTest.kt
+  s_4677cab5ae2f49::t_43a447702c370b 114
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/CompressWalkTest.kt
+  s_4677cab5ae2f49::t_3c831a101c3d26 80
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/CompressTest.kt
+  s_4677cab5ae2f49::t_d3aafc883348ce 140-141
+apps/ios/App/Viewers/CompressSheet.swift
+  s_4677cab5ae2f49::t_308ecaba7a202f 49
+apps/ios/App/Viewers/ExtractSheet.swift
+  s_dbd118015eb811::t_43bc52672667b3 47-48,51
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ArchiveWords.swift
+  s_dbd118015eb811::t_65f11029befe71 12-14,21,27,37,56-57,59-61,75-76,78
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/Compress.swift
+  s_dbd118015eb811::t_ca0d3c82aabdf4 31,37-41,46,48,156
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/EntryStream.swift
+  s_4677cab5ae2f49::t_984d5bf7a13419 186
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/Extract.swift
+  s_dbd118015eb811::t_71914cf4b8f39f 49-54,58-63
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/CompressTests.swift
+  s_4677cab5ae2f49::t_6b34aeaeeca924 117-118
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ExtractTests.swift
+  s_dbd118015eb811::t_0040e9aef1f3df 124
+apps/web/src/lib/archives/words.ts
+  s_dbd118015eb811::t_a2ca71d64639b8 13,15-16,22,28,37,52-53,55,57-58,70-71,74
+apps/web/src/lib/compress/make.ts
+  s_4677cab5ae2f49::t_27d15030485cb3 281,287
+apps/web/src/lib/compress/words.ts
+  s_dbd118015eb811::t_4e7733698dc6d4 12-14,16,18-19,35-37
+apps/web/src/lib/extract/entry.ts
+  s_4677cab5ae2f49::t_50d0e06dc220ca 17
+apps/web/src/lib/extract/make.ts
+  s_4677cab5ae2f49::t_ce12ecb77ec4ad 381,389
+apps/web/src/lib/extract/words.ts
+  s_dbd118015eb811::t_c6bf14faa5e1bc 21-26,30,32,46-47,49
+apps/web/src/lib/pdf-tools/make.ts
+  s_4677cab5ae2f49::t_831f9942885a41 439,444
+docs/file-tools-design.md
+  s_4677cab5ae2f49::t_2b1191097737c9 28,30,413,716-717,719,742,762
+e2e/archives.spec.ts
+  s_4677cab5ae2f49::t_c57a4d0a408459 236
+e2e/compress.spec.ts
+  s_4677cab5ae2f49::t_494902c01e996d 256
+e2e/extract.spec.ts
+  s_4677cab5ae2f49::t_4114f64e3fa60c 293,295-296,310
+e2e/tar.spec.ts
+  s_4677cab5ae2f49::t_b7680ffcb4d008 233,241-243,291
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0196ad848e073b9f3fc5397b7214d2b90ee12236",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_dbd118015eb811": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29ad0-1fd1-7001-8346-e7bf0a8d1752",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
