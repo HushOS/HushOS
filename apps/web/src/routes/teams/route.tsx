@@ -33,14 +33,14 @@ export const Route = createFileRoute('/teams')({
     },
     head: ({ loaderData }) => {
         const description =
-            'Share folders with the people you work with. Everything is locked on your devices first, so nobody outside the team can open it.';
+            'Share folders with the people you work with, locked on your devices first. Links for clients with a password and an end date. Works on every plan today.';
         return {
             meta: loaderData
                 ? pageSocialMeta({
                       origin: loaderData.origin,
                       path: '/teams',
                       card: 'teams',
-                      title: 'For teams',
+                      title: 'HushOS for small teams: private shared files',
                       description,
                   })
                 : [{ title: 'HushOS for teams' }],

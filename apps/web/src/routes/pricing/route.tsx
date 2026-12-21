@@ -36,7 +36,8 @@ import {
     localeHintQueryOptions,
     maxFileQueryOptions,
 } from '@/lib/billing/queries';
-import { publicOrigin, salesContactQueryOptions } from '@/lib/site/social';
+import { pageSocialMeta, publicOrigin, salesContactQueryOptions } from '@/lib/site/social';
+import { application, jsonLd, organization } from '@/lib/site/structured-data';
 import type { Catalogue, Plan } from '@hushos/billing/api';
 import { lapsedPlan, livePlan } from '@hushos/billing/protocol';
 import {
@@ -99,6 +100,7 @@ export const Route = createFileRoute('/pricing')({
         // checkout still charges by address.
         return {
             origin: publicOrigin(),
+            stores: [context.appStoreUrl, context.playStoreUrl],
             catalogue,
             maxFileBytes: await context.queryClient.ensureQueryData(maxFileQueryOptions),
             currency,
@@ -115,76 +117,64 @@ export const Route = createFileRoute('/pricing')({
             currency,
             savesTwoMonths(catalogue, currency),
         );
-        const description = `Start free with ${formatQuota(catalogue.freeQuotaBytes)} of end-to-end encrypted storage. Paid plans add space, from ${cheapest(catalogue.plans, currency)} a month, billed by Polar with tax handled at checkout.`;
+        const largest = Math.max(
+            ...[...catalogue.plans, ...catalogue.families].map((plan) => Number(plan.quotaBytes)),
+        );
         return {
-            meta: [
-                { title: 'Pricing · HushOS' },
-                { name: 'description', content: description },
-                { property: 'og:type', content: 'website' },
-                { property: 'og:site_name', content: 'HushOS' },
-                { property: 'og:title', content: 'HushOS pricing' },
-                { property: 'og:description', content: description },
-                { property: 'og:url', content: `${origin}/pricing` },
-                { property: 'og:image', content: `${origin}/og/pricing.jpg` },
-                { name: 'twitter:card', content: 'summary_large_image' },
-                { name: 'twitter:title', content: 'HushOS pricing' },
-                { name: 'twitter:description', content: description },
-                { name: 'twitter:image', content: `${origin}/og/pricing.jpg` },
-            ],
+            meta: pageSocialMeta({
+                origin,
+                path: '/pricing',
+                card: 'pricing',
+                title: `HushOS pricing: private storage from free to ${formatQuota(String(largest))}`,
+                description: describePrices(catalogue, currency),
+            }),
             links: [{ rel: 'canonical', href: `${origin}/pricing` }, ...moneyFontLinks(currency)],
             scripts: [
-                {
-                    type: 'application/ld+json',
-                    children: JSON.stringify({
-                        '@context': 'https://schema.org',
-                        '@graph': [
+                jsonLd(
+                    organization(origin),
+                    application(origin, {
+                        stores: loaderData.stores,
+                        offers: [
                             {
-                                '@type': 'SoftwareApplication',
-                                '@id': `${origin}/#app`,
-                                name: 'HushOS',
-                                applicationCategory: 'BusinessApplication',
-                                operatingSystem: 'Web, iOS, Android',
-                                url: origin,
-                                offers: [
-                                    {
-                                        '@type': 'Offer',
-                                        name: 'Free',
-                                        description: `${formatQuota(catalogue.freeQuotaBytes)} of encrypted storage`,
-                                        price: '0',
-                                        priceCurrency: currency.toUpperCase(),
-                                        url: `${origin}/register`,
-                                    },
-                                    ...catalogue.plans.map((plan) => {
-                                        const price = priceOf(plan, currency);
-                                        return {
-                                            '@type': 'Offer',
-                                            name: plan.name,
-                                            description: `${formatQuota(plan.quotaBytes)} of encrypted storage, billed ${plan.interval === 'year' ? 'yearly' : 'monthly'}`,
-                                            price: (price.amount / 100).toFixed(2),
-                                            priceCurrency: price.currency.toUpperCase(),
-                                            url: `${origin}/pricing`,
-                                            priceSpecification: {
-                                                '@type': 'UnitPriceSpecification',
-                                                price: (price.amount / 100).toFixed(2),
-                                                priceCurrency: price.currency.toUpperCase(),
-                                                billingDuration: 1,
-                                                unitCode: plan.interval === 'year' ? 'ANN' : 'MON',
-                                            },
-                                        };
-                                    }),
-                                ],
+                                '@type': 'Offer',
+                                name: 'Free',
+                                description: `${formatQuota(catalogue.freeQuotaBytes)} of encrypted storage`,
+                                price: '0',
+                                priceCurrency: currency.toUpperCase(),
+                                url: `${origin}/register`,
                             },
-                            {
-                                '@type': 'FAQPage',
-                                mainEntity: faq.map(({ q, a }) => ({
-                                    '@type': 'Question',
-                                    name: q,
-                                    acceptedAnswer: { '@type': 'Answer', text: a },
-                                })),
-                            },
+                            ...catalogue.plans.map((plan) => {
+                                const price = priceOf(plan, currency);
+                                return planOffer(origin, {
+                                    name: plan.name,
+                                    description: `${formatQuota(plan.quotaBytes)} of encrypted storage`,
+                                    interval: plan.interval,
+                                    amount: price.amount,
+                                    currency: price.currency,
+                                });
+                            }),
+                            ...catalogue.families.flatMap((plan) => {
+                                const price = familyPrice(plan, currency);
+                                if (!price) return [];
+                                return planOffer(origin, {
+                                    name: plan.name,
+                                    description: `${formatQuota(plan.quotaBytes)} of encrypted storage shared by a family of ${plan.includedMembers}, up to ${plan.maxMembers} people at ${formatMoney(price.perMember, price.currency)} each`,
+                                    interval: plan.interval,
+                                    amount: price.base,
+                                    currency: price.currency,
+                                });
+                            }),
                         ],
                     }),
-                },
+                    {
+                        '@type': 'FAQPage',
+                        mainEntity: faq.map(({ q, a }) => ({
+                            '@type': 'Question',
+                            name: q,
+                            acceptedAnswer: { '@type': 'Answer', text: a },
+                        })),
+                    },
+                ),
             ],
         };
     },
@@ -199,16 +189,66 @@ const savesTwoMonths = (catalogue: Pick<Catalogue, 'plans' | 'families'>, curren
     ]);
 
 /* The lowest monthly price in the page's currency, for the description tag. */
-function cheapest(plans: Plan[], currency: string) {
-    const monthly = plans.filter((plan) => plan.interval === 'month');
-    const plan = monthly.length
-        ? monthly.reduce((a, b) =>
-              priceOf(a, currency).amount <= priceOf(b, currency).amount ? a : b,
-          )
-        : plans[0];
-    if (!plan) return formatMoney(0, currency);
-    const price = priceOf(plan, currency);
-    return formatMoney(price.amount, price.currency);
+/* A paid plan as an Offer: what it costs each time it is billed. */
+function planOffer(
+    origin: string,
+    plan: {
+        name: string;
+        description: string;
+        interval: 'month' | 'year';
+        amount: number;
+        currency: string;
+    },
+) {
+    const price = (plan.amount / 100).toFixed(2);
+    const priceCurrency = plan.currency.toUpperCase();
+    const yearly = plan.interval === 'year';
+    return {
+        '@type': 'Offer',
+        name: plan.name,
+        description: `${plan.description}, billed ${yearly ? 'yearly' : 'monthly'}`,
+        price,
+        priceCurrency,
+        url: `${origin}/pricing`,
+        priceSpecification: {
+            '@type': 'UnitPriceSpecification',
+            price,
+            priceCurrency,
+            billingDuration: 1,
+            unitCode: yearly ? 'ANN' : 'MON',
+        },
+    };
+}
+
+/*
+ * The page's description: the free space, then the smallest and largest personal plans and the
+ * smallest family plan by the year, each from the catalogue and left out where there is none.
+ */
+function describePrices(catalogue: Catalogue, currency: string) {
+    const yearly = tiersOf(catalogue.plans).flatMap(({ year }) => {
+        if (!year) return [];
+        const price = priceOf(year, currency);
+        return [
+            { size: formatQuota(year.quotaBytes), cost: formatMoney(price.amount, price.currency) },
+        ];
+    });
+    const [small, large] = [yearly[0], yearly.length > 1 ? yearly.at(-1) : undefined];
+    const family = catalogue.families.find((plan) => plan.interval === 'year');
+    const shared = family && familyPrice(family, currency);
+    const paid = [
+        small && `${small.size} for ${small.cost} a year`,
+        large && `${large.size} for ${large.cost}`,
+        family &&
+            shared &&
+            `a family plan for ${family.includedMembers} people from ${formatMoney(shared.base, shared.currency)} a year`,
+    ].filter((part) => part !== undefined && part !== null);
+    const last = paid.pop();
+    const list = paid.length ? `${paid.join(', ')}, or ${last}` : last;
+    return [
+        `${formatQuota(catalogue.freeQuotaBytes)} free with no card.`,
+        ...(list ? [`${list}.`] : []),
+        'Every plan is locked the same way.',
+    ].join(' ');
 }
 
 type Interval = 'month' | 'year';
@@ -869,7 +909,13 @@ function FamilySection({
                     </li>
                 ))}
             </ul>
-            <p className="text-sm text-muted-foreground">{TAX_LINE}</p>
+            <p className="text-sm text-muted-foreground">
+                {TAX_LINE}{' '}
+                <Link to="/family-cloud-storage" className="text-link">
+                    Family plans compared
+                </Link>
+                .
+            </p>
         </section>
     );
 }

@@ -26,6 +26,9 @@ export type Comparison = {
     name: string;
     /* Whose own pages the facts were checked against: "Google". */
     maker: string;
+    /* The page's title and description in search results and shared links. */
+    title: string;
+    description: string;
     /* One line under the title. */
     summary: string;
     checked: string;
@@ -100,6 +103,9 @@ export const comparisons: Comparison[] = [
         slug: 'google-drive',
         name: 'Google Drive',
         maker: 'Google',
+        title: 'HushOS vs Google Drive: who can open your files?',
+        description:
+            "Google Drive gives you up to 15 GB and Docs. HushOS locks files before they upload, so we can't open them. Privacy, families and moving across.",
         summary:
             'Google Drive is the drive most people already have. It is generous and everywhere, and on personal accounts Google can read everything in it.',
         checked: '2026-12-01',
@@ -209,6 +215,9 @@ export const comparisons: Comparison[] = [
         slug: 'proton-drive',
         name: 'Proton Drive',
         maker: 'Proton',
+        title: 'HushOS vs Proton Drive: families, price, privacy',
+        description:
+            'Both lock files before they upload. HushOS fits 20 people with folders they share; Proton fits 6 and adds mail and VPN. Prices and the honest differences.',
         summary:
             'Proton Drive is the closest thing to HushOS: encrypted on your device by default, made by people who mean it. The differences are about openness and where it runs.',
         checked: '2026-12-01',
@@ -326,6 +335,9 @@ export const comparisons: Comparison[] = [
         slug: 'dropbox',
         name: 'Dropbox',
         maker: 'Dropbox',
+        title: 'HushOS vs Dropbox: privacy, families and apps',
+        description:
+            'Dropbox is very good at keeping a folder in sync on your computer. HushOS locks files before they upload, on every plan. Who can read what, side by side.',
         summary:
             'Dropbox made syncing folders feel normal. Its personal plans are still readable by Dropbox, and its encrypted option is for businesses only.',
         checked: '2026-12-01',
@@ -428,6 +440,9 @@ export const comparisons: Comparison[] = [
         slug: 'icloud-drive',
         name: 'iCloud Drive',
         maker: 'Apple',
+        title: 'HushOS vs iCloud Drive: is iCloud private enough?',
+        description:
+            'iCloud can be private if you turn on Advanced Data Protection. HushOS is private from the start, and works on Android too. Side by side, for families.',
         summary:
             'iCloud Drive is built into every Apple device. It can be made private, but only if you find the switch, and only for people who use Apple.',
         checked: '2026-12-01',
@@ -531,6 +546,9 @@ export const comparisons: Comparison[] = [
         slug: 'onedrive',
         name: 'OneDrive',
         maker: 'Microsoft',
+        title: 'HushOS vs OneDrive: who can read your files?',
+        description:
+            "OneDrive comes with Windows and Office, and Microsoft can read what's in it. HushOS locks files before they upload. Families, sharing and moving across.",
         summary:
             'OneDrive comes with Windows and Office. Microsoft can read what is in it; the Personal Vault adds a lock screen, not encryption you hold.',
         checked: '2026-12-01',
@@ -635,6 +653,9 @@ export const comparisons: Comparison[] = [
         slug: 'mega',
         name: 'MEGA',
         maker: 'MEGA',
+        title: 'HushOS vs MEGA: free space, families, open code',
+        description:
+            'MEGA gives you 20 GB of private storage free. HushOS has family plans, folders in common and a server you can run yourself. The honest differences.',
         summary:
             'MEGA gives away more encrypted storage than anyone. The service is closed, and the encryption is something you take on trust in the apps.',
         checked: '2026-12-01',
@@ -740,6 +761,9 @@ export const comparisons: Comparison[] = [
         slug: 'sync-com',
         name: 'Sync.com',
         maker: 'Sync.com',
+        title: 'HushOS vs Sync.com: families, apps and open code',
+        description:
+            'Sync.com has locked files on your device since 2011, with folder sync. HushOS adds family plans for up to 20 and open code. What each does better.',
         summary:
             'Sync.com has encrypted files on your device since 2011, with folder sync on Windows and Mac. Its apps and server are closed, and it has no family plan.',
         checked: '2026-12-01',
@@ -848,6 +872,9 @@ export const comparisons: Comparison[] = [
         slug: 'tresorit',
         name: 'Tresorit',
         maker: 'Tresorit',
+        title: 'Tresorit alternative for one person or a family: HushOS',
+        description:
+            "Tresorit's personal plans are for one person each. HushOS has family plans for up to 20 people, and all of its code is open. Prices and differences.",
         summary:
             'Tresorit is a long-running Swiss service that encrypts files and their names on your device, with folder sync on every computer. It is closed source, and has no family plan.',
         checked: '2026-12-01',
@@ -963,6 +990,9 @@ export const comparisons: Comparison[] = [
         slug: 'filen',
         name: 'Filen',
         maker: 'Filen',
+        title: 'HushOS vs Filen: free space, families, open code',
+        description:
+            'Filen is private, gives you 10 GB free and syncs on every computer. HushOS has family plans today and an open server. Which one fits you, side by side.',
         summary:
             'Filen is a German service with low prices, 10 GB free and open-source apps that sync on every computer. Its server is closed, and it has no family plan yet.',
         checked: '2026-12-01',
@@ -1074,6 +1104,9 @@ export const comparisons: Comparison[] = [
         slug: 'internxt',
         name: 'Internxt',
         maker: 'Internxt',
+        title: 'HushOS vs Internxt: who can see your file names?',
+        description:
+            "Both lock what's in your files before they upload. Internxt's servers can see the names; ours can't. Family plans, apps and code compared.",
         summary:
             'Internxt is a Spanish service with open-source apps, lifetime plans and a post-quantum claim. It encrypts file contents on your device, but not file names, which its systems can see.',
         checked: '2026-12-01',

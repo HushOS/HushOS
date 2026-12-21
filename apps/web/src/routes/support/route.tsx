@@ -59,8 +59,9 @@ export const Route = createFileRoute('/support')({
             ? pageSocialMeta({
                   origin: loaderData.origin,
                   path: '/support',
-                  title: 'Support',
-                  description: 'How to get help with HushOS, and who runs it.',
+                  title: 'Get help with HushOS',
+                  description:
+                      'How to reach us, get back into your account with your recovery kit, or delete your account, and who runs the service.',
               })
             : [{ title: 'Support · HushOS' }],
         links: loaderData ? [{ rel: 'canonical', href: `${loaderData.origin}/support` }] : [],

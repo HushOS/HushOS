@@ -1,4 +1,5 @@
-import { publicOrigin, publicSocialMeta, structuredData } from '@/lib/site/social';
+import { publicOrigin, publicSocialMeta } from '@/lib/site/social';
+import { application, jsonLd, organization } from '@/lib/site/structured-data';
 import { Await, createFileRoute, Link } from '@tanstack/react-router';
 import { type QueryClient, useQueryClient } from '@tanstack/react-query';
 import { cn } from 'cn';
@@ -33,6 +34,7 @@ import {
 import { createIsomorphicFn } from '@tanstack/react-start';
 import { type HomeQuote, quoteWithin, type StartingPrice } from '@/lib/billing/home-quote';
 import { moneyFontLinks } from '@/lib/platform/fonts';
+import { formatSpace } from '@/lib/platform/format';
 
 /* The price line's box, the same while it loads: two lines on a phone, where it wraps, one above. */
 const PRICE_LINE = 'min-h-[3em] text-[15px] leading-normal sm:min-h-[1.5em]';
@@ -153,11 +155,43 @@ function CopyCommands() {
 
 /* The questions, the cost one with the price line when the server sells plans. */
 const COST_QUESTION = 'What does it cost?';
+const READ_QUESTION = 'Can the people running HushOS see my files?';
+const FAMILY_QUESTION = 'Can my family share a plan?';
 
 /* The cost answer, led by the price line when there is one. */
 function costAnswer(price: string | null | undefined) {
     const plain = faq.find((item) => item.q === COST_QUESTION)!.a;
     return price ? `${price} ${plain.replace('It starts free, and inviting', 'Inviting')}` : plain;
+}
+
+/* Two answers lead on to the pages that say more, on screen only: the structured data is words. */
+function withLinks({ q, a }: (typeof faq)[number], familiesSold: boolean) {
+    if (q === READ_QUESTION)
+        return (
+            <>
+                {a} See how that differs from{' '}
+                <Link to="/vs/$slug" params={{ slug: 'google-drive' }} className="text-link">
+                    Google Drive
+                </Link>{' '}
+                and{' '}
+                <Link to="/vs/$slug" params={{ slug: 'proton-drive' }} className="text-link">
+                    Proton Drive
+                </Link>
+                .
+            </>
+        );
+    // The family page exists only where this server sells family plans.
+    if (q === FAMILY_QUESTION && familiesSold)
+        return (
+            <>
+                {a}{' '}
+                <Link to="/family-cloud-storage" className="text-link">
+                    Family plans compared
+                </Link>
+                .
+            </>
+        );
+    return a;
 }
 
 const faqFor = (price: string | null | undefined) =>
@@ -173,7 +207,7 @@ const faq = [
         a: 'You set a new one with your recovery kit and a link we email you. Your files stay exactly as they were. Without the kit nobody can get in, including us, which is why we ask you to keep it somewhere safe.',
     },
     {
-        q: 'Can the people running HushOS see my files?',
+        q: READ_QUESTION,
         a: 'No. Your files and their names are locked on your device before they are uploaded, and only your devices hold the keys. What we can see is your email, how much space you use, and when.',
     },
     {
@@ -189,7 +223,7 @@ const faq = [
         a: 'Yes, today: share a folder with each person, as someone who can view or someone who can edit. HushOS for companies, with folders the company owns, admins and one bill, is being built.',
     },
     {
-        q: 'Can my family share a plan?',
+        q: FAMILY_QUESTION,
         a: 'Yes, at hushos.com. Up to 20 people share one plan’s storage, for their own files and the family’s folders. Everyone’s own files stay private to them, even from the person who pays. A server someone runs themselves may not offer family plans.',
     },
     {
@@ -201,7 +235,7 @@ const faq = [
         a: 'Because it isn’t about hiding. Your files are your medical letters, your children’s photos, your lease, your half-written plans. When a service can read them, they get read: by systems that sort and profile you, by whoever breaks in, by models trained on whatever they can reach. Privacy just means those things stay yours.',
     },
     {
-        q: 'What does it cost?',
+        q: COST_QUESTION,
         a: 'It starts free, and inviting a friend gives you both more space. Paid plans add space, and family plans share it with up to 20 people; every plan is protected the same way. You can also run HushOS on your own server for free.',
     },
 ];
@@ -216,7 +250,7 @@ const facts = [
     {
         title: 'Opens right there',
         art: { word: 'PDF', tone: 'quiet' as const },
-        body: 'Photos, PDFs, video and Office files open right there in HushOS, and text and Markdown files can be edited there too.',
+        body: 'Photos, PDFs, video and Office files open right there in HushOS, and text, tables and images can be edited there too.',
     },
     {
         title: 'Nothing lost by accident',
@@ -264,6 +298,9 @@ export const Route = createFileRoute('/')({
     // catalogue answers (search engines, which get the finished page, see it in place).
     loader: ({ context }) => ({
         origin: publicOrigin(),
+        free: context.billingEnabled ? formatSpace(context.freeQuotaBytes) : null,
+        families: context.familiesSold,
+        stores: [context.appStoreUrl, context.playStoreUrl],
         price: context.billingEnabled
             ? quoteStartingPrice(context.queryClient)
             : Promise.resolve<HomeQuote | null>(null),
@@ -272,20 +309,37 @@ export const Route = createFileRoute('/')({
     head: ({ loaderData }) =>
         loaderData
             ? {
-                  meta: [
-                      ...publicSocialMeta(loaderData.origin),
-                      { property: 'og:url', content: loaderData.origin },
-                  ],
+                  meta: publicSocialMeta(loaderData),
                   links: [{ rel: 'canonical', href: loaderData.origin }],
                   // The FAQ's structured data streams in with the price (FaqData), below.
-                  scripts: structuredData(loaderData.origin),
+                  scripts: [
+                      jsonLd(
+                          organization(loaderData.origin),
+                          {
+                              '@type': 'WebSite',
+                              '@id': `${loaderData.origin}/#website`,
+                              url: loaderData.origin,
+                              name: 'HushOS',
+                              publisher: { '@id': `${loaderData.origin}/#organization` },
+                          },
+                          application(loaderData.origin, {
+                              stores: loaderData.stores,
+                              offers: {
+                                  '@type': 'Offer',
+                                  price: '0',
+                                  priceCurrency: 'USD',
+                                  url: `${loaderData.origin}/register`,
+                              },
+                          }),
+                      ),
+                  ],
               }
             : {},
     component: LandingPage,
 });
 
 function LandingPage() {
-    const { billingEnabled, playStoreUrl, appStoreUrl } = Route.useRouteContext();
+    const { billingEnabled, familiesSold, playStoreUrl, appStoreUrl } = Route.useRouteContext();
     const { price } = Route.useLoaderData();
     const latest = posts[0];
     return (
@@ -559,7 +613,7 @@ function LandingPage() {
                                               </Suspense>
                                           ),
                                       }
-                                    : item,
+                                    : { ...item, a: withLinks(item, familiesSold) },
                             )}
                         />
                         <Suspense fallback={null}>

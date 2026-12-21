@@ -24,7 +24,7 @@ import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
  */
 
 const description =
-    'What HushOS has shipped, what is being built now, and what is planned. It changes as work ships.';
+    "What HushOS has shipped, what's being built now and what comes later. Updated whenever something ships.";
 
 export const Route = createFileRoute('/roadmap')({
     loader: () => ({ origin: publicOrigin() }),
@@ -34,7 +34,7 @@ export const Route = createFileRoute('/roadmap')({
                   origin: loaderData.origin,
                   path: '/roadmap',
                   card: 'roadmap',
-                  title: 'Roadmap',
+                  title: "HushOS roadmap: what's new and what's next",
                   description,
               })
             : [{ title: 'Roadmap · HushOS' }],
@@ -235,7 +235,7 @@ function RoadmapPage() {
             identity="roadmap"
             meta={<time dateTime={updated}>Last updated {formatDate(updated)}</time>}
             title="Roadmap"
-            summary={description}
+            summary="What HushOS can do now, what we’re building, and what we’d like to do next. It changes as work ships."
             headings={timeline.map((section) => ({ id: section.status, title: section.title }))}
             banner={
                 // One contained cover, as About's: the dither lives inside the card, never past it.

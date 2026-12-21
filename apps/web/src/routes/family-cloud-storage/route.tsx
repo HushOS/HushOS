@@ -17,6 +17,7 @@ import {
 } from '@/lib/site/family-compare';
 import { formatMoney, formatQuota } from '@/lib/platform/format';
 import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
+import { breadcrumbs, day, jsonLd, organization } from '@/lib/site/structured-data';
 
 /*
  * What a family pays for private cloud storage: HushOS's family plans, from the
@@ -62,17 +63,46 @@ export const Route = createFileRoute('/family-cloud-storage')({
     head: ({ loaderData }) => {
         if (!loaderData) return {};
         const { origin, families } = loaderData;
-        const first = families[0]!;
-        const description = `HushOS family plans start at ${dollars(first.price.base)} a year for ${first.plan.includedMembers} people and ${formatQuota(first.plan.quotaBytes)}, end-to-end encrypted, up to ${first.plan.maxMembers} people. Compared with Proton, iCloud+ and Microsoft 365 family plans.`;
+        const { maxMembers } = families[0]!.plan;
+        const title = `Private family cloud storage for up to ${maxMembers} people: prices`;
+        const description =
+            'What private storage costs a family, compared: HushOS, Proton, iCloud+ and Microsoft. How many people fit, who can open the files, and what six pay.';
+        const plans = [
+            ...families.map(({ plan }) => `HushOS ${familyTierName(plan)}`),
+            ...otherFamilyPlans.map(({ plan }) => plan),
+        ];
         return {
             meta: pageSocialMeta({
                 origin,
                 path: '/family-cloud-storage',
                 card: 'family-cloud-storage',
-                title: TITLE,
+                title,
                 description,
             }),
             links: [{ rel: 'canonical', href: `${origin}/family-cloud-storage` }],
+            scripts: [
+                jsonLd(
+                    organization(origin),
+                    {
+                        '@type': 'WebPage',
+                        url: `${origin}/family-cloud-storage`,
+                        name: title,
+                        description,
+                        dateModified: day(familyChecked),
+                        publisher: { '@id': `${origin}/#organization` },
+                        mainEntity: {
+                            '@type': 'ItemList',
+                            name: 'Family plans side by side',
+                            itemListElement: plans.map((name, index) => ({
+                                '@type': 'ListItem',
+                                position: index + 1,
+                                name,
+                            })),
+                        },
+                    },
+                    breadcrumbs(origin, [{ name: TITLE, path: '/family-cloud-storage' }]),
+                ),
+            ],
         };
     },
     component: FamilyComparePage,
@@ -307,7 +337,15 @@ function FamilyComparePage() {
                             <p className="max-w-[40em] text-[17px] leading-[1.6] text-pretty">
                                 Make your own account free, then start a family from it and invite
                                 everyone. Each person keeps their own files and joins the family’s
-                                folders.
+                                folders.{' '}
+                                <Link
+                                    to="/blog/$slug"
+                                    params={{ slug: 'family-plans' }}
+                                    className="text-link"
+                                >
+                                    How a family plan works
+                                </Link>
+                                .
                             </p>
                         </div>
                         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">

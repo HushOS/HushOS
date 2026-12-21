@@ -59,7 +59,7 @@ export const billingQueryOptions = queryOptions({
  * the browser hid Billing until a reload.
  */
 const getBillingEnabledServerFn = createServerFn().handler(() => billingEnabled());
-const readBillingEnabled = createIsomorphicFn()
+export const readBillingEnabled = createIsomorphicFn()
     .server(() => billingEnabled())
     .client(() => getBillingEnabledServerFn());
 

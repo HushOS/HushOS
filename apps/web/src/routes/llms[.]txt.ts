@@ -2,7 +2,8 @@ import { createFileRoute } from '@tanstack/react-router';
 import { getCatalogueServerFn, readFamiliesSold } from '@/lib/billing/billing';
 import { comparisons } from '@/lib/site/compare';
 import { posts } from '@/lib/site/content';
-import { formatQuota } from '@/lib/billing/queries';
+import { familyPrice } from '@/lib/billing/plans';
+import { formatMoney, formatQuota } from '@/lib/billing/queries';
 import { publicOrigin } from '@/lib/site/social';
 
 /*
@@ -19,6 +20,14 @@ export const Route = createFileRoute('/llms.txt')({
                     ? `- [Private cloud storage for a family](${origin}/family-cloud-storage): family plan prices compared, and which companies can read the files`
                     : '';
                 const catalogue = await getCatalogueServerFn();
+                // "from $96 a year for four people", from the smallest yearly family plan.
+                const family = catalogue.enabled
+                    ? catalogue.families.find((plan) => plan.interval === 'year')
+                    : undefined;
+                const familyFrom = family && familyPrice(family, 'usd');
+                const families = !family
+                    ? 'Family plans, on servers that offer them, including hushos.com: up to 20 people'
+                    : `Family plans: up to ${family.maxMembers} people, from ${familyFrom ? `${formatMoney(familyFrom.base, familyFrom.currency)} a year for ${family.includedMembers} people and ` : ''}${formatQuota(family.quotaBytes)}. They`;
                 const plans = catalogue.enabled
                     ? [
                           `- Free: ${formatQuota(catalogue.freeQuotaBytes)} of encrypted storage.`,
@@ -49,14 +58,14 @@ export const Route = createFileRoute('/llms.txt')({
                     : '- This instance is self-hosted and has no paid plans.';
                 const body = `# HushOS
 
-> Private storage for your files, personal or work, that is simple to use. Open source and self-hostable. Files are encrypted on the person's device; the service cannot read them.
+> Private file storage for people and families. Files are locked on the person's own device, so the service can't open them. Open source, and you can run it yourself.
 
 ## Key facts
 
 - HushOS Drive: folders, resumable uploads, previews (images, PDF, video, audio, Markdown, code, Word, spreadsheets, CSV), versions, trash, a grid with thumbnails, folder colours, tags, and search that runs on the device.
-- Apps: the web, and native iPhone (App Store, iOS 26 and later) and Android (Google Play) apps with the same folders, sharing, links, family folders, editing and file tools as the web (a family is created and its plan chosen on the web), plus offline files, HushOS in the phone's Files app, saving from the share menu, and Scan document. No desktop apps yet.
-- Editing and file tools, all on the device: edit text, code and Markdown (each save is a new encrypted version); rotate, reorder, remove, split and merge PDF pages; make one PDF from photos; browse zip archives and extract them into a folder.
-- Family plans, on servers that offer them, including hushos.com: up to 20 people share one plan's storage, which covers everyone's own files and the family's folders. Everyone's own files stay private to them.
+- ${families} share one plan's storage, which covers everyone's own files and the family's folders. Everyone's own files stay private to them.
+- Apps: the web, and native iPhone (App Store, iOS 26 and later) and Android (Google Play) apps with the same folders, sharing, links, family folders, editing and file tools as the web (a family is created and its plan chosen on the web), plus offline files, HushOS in the phone's Files app, saving from the share menu, and Scan document. No desktop apps yet, and no automatic photo backup.
+- Editing and file tools, all on the device: edit text, code, Markdown and CSV tables; crop, resize, mark up and redact images; rotate, reorder, remove, split and merge PDF pages; make one PDF from photos; convert images; browse and extract zip and tar archives, and make zip files.
 - Two-step sign-in: after the password, a passkey or security key, an authenticator code, an approval on another signed-in device, one of ten backup codes, or the recovery phrase.
 - Notifications for new sign-ins, removed devices, shares and family invitations, in the browser and on phones. A push carries no event details or file names: a random event ID, encrypted to the browser on the web and sent with a registration tag on phones; the device fetches the event itself and writes the words.
 - Sharing: a folder or file can be shared with another HushOS account as viewer or editor, or by a link that needs no account, with an optional password and expiry. Shares between accounts are sealed with X25519 and ML-KEM-768 together and signed with Ed25519 and ML-DSA-65. Stopping a share or link rotates the keys beneath it.
@@ -80,10 +89,10 @@ ${plans}
 
 - [HushOS](${origin}/): product overview
 - [About](${origin}/about): what HushOS is, why it exists, what it promises
-${comparisons.map((entry) => `- [HushOS vs ${entry.name}](${origin}/vs/${entry.slug}): HushOS compared with ${entry.name}`).join('\n')}${familyPage ? `\n${familyPage}` : ''}
+${comparisons.map((entry) => `- [HushOS vs ${entry.name}](${origin}/vs/${entry.slug}): ${entry.description}`).join('\n')}${familyPage ? `\n${familyPage}` : ''}
 - [Security](${origin}/security): security model (sign-in, keys, Drive, sharing, reports)
 - [Roadmap](${origin}/roadmap): what has shipped, what is being built now, and what is planned
-- [Pricing](${origin}/pricing): plans and prices
+${catalogue.enabled ? `- [Pricing](${origin}/pricing): plans and prices\n- [For teams](${origin}/teams): what a small team can do with HushOS today\n` : ''}- [Support](${origin}/support): how to get help, and who runs this service
 - [Design guidelines](${origin}/design.md): DESIGN.md format
 - [Terms of Service](${origin}/terms)
 - [Privacy Policy](${origin}/privacy)
