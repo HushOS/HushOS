@@ -1,0 +1,51 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_a2875614218be2 612
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/AccountStore.kt
+  s_4677cab5ae2f49::t_d3f170fc563794 114
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/RestoredMarks.kt
+  s_4677cab5ae2f49::t_1727e2d98b8255 18-29,48-50
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Kept.kt
+  s_4677cab5ae2f49::t_77474520f6a70d 32,81-94,134,136-138,163,166-177,208,212,230-233,253,257,259-261,266,273-274,277-278,282-292,297,301-302,304,315-326,336,354,358-359,383-385,387-388,398-402,421-424,433,437-438,446,460,464,467,476,510
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_0dbf0b94d72007 1794-1798,1809-1810
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_cfe1572cc4f275 154-155,2035-2036
+apps/android/app/src/test/kotlin/com/hushos/app/data/FamilyFixture.kt
+  s_4677cab5ae2f49::t_508a2def9299ef 95
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/KeptFamilyTest.kt
+  s_4677cab5ae2f49::t_841d4ebd2e06d8 11,17-20,65-66,120-166
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/KeptTest.kt
+  s_4677cab5ae2f49::t_6a972ac8476a8a 360-364,369-402,419-421,424
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_da27fe84129c5c 817,821-822,828,831
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_079b5e9732ea4d 1224-1225
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_ff3cbf895ae58b 576-577
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/RestoredMarks.swift
+  s_4677cab5ae2f49::t_604abf6c7f66de 24-28,37,42-52,74-75
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Kept.swift
+  s_4677cab5ae2f49::t_3e361b9d4149d3 59-71,74-88,177-182,184-185,187,202,231,235,257-261,268,280,305-306,315,318-320,326,330-331,334,344-345,366,382-384,392,426-428,433-436,447-451,471-475,490,493,497,501,504,512-514,516,518,521-523,530,532,541,576
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/KeptFamilyTests.swift
+  s_4677cab5ae2f49::t_8c4be86080e10a 13-23,41-42,49-62,65-66,109-110,169-206
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/KeptTests.swift
+  s_4677cab5ae2f49::t_be3e47d8da8387 409,412-415,419-451,469-471,473
+crates/hushos-core/src/drive/kept.rs
+  s_4677cab5ae2f49::t_f621da509f1bf9 881-889
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "63946e2bb314eeb35b06ef3e0b2d94c1fc85c094",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
