@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
-import { db } from '../../db/src/client';
-import { driveReportKeys } from '../../db/src/schema';
+import { db } from '@hushos/db';
+import { driveReportKeys } from '@hushos/db/schema';
 import {
     closeDatabase,
     createTestAccount,
@@ -34,7 +34,7 @@ async function admin() {
 function file(length: number) {
     const id = minted('report', owner.workspaceId);
     const filed = server.fileReport(
-        { userId: reporter.userId, address: '198.51.100.7' },
+        { userId: reporter.userId, address: '198.51.100.7', network: '198.51.100.7' },
         {
             id: id.id,
             reportIdSeed: id.seed,
