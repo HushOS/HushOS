@@ -44,7 +44,14 @@ import {
     type SettingsKeyEnvelope,
 } from './trust/contacts';
 import { settingsOpenFor } from './trust/settings-marks';
-import { judgeKept, keptRef, type KeptInput, type KeptVerdict } from './drive/kept';
+import {
+    judgeKept,
+    keptRef,
+    type KeptInput,
+    type KeptOpened,
+    type KeptVerdict,
+} from './drive/kept';
+import { judgeLook, type Looked, type LookInput, type LookVerdict } from './drive/look';
 import { openShareKey, sealShareKey, type GranteeSecrets, type ShareContext } from './drive/shares';
 import {
     copyForm,
@@ -72,6 +79,7 @@ import {
     carryNode,
     openVersionUnder,
     rekeyNode as rekeyNodeRecords,
+    type CarriedParts,
     type RotateNodeInput,
     type RotatedNode,
     type ServedRekey,
@@ -657,6 +665,13 @@ type BaseRequests = {
         page: KeptInput['page'];
     };
     /*
+     * Items a key change could not re-key, as the server's look at them has them (judgeLook), and what
+     * becomes of each. The keys found stay here, and what was decided of an item: driveRotateNodes goes
+     * by it while the item has the same change number. `fresh`: the first of a walk, which keeps no
+     * folder's keys of an earlier one.
+     */
+    driveLookNodes: { workspaceId: string; page: LookInput['page']; fresh?: boolean };
+    /*
      * Uploads. Prepare mints the content key and nonce for one object and wraps the
      * key under the file's node key (opened or created earlier); the key stays here.
      * Each part is read from the File, encrypted and PUT from this worker, with
@@ -939,6 +954,8 @@ export type DriveVersionEnvelope = {
     contentSuite: number;
     /* Suite 1 only; null under suite 2, where the envelope carries it. */
     plaintextSize: number | null;
+    /* A key change carried it as it was: it doesn't open, whatever key the file has since. */
+    unopened?: boolean;
 };
 /* What the version envelope told us: the size of the file and of its thumbnail trailer. */
 export type DriveContentInfo = { plaintextSize: number; thumbnailBytes: number };
@@ -950,6 +967,8 @@ export type DriveNodeEnvelopes = {
     keyEnvelope: string;
     metadataVersion: number;
     metadataEnvelope: string;
+    /* As `unopened` on a version, of the name. */
+    metadataUnopened?: boolean;
     /* Present while a rotation runs: the previous key, at its epoch, under the previous parent key. */
     prevKeyEnvelope?: string | null;
     prevKeyEpoch?: number | null;
@@ -1111,6 +1130,11 @@ type BaseResults = {
         verdicts: KeptVerdict[];
         /* The name of each item whose name is to be sealed again. */
         names: { id: string; metadata: NodeMetadata }[];
+    };
+    driveLookNodes: {
+        looks: LookVerdict[];
+        /* The folders whose keys this walk has by now, for the server to leave out of the next look. */
+        had: { nodeId: string; keyEpoch: number; changeSeq: number }[];
     };
     driveVerify: { nodes: DriveVerifiedNode[] };
     driveVerifyAs: { nodes: DriveVerifiedNode[] };
@@ -1793,6 +1817,8 @@ export function createCryptoSession() {
         forgetSettingsKey();
         stashKey = undefined;
         keptRights.clear();
+        looked.clear();
+        for (const workspaceId of paths.keys()) dropPaths(workspaceId);
         groups.forget();
         ledger.clear();
         for (const objectId of uploads.keys()) forgetUpload(objectId, Infinity);
@@ -1873,6 +1899,7 @@ export function createCryptoSession() {
         judge: RecordJudge;
         old: Uint8Array;
         others?: readonly Uint8Array[];
+        parts?: CarriedParts | null;
         fresh: Uint8Array;
         parentKey: Uint8Array;
         carried?: ReadonlySet<string>;
@@ -1899,6 +1926,99 @@ export function createCryptoSession() {
     }
     /* Items whose first kept key (`holdKept`) is the one judgeKept named to put back or seal a name with. */
     const keptRights = new Set<string>();
+    /*
+     * What looks in this walk decided of items whose key opens, at the change number each had, with the
+     * kept name that goes back; and the keys of the folders they were decided from.
+     */
+    type Decided = Extract<LookVerdict, { do: 'rekey' }> & { back: string | null };
+    const looked = new Map<string, Decided>();
+    type FolderPath = Looked['folders'][number] & { changeSeq: number };
+    const paths = new Map<string, Map<string, FolderPath>>();
+    function dropPaths(workspaceId: string) {
+        for (const { keys } of paths.get(workspaceId)?.values() ?? [])
+            for (const key of keys) key.fill(0);
+        paths.delete(workspaceId);
+    }
+    function partsOf(workspaceId: string, node: RotateNodeInput): CarriedParts | null {
+        const decided = looked.get(`${workspaceId}/${node.id}`);
+        if (!decided || decided.changeSeq !== node.changeSeq) return null;
+        const { name, back } = decided;
+        return {
+            name:
+                typeof name !== 'number'
+                    ? name
+                    : {
+                          metadataVersion: name,
+                          metadataEnvelope: back!,
+                          signAs: node.putBackAs ?? 'resealed',
+                      },
+            versions: new Set(decided.carried),
+            hold: decided.partial,
+        };
+    }
+    /* Nothing of a page is kept after a lock. */
+    function zeroOpened(judged: KeptOpened) {
+        for (const held of judged.keys.values()) for (const { key } of held) key.fill(0);
+    }
+    /* What opens a page of kept envelopes here: the drive's key, and in a family its top folder's. */
+    function pageKeys(workspaceId: string) {
+        const area = isArea(workspaceId);
+        const version = area ? ledger.writeVersion(workspaceId)! : null;
+        // The family's top folder, opened here as its member list names its key.
+        const topKey = area ? ledger.areaRootKey(workspaceId) : null;
+        if (area && !topKey) throw new CryptoError('Open the containing folder first.');
+        const versions = ledger.workspaceVersions(workspaceId);
+        if (!versions) throw new CryptoError('Open Drive first.');
+        return {
+            version,
+            workspaceKeys: versions.map((each) => ({
+                version: each,
+                key: ledger.workspaceKey(workspaceId, each)!,
+            })),
+            family: topKey ? { version: version!, topKey } : null,
+        };
+    }
+    /*
+     * Every key a page gave of its items and the folders above them, for a key change to try and a
+     * put-back to use (ledger.keptAt); any other is let go of.
+     */
+    function holdOpened(
+        workspaceId: string,
+        page: Pick<KeptInput['page'], 'items' | 'above'>,
+        judged: KeptOpened,
+        version: number | null,
+    ) {
+        const taken = new Set<Uint8Array>();
+        for (const { node } of [...page.above, ...page.items]) {
+            const first = judged.right.get(node.id) ?? judged.present.get(node.id);
+            for (const epoch of new Set([node.keyEpoch, node.prevKeyEpoch ?? 0])) {
+                const held = judged.keys.get(keptRef(node.id, epoch)) ?? [];
+                const ordered = [...held].sort((a, b) => Number(b === first) - Number(a === first));
+                for (const { key } of held) taken.add(key);
+                ledger.holdKept(
+                    workspaceId,
+                    node.id,
+                    epoch,
+                    ordered.map(({ key }) => key as Uint8Array<ArrayBuffer>),
+                );
+            }
+            const now = judged.present.get(node.id);
+            if (now)
+                ledger.correctNodeKey(
+                    workspaceId,
+                    node.id,
+                    node.keyEpoch,
+                    now.key,
+                    now.writes ? version : null,
+                );
+            const seal = judged.right.get(node.id);
+            const at = `${workspaceId}/${node.id}:${node.keyEpoch}`;
+            if (seal?.writes) keptRights.add(at);
+            else keptRights.delete(at);
+        }
+        for (const held of judged.keys.values())
+            for (const { key } of held) if (!taken.has(key)) key.fill(0);
+    }
     function keptRight(workspaceId: string, nodeId: string, keyEpoch: number) {
         const [right] = ledger.keptAt(workspaceId, nodeId, keyEpoch);
         if (!right || !keptRights.has(`${workspaceId}/${nodeId}:${keyEpoch}`))
@@ -1915,20 +2035,23 @@ export function createCryptoSession() {
         carried?: ReadonlySet<string>,
     ): Promise<RotatedNode> {
         const nodeId = node.id;
+        // Another than the target's, for one the change gave a dead key already.
+        const epoch = node.againAt ?? targetEpoch;
         const rotated = await ledger.rotateKey(
             workspaceId,
             node,
-            targetEpoch,
+            epoch,
             ({ old, others, fresh, parentKey }) => {
                 keyed.opened = true;
                 return rekeyNode({
                     workspaceId,
-                    targetEpoch,
+                    targetEpoch: epoch,
                     granterUserId,
                     node,
                     judge,
                     old,
                     others,
+                    parts: partsOf(workspaceId, node),
                     fresh,
                     parentKey,
                     ...(carried ? { carried } : {}),
@@ -3213,6 +3336,10 @@ export function createCryptoSession() {
                         // only by a root its member list committed to (area-ledger.ts).
                         const key = await ledger.openListedNode(workspaceId, node);
                         keyOpened = true;
+                        if (node.metadataUnopened)
+                            throw new UnopenedError(
+                                'This item could not be opened. It may be damaged.',
+                            );
                         const metadata = await openMetadata(decode(node.metadataEnvelope), key, {
                             workspaceId,
                             nodeId: node.id,
@@ -3424,62 +3551,85 @@ export function createCryptoSession() {
             }
             case 'driveJudgeKept': {
                 const { workspaceId, page } = message.input;
-                const area = isArea(workspaceId);
-                const version = area ? ledger.writeVersion(workspaceId)! : null;
-                // The family's top folder, opened here as its member list names its key.
-                const topKey = area ? ledger.areaRootKey(workspaceId) : null;
-                if (area && !topKey) throw new CryptoError('Open the containing folder first.');
-                const versions = ledger.workspaceVersions(workspaceId);
-                if (!versions) throw new CryptoError('Open Drive first.');
-                const judged = await judgeKept({
-                    workspaceId,
-                    workspaceKeys: versions.map((each) => ({
-                        version: each,
-                        key: ledger.workspaceKey(workspaceId, each)!,
-                    })),
-                    family: topKey ? { version: version!, topKey } : null,
-                    page,
-                });
+                const { version, ...keys } = pageKeys(workspaceId);
+                const judged = await judgeKept({ workspaceId, ...keys, page });
                 // Locked while it was working: nothing of it is held.
-                if (expected !== generation)
-                    for (const held of judged.keys.values())
-                        for (const { key } of held) key.fill(0);
+                if (expected !== generation) zeroOpened(judged);
                 checkGeneration(expected);
-                const taken = new Set<Uint8Array>();
-                for (const { node } of [...page.above, ...page.items]) {
-                    const first = judged.right.get(node.id) ?? judged.present.get(node.id);
-                    for (const epoch of new Set([node.keyEpoch, node.prevKeyEpoch ?? 0])) {
-                        const held = judged.keys.get(keptRef(node.id, epoch)) ?? [];
-                        const ordered = [...held].sort(
-                            (a, b) => Number(b === first) - Number(a === first),
-                        );
-                        for (const { key } of held) taken.add(key);
-                        ledger.holdKept(
-                            workspaceId,
-                            node.id,
-                            epoch,
-                            ordered.map(({ key }) => key as Uint8Array<ArrayBuffer>),
-                        );
-                    }
-                    const now = judged.present.get(node.id);
-                    if (now)
-                        ledger.correctNodeKey(
-                            workspaceId,
-                            node.id,
-                            node.keyEpoch,
-                            now.key,
-                            now.writes ? version : null,
-                        );
-                    const seal = judged.right.get(node.id);
-                    const at = `${workspaceId}/${node.id}:${node.keyEpoch}`;
-                    if (seal?.writes) keptRights.add(at);
-                    else keptRights.delete(at);
-                }
-                for (const held of judged.keys.values())
-                    for (const { key } of held) if (!taken.has(key)) key.fill(0);
+                holdOpened(workspaceId, page, judged, version);
                 return {
                     verdicts: judged.verdicts,
                     names: [...judged.names].map(([id, metadata]) => ({ id, metadata })),
+                };
+            }
+            case 'driveLookNodes': {
+                const { workspaceId, page } = message.input;
+                const { version, ...keys } = pageKeys(workspaceId);
+                if (message.input.fresh) dropPaths(workspaceId);
+                const known = paths.get(workspaceId) ?? new Map<string, FolderPath>();
+                const nodes = new Map(
+                    [...page.above, ...page.items].map(({ node }) => [node.id, node]),
+                );
+                const judged = await judgeLook({
+                    workspaceId,
+                    ...keys,
+                    page,
+                    // One the server sent again, something at or above it having changed, is as
+                    // whole as this page; what was found before still counts.
+                    known: [...known.values()].map((each) => ({
+                        ...each,
+                        whole: each.whole && !(page.cut && nodes.has(each.nodeId)),
+                    })),
+                });
+                if (expected !== generation) zeroOpened(judged);
+                checkGeneration(expected);
+                const folders = judged.folders.map((folder) => ({
+                    ...folder,
+                    keys: folder.keys.map((key) => key.slice()),
+                }));
+                holdOpened(workspaceId, page, judged, version);
+                // A folder's keys are as they were found while nothing at or above it has changed.
+                for (const folder of folders) {
+                    const at = keptRef(folder.nodeId, folder.keyEpoch);
+                    let changeSeq = 0;
+                    const seen = new Set<string>();
+                    for (let id: string | null = folder.nodeId; id && !seen.has(id);) {
+                        seen.add(id);
+                        const node = nodes.get(id);
+                        // One deleted forever, or not on the page: the server is asked each time.
+                        if (!node) changeSeq = Infinity;
+                        changeSeq = Math.max(changeSeq, node?.changeSeq ?? 0);
+                        id = node?.parentId ?? null;
+                    }
+                    const before = known.get(at);
+                    if (changeSeq === Infinity) {
+                        // Left out of this page, then, as the server was told it was had.
+                        for (const key of folder.keys) key.fill(0);
+                        continue;
+                    }
+                    for (const key of before?.keys ?? []) key.fill(0);
+                    known.set(at, { ...folder, changeSeq });
+                }
+                paths.set(workspaceId, known);
+                for (const [index, look] of judged.looks.entries()) {
+                    const at = `${workspaceId}/${look.id}`;
+                    if (look.do !== 'rekey') {
+                        looked.delete(at);
+                        continue;
+                    }
+                    const back = page.items[index]!.names.find(
+                        (name) => name.metadataVersion === look.name,
+                    );
+                    looked.set(at, { ...look, back: back?.metadataEnvelope ?? null });
+                }
+                return {
+                    looks: judged.looks,
+                    // The newest, as many as a look may name.
+                    had: [...known.values()].slice(-200).map(({ nodeId, keyEpoch, changeSeq }) => ({
+                        nodeId,
+                        keyEpoch,
+                        changeSeq,
+                    })),
                 };
             }
             case 'driveUploadPrepare': {
