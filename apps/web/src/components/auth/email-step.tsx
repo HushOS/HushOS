@@ -148,7 +148,7 @@ export function EmailStep({
             art={register ? 'START' : 'RESET'}
             description={
                 register
-                    ? 'We’ll email you a code to confirm it’s you.'
+                    ? 'We’ll email you a code.'
                     : 'You’ll need your recovery kit, or the 24 words on it. We’ll email you a link to start.'
             }
             footer={
@@ -207,7 +207,7 @@ export function EmailStep({
                                     <AuthInput
                                         label="Invite code"
                                         optional
-                                        hint="From a friend or an offer. A friend’s code gives you both more space."
+                                        hint="A friend’s code gives you both more space."
                                         id="code"
                                         name={field.name}
                                         type="text"
@@ -313,8 +313,10 @@ export function CheckEmailStep({
                     ) : (
                         'your email'
                     )}
-                    . Open it to {purpose === 'register' ? 'carry on' : 'reset your password'}. It
-                    works once, for 30 minutes.
+                    . Open it to{' '}
+                    {purpose === 'register'
+                        ? 'carry on.'
+                        : 'reset your password. It works once, for 30 minutes.'}
                 </>
             }
         >
@@ -336,10 +338,7 @@ export function CheckEmailStep({
                     </button>
                 )}
             </div>
-            <p className="text-[13px] text-muted-foreground">
-                Not there? Check your spam folder. You can close this tab; the link opens a new
-                page.
-            </p>
+            <p className="text-[13px] text-muted-foreground">Not there? Check your spam folder.</p>
         </AuthLayout>
     );
 }

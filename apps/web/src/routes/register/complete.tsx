@@ -63,9 +63,8 @@ function SignOutFirst({ user, onSignedOut }: { user: SessionUser; onSignedOut: (
             title="You’re already signed in"
             description={
                 <>
-                    You’re signed in as{' '}
                     <span className="font-semibold text-foreground">{user.name}</span> ({user.email}
-                    ).
+                    )
                 </>
             }
         >

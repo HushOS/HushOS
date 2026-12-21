@@ -196,9 +196,7 @@ function EnterCode({
                     Use another email
                 </Link>
             </div>
-            <p className="text-[13px] text-muted-foreground">
-                Not there? Check your spam folder. The code and the link work once, for 30 minutes.
-            </p>
+            <p className="text-[13px] text-muted-foreground">Not there? Check your spam folder.</p>
         </AuthLayout>
     );
 }

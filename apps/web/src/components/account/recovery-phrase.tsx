@@ -361,8 +361,8 @@ function QrPanel({ id, phrase }: { id?: string; phrase: string }) {
                 <QrCode value={phrase} cell={3} title="Recovery phrase" kind="recovery" />
             </div>
             <p className="max-w-[20rem] text-center text-[13px] text-muted-foreground">
-                To recover in the HushOS app, scan this when it asks for your kit. Like the words,
-                it opens your account for anyone who can also get into your email.
+                Scan this in the HushOS app to recover. Anyone with it and access to your email can
+                open your account.
             </p>
         </div>
     );
