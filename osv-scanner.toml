@@ -1,0 +1,46 @@
+# Known advisories that .github/workflows/advisories.yml does not fail on. Each says why it cannot
+# hurt HushOS and ends on a date: from then on the scan fails again until someone has looked. To
+# add one, find out what uses the package (`bun why <name>`, `cargo tree -i <name>`) and whether
+# that code can be reached, and give it three months at most. An upgrade is better than a line here.
+
+# Development tools only: neither the web app, the worker nor the relay ships them.
+
+[[PackageOverrides]]
+name = "tar"
+version = "7.5.23"
+ecosystem = "npm"
+vulnerability.ignore = true
+effectiveUntil = 2027-03-22
+reason = "2026-12-22: only cmake-js uses it, to build the fuzzer (@jazzer.js) from source, on archives it fetches from Node. The fixes are in tar 8, which cmake-js does not take yet."
+
+[[IgnoredVulns]]
+id = "GHSA-37g9-w4hg-h9qr"
+ignoreUntil = 2027-03-22
+reason = "2026-12-22: ws, in the e-mail template preview (react-email), a server on the developer's own machine. Goes with its next upgrade."
+
+[[IgnoredVulns]]
+id = "GHSA-c8pq-854x-25q2"
+ignoreUntil = 2027-03-22
+reason = "2026-12-22: engine.io, in the e-mail template preview (react-email), a server on the developer's own machine. Goes with its next upgrade."
+
+[[IgnoredVulns]]
+id = "GHSA-v775-f652-7rv6"
+ignoreUntil = 2027-03-22
+reason = "2026-12-22: engine.io, as above."
+
+# The Rust core. Both come with opaque-ke 4.0.1, which pins the versions below the fixed ones.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0620"
+ignoreUntil = 2027-03-22
+reason = "2026-12-22: curve25519-dalek 4.1.3 multiplies wrongly in its AVX-512 code, which a stable compiler leaves out, and everything shipped is built with one. Phones and Apple silicon have no AVX-512 at all."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0387"
+ignoreUntil = 2027-03-22
+reason = "2026-12-22: crypto-bigint 0.5.5, whose big-number arithmetic is not constant-time. It comes with elliptic-curve; sign-in runs on Ristretto255, whose arithmetic is curve25519-dalek's, so none of it handles a secret."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0374"
+ignoreUntil = 2027-03-22
+reason = "2026-12-22: basic-toml is unmaintained, not vulnerable. It reads askama's settings while uniffi's code generator is compiled."

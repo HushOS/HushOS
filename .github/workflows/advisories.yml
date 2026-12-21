@@ -1,0 +1,49 @@
+name: Advisories
+
+# Published security advisories (osv.dev: GitHub's and RustSec's) against the versions in the
+# lockfiles. Only for a change to those, and once a week, since an advisory is mostly about a
+# version that has been here a while. Not one of CI's checks: an advisory published this morning
+# must not hold up an unrelated change. What is known and can't hurt is in osv-scanner.toml, each
+# with a reason and an end date. Android's libraries are not covered: Gradle keeps no lockfile here.
+on:
+    pull_request:
+        paths:
+            - bun.lock
+            - '**/Cargo.lock'
+            - osv-scanner.toml
+            - .github/workflows/advisories.yml
+    schedule:
+        # Mondays, before the week starts.
+        - cron: '43 4 * * 1'
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+    scan:
+        name: Lockfiles
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            - uses: actions/checkout@v7
+            - name: Install OSV-Scanner
+              env:
+                  # https://github.com/google/osv-scanner/releases/tag/v2.8.0
+                  SCANNER: https://github.com/google/osv-scanner/releases/download/v2.8.0/osv-scanner_linux_amd64
+                  SHA256: 8ef2f8645e489d8801cfa658c6e7baca2a51e8972170a09e80bedd4ccb768494
+              run: |
+                  curl --fail --silent --show-error --location --max-time 120 --output "$RUNNER_TEMP/osv-scanner" "$SCANNER"
+                  echo "$SHA256  $RUNNER_TEMP/osv-scanner" | sha256sum --check
+                  chmod +x "$RUNNER_TEMP/osv-scanner"
+            # Every lockfile by name, so one that moves or goes missing fails the run.
+            - name: Scan
+              run: |
+                  "$RUNNER_TEMP/osv-scanner" scan source --config=osv-scanner.toml \
+                      --lockfile=bun.lock \
+                      --lockfile=Cargo.lock \
+                      --lockfile=crates/hushos-core/fuzz/Cargo.lock
