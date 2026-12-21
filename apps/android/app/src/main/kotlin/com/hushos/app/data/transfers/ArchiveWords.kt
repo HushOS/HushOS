@@ -29,8 +29,7 @@ object ArchiveWords {
     const val TRY_AGAIN = "Try again"
     const val CANT_SHOW = "This file can’t be shown"
     const val NO_PREVIEW = "This kind of file has no preview yet."
-    const val ELSEWHERE = "Download it to open it in another app."
-    const val COSTLY = "Opening it uses a lot of memory and may be slow on this device."
+    const val COSTLY = "It may be slow on this device."
     /* A PDF before Android 11: PdfRenderer needs a file, and an entry is never written to one. */
     const val PDF_NEEDS_ANDROID_11 = "This needs Android 11. Download it to open it in another app."
     const val DOWNLOADED = "Downloaded."
@@ -49,7 +48,7 @@ object ArchiveWords {
     /* A tar past this is listed only once the person asks (the large-file card): listing reads all of it. */
     const val TAR_CARD_BYTES = 512L shl 20
     fun archiveLarge(size: Long) = "This archive is ${formatBytes(size)}."
-    const val ARCHIVE_LARGE_RISK = "Listing what’s inside reads all of it, which may be slow."
+    const val ARCHIVE_LARGE_RISK = "This reads the whole archive, which may be slow."
 
     /* An item whose bytes are damaged: one sentence, whichever check noticed first (the web's ITEM_DAMAGED). */
     private const val ITEM_DAMAGED = "This item is damaged, or isn’t something HushOS can read."

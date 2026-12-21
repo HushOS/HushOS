@@ -147,8 +147,8 @@ function PartialBanner({
                     key={trashKey(item.node)}
                     className="text-sm text-muted-foreground wrap-anywhere"
                 >
-                    “{item.node.name}” went back to {place.top(item).name}, because its folder “
-                    {folderOf(place, item)}” is still in the Trash.
+                    “{item.node.name}” went back to {place.top(item).name}: its folder is still in
+                    the Trash.
                 </span>
             ))}
             <span className="flex gap-2 pt-1">
@@ -321,7 +321,7 @@ export function TrashView({
                     ? `Restored “${first.node.name}” to ${moved.length ? place.top(first).name : folderOf(place, first)}`
                     : `${restored} items restored`,
             description: moved.length
-                ? `${moved.length === 1 ? 'One went' : `${moved.length} went`} to ${tops.length === 1 ? tops[0] : 'their family folders'}, because ${moved.length === 1 ? 'its folder is' : 'their folders are'} still in the Trash.`
+                ? `${moved.length === 1 ? 'One went' : `${moved.length} went`} back to ${tops.length === 1 ? tops[0] : 'their family folders'}: ${moved.length === 1 ? 'its folder is' : 'their folders are'} still in the Trash.`
                 : undefined,
         });
     }

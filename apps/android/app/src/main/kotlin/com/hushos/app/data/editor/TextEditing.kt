@@ -45,9 +45,9 @@ object TextEditing {
     /* What each read-only reason says, in the web's words. */
     fun words(reason: TextReadOnly): String = when (reason) {
         TextReadOnly.TOO_LARGE -> "This file is too large to edit here."
-        TextReadOnly.ENCODING -> "This file uses an encoding HushOS can’t edit without changing it."
-        TextReadOnly.BINARY -> "This file isn’t plain text, so it can’t be edited here."
-        TextReadOnly.LINE_ENDINGS -> "This file uses line endings HushOS can’t edit without changing them."
+        TextReadOnly.ENCODING -> "HushOS can’t edit this file without changing it."
+        TextReadOnly.BINARY -> "Only plain text can be edited here."
+        TextReadOnly.LINE_ENDINGS -> "HushOS can’t edit this file without changing it."
     }
 
     /* What the editor says of a file that mixes line endings, in the web's words: an edit writes them all one way. */
@@ -137,7 +137,7 @@ object TextEditing {
     class HalfCharacter : Exception("half a character")
 
     /* Why a listing can't stand for the file's folder: it answered for another folder or another workspace. */
-    class WrongFolder : Exception("HushOS answered with a different folder than this file’s. Nothing was saved.")
+    class WrongFolder : Exception("HushOS answered with a different item, so nothing was saved.")
 
     /*
      * The file's folder and the file in a listing asked for by the file's own folder and workspace, or WrongFolder when the

@@ -691,7 +691,6 @@ function EntryPane({
             <Notice
                 icon={icon}
                 title={viewerWords.tooLarge(entry.size)}
-                text={viewerWords.elsewhere}
                 onDownload={onDownload}
             />
         );

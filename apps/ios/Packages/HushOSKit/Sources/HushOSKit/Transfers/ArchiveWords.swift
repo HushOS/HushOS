@@ -39,14 +39,13 @@ public enum ArchiveWords {
     public static let noPreview = "This kind of file has no preview yet."
     public static let broken = "This file can’t be shown"
     public static func tooLarge(_ size: String) -> String { "This file is \(size), too large to preview here." }
-    public static let elsewhere = "Download it to open it in another app."
     public static func large(_ size: String) -> String { "This file is \(size)." }
-    public static let largeRisk = "Opening it uses a lot of memory and may be slow on this device."
+    public static let largeRisk = "It may be slow on this device."
     public static let openAnyway = "Open anyway"
     /* A tar past this is listed only once the person asks (the large-file card): listing reads all of it. */
     public static let tarCardBytes: UInt64 = 512 << 20
     public static func archiveLarge(_ size: String) -> String { "This archive is \(size)." }
-    public static let archiveLargeRisk = "Listing what’s inside reads all of it, which may be slow."
+    public static let archiveLargeRisk = "This reads the whole archive, which may be slow."
 
     static let itemDamaged = "This item is damaged, or isn’t something HushOS can read."
 

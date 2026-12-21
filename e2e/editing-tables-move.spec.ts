@@ -301,7 +301,7 @@ test('a column move that would write out too much is refused, and says so', asyn
     await expect(line(page)).toBeVisible();
     await page.mouse.up();
     const alert = dialog(page).getByRole('alert');
-    await expect(alert).toHaveText('This can’t be moved there. The table would be too large.');
+    await expect(alert).toHaveText('The table would be too large.');
     // On a phone's width too, where the header has no room for it beside Save and Close.
     const size = page.viewportSize()!;
     await page.setViewportSize({ width: 390, height: size.height });
@@ -331,7 +331,7 @@ test('a column move that would write out too much is refused, and says so', asyn
 test('a move is refused where the file it saves is one the editor won’t open again', async () => {
     await openEditor(page, 'full.csv');
     const alert = dialog(page).getByRole('alert');
-    const refusal = 'This can’t be moved there. The table would be too large.';
+    const refusal = 'The table would be too large.';
     const saves = dialog(page).getByRole('button', { name: 'Save', exact: true });
     await menu(page, numberOf(page, 1), 'Move row down');
     await expect(alert).toHaveText(refusal);
@@ -419,7 +419,7 @@ test('a move refused keeps the cell being typed into, and is still said', async 
     await send('touchEnd');
     // 6 MB of text, and 12 MB as the UTF-16 file a save would write, which wouldn't open again.
     await expect(dialog(page).getByRole('alert')).toHaveText(
-        'This can’t be moved there. The table would be too large.',
+        'The table would be too large.',
     );
     await grid(page).evaluate((element) => {
         element.scrollLeft = 0;

@@ -112,7 +112,7 @@ test('an uneven TSV is padded on screen only; Undo in the grid is the editor’s
 test('past 100,000 rows the Table tab is unavailable and the Text tab edits the file', async () => {
     await openEditor(page, 'rows.csv');
     await expect(
-        dialog(page).getByText('This table is too large to show as a table. Edit it as text.'),
+        dialog(page).getByText('Too large for a table. Edit it as text.'),
     ).toBeVisible();
     await expect(grid(page)).toHaveCount(0);
     await expect(tab(page, 'Table')).toHaveCount(0);

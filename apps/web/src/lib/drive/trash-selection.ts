@@ -58,10 +58,6 @@ export async function trashSelection(
                       nodes.length === 1
                           ? `“${nodes[0]!.name}” moved to Trash`
                           : `${nodes.length} items moved to Trash`,
-                  description:
-                      nodes.length === 1
-                          ? 'It stays in Trash for 30 days.'
-                          : 'They stay in Trash for 30 days.',
                   ...undo,
               }
             : {
@@ -102,7 +98,7 @@ async function undoTrash(
         return toast.update(toastId, {
             type: 'error',
             title: 'Still in Trash',
-            description: one ? 'Restore it from there.' : 'Restore them from there.',
+            description: undefined,
             actionProps: undefined,
             timeout: 8_000,
         });

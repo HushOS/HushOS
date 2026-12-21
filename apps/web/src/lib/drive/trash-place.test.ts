@@ -612,10 +612,10 @@ describe('emptying the family folders’ Trash', () => {
         const plan = emptyPlan([writable, locked], refusedIn(PHOTOS, 'read-only'));
         expect(plan.going).toEqual([writable]);
         expect(words.emptyText(plan)).toBe(
-            '1 item in the family folders’ Trash is deleted for good, for everyone in the family. 1 item in folders this device can’t change stays. This can’t be undone.',
+            '1 item is deleted for everyone in the family. 1 item this device can’t change stays. This can’t be undone.',
         );
         expect(staysLine(plan)).toBe(
-            'Items in folders this device can’t change stay until they’re deleted from a device that can, or after 30 days.',
+            'Items this device can’t change stay up to 30 days.',
         );
     });
 
@@ -624,11 +624,11 @@ describe('emptying the family folders’ Trash', () => {
             [row('a'), row('b', { workspaceId: PHOTOS })],
             refusedIn(PHOTOS, 'keys-changed'),
         );
-        const again = 'If a folder’s keys changed, use Check again on that folder.';
+        const again = 'If a folder’s keys changed, check it again.';
         expect(words.emptyText(plan)).toContain(again);
         expect(staysLine(plan)).toContain(again);
         expect(emptyResult({ ...plan, asked: 1, gone: 1, why: '' }).description).toBe(
-            `1 item in folders this device can’t change is still there. ${again}`,
+            `1 item this device can’t change is still there. ${again}`,
         );
     });
 
@@ -638,7 +638,7 @@ describe('emptying the family folders’ Trash', () => {
         const loose = row('loose');
         const plan = emptyPlan([top, inside, loose], () => null);
         expect(words.emptyText(plan)).toBe(
-            'All 3 items in the family folders’ Trash are deleted for good, for everyone in the family. What’s inside a folder goes with it. This can’t be undone.',
+            'All 3 items are deleted for everyone in the family. What’s inside a folder goes with it. This can’t be undone.',
         );
         expect(staysLine(plan)).toBeNull();
         const { sent, run } = setup(GROUP);
@@ -669,16 +669,16 @@ describe('emptying the family folders’ Trash', () => {
         const plan = emptyPlan([row('a'), row('b')], () => null, true);
         expect(words.emptyText(plan)).not.toContain('All ');
         expect(words.emptyText(plan)).toContain(
-            'Anything in the Trash of family folders this device couldn’t open stays too.',
+            'Trash in family folders that couldn’t be opened stays.',
         );
         // Even with nothing listed at all, the page explains rather than calling it empty.
         expect(staysLine(emptyPlan([], () => null, true))).toBe(
-            'Some family folders couldn’t be opened on this device, so their Trash isn’t shown here.',
+            'Some family folders couldn’t be opened, so their Trash isn’t shown.',
         );
         expect(emptyResult({ ...plan, asked: 2, gone: 2, why: '' })).toMatchObject({
             type: 'warning',
             description:
-                'Some family folders couldn’t be opened on this device; anything in their Trash is still there.',
+                'Trash in family folders that couldn’t be opened is still there.',
         });
     });
 
@@ -688,7 +688,7 @@ describe('emptying the family folders’ Trash', () => {
         expect(emptyResult({ ...plan, stays: 2, asked: 3, gone: 2, why: 'Why.' })).toMatchObject({
             type: 'error',
             description:
-                '1 of 3 items couldn’t be deleted. Why. 2 items in folders this device can’t change are still there.',
+                '1 of 3 items couldn’t be deleted. Why. 2 items this device can’t change are still there.',
         });
     });
 });
@@ -697,7 +697,7 @@ test('Empty Trash names only its own list: My files’ beside the family’s, an
     const plan = emptyPlan([row('a', { workspaceId: MINE })], () => null);
     expect(myTrashWords(true).emptyTitle).toBe('Empty My files’ Trash?');
     expect(myTrashWords(true).emptyText(plan)).toBe(
-        '1 item in My files’ Trash is deleted for good. This can’t be undone.',
+        '1 item is deleted. This can’t be undone.',
     );
     // Someone in no family has one Trash, and reads nothing about another.
     expect(myTrashWords(false).emptyText(plan)).not.toContain('My files');

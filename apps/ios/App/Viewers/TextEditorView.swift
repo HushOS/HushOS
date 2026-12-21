@@ -1227,8 +1227,8 @@ enum EditorWords {
     static let show = "Show"
     static let source = "Source"
     static let preview = "Preview"
-    static let previewTooLong = "This file is too long to preview while you edit."
-    static let accessUnsure = "Your access to this file couldn’t be checked. Saving is off until it can be."
+    static let previewTooLong = "Too long to preview while you edit."
+    static let accessUnsure = "Your access couldn’t be checked, so you can’t save yet."
     static func restoreOffer(_ when: String) -> String { "Restore your unsaved changes from \(when)" }
     static let restore = "Restore"
     static let discardDraft = "Discard"

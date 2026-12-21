@@ -81,7 +81,7 @@ function server({
     const inTrash = (id: string) => trashed.has(id) || chain(id).some((up) => trashed.has(up));
     const busy = () =>
         new DriveApiError(
-            'Too many changes are being made here at once. Please try again.',
+            'Too many tries. Wait a minute, then try again.',
             'conflict',
             409,
         );

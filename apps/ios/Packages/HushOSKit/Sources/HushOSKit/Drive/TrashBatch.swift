@@ -274,9 +274,9 @@ public enum TrashBatch {
 
         public var words: String {
             switch self {
-            case .busy: return "Too many changes are being made here at once. Please try again."
+            case .busy: return "Too many tries. Wait a minute, then try again."
             case .tooMany: return "Too many requests. Please try again shortly."
-            case .tooLarge: return "That’s too many items for one request. Select fewer and try again."
+            case .tooLarge: return "That’s too many at once. Select fewer."
             }
         }
         public var errorDescription: String? { words }

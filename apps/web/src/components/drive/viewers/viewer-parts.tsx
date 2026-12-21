@@ -15,12 +15,10 @@ import { type LargeFileKind, type LargeFileStage, PREVIEW_LIMITS } from '@/lib/v
 export const viewerWords = {
     noPreview: 'This kind of file has no preview yet.',
     tooLarge: (size: number) => `This file is ${formatBytes(size)}, too large to preview here.`,
-    elsewhere: 'Download it to open it in another app.',
-    elsewhereMedia: 'Download it to play it in another app.',
     broken: 'This file can’t be shown',
     brokenText:
         'It may be damaged. Download it to try another app.',
-    nothing: 'Nothing to show in this file. Download it to open it in another app.',
+    nothing: 'Nothing to show. Download it to open it elsewhere.',
 };
 
 /*
@@ -35,49 +33,45 @@ const largeWords: Record<
         risk: string;
         action: string;
         ceiling: (size: number) => string;
-        ceilingNext?: string;
     }
 > = {
     colour: {
         lead: () => 'This file is large, so it isn’t coloured.',
-        risk: 'Colouring it may slow this tab down.',
+        risk: 'Colouring it may be slow.',
         action: 'Colour anyway',
-        ceiling: () => 'This file is too large to colour, so it’s shown as plain text.',
+        ceiling: () => 'This file is too large to colour.',
     },
     text: {
         lead: (size) =>
             `Showing the first ${formatBytes(PREVIEW_LIMITS.text)} of ${formatBytes(size)}.`,
-        risk: 'Loading the whole file uses a lot of memory and may be slow on this device.',
+        risk: 'It may be slow on this device.',
         action: 'Load the whole file',
         ceiling: (size) =>
-            `Showing the first ${formatBytes(PREVIEW_LIMITS.text)} of ${formatBytes(size)}. Download it to read the rest.`,
+            `Showing the first ${formatBytes(PREVIEW_LIMITS.text)} of ${formatBytes(size)}. Download it for the rest.`,
     },
     image: {
         lead: (size) => `This file is ${formatBytes(size)}.`,
-        risk: 'Opening it uses a lot of memory, and this device may not manage to show it.',
+        risk: 'This device may not manage to show it.',
         action: 'Open anyway',
         ceiling: (size) => viewerWords.tooLarge(size),
-        ceilingNext: viewerWords.elsewhere,
     },
     office: {
         lead: (size) => `This file is ${formatBytes(size)}.`,
-        risk: 'Opening it uses a lot of memory and may be slow on this device.',
+        risk: 'It may be slow on this device.',
         action: 'Open anyway',
         ceiling: (size) => viewerWords.tooLarge(size),
-        ceilingNext: viewerWords.elsewhere,
     },
     archive: {
         lead: (size) => `This archive is ${formatBytes(size)}.`,
-        risk: 'Listing what’s inside reads all of it, which may be slow.',
+        risk: 'This reads the whole archive, which may be slow.',
         action: 'Open anyway',
         ceiling: (size) => viewerWords.tooLarge(size),
-        ceilingNext: viewerWords.elsewhere,
     },
 };
 
 /* An image chosen with Open anyway that the browser then couldn't decode. */
 export const tooBigToDecode =
-    'This image may be too large for this device to show. Download it to open it in another app.';
+    'This image may be too large for this device. Download it instead.';
 
 /*
  * The large-file card (docs/file-tools-design.md, "The large-file card").
@@ -105,12 +99,7 @@ export function LargeFile({
     const words = largeWords[kind];
     if (stage === 'ceiling')
         return (
-            <Notice
-                icon={icon}
-                title={words.ceiling(size)}
-                text={words.ceilingNext}
-                onDownload={onDownload}
-            />
+            <Notice icon={icon} title={words.ceiling(size)} onDownload={onDownload} />
         );
     return (
         <Notice icon={icon} title={words.lead(size)} text={words.risk}>

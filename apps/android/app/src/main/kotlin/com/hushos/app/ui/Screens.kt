@@ -394,7 +394,7 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
             val problem = shown.problem
             if (rows.isEmpty() && problem != null) EmptyState("The Trash couldn’t be opened", "$problem Nothing in it has been deleted.", modifier = whole) {
                 androidx.compose.material3.FilledTonalButton(onClick = { model.refreshTrash(place, pulled = true) }) { Text("Try again") }
-            } else if (rows.isEmpty() && shown.loaded && shown.list.isEmpty) EmptyState("Trash is empty", TrashWords.empty(place), modifier = whole)
+            } else if (rows.isEmpty() && shown.loaded && shown.list.isEmpty) EmptyState("Trash is empty", TrashWords.EMPTY, modifier = whole)
             else if (!shown.loaded) SkeletonRows(3)
             else LazyColumn(Modifier.fillMaxSize()) {
                 // Emptying: the count and a bar under the top bar; otherwise how long things stay.
@@ -410,7 +410,7 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
                             color = alpine.primary, trackColor = alpine.tint, drawStopIndicator = {})
                     }
                 } else if (rows.isNotEmpty()) item(key = "retention") {
-                    Text(TrashWords.kept(place), style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
+                    Text(TrashWords.KEPT, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
                         modifier = Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2))
                 }
                 shown.restoreProblem?.let { partial ->
@@ -480,7 +480,7 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
         AlertDialog(
             onDismissRequest = { confirmEmpty = false },
             title = { Text(TrashWords.emptyTitle(place, inFamily = family != null)) },
-            text = { Text(TrashWords.emptying(plan, place, inFamily = family != null)) },
+            text = { Text(TrashWords.emptying(plan, place)) },
             confirmButton = { TextButton(onClick = { model.emptyTrash(place); confirmEmpty = false }) { Text("Empty Trash", color = alpine.danger) } },
             dismissButton = { TextButton(onClick = { confirmEmpty = false }) { Text("Cancel") } },
         )

@@ -378,14 +378,14 @@ test('versions opened while a new version is still on its way catch up when it l
     await page.getByRole('menuitem', { name: 'Versions' }).click();
     await expect(dialog(page)).toContainText('Versions of “README”');
     // The list as it stood before the new version landed: the previous test deleted the earlier one.
-    await expect(dialog(page).getByText(/No earlier version/)).toBeVisible();
+    await expect(dialog(page).getByText(/Older versions stay here/)).toBeVisible();
 
     release();
     // The same dialog, never reopened, now shows the version the upload replaced.
     await expect(dialog(page).getByText('Earlier version', { exact: true })).toBeVisible({
         timeout: 30_000,
     });
-    await expect(dialog(page).getByText(/No earlier version/)).toHaveCount(0);
+    await expect(dialog(page).getByText(/Older versions stay here/)).toHaveCount(0);
     await page.unroute(complete);
     await page.keyboard.press('Escape');
     await expect(dialog(page)).toHaveCount(0);
