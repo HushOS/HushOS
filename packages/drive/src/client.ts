@@ -4429,7 +4429,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return {
             /* The member list version it was checked under: null with no list, and so nothing seen. */
             rosterVersion: list ? (seen.at(-1)?.[0] ?? null) : null,
-            keep: () => options.familyShares!.writeMark(ws, { seen }, true),
+            // With the document's number it was read at: the rows and the number go together.
+            keep: () => options.familyShares!.writeMark(ws, { ...mark, seen }, true),
         };
     }
     /*
