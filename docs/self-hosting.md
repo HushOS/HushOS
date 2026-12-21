@@ -643,6 +643,13 @@ How the item's key reaches operators:
 - The operators are the ones the server lists, which is to say whoever runs the instance.
 - An instance with no operator takes no reports. Grant one first.
 - An operator promoted later cannot open reports filed before the promotion, since nothing was sealed to them. Another operator can.
+- Each copy is sealed under X25519 and ML-KEM-768 together. The first releases sealed under X25519 alone; the server no longer takes such a copy, and one stored then still opens. To count those you have, by the state of their report:
+
+    ```sql
+    select r.status, r.held_at is not null as held, count(distinct r.id) as reports, count(*) as sealed_copies
+    from drive_report_keys k join drive_reports r on r.id = k.report_id
+    where octet_length(k.key_envelope) = 112 group by 1, 2;
+    ```
 
 ### What a report holds
 
