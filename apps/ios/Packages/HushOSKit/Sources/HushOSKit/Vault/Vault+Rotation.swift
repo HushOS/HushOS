@@ -569,7 +569,10 @@ extension Vault {
                     versions.append(["id": version.id, "contentKeyEnvelope": base64urlEncode(bytes: resealed), "signature": signature])
                 }
                 var shares: [[String: Any]] = []
-                if (!entry.shares.isEmpty || !entry.links.isEmpty) && sharing == nil {
+                // Read again when it lists a share or link the ledger held doesn't (one made during this walk): left out, the server
+                // would end it.
+                let unknown = sharing.map { entry.ledgerShares($0.ledger).count < entry.shares.count || entry.ledgerLinks($0.ledger).count < entry.links.count } ?? true
+                if (!entry.shares.isEmpty || !entry.links.isEmpty) && unknown {
                     let settings = try await loadSettings()
                     sharing = (try await identityKeys(), settings.contacts, settings.ledger)
                 }
