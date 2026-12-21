@@ -301,6 +301,8 @@ export async function underUnrotatedParent(tx: Tx, workspaceId: string, parent: 
         parent.ancestors.some((ancestor) => ancestor.id === rotation.nodeId);
     if (!inside) return false;
     if (parent.node.key_epoch >= rotation.targetEpoch) {
+        // The change's own top, re-keyed: its parent is outside, and its envelope never names the target.
+        if (parent.node.id === rotation.nodeId) return false;
         // At the target but still wrapped under its parent's old key (made under an unreached
         // folder before this rule, or by a server that did not keep it): not reached either.
         // A top folder is wrapped under its area's key version, which is no node epoch.

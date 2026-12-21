@@ -1494,6 +1494,71 @@ describe('departures', () => {
         expect(await restore(target)).toMatchObject({ status: 'ok' });
     });
 
+    /* A key change of one item in it, as an ended share's: its top is outside the area's root. */
+    test('a folder re-keyed at the top of a change takes what is made in it while the change goes on', async () => {
+        const { creator, group } = await threeMembers();
+        const root = await areaRoot(group, creator.userId);
+        const made = (parent: { id: string; keyEpoch: number }) =>
+            drive.allocateKeyEpochs(group.areaId, 1).then((range) =>
+                signed.createFolders({
+                    workspaceId: group.areaId,
+                    userId: creator.userId,
+                    folders: [
+                        {
+                            id: randomUUID(),
+                            parentId: parent.id,
+                            envelopes: {
+                                keyEpoch: range!.from,
+                                parentKeyEpoch: parent.keyEpoch,
+                                keyEnvelope: randomBytes(72),
+                                metadataEnvelope: randomBytes(100),
+                            },
+                        },
+                    ],
+                }),
+            );
+        const album = await made(root);
+        if (album.status !== 'created') throw new Error(album.status);
+        const folder = album.nodes[0]!;
+        const started = await rotations.startRotation({
+            workspaceId: group.areaId,
+            nodeId: folder.id,
+            startedBy: creator.userId,
+        });
+        if (started.status !== 'ok') throw new Error(started.status);
+        const target = started.rotation.targetEpoch;
+        // Not reached yet: what is made in it waits.
+        expect(await made(folder)).toMatchObject({ status: 'rotating' });
+        const [row] = await db.select().from(driveNodes).where(eq(driveNodes.id, folder.id));
+        expect(
+            await signed.rotateNodes({
+                workspaceId: group.areaId,
+                rootId: folder.id,
+                targetEpoch: target,
+                userId: creator.userId,
+                nodes: [
+                    {
+                        id: folder.id,
+                        changeSeq: row!.changeSeq!,
+                        parentKeyEpoch: root.keyEpoch,
+                        keyEnvelope: randomBytes(72),
+                        rotated: {
+                            metadataEnvelope: randomBytes(100),
+                            versions: [],
+                            shares: [],
+                            links: [],
+                            unsealableLinks: [],
+                        },
+                    },
+                ],
+            }),
+        ).toEqual([{ id: folder.id, status: 'ok' }]);
+        // Re-keyed: its parent is outside the change, so its envelope never names the target.
+        expect(await made({ id: folder.id, keyEpoch: target })).toMatchObject({
+            status: 'created',
+        });
+    });
+
     test('a personal workspace keeps adding under a folder its own rotation has not reached', async () => {
         const owner = await createTestAccount();
         await ensureIdentity(owner.userId);
