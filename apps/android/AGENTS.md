@@ -585,6 +585,9 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - An item in a trashed folder, or refused as `rotating`, stays owed and holds up no other.
     - Everyone stopped at once is ended first, then the keys change once (`DriveViewModel.revokeShares`). What didn't finish is said until read, in the iPhone's words where they are true here (`StopWords`): an owed change is finished at the next start, not when the connection is back.
     - Test: `StoppedAccessTest`.
+- **A key the server hasn't taken is the walk's alone** (`pending` in `rotateSubtree`), never the vault's cache: the walk holds `syncLock` and `openTurn`, writes take neither, and an upload, a new version, a rename, a share or a link sealed under it with the old label is lost if the batch is refused, and unreadable if it lands. Each key goes to the cache once the server applied its node, its row forgotten first.
+    - Up to 1.15.1 it went to the cache at once. What that left (a child wrapped under the folder's new key with its old label) is tried in the walk with the folder's present key at that label, counted only when its name and every version open, and wrapped again under its true label (`recovered`; the iPhone's walk does the same). Nothing else gets that second try.
+    - Test: `WalkWritesTest`.
 - Never send a node beside its parent in one batch (`deferChildren`).
     - Why: the server judges each node on its own. Another device can win the parent while this one wins the child, sealed under a key nobody kept.
 - A page of work that took no new keys is passed, as on the iPhone (`WorkCursor`): what doesn't open, or can't be tried yet, comes first in the work for good, and starting over there would hide everything after it. Four rounds of the whole work with nothing applied end the walk (`RotationStuck`).

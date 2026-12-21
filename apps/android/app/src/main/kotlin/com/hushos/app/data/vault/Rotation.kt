@@ -214,6 +214,19 @@ private fun openRecords(entry: RotationWorkNode, held: ByteArray?, wrappedUnder:
     })
 }
 
+/*
+ * A node that doesn't open under its folder's key at the label it names, tried with the folder's present key at that label:
+ * what a phone wrote while its own key change had the folder's batch out, under the key that batch then gave the folder
+ * (1.15.1 and older on Android). Only someone holding the folder's present key could have made such a wrap. Counted only
+ * when its name and every version open too, whatever epoch it is at; null otherwise, and it goes on as one that doesn't open.
+ */
+private fun recovered(entry: RotationWorkNode, present: ByteArray, target: ULong): OpenedRecords? = try {
+    val opened = openRecords(entry, null, present, ULong.MAX_VALUE)
+    if (entry.node.keyEpoch >= target) OpenedRecords(opened.key, null, emptyList()) else opened
+} catch (_: CoreException) {
+    null
+}
+
 /* A node a rotation on this device re-keyed: its applied epoch, and the key its unreached children are wrapped under. */
 internal class RotatedKey(val root: String, val epoch: ULong, val previousEpoch: ULong, val previousKey: ByteArray)
 
@@ -249,11 +262,19 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
     // What couldn't be sealed again here, and what is below it, which waits for its folder's new key.
     val damaged = HashSet<String>()
     var newer = false
+    /*
+     * The keys this walk gave nodes whose batch the server hasn't taken yet. Never in the vault's cache until it has: an
+     * upload, a new version, a rename, a share or a link on another thread would seal under one with the label of the key the
+     * server still holds, and if the batch is refused that key is gone, and with it what was sealed. The cache gets each once
+     * the server applied it.
+     */
+    val pending = HashMap<String, ByteArray>()
+    fun keyOf(id: String): ByteArray? = pending[id] ?: nodes.key(ws, id)
 
     fun parentKey(parentId: String?, epoch: ULong): ByteArray? {
         // Only this account's own drive has its root under the workspace key.
         if (parentId == null) return if (ws == workspaceId) workspaceKeyBytes() else null
-        if (epochs[parentId] == epoch) nodes.key(ws, parentId)?.let { return it }
+        if (epochs[parentId] == epoch) keyOf(parentId)?.let { return it }
         previous[parentId]?.let { if (it.first == epoch) return it.second }
         // Re-keyed before this run (the app stopped, or another device): the key before, as the server still serves it.
         nodes.previousKey(ws, parentId, epoch)?.let { return it }
@@ -270,12 +291,14 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
         val key = runCatching {
             nodeOpen(NodeKeyContext(ws, parentId, row.parentId ?: ws, row.parentKeyEpoch, row.keyEpoch), under, base64urlDecode(row.keyEnvelope))
         }.getOrNull() ?: return
-        val held = nodes.key(ws, parentId)
+        val held = keyOf(parentId)
         val heldEpoch = epochs[parentId]
         if (held != null && heldEpoch != null && heldEpoch != target) {
             previous[parentId] = heldEpoch to held
             rotatedKeys[ws to parentId] = RotatedKey(rootId, target, heldEpoch, held)
         }
+        // The server's own, applied: the cache's from now.
+        pending.remove(parentId)
         nodes.putKey(ws, parentId, key)
         epochs[parentId] = target
         // Its row (at the old epoch) is read again; the catalogue lists children through it.
@@ -314,12 +337,12 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
         // them again from the keys the server holds (the web drops a stopped batch's keys the same way).
         val staged = HashMap<String, Triple<ByteArray?, ULong?, Pair<ULong, ByteArray>?>>()
         fun stage(id: String) {
-            if (id !in staged) staged[id] = Triple(nodes.key(ws, id), epochs[id], previous[id])
+            if (id !in staged) staged[id] = Triple(pending[id], epochs[id], previous[id])
         }
         fun unstage(ids: Collection<String>) {
             for (id in ids) {
                 val (key, epoch, prior) = staged[id] ?: continue
-                if (key == null) nodes.dropKey(ws, id) else nodes.putKey(ws, id, key)
+                if (key == null) pending.remove(id) else pending[id] = key
                 if (epoch == null) epochs.remove(id) else epochs[id] = epoch
                 if (prior == null) previous.remove(id) else previous[id] = prior
             }
@@ -336,11 +359,16 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
                 val wrapUnder = parentKey(node.parentId, newParentEpoch) ?: continue
                 // Opened whole before anything of it is made or staged: one that doesn't is passed over, never the batch's end.
                 val records = try {
-                    openRecords(entry, (if (epochs[node.id] == node.keyEpoch) nodes.key(ws, node.id) else null), wrappedUnder, target)
+                    openRecords(entry, (if (epochs[node.id] == node.keyEpoch) keyOf(node.id) else null), wrappedUnder, target)
                 } catch (unopened: CoreException) {
-                    android.util.Log.w("HushOSRotation", "passed over a node that doesn't open: ${unopened.javaClass.name}")
-                    damaged.add(node.id)
-                    continue
+                    // Under an earlier label than the folder's present key, the present key is tried too; wrapped below under the
+                    // label it truly has.
+                    val present = parentKey(node.parentId, target)?.takeIf { node.parentKeyEpoch < target && node.id != rootId && !it.contentEquals(wrappedUnder) }
+                    present?.let { recovered(entry, it, target) } ?: run {
+                        android.util.Log.w("HushOSRotation", "passed over a node that doesn't open: ${unopened.javaClass.name}")
+                        damaged.add(node.id)
+                        null
+                    } ?: continue
                 }
                 val old = records.key
                 val wire = JSONObject().put("id", node.id).put("changeSeq", node.changeSeq ?: 0).put("parentKeyEpoch", newParentEpoch.toLong())
@@ -349,7 +377,7 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
                     val envelope = nodeWrap(NodeKeyContext(ws, node.id, node.parentId ?: ws, newParentEpoch, node.keyEpoch), wrapUnder, old)
                     wire.put("keyEnvelope", base64urlEncode(envelope)).put("rotated", JSONObject.NULL)
                     stage(node.id)
-                    nodes.putKey(ws, node.id, old)
+                    pending[node.id] = old
                     epochs[node.id] = node.keyEpoch
                     batch.put(wire)
                     continue
@@ -409,7 +437,7 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
                 // From here the node's key is the fresh one; the old one stays reachable for its unrotated children.
                 stage(node.id)
                 previous[node.id] = node.keyEpoch to old
-                nodes.putKey(ws, node.id, fresh)
+                pending[node.id] = fresh
                 epochs[node.id] = target
                 batch.put(wire)
             }
@@ -435,7 +463,9 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
                         val epoch = epochs[id]
                         val prior = previous[id]
                         if (epoch != null && prior != null && prior.first != epoch) rotatedKeys[ws to id] = RotatedKey(rootId, epoch, prior.first, prior.second)
+                        // Its row first, then its key: nothing reads the new key beside the row from before.
                         nodes.forget(ws, id)
+                        pending.remove(id)?.let { nodes.putKey(ws, id, it) }
                     }
                     ids.forEach { staged.remove(it) }
                     if (kept.isNotEmpty()) catalogueState = CatalogueState.IDLE

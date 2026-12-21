@@ -105,6 +105,8 @@ class FakeDrive : AutoCloseable {
     var onSettingsPut: (() -> Unit)? = null
     /* Shares the account made (createShare), and the shares a rotation's work lists per node. */
     val sharesMade = ArrayList<JSONObject>()
+    /* Each share request as it was sent, envelope and all. */
+    val sharesSent = ArrayList<JSONObject>()
     /* The shares live now, by node: what GET .../shares lists (each with the record it was made with), DELETE ends. */
     val liveShares = java.util.Collections.synchronizedList(ArrayList<Pair<String, JSONObject>>())
     val rotationShares = HashMap<String, MutableList<JSONObject>>()
@@ -834,6 +836,7 @@ class FakeDrive : AutoCloseable {
                     .put("createdAt", "2026-10-30T00:00:00Z").put("suite", 4)
                     .put("grantee", JSONObject().put("id", body.getString("granteeUserId")).put("name", "Grace Hopper").put("email", "grace@example.org"))
                 sharesMade.add(share)
+                sharesSent.add(body)
                 before?.let { liveShares.remove(it) }
                 liveShares.add(segments[2] to JSONObject(share.toString()).put("record", body.optJSONObject("record") ?: JSONObject.NULL))
                 ok(JSONObject().put("share", share).put("changeSeq", node(segments[2]).changeSeq))
