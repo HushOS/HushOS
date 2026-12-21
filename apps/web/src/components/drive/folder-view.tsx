@@ -1575,7 +1575,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                         onClick={allSelected ? clear : selectAll}
                         className="cursor-pointer font-semibold text-primary underline underline-offset-2 hover:text-primary-hover"
                     >
-                        {allSelected ? 'Clear selection' : 'Select all'}
+                        {allSelected ? 'Deselect all' : 'Select all'}
                     </button>
                 </div>
             )}

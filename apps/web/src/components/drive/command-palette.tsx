@@ -434,7 +434,7 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
                                         <SquareCheckIcon />
                                     )}
                                     {selection.length === context.rows && context.rows > 0
-                                        ? 'Clear selection'
+                                        ? 'Deselect all'
                                         : 'Select all'}
                                     <Keys id="select-all" />
                                 </CommandItem>
