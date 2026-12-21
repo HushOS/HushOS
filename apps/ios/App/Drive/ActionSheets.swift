@@ -893,7 +893,12 @@ struct ItemTagsSheet: View {
                     .disabled(read == nil)
                 }
             }
-            .sheet(isPresented: $managing) { TagManagerSheet().environment(store) }
+            .sheet(isPresented: $managing) {
+                NavigationStack {
+                    TagsView(browse: false).toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { managing = false } } }
+                }
+                .environment(store)
+            }
         }
         .task {
             guard await store.refreshTags(in: workspace) else { return }

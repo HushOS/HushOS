@@ -85,7 +85,6 @@ import com.hushos.app.ui.RestoredFolder
 import com.hushos.app.ui.SearchPill
 import com.hushos.app.ui.SkeletonRows
 import com.hushos.app.ui.TagDot
-import com.hushos.app.ui.TagManagerSheet
 import com.hushos.app.ui.account.ApprovalBanner
 import com.hushos.app.ui.openWith
 import com.hushos.app.ui.rememberSavedItem
@@ -156,7 +155,7 @@ private fun TypeChips(value: TypeFilter, onChange: (TypeFilter) -> Unit) {
  * Home: the header, the search bar under it; then what is on this phone (once something is), and
  * Recent with the tags under its title (once there is one). Search finds things
  * by kind ("photos"). The + adds into Files, as Files' own does.
- * `screen` is which page of Home is showing: "home", "search", "phone", or
+ * `screen` is which page of Home is showing: "home", "search", "phone", "tags", or
  * "folder:<id>" for a folder opened from Recent.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -165,6 +164,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
     when {
         screen == "search" -> { SearchScreen(model, state) { go("home") }; return }
         screen == "phone" -> { OnThisPhoneScreen(model, state) { go("home") }; return }
+        screen == "tags" -> { TagsScreen(model, state) { go("home") }; return }
         screen.startsWith("folder:") -> {
             val (id, workspace) = folderOfScreen(screen) ?: run { LaunchedEffect(screen) { go("home") }; return }
             if (workspace != null) {
@@ -178,7 +178,6 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
     val alpine = Alpine.colors
     // The tag Home shows: "<workspace>|<tag id>", the workspace empty for My files (a family folder's list is its own).
     var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
-    var managingTags by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSavedItem(model)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -269,7 +268,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                                 Text(place.name, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, modifier = Modifier.padding(start = AlpineSpace.S2, end = AlpineSpace.S1))
                                 for (tag in state.tagsIn(place.workspaceId)?.tags.orEmpty()) chip(place.workspaceId, tag)
                             }
-                            ManageChip { managingTags = true }
+                            ManageChip { go("tags") }
                         }
                     }
                     if ((loading || looking) && rows.isEmpty()) item(key = "loading") { SkeletonRows(4) }
@@ -295,7 +294,6 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
         }
     }
     selected?.let { item -> ItemActions(model, state, item) { selected = null; model.refreshAccess() } }
-    if (managingTags) TagManagerSheet(model, state) { managingTags = false }
 }
 
 /*

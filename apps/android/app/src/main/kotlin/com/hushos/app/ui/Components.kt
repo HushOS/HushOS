@@ -353,16 +353,21 @@ fun DestinationBar(
     title: String,
     onBack: (() -> Unit)? = null,
     scrollBehavior: androidx.compose.material3.TopAppBarScrollBehavior? = null,
+    /* A small mark before the title: a tag's dot. */
+    leading: (@Composable () -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val alpine = Alpine.colors
     androidx.compose.material3.TopAppBar(
         title = {
-            Text(
-                title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                // Bold on a pushed page too, so it holds its own beside a tab's large title.
-                style = if (onBack == null) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                leading?.let { Box(Modifier.padding(end = AlpineSpace.S2)) { it() } }
+                Text(
+                    title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    // Bold on a pushed page too, so it holds its own beside a tab's large title.
+                    style = if (onBack == null) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                )
+            }
         },
         navigationIcon = { onBack?.let { IconButton(onClick = it) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") } } },
         actions = actions,

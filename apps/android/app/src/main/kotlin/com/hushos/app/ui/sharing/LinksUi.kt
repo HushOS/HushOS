@@ -182,9 +182,13 @@ private fun copyToClipboard(context: Context, label: String, text: String) = Sen
 private fun firstName(name: String, email: String = "") = name.trim().split(Regex("\\s+")).firstOrNull { it.isNotEmpty() } ?: email.substringBefore('@')
 
 /* "12 October": the day a link ends, as the web writes it. */
-private fun longDate(iso: String): String? = runCatching {
+internal fun longDate(iso: String): String? = runCatching {
     DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(Locale.UK, "dMMMM"), Locale.UK).format(Instant.parse(iso).atZone(ZoneId.systemDefault()))
 }.getOrNull()
+
+/* "today", "yesterday", "14 Aug": when something was shared or a link made, mid-sentence. */
+private fun sharedOn(iso: String): String? =
+    runCatching { whenText(Instant.parse(iso).toEpochMilli(), time = false) }.getOrNull()?.replaceFirstChar { it.lowercase() }
 
 /* "Opened 3 times · ends 12 October · password", or "Not opened yet", in the web's words. */
 internal fun describeLink(link: LinkView): String = listOfNotNull(
@@ -777,6 +781,7 @@ private fun PersonSheet(model: DriveViewModel, item: Opened, share: OwnedShare, 
                 Column(Modifier.padding(start = AlpineSpace.S4)) {
                     Text(name, style = MaterialTheme.typography.titleLarge)
                     Text(share.granteeEmail, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                    sharedOn(share.createdAt)?.let { Text("Shared $it", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted) }
                 }
             }
             for ((role, label, detail) in listOf(Triple("viewer", "Can view", "Open and download"), Triple("editor", "Can edit", "Add, rename and delete inside"))) {
@@ -857,13 +862,13 @@ private fun LinksSection(model: DriveViewModel, item: Opened, links: List<Pair<L
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(start = AlpineSpace.S3))
         }
         else -> Column(Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-            for ((link, url) in links) LinkCard(model, item, link, url, several = links.size > 1, mayChange = mayChange(link.sharedById), onChanged = onChanged)
+            for ((link, url) in links) LinkCard(model, item, link, url, mayChange = mayChange(link.sharedById), onChanged = onChanged)
         }
     }
 }
 
 @Composable
-private fun LinkCard(model: DriveViewModel, item: Opened, link: LinkView, url: String?, several: Boolean, mayChange: Boolean = true, onChanged: () -> Unit) {
+private fun LinkCard(model: DriveViewModel, item: Opened, link: LinkView, url: String?, mayChange: Boolean = true, onChanged: () -> Unit) {
     val alpine = Alpine.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -880,7 +885,7 @@ private fun LinkCard(model: DriveViewModel, item: Opened, link: LinkView, url: S
             Icon(Icons.Outlined.Link, null, tint = alpine.primary)
             Column(Modifier.weight(1f).padding(horizontal = AlpineSpace.S3)) {
                 Text("Anyone with the link can view", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                Text((if (several) "Made ${runCatching { whenText(Instant.parse(link.createdAt).toEpochMilli()) }.getOrNull() ?: ""} · " else "") + describeLink(link),
+                Text(describeLink(link) + (sharedOn(link.createdAt)?.let { " · made $it" } ?: ""),
                     style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
             }
             Box {

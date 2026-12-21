@@ -175,7 +175,9 @@ The same four tabs as iOS: Home, Files, Shared and Account.
 
 ### Home and Files
 
-- Home has search and a tags row (Manage is its last chip), with a tag manager offering presets plus any hex colour.
+- Home has search and a tags row; Manage, its last chip, opens `TagsScreen` (screen "tags").
+    - One list over every place (`FamiliesModel.tagPlaces`), a tag's items behind a tap, and New tag, which asks what the tag is for: the place chosen decides who sees it, so one that goes while the sheet is open leaves nothing chosen, never another place.
+    - From an item's own tag sheet it opens in a sheet with `browse = false`: a tap there would lead away from the item.
     - A row leads with where it is (`DriveViewModel.placeOf`, search's words) and says nothing of it until the folder's name is known, never "In Files" for a folder it can't name.
     - On this phone is there once something is kept.
     - Upload files stands in for all of it only for someone with nothing anywhere (`DriveState.nothingYet`): never with an empty drive and something kept, or a tag. Tests: `OnThisPhoneTest`.
@@ -629,6 +631,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - `Auth.rotateKeys` and `Auth.recoveryKey`.
 - The UI lives in `ui/sharing/LinksUi.kt`: share sheet with People and Links, link browser, report dialog, contacts sheet, phrase grid.
 - Shared folders open through `BrowseScreen(start = root)`.
+- By me is one row an item (`outgoingItems`, `whoCanOpen` in `data/trust/Outgoing.kt`, the web's sentence).
     - So they get search, select, the paste bar and the add button, in the granter's workspace.
     - While a key change runs in a shared folder, the share carries its key from before (`prevShareEnvelope`, same granter, same checks) and a re-keyed folder below its own (`NodeView.previousKey`): both are kept in `NodeCache.previousKey` by epoch, and what the change hasn't reached opens under them. One that doesn't open costs only what is still under it: those items are left out of the listing until the change reaches them. They go once the server stops serving them. Tests: `VaultAttributesTest`.
     - A share naming this account's own workspace is refused in any letters, before either key is kept: `NodeCache` keys everything by the lowercase workspace id, and `checkShare` compares the same way.

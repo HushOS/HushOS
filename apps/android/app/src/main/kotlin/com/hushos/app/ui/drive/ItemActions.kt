@@ -20,7 +20,6 @@ import com.hushos.app.ui.PillField
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.Subheader
 import com.hushos.app.ui.TagDot
-import com.hushos.app.ui.TagManagerSheet
 import com.hushos.app.ui.openWith
 import com.hushos.app.ui.raised
 import com.hushos.app.ui.shareChooser
@@ -984,7 +983,7 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
             model.editTags(workspaceId) { list -> val tag = list.add(name, colour); choice = choice + (tag.id to true) }
         }
     }
-    if (managing) { TagManagerSheet(model, state) { managing = false }; return }
+    if (managing) { Sheet(onDismissRequest = { managing = false }, full = true) { TagsScreen(model, state, browse = false) { managing = false } }; return }
     Sheet(onDismissRequest = dismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S4)) {
             if (items.size == 1) ItemHeader(model, state, items[0], subtitle = "Tags")

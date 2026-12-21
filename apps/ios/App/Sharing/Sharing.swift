@@ -275,7 +275,7 @@ struct ShareItemSheet: View {
                         .padding(.vertical, Alpine.Space.s2).alpineRow()
                     }
                     ForEach(links) { link in
-                        LinkCard(item: item, link: link, url: urls[link.id], several: links.count > 1) { await load(people: false) }
+                        LinkCard(item: item, link: link, url: urls[link.id]) { await load(people: false) }
                             .alpineRow()
                     }
                 } header: {
@@ -757,6 +757,11 @@ struct ShareItemSheet: View {
     }
 }
 
+/* "today", "yesterday", "14 Aug": when something was shared or a link made, mid-sentence. */
+private func sharedOn(_ iso: String) -> String? {
+    changedLabel(parseDate(iso), time: false).map { $0.prefix(1).lowercased() + $0.dropFirst() }
+}
+
 /* "Opened 3 times · ends 12 October · password", or "Not opened yet". */
 func describeLink(_ link: LinkView) -> String {
     [
@@ -786,7 +791,6 @@ private struct LinkCard: View {
     let item: Opened
     let link: LinkView
     let url: URL?
-    let several: Bool
     let changed: () async -> Void
     @State private var copied = false
     @State private var qr = false
@@ -803,7 +807,7 @@ private struct LinkCard: View {
                 Image(systemName: "link").font(.body.weight(.semibold)).foregroundStyle(Alpine.primary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Anyone with the link can view").font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink)
-                    Text((several ? "Made \(changedLabel(parseDate(link.createdAt)) ?? "") · " : "") + describeLink(link))
+                    Text(describeLink(link) + (sharedOn(link.createdAt).map { " · made \($0)" } ?? ""))
                         .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(2)
                 }
                 Spacer(minLength: 0)
@@ -1005,7 +1009,11 @@ private struct PersonAccessSheet: View {
                     role("viewer", "Can view", "Open and download")
                     role("editor", "Can edit", item.isFolder ? "Add, rename and delete inside" : "Open, download and replace")
                 } footer: {
-                    if pin == nil { Text("Add \(first) to Contacts to change what they can do.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
+                    VStack(alignment: .leading, spacing: Alpine.Space.s1) {
+                        if let on = sharedOn(share.createdAt) { Text("Shared \(on)") }
+                        if pin == nil { Text("Add \(first) to Contacts to change what they can do.") }
+                    }
+                    .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
                 }
                 if changed {
                     Section {
