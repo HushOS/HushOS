@@ -307,17 +307,17 @@ struct NotificationsSection: View {
                     label("On this phone")
                 }
                 .disabled(model.busy)
-                .tint(Alpine.primary)
+                .tint(Alpine.primaryFill)
                 .alpineRow()
                 Toggle(isOn: Binding(get: { toggles.shared }, set: { on in Task { await model.set(\.shared, on) } })) {
                     label("Shared with you")
                 }
-                .tint(Alpine.primary)
+                .tint(Alpine.primaryFill)
                 .alpineRow()
                 Toggle(isOn: Binding(get: { toggles.family }, set: { on in Task { await model.set(\.family, on) } })) {
                     label("Family invitations and requests")
                 }
-                .tint(Alpine.primary)
+                .tint(Alpine.primaryFill)
                 .alpineRow()
             } header: {
                 SectionTitle("Notifications")

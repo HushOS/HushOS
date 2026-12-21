@@ -175,13 +175,15 @@ struct PdfPagesSheet: View {
                     }
                     Spacer(minLength: 0)
                     Menu {
-                        Button("Rotate", systemImage: "rotate.right") { rotate(index) }
-                        if index < items.count - 1 {
-                            Button(cuts.contains(item.id) ? "Don’t split here" : "Split after this page", systemImage: "scissors") { toggleCut(index) }
-                        }
-                        if items.count > 1 {
-                            Button("Remove", systemImage: "trash", role: .destructive) { remove(index) }
-                        }
+                        Group {
+                            Button("Rotate", systemImage: "rotate.right") { rotate(index) }
+                            if index < items.count - 1 {
+                                Button(cuts.contains(item.id) ? "Don’t split here" : "Split after this page", systemImage: "scissors") { toggleCut(index) }
+                            }
+                            if items.count > 1 {
+                                Button("Remove", systemImage: "trash", role: .destructive) { remove(index) }
+                            }
+                        }.menuItems()
                     } label: {
                         Image(systemName: "ellipsis").frame(width: 44, height: 44)
                     }

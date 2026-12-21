@@ -52,7 +52,7 @@ struct DevicesView: View {
                     ForEach(others) { device in
                         row(device)
                             .swipeActions {
-                                Button("Remove", role: .destructive) { removing = device }
+                                SwipeAction("Remove", symbol: "xmark", fill: Alpine.dangerFill) { removing = device }
                             }
                     }
                 } header: {
@@ -114,10 +114,12 @@ struct DevicesView: View {
             }
             Spacer(minLength: 0)
             Menu {
-                Button("Rename") { rename(device) }
-                if !device.current {
-                    Button("Remove", role: .destructive) { removing = device }
-                }
+                Group {
+                    Button("Rename") { rename(device) }
+                    if !device.current {
+                        Button("Remove", role: .destructive) { removing = device }
+                    }
+                }.menuItems()
             } label: {
                 Image(systemName: "ellipsis").foregroundStyle(Alpine.inkMuted).frame(width: 44, height: 44)
             }

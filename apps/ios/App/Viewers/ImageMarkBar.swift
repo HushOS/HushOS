@@ -44,18 +44,19 @@ struct ImageMarkBar: View {
             Button(role: .destructive) { marking.delete() } label: { HeaderIcon(symbol: "trash") }
                 .accessibilityLabel(ImageWords.delete)
             Menu {
-                if case .text = mark, let selected = marking.selected {
-                    Button(ImageWords.editText, systemImage: "pencil") { marking.editText(selected) }
-                }
-                Button(ImageWords.duplicate, systemImage: "plus.square.on.square") { marking.duplicate(unit: unit) }
-                Section {
-                    order(ImageWords.front, "square.3.layers.3d.top.filled", .front)
-                    order(ImageWords.forward, "square.2.layers.3d.top.filled", .forward)
-                    order(ImageWords.backward, "square.2.layers.3d.bottom.filled", .backward)
-                    order(ImageWords.back, "square.3.layers.3d.bottom.filled", .back)
-                }
-                // Its icon red as its word is: the bar's own tint is on the rest.
-                Section { Button(ImageWords.delete, systemImage: "trash", role: .destructive) { marking.delete() }.tint(Alpine.danger) }
+                Group {
+                    if case .text = mark, let selected = marking.selected {
+                        Button(ImageWords.editText, systemImage: "pencil") { marking.editText(selected) }
+                    }
+                    Button(ImageWords.duplicate, systemImage: "plus.square.on.square") { marking.duplicate(unit: unit) }
+                    Section {
+                        order(ImageWords.front, "square.3.layers.3d.top.filled", .front)
+                        order(ImageWords.forward, "square.2.layers.3d.top.filled", .forward)
+                        order(ImageWords.backward, "square.2.layers.3d.bottom.filled", .backward)
+                        order(ImageWords.back, "square.3.layers.3d.bottom.filled", .back)
+                    }
+                    Section { Button(ImageWords.delete, systemImage: "trash", role: .destructive) { marking.delete() } }
+                }.menuItems()
             } label: { HeaderIcon(symbol: "ellipsis") }
                 .accessibilityLabel(ImageWords.more)
         }

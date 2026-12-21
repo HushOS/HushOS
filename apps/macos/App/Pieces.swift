@@ -5,8 +5,8 @@ import SwiftUI
  * HushOS is in the words, the mark and one blue. Nothing here draws a control of its own.
  */
 /*
- * The window's one main button. The system writes white on it, which our blue in the dark is too light for, so the
- * word itself takes the colour made for it. Behind another window the system draws the button grey, and the word its own.
+ * The window's one main button: white on the primary fill, which stays deep in the dark, as the system's own blue
+ * button is. Behind another window the system draws the button grey, and the word its own.
  */
 struct MainButton: View {
     let title: String
@@ -18,9 +18,9 @@ struct MainButton: View {
 
     var body: some View {
         Button(action: action) {
-            Text(title).foregroundStyle(active && enabled ? AnyShapeStyle(Alpine.onPrimary) : AnyShapeStyle(.primary))
+            Text(title).foregroundStyle(active && enabled ? AnyShapeStyle(Alpine.onFill) : AnyShapeStyle(.primary))
         }
-        .buttonStyle(.borderedProminent).tint(Alpine.primary)
+        .buttonStyle(.borderedProminent).tint(Alpine.primaryFill)
     }
 }
 

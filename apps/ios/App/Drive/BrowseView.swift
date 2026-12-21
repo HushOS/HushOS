@@ -441,7 +441,7 @@ struct FolderView: View {
         } else {
             ForEach(pending) { item in PendingItemRow(item: item).itemRow() }
             ForEach(children) { item in row(item) }
-            ForEach(unreadable) { item in UnreadableRow(item: item).contextMenu { unreadableItems(item) }.itemRow() }
+            ForEach(unreadable) { item in UnreadableRow(item: item).contextMenu { unreadableItems(item).menuItems() }.itemRow() }
         }
     }
 
@@ -461,7 +461,7 @@ struct FolderView: View {
             LazyVGrid(columns: Self.tileColumns, spacing: Self.tileGap) {
                 ForEach(pending) { item in PendingItemTile(item: item) }
                 ForEach(children) { item in tile(item) }
-                ForEach(unreadable) { item in UnreadableTile(item: item).tilePreview().contextMenu { unreadableItems(item) } }
+                ForEach(unreadable) { item in UnreadableTile(item: item).tilePreview().contextMenu { unreadableItems(item).menuItems() } }
             }
             .padding(.bottom, Alpine.Space.s4)
         }
@@ -584,10 +584,10 @@ struct FolderView: View {
         } else {
             // A folder you can only view takes nothing new.
             if can.upload {
-                Menu { addItems } label: { HeaderIcon(symbol: "plus") }
+                Menu { addItems.menuItems() } label: { HeaderIcon(symbol: "plus") }
                     .accessibilityLabel("Add")
             }
-            Menu { moreItems } label: {
+            Menu { moreItems.menuItems() } label: {
                 // A filter in force shows here too, besides the line above the rows.
                 HeaderIcon(symbol: tagFilter == nil ? "ellipsis" : "line.3.horizontal.decrease")
             }
@@ -755,29 +755,31 @@ private struct SelectBar: View {
                 done()
             }
             Menu {
-                Button("Send a copy", systemImage: "square.and.arrow.up") { if let one { action = .sendCopy(one) }; done() }
-                    .disabled(one == nil || one?.isFolder == true || can?.open != true)
-                Button("Rename", systemImage: "pencil") { if let one { Rename.ask(one, store: store) }; done() }
-                    .disabled(one == nil || can?.change != true)
-                Button("Tags", systemImage: "tag") { if let one { action = .tags(one) }; done() }
-                    .disabled(one == nil || can?.tags != true)
-                Button("Colour", systemImage: "paintpalette") { action = .colour(items); done() }
-                    .disabled(items.contains { !$0.isFolder } || can?.change != true)
-                // Convert, then One PDF: every one an image a PDF takes, in a folder this person may add to.
-                Menu("Convert", systemImage: "photo.on.rectangle") {
-                    Button("Format or size", systemImage: "photo") { action = .convert(items); done() }
-                    Button("One PDF", systemImage: "doc.richtext") { action = .onePdf(items); done() }
-                }
-                .disabled(!items.allSatisfy(ImagesPdf.takes) || can?.editTools != true)
-                // Edit pages: every one a PDF (several are merged), in a folder this person may add to.
-                Button("Edit pages", systemImage: "square.stack") { action = .editPages(items); done() }
-                    .disabled(!items.allSatisfy(PdfPages.takes) || can?.editTools != true)
-                // Extract: one zip, in a folder this person may add to.
-                Button("Extract", systemImage: "archivebox") { if let one { action = .extract(one) }; done() }
-                    .disabled(one.map { !Extract.takes($0) } ?? true || can?.editTools != true)
-                // Compress: any selection, into a zip in the folder they are in, where this person may add one.
-                Button("Compress", systemImage: "doc.zipper") { action = .compress(items); done() }
-                    .disabled(!Compress.takes(items) || can?.editTools != true)
+                Group {
+                    Button("Send a copy", systemImage: "square.and.arrow.up") { if let one { action = .sendCopy(one) }; done() }
+                        .disabled(one == nil || one?.isFolder == true || can?.open != true)
+                    Button("Rename", systemImage: "pencil") { if let one { Rename.ask(one, store: store) }; done() }
+                        .disabled(one == nil || can?.change != true)
+                    Button("Tags", systemImage: "tag") { if let one { action = .tags(one) }; done() }
+                        .disabled(one == nil || can?.tags != true)
+                    Button("Colour", systemImage: "paintpalette") { action = .colour(items); done() }
+                        .disabled(items.contains { !$0.isFolder } || can?.change != true)
+                    // Convert, then One PDF: every one an image a PDF takes, in a folder this person may add to.
+                    Menu("Convert", systemImage: "photo.on.rectangle") {
+                        Button("Format or size", systemImage: "photo") { action = .convert(items); done() }
+                        Button("One PDF", systemImage: "doc.richtext") { action = .onePdf(items); done() }
+                    }
+                    .disabled(!items.allSatisfy(ImagesPdf.takes) || can?.editTools != true)
+                    // Edit pages: every one a PDF (several are merged), in a folder this person may add to.
+                    Button("Edit pages", systemImage: "square.stack") { action = .editPages(items); done() }
+                        .disabled(!items.allSatisfy(PdfPages.takes) || can?.editTools != true)
+                    // Extract: one zip, in a folder this person may add to.
+                    Button("Extract", systemImage: "archivebox") { if let one { action = .extract(one) }; done() }
+                        .disabled(one.map { !Extract.takes($0) } ?? true || can?.editTools != true)
+                    // Compress: any selection, into a zip in the folder they are in, where this person may add one.
+                    Button("Compress", systemImage: "doc.zipper") { action = .compress(items); done() }
+                        .disabled(!Compress.takes(items) || can?.editTools != true)
+                }.menuItems()
             } label: {
                 label("More", "ellipsis")
             }

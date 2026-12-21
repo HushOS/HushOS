@@ -406,14 +406,16 @@ struct VersionsSheet: View {
                         }
                         ForEach(earlier) { version in
                             Menu {
-                                Button("Preview", systemImage: "eye") { previewing = version }
-                                // Restoring or deleting one is a change: only where this person may change the file.
-                                if changes { Button("Restore", systemImage: "arrow.uturn.backward") { restore(version) } }
-                                Button("Send a copy", systemImage: "square.and.arrow.up") { sending = version }
-                                if changes {
-                                    Divider()
-                                    Button("Delete earlier version", systemImage: "trash", role: .destructive) { deleting = version }
-                                }
+                                Group {
+                                    Button("Preview", systemImage: "eye") { previewing = version }
+                                    // Restoring or deleting one is a change: only where this person may change the file.
+                                    if changes { Button("Restore", systemImage: "arrow.uturn.backward") { restore(version) } }
+                                    Button("Send a copy", systemImage: "square.and.arrow.up") { sending = version }
+                                    if changes {
+                                        Divider()
+                                        Button("Delete earlier version", systemImage: "trash", role: .destructive) { deleting = version }
+                                    }
+                                }.menuItems()
                             } label: {
                                 versionRow(version, note: restoring == version.id ? "Restoring…" : earlierNote(version), menu: restoring == nil)
                             }

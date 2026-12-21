@@ -455,7 +455,7 @@ private struct ClashSheet: View {
                 }
                 if !others.isEmpty {
                     Section {
-                        Toggle("Do the same for \(others.count == 1 ? "1 other" : "\(others.count) others")", isOn: $same).tint(Alpine.primary).alpineRow()
+                        Toggle("Do the same for \(others.count == 1 ? "1 other" : "\(others.count) others")", isOn: $same).tint(Alpine.primaryFill).alpineRow()
                     } footer: {
                         Text("\(DriveStore.names(others)) \(others.count == 1 ? "is" : "are") already here too.")
                     }

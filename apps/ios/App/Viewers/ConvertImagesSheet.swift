@@ -76,7 +76,7 @@ struct ConvertImagesSheet: View {
                             TextField("Pixels", text: $custom)
                                 .keyboardType(.numberPad)
                         }
-                        Toggle("Remove location and camera details", isOn: $strip)
+                        Toggle("Remove location and camera details", isOn: $strip).tint(Alpine.primaryFill)
                     } footer: {
                         if side == .custom, !custom.isEmpty, ImageConvert.parseLongest(custom) == nil {
                             Text("Enter a whole number of pixels from 16 to 65,500.").foregroundStyle(Alpine.danger)

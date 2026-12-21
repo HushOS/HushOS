@@ -189,9 +189,11 @@ struct HomeView: View {
     @ViewBuilder private var addMenu: some View {
         if let root = store.rootId {
             Menu {
-                AddItems(importer: $showingImporter, folder: $showingFolder, photos: $showingPhotos, camera: $showingCamera, scan: $showingScanner) {
-                    Rename.newFolder(in: root, named: "Files", store: store)
-                }
+                Group {
+                    AddItems(importer: $showingImporter, folder: $showingFolder, photos: $showingPhotos, camera: $showingCamera, scan: $showingScanner) {
+                        Rename.newFolder(in: root, named: "Files", store: store)
+                    }
+                }.menuItems()
             } label: { HeaderIcon(symbol: "plus") }
             .accessibilityLabel("Add")
         }
@@ -499,20 +501,25 @@ struct TrashView: View {
             }
             .buttonStyle(.plain)
             .disabled(working)
+            // One action at each edge: Restore from the leading edge, Delete forever from the trailing one,
+            // with no full swipe there, since deleting for good is asked first.
+            .swipeActions(edge: .leading) {
+                SwipeAction("Restore", symbol: "arrow.uturn.backward") { restore(row) }
+            }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                // Token colours, and no full swipe: deleting for good is asked first.
-                Button { deleting = row } label: { Label("Delete forever", systemImage: "trash.slash") }.tint(Alpine.danger)
-                Button { restore(row) } label: { Label("Restore", systemImage: "arrow.uturn.backward") }.tint(Alpine.primary)
+                SwipeAction("Delete forever", symbol: "trash.slash", fill: Alpine.dangerFill) { deleting = row }
             }
             .contextMenu {
-                // Where it goes, under the action, as the board's menu says it.
-                Button { restore(row) } label: {
-                    Label {
-                        Text(restoreTitle(row))
-                        Text(restoreDetail(row) ?? "")
-                    } icon: { Image(systemName: "arrow.uturn.backward") }
-                }
-                Button("Delete forever", systemImage: "trash.slash", role: .destructive) { deleting = row }
+                Group {
+                    // Where it goes, under the action, as the board's menu says it.
+                    Button { restore(row) } label: {
+                        Label {
+                            Text(restoreTitle(row))
+                            Text(restoreDetail(row) ?? "")
+                        } icon: { Image(systemName: "arrow.uturn.backward") }
+                    }
+                    Button("Delete forever", systemImage: "trash.slash", role: .destructive) { deleting = row }
+                }.menuItems()
             }
             .itemRow()
         }
@@ -686,14 +693,16 @@ struct TagManagerSheet: View {
         HStack(spacing: Alpine.Space.s3) {
             if placed.place.writable {
                 Menu {
-                    Section("Colour for \(tag.name)") {
-                        ForEach(TagRegistry.offered, id: \.self) { preset in
-                            Button { Task { await store.editTags(in: workspace) { registry in registry.recolour(tag.id, to: preset) } } } label: {
-                                if tag.colour == preset { Label(TagColour.label(preset), systemImage: "checkmark") } else { Text(TagColour.label(preset)) }
+                    Group {
+                        Section("Colour for \(tag.name)") {
+                            ForEach(TagRegistry.offered, id: \.self) { preset in
+                                Button { Task { await store.editTags(in: workspace) { registry in registry.recolour(tag.id, to: preset) } } } label: {
+                                    if tag.colour == preset { Label(TagColour.label(preset), systemImage: "checkmark") } else { Text(TagColour.label(preset)) }
+                                }
                             }
                         }
-                    }
-                    Button("Custom colour", systemImage: "paintpalette") { custom = TagColour.swiftUI(tag.colour); picking = placed }
+                        Button("Custom colour", systemImage: "paintpalette") { custom = TagColour.swiftUI(tag.colour); picking = placed }
+                    }.menuItems()
                 } label: {
                     TagDot(tag: tag, size: 18).frame(width: 32, height: 32).contentShape(Circle())
                 }
@@ -713,11 +722,12 @@ struct TagManagerSheet: View {
             .buttonStyle(.plain)
             .disabled(!placed.place.writable)
         }
-        .swipeActions {
-            if placed.place.writable {
-                Button { removing = placed } label: { Label("Remove", systemImage: "trash") }.tint(Alpine.danger)
-                Button { rename(placed) } label: { Label("Rename", systemImage: "pencil") }.tint(Alpine.primary)
-            }
+        // One action at each edge: Rename from the leading edge, Remove (asked first) from the trailing one.
+        .swipeActions(edge: .leading) {
+            if placed.place.writable { SwipeAction("Rename", symbol: "pencil") { rename(placed) } }
+        }
+        .swipeActions(edge: .trailing) {
+            if placed.place.writable { SwipeAction("Remove", symbol: "trash", fill: Alpine.dangerFill) { removing = placed } }
         }
         .alpineRow()
     }
@@ -833,9 +843,11 @@ struct OnThisPhoneView: View {
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
-                                Button("Remove from this phone", systemImage: "iphone.slash", role: .destructive) { removeFolder(folder) }
+                                Group {
+                                    Button("Remove from this phone", systemImage: "iphone.slash", role: .destructive) { removeFolder(folder) }
+                                }.menuItems()
                             }
-                            .swipeActions { Button("Remove", role: .destructive) { removeFolder(folder) } }
+                            .swipeActions { SwipeAction("Remove from this phone", symbol: "iphone.slash", role: .destructive, fill: Alpine.dangerFill) { removeFolder(folder) } }
                             .itemRow()
                         }
                     } header: {
@@ -848,19 +860,21 @@ struct OnThisPhoneView: View {
                     ForEach(entries, id: \.keptID) { entry in
                         row(entry)
                             .contextMenu {
-                                // A kept file is still a file: the whole item menu, plus the way to its folder.
-                                if let item = items[entry.keptID] {
-                                    if let parent = item.node.parentId, let folder = store.known(parent, in: item.node.workspaceId) ?? store.known(parent) {
-                                        Button("Show in folder", systemImage: "folder") { showing = folder }
-                                        Divider()
+                                Group {
+                                    // A kept file is still a file: the whole item menu, plus the way to its folder.
+                                    if let item = items[entry.keptID] {
+                                        if let parent = item.node.parentId, let folder = store.known(parent, in: item.node.workspaceId) ?? store.known(parent) {
+                                            Button("Show in folder", systemImage: "folder") { showing = folder }
+                                            Divider()
+                                        }
+                                        NodeMenu(item: item, action: $action)
+                                    } else {
+                                        // Kept from a share or a family folder this session hasn't opened: dropping the copy is all it can do.
+                                        Button("Remove from this phone", systemImage: "iphone.slash", role: .destructive) { remove(entry) }
                                     }
-                                    NodeMenu(item: item, action: $action)
-                                } else {
-                                    // Kept from a share or a family folder this session hasn't opened: dropping the copy is all it can do.
-                                    Button("Remove from this phone", systemImage: "iphone.slash", role: .destructive) { remove(entry) }
-                                }
+                                }.menuItems()
                             }
-                            .swipeActions { Button("Remove", role: .destructive) { remove(entry) } }
+                            .swipeActions { SwipeAction("Remove from this phone", symbol: "iphone.slash", role: .destructive, fill: Alpine.dangerFill) { remove(entry) } }
                             .itemRow()
                     }
                 } header: {

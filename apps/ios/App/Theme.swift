@@ -126,6 +126,37 @@ extension View {
     func alpineRaised<S: InsettableShape>(_ shape: S) -> some View {
         modifier(Raised(shape: shape))
     }
+
+    /*
+     * A menu's items, on what a context menu or a Menu lists: each icon in the colour of its words, and a
+     * destructive item red, icon and words alike. The app's tint would otherwise reach the icons alone and
+     * paint them blue beside black words. iOS draws a destructive item's words in its own red and takes no
+     * other colour for them, so menus keep that red rather than Alpine's danger (DESIGN.md, Menus).
+     */
+    func menuItems() -> some View {
+        tint(nil)
+    }
+}
+
+/*
+ * One swipe action, as Mail draws them: the icon alone, white, on a fill that keeps white readable in
+ * either scheme (primary fill, or danger fill for a destructive one). The title is what VoiceOver reads.
+ */
+struct SwipeAction: View {
+    let title: String
+    let symbol: String
+    var role: ButtonRole?
+    var fill: Color
+    let action: () -> Void
+
+    init(_ title: String, symbol: String, role: ButtonRole? = nil, fill: Color = Alpine.primaryFill, action: @escaping () -> Void) {
+        (self.title, self.symbol, self.role, self.fill, self.action) = (title, symbol, role, fill, action)
+    }
+
+    var body: some View {
+        Button(role: role, action: action) { Label(title, systemImage: symbol).labelStyle(.iconOnly) }
+            .tint(fill)
+    }
 }
 
 extension View {

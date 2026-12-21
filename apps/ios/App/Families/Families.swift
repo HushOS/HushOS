@@ -1400,12 +1400,14 @@ struct FamilyPage: View {
                     NavigationLink(value: FamilyRoute.folder(root.id, area.name ?? "Family folder")) { folderRow(area) }
                         .itemRow()
                         .contextMenu {
-                            keepMenu(area, root: root)
-                            folderMenu(area, rootId: root.id)
+                            Group {
+                                keepMenu(area, root: root)
+                                folderMenu(area, rootId: root.id)
+                            }.menuItems()
                         }
                 } else {
                     folderRow(area).itemRow()
-                        .contextMenu { folderMenu(area, rootId: nil) }
+                        .contextMenu { folderMenu(area, rootId: nil).menuItems() }
                 }
             }
             // A manager's: New family folder, last in the list (the web's header button, Android's row).
@@ -1499,31 +1501,33 @@ struct FamilyPage: View {
                     let who = served(member.userId)
                     let ref = FamilyMemberRef(userId: member.userId, email: who?.email ?? "", name: who?.name ?? "Someone")
                     Menu {
-                        Button(standing == .verified ? "Check again" : "Check it’s \(firstName(ref.name))", systemImage: "checkmark.shield") {
-                            // An account that changed, or a family check over keys that changed since: their own twelve words (6.10).
-                            let personal = standing == .changed || (checkedWith?.lowercased() == member.userId.lowercased() && standing != .verified)
-                            checking = MemberCheck(member: ref, personal: personal)
-                        }
-                        .disabled(ref.email.isEmpty)
-                        // A manager's role changes (the web's MemberList menu): managing the family, and the handover.
-                        if store.manages(groupId), who != nil {
-                            if member.roles.contains("members") {
-                                Button("Stop them managing the family", systemImage: "person.badge.minus") {
-                                    store.askRole(RoleAsk(groupId: groupId, member: ref, kind: .stop))
+                        Group {
+                            Button(standing == .verified ? "Check again" : "Check it’s \(firstName(ref.name))", systemImage: "checkmark.shield") {
+                                // An account that changed, or a family check over keys that changed since: their own twelve words (6.10).
+                                let personal = standing == .changed || (checkedWith?.lowercased() == member.userId.lowercased() && standing != .verified)
+                                checking = MemberCheck(member: ref, personal: personal)
+                            }
+                            .disabled(ref.email.isEmpty)
+                            // A manager's role changes (the web's MemberList menu): managing the family, and the handover.
+                            if store.manages(groupId), who != nil {
+                                if member.roles.contains("members") {
+                                    Button("Stop them managing the family", systemImage: "person.badge.minus") {
+                                        store.askRole(RoleAsk(groupId: groupId, member: ref, kind: .stop))
+                                    }
+                                } else {
+                                    Button("Let them manage the family", systemImage: "person.badge.key") {
+                                        store.askRole(RoleAsk(groupId: groupId, member: ref, kind: .manage))
+                                    }
                                 }
-                            } else {
-                                Button("Let them manage the family", systemImage: "person.badge.key") {
-                                    store.askRole(RoleAsk(groupId: groupId, member: ref, kind: .manage))
+                                // Not while a handover is left half done: Finish handing over is the way on from there.
+                                if view.members.contains(where: { $0.userId.lowercased() == me && $0.roles.contains("billing") }), !member.roles.contains("billing"),
+                                   FamilySync.handoverToFinish(view, me: me) == nil {
+                                    Button("Make them the organizer", systemImage: "creditcard") {
+                                        store.askRole(RoleAsk(groupId: groupId, member: ref, kind: .organizer))
+                                    }
                                 }
                             }
-                            // Not while a handover is left half done: Finish handing over is the way on from there.
-                            if view.members.contains(where: { $0.userId.lowercased() == me && $0.roles.contains("billing") }), !member.roles.contains("billing"),
-                               FamilySync.handoverToFinish(view, me: me) == nil {
-                                Button("Make them the organizer", systemImage: "creditcard") {
-                                    store.askRole(RoleAsk(groupId: groupId, member: ref, kind: .organizer))
-                                }
-                            }
-                        }
+                        }.menuItems()
                     } label: {
                         memberRow(member, you: false)
                     }
