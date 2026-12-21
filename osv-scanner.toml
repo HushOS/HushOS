@@ -1,7 +1,8 @@
 # Known advisories that .github/workflows/advisories.yml does not fail on. Each says why it cannot
 # hurt HushOS and ends on a date: from then on the scan fails again until someone has looked. Only
-# one whose fix is already in the version here needs no date. To add one, find out what uses the package (`bun why <name>`, `cargo tree -i <name>`) and whether
-# that code can be reached, and give it three months at most. An upgrade is better than a line here.
+# one whose fix is already in the version here needs no date. To add one, find out what uses the
+# package (`bun why <name>`, `cargo tree -i <name>`) and whether that code can be reached, and
+# give it three months at most. An upgrade is better than a line here.
 
 # Development tools only: neither the web app, the worker nor the relay ships them.
 
