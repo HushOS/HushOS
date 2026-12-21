@@ -1,0 +1,67 @@
+apps/ios/App/Theme.swift
+  s_4677cab5ae2f49::t_b73e5ff3b0e15e 129-159
+DESIGN.md
+  s_4677cab5ae2f49::t_6ba922c5912271 318,366,374
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_ba656ece7e107f 1160-1161
+apps/ios/App/Account/DevicesView.swift
+  s_4677cab5ae2f49::t_5407016c489959 55,117-122
+apps/ios/App/Account/TwoStep.swift
+  s_4677cab5ae2f49::t_bd5da2c08ead18 57-61,616-620,816,1162-1163
+apps/ios/App/Drive/ActionSheets.swift
+  s_4677cab5ae2f49::t_56dc3143484285 409-418
+apps/ios/App/Drive/BrowseView.swift
+  s_4677cab5ae2f49::t_d581ddad141103 444,464,587,590,758-782
+apps/ios/App/Drive/NodeActions.swift
+  s_4677cab5ae2f49::t_3d4024d87072e6 51-55,60,65,69-70
+apps/ios/App/Drive/RecentsView.swift
+  s_4677cab5ae2f49::t_344e1a5becb35a 192-196,504-508,510,513-522,696-701,704-705,725-730,846-848,850,863-873,875,877
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_6a42e66976422a 1403-1406,1410,1504-1508,1510-1527,1530
+apps/ios/App/Families/FamilyManaging.swift
+  s_4677cab5ae2f49::t_a35e0fcd31e320 891
+apps/ios/App/PhonePush.swift
+  s_4677cab5ae2f49::t_9324ea8cdb20ff 310,315,320
+apps/ios/App/Sharing/Received.swift
+  s_4677cab5ae2f49::t_d21f651c438ca8 200-227,231-232,234-238,355-364,368-373,533-537,635-640,642-645
+apps/ios/App/Sharing/Sharing.swift
+  s_4677cab5ae2f49::t_34a8eae449a296 321,781-787,879,1275-1284
+apps/ios/App/Transfers/Transfers.swift
+  s_4677cab5ae2f49::t_657f23c0eff841 329-337
+apps/ios/App/Transfers/Uploads.swift
+  s_4677cab5ae2f49::t_6a3423e391ca71 458
+apps/ios/App/Viewers/ArchiveView.swift
+  s_4677cab5ae2f49::t_4b5ec42dba4d43 296-300,304,743
+apps/ios/App/Viewers/ConvertImagesSheet.swift
+  s_4677cab5ae2f49::t_a727e7a9f1ed74 79
+apps/ios/App/Viewers/ImageCropView.swift
+  s_4677cab5ae2f49::t_40b0982e35a70f 170-174
+apps/ios/App/Viewers/ImageEditorView.swift
+  s_4677cab5ae2f49::t_643271872fb42d 317-327,923-929
+apps/ios/App/Viewers/ImageMarkBar.swift
+  s_4677cab5ae2f49::t_3bd0c52978838d 47-59
+apps/ios/App/Viewers/PdfPagesSheet.swift
+  s_4677cab5ae2f49::t_7c210dcf82ee70 178-186
+apps/ios/App/Viewers/TableGridView.swift
+  s_4677cab5ae2f49::t_7c56694114e3df 565
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_bf30025a1f6b07 101
+apps/macos/App/Pieces.swift
+  s_4677cab5ae2f49::t_7a4eb1ebe16a52 8-9,21,23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3f3fbc028bb8300b038d98ac5a0c3093fa48847e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
