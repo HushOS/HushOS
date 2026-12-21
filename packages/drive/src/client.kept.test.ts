@@ -747,6 +747,47 @@ describe('an editor puts another key in the place of the right one', () => {
     });
 });
 
+/*
+ * The owner's own Android 1.15.1, walking a key change, moves an item it holds a new key for that the
+ * server never took: the move wraps that key under the item's old epoch, and the batch it was for is
+ * refused (stale). Nothing but this phone ever had that key. The key it replaced is kept, as every
+ * move's is that names no change number, and the owner's device puts it back.
+ */
+describe('the owner’s phone moves an item under a key the server never took', () => {
+    for (const how of ['a move', 'a restore to the top folder'] as const)
+        test(`after ${how}, the item opens again with all in it`, async () => {
+            const [album] = await folders(photos, ['Album']);
+            await file(album!, 'photo.jpg');
+            const staged = generateKey();
+            if (how === 'a move')
+                await server.moveNode(owner.userId, owner.workspaceId, album!.id, {
+                    parentId: trips.id,
+                    parentKeyEpoch: trips.keyEpoch,
+                    keyEpoch: album!.keyEpoch,
+                    keyEnvelope: await wrap(staged, album!, trips),
+                });
+            else {
+                for (const id of [album!.id, photos.id])
+                    await server.trashNode(owner.userId, owner.workspaceId, id);
+                await server.restoreNode(owner.userId, owner.workspaceId, album!.id, {
+                    parentKeyEpoch: top.keyEpoch,
+                    keyEpoch: album!.keyEpoch,
+                    keyEnvelope: await wrap(staged, album!, top),
+                });
+            }
+            const where = how === 'a move' ? trips : top;
+            // As every other device has it: the name and the file under the old key don't open with this one.
+            expect(Object.values(await tree(where))).toContain('doesn’t open');
+            const { client } = await browser();
+            expect(await pass(client)).toMatchObject({ restored: 1, rekeyed: 1, left: 0 });
+            expect(await tree(where)).toMatchObject({
+                Album: 'folder',
+                'Album/photo.jpg': '1234 bytes',
+            });
+            expect(await keptNow()).toBe(0);
+        });
+});
+
 describe('in a family folder’s client, whose key changes others may be walking', () => {
     test('a broken item gets its keys; while another change runs it is left for later, with the rest done', async () => {
         const [a, b] = (await folders(photos, ['A', 'B'])) as [NodeView, NodeView];
