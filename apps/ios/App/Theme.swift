@@ -44,6 +44,8 @@ enum Theme {
     static let control: CGFloat = 44
     static let row: CGFloat = 56
     static let mark: CGFloat = 36
+    /* The corner iOS 26 gives an inset grouped list's cards, for a card drawn beside one outside a list (Files' tiles). */
+    static let listCorner: CGFloat = 26
 
     /*
      * Between the system bar and a list's first card or control. The bar ends 20pt below a big title and 10pt
