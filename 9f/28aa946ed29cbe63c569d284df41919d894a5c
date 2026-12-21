@@ -1,0 +1,21 @@
+DESIGN.md
+  s_4677cab5ae2f49::t_dfb7a4076bb316 338-339,346,369,530-538,551,595,666,697,705-706,746,771,796,821-826,833
+docs/opaque-auth-design.md
+  s_4677cab5ae2f49::t_b41e9749b78018 149,153,159-226
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9f28aa946ed29cbe63c569d284df41919d894a5c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
