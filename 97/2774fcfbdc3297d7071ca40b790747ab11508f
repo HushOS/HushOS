@@ -1,0 +1,71 @@
+apps/web/src/components/site/faq.tsx
+  s_18e473b0126046::t_753415060cc13c 13-14,37-40
+apps/web/src/content/blog/fast-open.mdx
+  s_18e473b0126046::t_f2dcd05f5f61c5 2-3,5,11,14-16,22,32,50,60
+apps/web/src/content/blog/how-hushos-1-0-was-built.mdx
+  s_18e473b0126046::t_3584e5b53f0e6d 2-3,5,14,48,58-59
+apps/web/src/content/blog/lean-at-hushos.mdx
+  s_18e473b0126046::t_d85034c56a1a53 2-3,5,91-92
+apps/web/src/content/blog/notifications.mdx
+  s_4677cab5ae2f49::t_e7f52554508ca3 2-3,5,14,16-17,34,46-47
+apps/web/src/content/blog/one-core.mdx
+  s_18e473b0126046::t_ec05d1df0d8ad1 2-3,5,13,44,46,55-56
+apps/web/src/content/blog/phone-apps.mdx
+  s_18e473b0126046::t_a449edf4a42191 2-3,6,16,28,32,64-65
+apps/web/src/content/blog/post-quantum-sharing.mdx
+  s_18e473b0126046::t_c344eb791bc979 2-3,13,40,60
+apps/web/src/content/blog/speed-without-cutting-corners.mdx
+  s_18e473b0126046::t_ae4dd5c21ec584 2-3,5,14-16,43,45,60-61
+apps/web/src/content/blog/two-step-sign-in.mdx
+  s_4677cab5ae2f49::t_6f4620ecd0b4fb 2-3,5,14,16,36,70,80,91,128,138-140
+apps/web/src/content/blog/why-your-password-never-leaves-your-device.mdx
+  s_18e473b0126046::t_08e5496b6598ed 2-3,5,14,16,20,33,35,39,43,50-51
+apps/web/src/content/roadmap.ts
+  s_18e473b0126046::t_429829a84d8e81 230
+apps/web/src/content/security.mdx
+  s_18e473b0126046::t_adc364adbb708b 4,447,449,493,561,592-595,627-649,681,709,718-719
+apps/web/src/lib/billing/billing.ts
+  s_18e473b0126046::t_299eeeed94707c 5,150-164
+apps/web/src/lib/billing/queries.ts
+  s_18e473b0126046::t_8e50f4d6c84840 18
+apps/web/src/lib/site/compare.ts
+  s_18e473b0126046::t_042fb5d9540c76 15-16,32-37,81-82,215-219,309,315,854-858,954
+apps/web/src/lib/site/content.ts
+  s_18e473b0126046::t_3a3b3d1e0ea6f5 5-6
+apps/web/src/lib/site/family-compare.ts
+  s_18e473b0126046::t_b0e0b2cd7011f1 1-2,12,36,80-86
+apps/web/src/routes/llms[.]txt.ts
+  s_18e473b0126046::t_9203a917faeb96 64
+apps/web/src/routes/pricing/route.tsx
+  s_18e473b0126046::t_f74875c5c7eceb 35,37,103,219,221,256,566
+apps/web/src/routes/vs/$slug.tsx
+  s_18e473b0126046::t_2a081d084603fe 1,7-9,22-71,73,76-84
+docs/identity-pq-design.md
+  s_18e473b0126046::t_3d5fe95e1cf1c5 9,229
+docs/self-hosting.md
+  s_18e473b0126046::t_840a7b6a44b0dc 846
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "972774fcfbdc3297d7071ca40b790747ab11508f",
+  "prompts": {},
+  "sessions": {
+    "s_18e473b0126046": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29ad9-4c4e-7b53-b364-1b62bfded067",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
