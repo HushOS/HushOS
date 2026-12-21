@@ -8,6 +8,7 @@ import com.hushos.app.data.drive.LinkView
 import com.hushos.app.data.drive.OldLink
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.vault.planReseal
+import com.hushos.core.LinkContext
 import com.hushos.core.ShareContext
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
@@ -15,6 +16,7 @@ import com.hushos.core.identityCreate
 import com.hushos.core.identityFingerprint
 import com.hushos.core.identityOpen
 import com.hushos.core.keyDigest
+import com.hushos.core.linkCreate
 import com.hushos.core.randomBytes
 import com.hushos.core.shareSeal
 import org.json.JSONObject
@@ -157,6 +159,20 @@ class SharingTrustTest {
                 planReseal(nodeId, listOf(row("share-1", userId)), emptyList(), ledger) { _, _ -> throw failure }
             }
             assertEquals(failure.javaClass, thrown.javaClass)
+        }
+    }
+
+    @Test
+    fun theLinkSheetAsksForAsManyCharactersAsTheCoreDoes() {
+        // An accent typed as its own mark: "é" is then two code points, and an emoji is two UTF-16 units.
+        val mark = "e\u0301"
+        val short = listOf("cafe\u0301123", mark.repeat(4), "🔑".repeat(7), "1234567")
+        val long = listOf("cafe\u03011234", mark.repeat(8), "🔑".repeat(8), "12345678")
+        val context = LinkContext("22222222-2222-4222-8222-222222222222", nodeId, 1uL, "44444444-4444-4444-8444-444444444444")
+        for (password in short + long) {
+            val refused = runCatching { linkCreate(context, randomBytes(32u), password) }.isFailure
+            assertEquals(password, password in short, refused)
+            assertEquals(password, refused, LinkKdf.tooShort(password))
         }
     }
 
