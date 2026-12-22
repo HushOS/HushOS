@@ -616,6 +616,43 @@ describe('changes asked of the server', () => {
 
     test('shares sent to this account are not opened, nor their senders pinned, before it', async () => {
         const pinned: string[] = [];
+        let asked = 0;
+        const h = await setup('saved', {
+            api: {
+                sharedWithMe: async () => {
+                    asked++;
+                    return {
+                        shares: [
+                            {
+                                id: 's1',
+                                workspaceId: 'theirs',
+                                node: { ...child, workspaceId: 'theirs' },
+                                granter: { id: 'maya' },
+                            },
+                        ],
+                    };
+                },
+            },
+            trustGranters: async (asked) => {
+                pinned.push(...asked.map(({ granter }) => granter.id));
+                throw new Error('Not pinned in this test.');
+            },
+        });
+        await h.client.open(USER);
+        h.identity.resolve();
+        const mounting = h.client.mountShares();
+        await new Promise((done) => setTimeout(done, 20));
+        // The list is on its way already, beside the drive's own confirmation.
+        expect(asked).toBe(1);
+        expect(pinned).toEqual([]);
+        h.server.resolve(view('saved'));
+        await mounting;
+        expect(pinned).toEqual(['maya']);
+        expect(asked).toBe(1);
+    });
+
+    test('a list asked for before a lock is judged by nobody after it', async () => {
+        const pinned: string[] = [];
         const h = await setup('saved', {
             api: {
                 sharedWithMe: async () => ({
@@ -637,11 +674,11 @@ describe('changes asked of the server', () => {
         await h.client.open(USER);
         h.identity.resolve();
         const mounting = h.client.mountShares();
-        await new Promise((done) => setTimeout(done, 20));
-        expect(pinned).toEqual([]);
+        const refused = expect(mounting).rejects.toThrow();
+        h.client.close();
         h.server.resolve(view('saved'));
-        await mounting;
-        expect(pinned).toEqual(['maya']);
+        await refused;
+        expect(pinned).toEqual([]);
     });
 });
 
