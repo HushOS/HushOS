@@ -91,6 +91,9 @@ test('a visitor with no account browses, previews and downloads byte-exact', asy
     await expect(visitor.getByRole('heading', { name: 'Public' })).toBeVisible({ timeout: 60_000 });
     await expect(row(visitor, 'inner')).toBeVisible();
     await expect(row(visitor, 'payload.bin')).toBeVisible();
+    // Opened with the one answer the page asked for, not asked for again.
+    const opens = answers.filter((answer) => answer.url.endsWith('/links/open'));
+    expect(opens).toHaveLength(1);
     // The token travels in a header, never in an address a proxy would log.
     const token = new URL(plainUrl).pathname.split('/').at(-1)!;
     expect(answers.length).toBeGreaterThan(1);
@@ -342,7 +345,9 @@ test('a link made right after stopping one opens, and a stopped link leaves no p
     await visitor.goto(url);
     await expect(visitor.getByRole('heading', { name: 'Public' })).toBeVisible({ timeout: 60_000 });
     await expect(row(visitor, 'inner')).toBeVisible();
-    await visitor.context().close();
+    // Left for another page in the same tab, while the link still works.
+    await visitor.getByRole('contentinfo').getByRole('link', { name: 'Security' }).click();
+    await expect(visitor).toHaveURL(/\/security$/);
 
     // Turning the link off takes its address and QR code with it.
     await linkAction(dialog(owner).locator('[data-link]').first(), 'Turn off link');
@@ -351,6 +356,14 @@ test('a link made right after stopping one opens, and a stopped link leaves no p
     await expect(copy).toHaveCount(0);
     await expect(dialog(owner).getByRole('button', { name: 'New link' })).toBeVisible();
     await owner.keyboard.press('Escape');
+
+    // Back where it had opened: what the tab still holds from then opens nothing.
+    await visitor.goBack();
+    await expect(
+        visitor.getByRole('heading', { name: /^This link (no longer works|couldn’t be opened)$/ }),
+    ).toBeVisible({ timeout: 60_000 });
+    await expect(visitor.getByRole('heading', { name: 'Public' })).toHaveCount(0);
+    await visitor.context().close();
 });
 
 test('a second link turned off while the first one’s keys change waits, says so, and is turned off', async ({

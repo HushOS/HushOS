@@ -58,6 +58,7 @@ import {
     type DriveApi,
     type LinkApi,
     type LinkView,
+    type OpenedLink,
     type ShareView,
     type NodeView,
     type ReportApi,
@@ -5121,9 +5122,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         return { listed: options.familyShares ? await unlist(node.workspaceId, pair) : true };
     }
-    async function openLink(token: string, secret: string, password: string | null) {
+    /* `served`: the server's answer to this very opening, if the caller has just asked for it. */
+    async function openLink(
+        token: string,
+        secret: string,
+        password: string | null,
+        served?: OpenedLink,
+    ) {
         if (!options.linkApi) throw new Error('Links cannot be opened on this client.');
-        const opened = await options.linkApi.open(token);
+        const opened = served ?? (await options.linkApi.open(token));
         if (opened.link.kdfVersion !== LINK_KDF_VERSION)
             throw new Error('This link is too old. Ask for a new one.');
         remember([opened.node]);
