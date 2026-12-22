@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Edit
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.LibraryAdd
 import androidx.compose.material.icons.outlined.DownloadForOffline
 import androidx.compose.material.icons.outlined.RemoveCircleOutline
+import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.MoreVert
@@ -98,6 +100,7 @@ import com.hushos.app.ui.OpeningScreen
 import com.hushos.app.ui.SensitiveClipboard
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.SkeletonRows
+import com.hushos.app.ui.subtitleGlyph
 import com.hushos.app.ui.drive.BrowseScreen
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
@@ -462,7 +465,12 @@ private fun ReceivedRow(model: DriveViewModel, state: DriveState, mount: Vault.S
                     Text(label, style = MaterialTheme.typography.labelSmall, color = alpine.warning, maxLines = 1,
                         modifier = Modifier.background(alpine.warningSoft, androidx.compose.foundation.shape.RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
                 } else UnverifiedMark(model, state, root)
-                Text("${com.hushos.app.data.families.receivedFrom(mount.share)} · ${if (mount.share.role == "editor") "can edit" else "can view"}", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1)
+                // Marked when it is on this phone, as Files marks its own (ItemLine).
+                val line = androidx.compose.ui.text.buildAnnotatedString {
+                    if (model.keptMark(root, state)) { appendInlineContent("phone", "Kept on this phone, "); append("\u00A0") }
+                    append("${com.hushos.app.data.families.receivedFrom(mount.share)} · ${if (mount.share.role == "editor") "can edit" else "can view"}")
+                }
+                Text(line, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, inlineContent = mapOf("phone" to subtitleGlyph(Icons.Outlined.Smartphone, alpine.inkMuted)))
             }
         }
         if (state.opening[root.id] != null) androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.padding(horizontal = 13.dp).size(22.dp), strokeWidth = 2.5.dp)

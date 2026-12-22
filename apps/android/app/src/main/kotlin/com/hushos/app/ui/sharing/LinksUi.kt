@@ -1296,7 +1296,9 @@ fun ReportSheet(item: Opened, team: String, dismiss: () -> Unit, from: String? =
                     modifier = Modifier.fillMaxWidth(),
                 )
                 // Over the field, so a tap anywhere on it opens the list (a read-only field takes no taps of its own).
-                Box(Modifier.matchParentSize().clickable(role = Role.DropdownList, onClickLabel = "Choose what it is") { picking = true })
+                // It covers the field for TalkBack too, so it says what the field does.
+                Box(Modifier.matchParentSize().clickable(role = Role.DropdownList, onClickLabel = "Choose what it is") { picking = true }
+                    .semantics { contentDescription = listOfNotNull("What is it?", category?.let { CATEGORY_LABELS[it] }).joinToString(", ") })
                 DropdownMenu(expanded = picking, onDismissRequest = { picking = false }, containerColor = alpine.surface, modifier = Modifier.fillMaxWidth(0.86f)) {
                     for ((id, label) in categories) DropdownMenuItem(
                         text = { Text(label) },

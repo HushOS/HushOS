@@ -143,6 +143,8 @@ fun TagsScreen(model: DriveViewModel, state: DriveState, browse: Boolean = true,
                 val family = model.families.trashFamily?.name?.trim().orEmpty().ifEmpty { "Family" }
                 for ((index, label) in listOf("All", "My files", family).withIndex()) SegmentedButton(
                     selected = whose == index, onClick = { whose = index }, shape = SegmentedButtonDefaults.itemShape(index, 3),
+                    // No tick: in a third of the width it pushed a family's name into the edge.
+                    icon = {},
                 ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 88.dp + LocalFootBars.current)) {
@@ -180,7 +182,8 @@ private fun NewTagButton(onClick: () -> Unit) {
     ExtendedFloatingActionButton(
         onClick = onClick, shape = shape, containerColor = alpine.tint, contentColor = alpine.onTint,
         elevation = if (alpine.high) FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp) else FloatingActionButtonDefaults.elevation(),
-        icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("New tag") },
+        // The name is the icon's: the button hides its text from TalkBack.
+        icon = { Icon(Icons.Outlined.Add, "New tag") }, text = { Text("New tag") },
         modifier = Modifier.padding(bottom = LocalFootBars.current).then(if (alpine.high) Modifier.border(2.dp, alpine.edge, shape) else Modifier),
     )
 }
@@ -292,14 +295,17 @@ private fun NewTagSheet(model: DriveViewModel, places: List<TagsPlace>, first: T
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { add() }),
                 modifier = Modifier.fillMaxWidth(),
             )
+            val seenBy = if (place == null) "You can’t add tags there now. Choose another place." else if (place.workspace == null) "Only you see it." else "Everyone in the family sees it."
             if (places.size > 1 || place == null) Box {
                 OutlinedTextField(
-                    value = place?.name.orEmpty(), onValueChange = {}, readOnly = true, singleLine = true, label = { Text("Used in") }, isError = place == null,
-                    supportingText = { Text(if (place == null) "You can’t add tags there now. Choose another place." else if (place.workspace == null) "Only you see it." else "Everyone in the family sees it.") },
+                    value = place?.name.orEmpty(), onValueChange = {}, readOnly = true, label = { Text("Used in") }, isError = place == null,
+                    supportingText = { Text(seenBy) },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = picking) }, modifier = Modifier.fillMaxWidth(),
                 )
                 // Over the field, so a tap anywhere on it opens the list (a read-only field takes no taps of its own).
-                Box(Modifier.matchParentSize().clickable(role = Role.DropdownList, onClickLabel = "Choose a place") { picking = true })
+                // It covers the field for TalkBack too, so it says what the field does.
+                Box(Modifier.matchParentSize().clickable(role = Role.DropdownList, onClickLabel = "Choose a place") { picking = true }
+                    .semantics { contentDescription = listOfNotNull("Used in", place?.name, seenBy).joinToString(", ") })
                 DropdownMenu(expanded = picking, onDismissRequest = { picking = false }, containerColor = alpine.menu, modifier = Modifier.fillMaxWidth(0.86f)) {
                     for (option in places) DropdownMenuItem(
                         text = { Text(option.name) }, trailingIcon = if (option == place) ({ Icon(Icons.Outlined.Check, null) }) else null,

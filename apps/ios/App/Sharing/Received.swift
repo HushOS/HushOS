@@ -440,6 +440,8 @@ private struct OpenLinkSheet: View {
     @FocusState private var typing: Bool
 
     private var link: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /* A share's link by its look: anything else would only be told its end is missing. */
+    private var isLink: Bool { link.contains("/s/") }
 
     var body: some View {
         NavigationStack {
@@ -449,8 +451,18 @@ private struct OpenLinkSheet: View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                         .submitLabel(.go).foregroundStyle(Alpine.ink).onSubmit(go)
                     // The system's own button: it reads the clipboard without asking, only when pressed.
-                    PasteButton(payloadType: String.self) { strings in
-                        Task { @MainActor in if let first = strings.first { text = first } }
+                    PasteButton(supportedContentTypes: [.url, .plainText]) { clips in
+                        guard let clip = clips.first else { return }
+                        // A copied link is an address, not text, here (Copy link) as in a browser.
+                        if clip.canLoadObject(ofClass: URL.self) {
+                            _ = clip.loadObject(ofClass: URL.self) { url, _ in
+                                if let words = url?.absoluteString { Task { @MainActor in text = words } }
+                            }
+                        } else {
+                            _ = clip.loadObject(ofClass: String.self) { words, _ in
+                                if let words { Task { @MainActor in text = words } }
+                            }
+                        }
                     }
                     .labelStyle(.titleOnly).buttonBorderShape(.capsule).tint(Alpine.primaryFill)
                 }
@@ -461,7 +473,7 @@ private struct OpenLinkSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Open", action: go).disabled(link.isEmpty) }
+                ToolbarItem(placement: .confirmationAction) { Button("Open", action: go).disabled(!isLink) }
             }
             .onAppear { typing = true }
         }
@@ -469,7 +481,7 @@ private struct OpenLinkSheet: View {
     }
 
     private func go() {
-        guard !link.isEmpty else { return }
+        guard isLink else { return }
         let link = link
         dismiss()
         open(link)
