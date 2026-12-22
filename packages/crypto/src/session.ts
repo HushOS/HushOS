@@ -1,5 +1,5 @@
 import { guardRowId, openGuardRow, sealGuardRow, type GuardRowKind } from './trust/contact-guard';
-import { CryptoError, RefusedError, UnopenedError } from './primitives/errors';
+import { CryptoError, RefusedError, UnopenedError, wrongPassword } from './primitives/errors';
 import { sameBytes } from './primitives/canonical';
 import { recoveryStepKey, signTwoStepPhrase } from './account/two-step';
 import { checkPassword, normalizePassword } from './primitives/password';
@@ -2439,7 +2439,9 @@ export function createCryptoSession() {
                 password = '';
                 state = '';
                 if (!result)
-                    throw new CryptoError('Unable to sign in. Check your email and password.');
+                    throw wrongPassword(
+                        new CryptoError('Unable to sign in. Check your email and password.'),
+                    );
                 exportKey = result.exportKey;
                 phase = 'unlock';
                 return { finishLoginRequest: result.finishLoginRequest };
@@ -2475,7 +2477,9 @@ export function createCryptoSession() {
                     keyStretching: KEY_STRETCHING,
                 });
                 if (!result)
-                    throw new RefusedError('That password isn’t right. Check it and try again.');
+                    throw wrongPassword(
+                        new RefusedError('That password isn’t right. Check it and try again.'),
+                    );
                 // The export key is not needed and not kept: this proves the password, nothing more.
                 return { finishLoginRequest: result.finishLoginRequest };
             }

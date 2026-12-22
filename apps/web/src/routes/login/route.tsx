@@ -36,7 +36,7 @@ const storage = oneOf(['blocked', 'timeout', 'unavailable']);
 
 const loginFields = z.object({
     email: emailValue,
-    password: z.string().min(1, 'Enter your password.').max(128),
+    password: z.string().min(1, 'Enter your password.'),
 });
 
 export const Route = createFileRoute('/login')({
@@ -288,7 +288,6 @@ function LoginPage() {
                                             errors={field.state.meta.errors}
                                             disabled={pending}
                                             required
-                                            maxLength={128}
                                         />
                                     )}
                                 </form.Field>

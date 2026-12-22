@@ -39,6 +39,7 @@ import {
 } from './login-reply';
 import { ordinaryFailure } from './ordinary-failure';
 import { createAuthStore } from './store';
+import { withTypedPassword } from './typed-password';
 import { withStorageEvents } from './with-storage-events';
 import {
     createDeviceSigningKey,
@@ -828,12 +829,17 @@ export function createAuthClient(
         const attempt = ++signIns;
         if (step === 'ask') askedBy = { attempt, owner: options.owner };
         const stored = identities && !options.asNewDevice ? await storedIdentity(identities) : null;
-        const start = await own('loginStart', { password });
-        const challenge = await api.loginStart({ email, ...start });
-        // Whether this server reads `twoStepMethods`: said in every reply, for any address.
+        const { result: proven } = await withTypedPassword(password, async (typed) => {
+            if (epoch !== loginEpoch)
+                throw new Error('Your account was locked. Please sign in again.');
+            const start = await own('loginStart', { password: typed });
+            const answer = await api.loginStart({ email, ...start });
+            // Whether this server reads `twoStepMethods`: said in every reply, for any address.
+            writeAdvert(answer.twoStepMethods === true);
+            return { challenge: answer, finish: await own('loginFinish', answer) };
+        });
+        const { challenge, finish } = proven;
         const advertised = challenge.twoStepMethods === true;
-        writeAdvert(advertised);
-        const finish = await own('loginFinish', challenge);
         const device = await deviceProof(stored, email, challenge.attemptToken);
         // A lock here has already dropped the export key; do not create a session for it.
         if (epoch !== loginEpoch) throw new Error('Your account was locked. Please sign in again.');
@@ -1124,11 +1130,17 @@ export function createAuthClient(
             let over = false;
             let timer: ReturnType<typeof setTimeout> | undefined;
             const run = (async () => {
-                const start = await rpc('reauthStart', { password });
-                const challenge = await reauth(start);
-                if (over) throw new Error('This took too long. Please try again.');
-                const finish = await rpc('reauthFinish', challenge);
-                return { attemptToken: challenge.attemptToken, ...finish };
+                const { result } = await withTypedPassword(password, async (typed) => {
+                    // Between a wrong password and its second try: given up on, or locked.
+                    if (over) throw new Error('This took too long. Please try again.');
+                    if (asked !== epoch) throw lockedSince();
+                    const start = await rpc('reauthStart', { password: typed });
+                    const challenge = await reauth(start);
+                    if (over) throw new Error('This took too long. Please try again.');
+                    const finish = await rpc('reauthFinish', challenge);
+                    return { attemptToken: challenge.attemptToken, ...finish };
+                });
+                return result;
             })();
             // Rejects only after it was given up on, when nobody is waiting for it any more.
             run.catch(() => {});
@@ -1305,9 +1317,14 @@ export function createAuthClient(
         enrollment: (purpose: 'register' | 'recover' = 'register') => api.enrollment(purpose),
         deleteAccount: (password: string, twoStep?: StepInput) =>
             exclusive(async () => {
-                const start = await own('loginStart', { password });
-                const challenge = await api.deleteStart(start);
-                const finish = await own('loginFinish', challenge);
+                const asked = epoch;
+                const { result } = await withTypedPassword(password, async (typed) => {
+                    if (asked !== epoch) throw lockedSince();
+                    const start = await own('loginStart', { password: typed });
+                    const answer = await api.deleteStart(start);
+                    return { challenge: answer, finish: await own('loginFinish', answer) };
+                });
+                const { challenge, finish } = result;
                 const reply = await api.deleteFinish({
                     attemptToken: challenge.attemptToken,
                     ...finish,
@@ -1456,12 +1473,23 @@ export function createAuthClient(
              */
             exclusive(async () => {
                 lock();
-                const start = await own('securityStart', { action, password, newPassword });
-                const challenge = await api.securityStart({ action, ...start });
-                if (challenge.userId !== user.id || challenge.action !== action)
-                    throw new Error('Your account changed. Sign in again.');
                 const changeEpoch = epoch;
-                const finish = await own('securityFinish', challenge);
+                // `opened`: what this account's password turned out to be, for the sign-in after a
+                // rotation, which keeps it.
+                const { opened, result } = await withTypedPassword(password, async (typed) => {
+                    if (epoch !== changeEpoch)
+                        throw new Error('Your account was locked. Please try again.');
+                    const start = await own('securityStart', {
+                        action,
+                        password: typed,
+                        newPassword,
+                    });
+                    const answer = await api.securityStart({ action, ...start });
+                    if (answer.userId !== user.id || answer.action !== action)
+                        throw new Error('Your account changed. Sign in again.');
+                    return { challenge: answer, finish: await own('securityFinish', answer) };
+                });
+                const { challenge, finish } = result;
                 // A rotation's new words, out of the worker before anything is sent.
                 const fresh =
                     action === 'password' ? null : (await own('recoveredPhrase', {})).phrase;
@@ -1531,7 +1559,7 @@ export function createAuthClient(
                 try {
                     await login(
                         user.email,
-                        action === 'password' ? (newPassword ?? password) : password,
+                        action === 'password' ? (newPassword ?? opened) : opened,
                         {},
                         fresh && finish.recovery
                             ? {

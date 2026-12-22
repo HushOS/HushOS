@@ -7,6 +7,13 @@ export class CryptoError extends Error {
 }
 
 /*
+ * Marks an error that says the password itself is wrong: found here, by the exchange's own check,
+ * whatever its words. The client's second try (packages/auth/src/typed-password.ts) goes by it.
+ */
+export const wrongPassword = <E extends CryptoError>(error: E) =>
+    Object.assign(error, { wrongPassword: true as const });
+
+/*
  * An envelope that fails its authentication under the key it should open with: damaged, or sealed
  * with another key, or bytes its key opens to nonsense. Trying again changes nothing, unlike a key not held yet or a format not read.
  */

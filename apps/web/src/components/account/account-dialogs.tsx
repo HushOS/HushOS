@@ -183,7 +183,6 @@ export function ChangePasswordDialog({
                 label="Current password"
                 type="password"
                 autoComplete="current-password"
-                maxLength={PASSWORD_MAX_LENGTH}
                 value={current}
                 disabled={pending}
                 onChange={(event) => setCurrent(event.target.value)}
@@ -447,7 +446,6 @@ export function NewKeyDialog({
                 label="Password"
                 type="password"
                 autoComplete="current-password"
-                maxLength={PASSWORD_MAX_LENGTH}
                 value={password}
                 disabled={pending}
                 onChange={(event) => setPassword(event.target.value)}
@@ -540,7 +538,6 @@ export function DeleteAccountDialog({
                 label="Password"
                 type="password"
                 autoComplete="current-password"
-                maxLength={PASSWORD_MAX_LENGTH}
                 value={password}
                 disabled={pending}
                 onChange={(event) => setPassword(event.target.value)}
