@@ -1,0 +1,73 @@
+apps/web/src/lib/api.server.ts
+  s_4677cab5ae2f49::t_6dc69339f42633 111-113,121,125
+apps/web/src/lib/api/auth-responses.server.ts
+  s_4677cab5ae2f49::t_e715e547655ae2 91,116-140,143-147,644,650-651
+apps/web/src/lib/api/auth.server.ts
+  s_4677cab5ae2f49::t_b7fc17f49810c2 21,402,750-764,771-775
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_7c6f0ad303c53b 116,653-655
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_926763a0cdc782 1161-1174
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_e85c1369caf900 634-648,651-652,661,664
+packages/auth/src/limits.test.ts
+  s_4677cab5ae2f49::t_d7669be092dd61 1,11-12
+packages/auth/src/limits.ts
+  s_4677cab5ae2f49::t_dce56d83144a35 3-5,8
+packages/auth/src/server.identity-v3.test.ts
+  s_4677cab5ae2f49::t_f5811866b2b246 1-190
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_26b46b0c46a25a 9,23,489,526,831-833,835,837,898,901-903,927-968,979,982-986,992-996,1122-1131,1133-1159,1161-1165,1178-1181,1188-1191,2127-2128,2131,2147,2157-2162,2164-2165,2171-2172,2214-2216,2219-2220,2222,2224,2226-2227,2229,2234-2241,2394,2408,2469-2471,2474-2476,2561,2563-2564
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_acabb4ff9faa2d 21,40
+packages/db/drizzle/20261222202338_identity_v3/migration.sql
+  s_4677cab5ae2f49::t_b3e3e1225a55de 1-16
+packages/db/drizzle/20261222202338_identity_v3/snapshot.json
+  s_4677cab5ae2f49::t_f5ccc6b56e73d0 1-241
+packages/db/src/auth.test.ts
+  s_4677cab5ae2f49::t_a26bf8bcaccbb3 655,758-763,765,773-776
+packages/db/src/auth.v3.test.ts
+  s_4677cab5ae2f49::t_6263f424df4b33 1-309
+packages/db/src/schema/auth.ts
+  s_4677cab5ae2f49::t_cc9a544179c50a 423-425,436-437,448,452,456,505-509,526,530,534,538,542
+packages/db/src/sizes.test.ts
+  s_4677cab5ae2f49::t_b2825d0959d39e 20-23,30,33,35,38,41,43-51
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_63472e5ec985bd 160-162
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_24e0cd013c9989 38,120-122,371-376
+packages/env/package.json
+  s_4677cab5ae2f49::t_80eddd155e9236 17
+packages/env/src/identity-v3.ts
+  s_4677cab5ae2f49::t_75edf24077ad66 1-15
+packages/logging/src/privacy.ts
+  s_4677cab5ae2f49::t_dce7e638279cfd 113
+apps/web/src/lib/api/auth-responses.test.ts
+  s_6d2ca79e9688f0::t_5827c20a688ec2 124-143,354,380-397,1002-1009,1044-1058,1170,1297
+packages/db/src/auth.ts
+  s_6d2ca79e9688f0::t_916c9670b445bb 18-25,55,1885-1905,1941-1944,1947,1957-1958,1961-1964,1966-1979,1994-1995,2006-2010,2017,2020,2038-2039,2065-2077,2079-2198,2200-2201,2203-2210,2212-2223,2225,2333,2384-2399,2412
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f40b4ff0636550aac3e85a18a0c31968274eca09",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_6d2ca79e9688f0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a400d9ad64d5966b3",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
