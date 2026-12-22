@@ -554,12 +554,7 @@ async function keepState(
             ),
         );
         const membership = active ? 'member' : 'removed';
-        return sealState(
-            ctx,
-            groupId,
-            { membership, trust: 'ok', leaving: false, folders },
-            keys,
-        );
+        return sealState(ctx, groupId, { membership, trust: 'ok', leaving: false, folders }, keys);
     });
     // Tried again at the next check while any of it is left.
     await forgetRetired(ctx, groupId).catch(() => {});

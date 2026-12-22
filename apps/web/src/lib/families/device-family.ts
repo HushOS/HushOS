@@ -23,7 +23,7 @@ import { settingsSeen } from '@/lib/trust/rollback-marks';
  * again.
  *
  * It ends with that check: whatever this device doesn't keep on being shown by it goes at once, and
- * a folder the check accepted once its own client has the folder open (`deviceFolderDone`). A check
+ * a folder the check accepted once its own client has it open (openArea in lib/families/spaces.ts). A check
  * that got no answer changes nothing. What can't be read, for any reason, isn't drawn: the pages
  * wait for the server, as they do without a copy.
  */
@@ -57,11 +57,7 @@ export async function drawFromDevice(userId: string) {
                 userId,
                 groupId,
                 family: opened.areas[0]!.family,
-                folders: drawn.map(({ workspaceId, rootId, name }) => ({
-                    workspaceId,
-                    rootId,
-                    name,
-                })),
+                folders: drawn.map(({ client, ...folder }) => ({ ...folder, holds: client.knows })),
             });
             return;
         }
@@ -75,7 +71,10 @@ async function folderFrom(rpc: Rpc, groupId: string, workspaceId: string) {
     const rows = await createIndexedDbMirror(AREA_MIRROR_PREFIX + workspaceId)
         .confirmed(workspaceId)
         .catch(() => null);
-    if (!rows) return null;
+    if (!rows) {
+        close(rpc, groupId, workspaceId);
+        return null;
+    }
     const reader = createDeviceReader(
         workspaceId,
         rows,
@@ -84,7 +83,11 @@ async function folderFrom(rpc: Rpc, groupId: string, workspaceId: string) {
         FAMILY_BEING_CHECKED,
     );
     const top = await reader.top().catch(() => null);
-    if (!top) return null;
+    if (!top) {
+        reader.close();
+        close(rpc, groupId, workspaceId);
+        return null;
+    }
     const client = Object.assign(Object.create(reader) as typeof reader, {
         // However it is let go of (lib/drive/space-registry.ts), its key and its name go too.
         close() {
@@ -103,9 +106,6 @@ function close(rpc: Rpc, groupId: string, workspaceId?: string) {
     // `rpc` throws at once, not later, when the account is locked.
     void (async () => rpc('groupCloseDevice', { groupId, workspaceId }))().catch(() => {});
 }
-
-/* The folder's own client has it open, from what the server confirmed. */
-export const deviceFolderDone = dropDeviceSpace;
 
 onFamilySynced((groupId, result) => {
     const shown = deviceFamily();

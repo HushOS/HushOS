@@ -22,6 +22,7 @@ import { asFirstUse } from '@/lib/groups/family-checks';
 import {
     driveClient,
     driveKeys,
+    dropDeviceSpace,
     familyChecked,
     familyFoldersChanged,
     familyFoldersOpening,
@@ -37,6 +38,7 @@ import { FOLDER_GONE } from '@/lib/drive/space-registry';
 import { driveApi, writeGate } from '@/lib/drive/drive-api';
 import { familyContext, type FamilyDetail } from '@/lib/families/families';
 import { checkingFamily, familySynced, onFamilySynced } from '@/lib/families/families-keys';
+import type { DeviceFamily } from '@/lib/families/device-family-state';
 import { familyIndexed, forgetFamilyIndex } from '@/lib/families/family-index-state';
 import { countFinishedRotation } from '@/lib/drive/rotation';
 import { unopenedWords, type UnopenedWords } from '@/lib/drive/unopened-items';
@@ -73,7 +75,7 @@ import {
     type WalkTarget,
 } from '@/lib/groups/walks';
 import { followOnce } from '@/lib/families/area-follow';
-import { deviceFolderDone } from '@/lib/families/device-family';
+
 import { groupWriters } from '@/lib/groups/writers';
 
 /*
@@ -248,7 +250,7 @@ export async function openArea(userId: string, groupId: string, state: AreaState
     void client
         .buildCatalogue(state.workspaceId)
         .then(() => {
-            if (client.catalogueState.phase === 'ready') deviceFolderDone(state.workspaceId);
+            if (client.catalogueState.phase === 'ready') dropDeviceSpace(state.workspaceId);
         })
         .catch(() => {});
     void restoreTransfers(state.workspaceId);
@@ -844,6 +846,11 @@ export type FamilySpace = {
     mayShare: boolean;
     unknownPolicies: boolean;
     recheck: () => void;
+    /*
+     * The family as this device last kept it, while its check has not answered: its folders are
+     * drawn from that, and `areas` is empty. Null once the check is accepted.
+     */
+    device: DeviceFamily | null;
 };
 const FamilySpaceContext = createContext<FamilySpace | null>(null);
 export const FamilySpaceProvider = FamilySpaceContext.Provider;

@@ -27,8 +27,7 @@ export const FAMILY_NOT_ACCEPTED =
     'HushOS couldn’t check this family, so nothing here can be changed. Open the family again.';
 
 /* A family folder only drawn from the device so far: nothing in it is changed until its family's check answers. */
-export const FAMILY_BEING_CHECKED =
-    'HushOS is still checking this family. Try again in a moment.';
+export const FAMILY_BEING_CHECKED = 'HushOS is still checking this family. Try again in a moment.';
 
 type Forgetter = (workspaceId: string, knows: (nodeId: string) => boolean) => void;
 type Entry<C> = {

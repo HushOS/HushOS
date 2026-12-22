@@ -274,7 +274,11 @@ export function createIndexedDbGroupStore(
                 tx.objectStore('chains').getAll(),
             ]);
             await tx.done;
-            return keptIn(userId, states.map((row) => stateIn(row)!), chains);
+            return keptIn(
+                userId,
+                states.map((row) => stateIn(row)!),
+                chains,
+            );
         },
         async forgetGroup(userId, groupId) {
             const db = await open();
