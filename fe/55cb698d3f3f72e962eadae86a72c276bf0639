@@ -1,0 +1,33 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Kept.kt
+  s_4677cab5ae2f49::t_a9168f89db8ee3 308-311,612,630-631,636-637,647-652,663-664,666,668,670,679-680,687-696,709-712
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/KeptFamilyTest.kt
+  s_4677cab5ae2f49::t_f61cd3f37b5c54 12,171-221
+  s_4677cab5ae2f49::t_8e9ecfa58ea02a 222
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_205d255e0bf098 600,609
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Rotation.kt
+  s_4677cab5ae2f49::t_cda0fb0535f806 540,575,592
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/KeptTest.kt
+  s_4677cab5ae2f49::t_7fdc1ac5363efe 17,242-243,491-513,618-634,722-735,824-826,828-829
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_ac484c93a38a69 479-480,1485-1486,2869,2871-2872,2875-2881,2902-2904,3681,3687-3693,3695,3700,3704
+apps/android/app/src/test/kotlin/com/hushos/app/data/KeptShelf.kt
+  s_4677cab5ae2f49::t_f3bce5b01cf413 30-31,77-78,161-171
+  s_4677cab5ae2f49::t_755ab65163d2b4 172-173
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fe55cb698d3f3f72e962eadae86a72c276bf0639",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
