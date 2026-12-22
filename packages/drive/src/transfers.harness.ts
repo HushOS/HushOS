@@ -685,7 +685,10 @@ export function harness(
     };
     return {
         manager,
-        api: api as Pick<DriveApi, 'beginUpload' | 'uploadState' | 'completeUpload'>,
+        api: api as Pick<
+            DriveApi,
+            'allocateEpochs' | 'beginUpload' | 'uploadState' | 'completeUpload'
+        >,
         calls,
         signed,
         givenEpochs,

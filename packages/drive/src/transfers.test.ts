@@ -4258,3 +4258,70 @@ describe('produced results', () => {
         expect(refused.item(other!).status).toBe('failed');
     });
 });
+
+/*
+ * Key epochs are drawn ahead, a range for every file waiting. Those drawn before a key change are
+ * let go: a file made with one inside a folder the change has reached would have its next version
+ * wait until all of it is over.
+ */
+describe('key epochs drawn ahead', () => {
+    const two = () => [fakeFile(CHUNK, 'a.bin'), fakeFile(CHUNK, 'b.bin')];
+
+    test('are not used once a key change is heard of', async () => {
+        let begun!: () => void;
+        const first = new Promise<void>((resolve) => (begun = resolve));
+        const h = harness({ slots: 1, completeHold: () => first });
+        h.manager.enqueue(two().map((file) => ({ file, parent: node('root', null) })));
+        await settle(1_000);
+        expect(h.server.epochs).toEqual([2]);
+        const [used] = h.givenEpochs;
+        h.manager.dropEpochs('ws');
+        begun();
+        await settle(3_000);
+        expect(h.givenEpochs).toEqual([used, used! + 2]);
+    });
+
+    test('are not used when they arrive after it', async () => {
+        const h = harness();
+        const allocate = h.api.allocateEpochs.bind(h.api);
+        let arrive!: () => void;
+        const late = new Promise<void>((resolve) => (arrive = resolve));
+        const drawn: number[] = [];
+        h.api.allocateEpochs = (async (ws, count) => {
+            const range = await allocate(ws, count);
+            drawn.push(range.from);
+            if (drawn.length === 1) await late;
+            return range;
+        }) as typeof allocate;
+        h.manager.enqueue([{ file: fakeFile(CHUNK), parent: node('root', null) }]);
+        await settle(1_000);
+        h.manager.dropEpochs('ws');
+        arrive();
+        await settle(3_000);
+        expect(drawn).toHaveLength(2);
+        expect(h.givenEpochs).toEqual([drawn[1]]);
+    });
+
+    test('are drawn again, once, when the server refuses files of a range for a key change', async () => {
+        const h = harness({ keyChangePause: async () => {} });
+        const begin = h.api.beginUpload.bind(h.api);
+        let refused = 0;
+        h.api.beginUpload = (async (...args: Parameters<typeof begin>) => {
+            const turn = refused++;
+            // The second hears later, once the first has had a new range drawn.
+            if (turn === 1) await new Promise((resolve) => setTimeout(resolve, 500));
+            if (turn < 2) throw new DriveApiError('Keys are being changed.', 'rotating', 409);
+            return begin(...args);
+        }) as typeof begin;
+        // Two go at once and are refused; the range drawn for them has epochs left for the others.
+        const files = ['a', 'b', 'c', 'd', 'e'].map((name) => fakeFile(CHUNK, name));
+        const ids = h.manager.enqueue(files.map((file) => ({ file, parent: node('root', null) })));
+        await settle(8_000);
+        expect(ids.map((id) => h.item(id).status)).toEqual(files.map(() => 'done'));
+        const [a, b, ...after] = h.givenEpochs;
+        expect(Math.min(...after)).toBeGreaterThanOrEqual(a! + files.length);
+        expect(b).toBe(a! + 1);
+        // The second refusal is of the first range as well: the new one is kept.
+        expect(h.server.epochs).toHaveLength(2);
+    });
+});
