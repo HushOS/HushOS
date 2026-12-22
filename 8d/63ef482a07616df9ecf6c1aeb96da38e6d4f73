@@ -1,0 +1,25 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_37b69c15276de7 862,1129
+.github/workflows/ci.yml
+  s_4677cab5ae2f49::t_f77c231a23cf22 63,108-133,146,148,154-156,159,167,190-191,217-219,225-226,523-578,1233
+  s_4677cab5ae2f49::t_0c00d5d2fb6b82 579-614
+  s_4677cab5ae2f49::t_21bcb3c9e2dca3 615
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_8e2675364ee3fe 683,798
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8d63ef482a07616df9ecf6c1aeb96da38e6d4f73",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
