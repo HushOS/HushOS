@@ -137,13 +137,16 @@ public enum Devices {
     }
 
     /*
-     * Returns when `password` is that of `owner`'s account; a wrong one throws. The exchange proves it on this phone (the core opens
-     * the server's reply only with the right password), so nothing is finished or changed there.
+     * Returns when `password` is that of `owner`'s account; a wrong one throws. Finished with the server, which counts an exchange
+     * that never is as a wrong password and warns the account's owner. A server from before that route (404) is left as it was
+     * then: the exchange has already proved the password on this phone. `proof`: as `removeOthers`.
      */
-    static func checkPassword(_ password: String, as owner: SharedKeychain.Session) async throws {
+    static func checkPassword(_ password: String, as owner: SharedKeychain.Session, proof: (@Sendable (String) async throws -> [String: Any])? = nil) async throws {
         try await PasswordTurn.take(session: { owner })
         defer { PasswordTurn.shared.leaveSoon() }
-        _ = try await passwordProof(password, as: owner)
+        let proven = if let proof { try await proof(password) } else { try await passwordProof(password, as: owner) }
+        let reply = try await Auth.request("/api/auth/recovery-key", method: "POST", body: proven, as: owner)
+        if reply.status != 404, let refusal = Auth.refusal(reply, whole: false, lost: StepWords.lostChange) { throw refusal }
     }
 
     /* Signs another device out at once; the server refuses this phone (sign out instead). */
