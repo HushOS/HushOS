@@ -2095,7 +2095,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (vault !== asked) return null
         val (shares, links) = mine
         val access = accessOf(shares, links, now)
-        return access to SharingRefresh.listing(shares.map { (share, _) -> share.id to share.role }, links.map { (link, _) -> link.id })
+        // With its password and its end: By me says both, so a link given another end is a changed list.
+        return access to SharingRefresh.listing(shares.map { (share, _) -> share.id to share.role }, links.map { (link, _) -> "${link.id} ${link.hasPassword} ${link.expiresAt}" })
     }
 
     private suspend fun loadAccess() {
