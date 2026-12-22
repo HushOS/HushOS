@@ -21,6 +21,7 @@ import com.hushos.app.data.vault.familyGuardKept
 import com.hushos.app.data.vault.forgetFamilyCopies
 import com.hushos.app.data.families.FamilyUploads
 import com.hushos.app.data.transfers.Reservations
+import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.transfers.WriteBacks
 import androidx.work.Configuration
@@ -68,6 +69,8 @@ class ProviderFamiliesTest {
 
     @Before
     fun signIn() {
+        // A completion whose answer is lost is asked for again at once here: how long it waits is UploadFinishTest's.
+        Resumable.pause = {}
         FamilyFixture.signIn(server, "provider-families-test")
         family = FamilyFixture(server)
         family.storePin(family.pin(listOf(family.r1, family.r2)))
@@ -76,6 +79,7 @@ class ProviderFamiliesTest {
 
     @After
     fun close() {
+        Resumable.pause = Thread::sleep
         WriteBacks.afterContent = null
         WriteBacks.beforeSlotId = null
         WriteBacks.fault = null
