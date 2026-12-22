@@ -624,11 +624,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
         const val OWN_DRIVE_EPOCH: ULong = 1uL
     }
 
+    /* Tests: each time the index of where rows sit is written. */
+    internal var indexWritten: (() -> Unit)? = null
+
     /* Written only while the account it is of is still on the phone, as the mirror is: a wipe deletes it after or not at all. */
     private fun saveIndex() {
         val json = JSONObject()
         for ((k, v) in parents) json.put(k, v)
         runCatching { Reservations.whileAccount(ledgerGeneration) { indexFile.writeText(json.toString()) } }
+        indexWritten?.invoke()
     }
 
     /* Ids no longer this device's to remember where they sit (a family folder forgotten): out of the index on disk too. */
@@ -2794,9 +2798,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
             if (node.parentId == null || node.trashedAt != null || (!node.isFolder && node.currentVersion == null)) { latest.remove(node.id); continue }
             latest[node.id] = node
         }
+        // The index is one file, written whole: once for them all, not once a row.
+        rememberParents(latest.values.mapNotNull { node -> node.parentId?.takeIf { parents[node.id] != it }?.let { node.id to it } }.toMap())
         val items = ArrayList<Opened>()
         for (node in latest.values) {
-            node.parentId?.let { rememberParent(node.id, it) }
+            // Held as of this change or a later one, as the listing of an earlier row's folder leaves it: not read again. Forgotten
+            // and resolved, every file of a folder listed the whole folder once more.
+            val held = nodes.row(node.workspaceId, node.id)
+            val (at, said) = held?.node?.changeSeq to node.changeSeq
+            if (held != null && held.node.trashedAt == null && at != null && said != null && at >= said) { items.add(held); continue }
             forget(node.workspaceId, node.id)
             runCatching { resolve(node.id) }.onSuccess { items.add(it) }
         }

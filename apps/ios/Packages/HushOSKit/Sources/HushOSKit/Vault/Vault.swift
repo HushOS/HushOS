@@ -533,6 +533,20 @@ public actor Vault {
         saveIndex()
     }
 
+    /*
+     * Many at once, the index written once. It is one file, read and written whole under a lock the app shares with Files: a
+     * row at a time, a first load of 10,000 items wrote it 10,000 times.
+     */
+    func rememberParents(_ nodes: some Sequence<NodeView>) {
+        var changed = false
+        for node in nodes {
+            guard let parent = node.parentId, parents[node.id] != parent else { continue }
+            seen(node.id, in: parent)
+            changed = true
+        }
+        if changed { saveIndex() }
+    }
+
     func unlockAccount() throws -> Data {
         if let accountKey { return accountKey }
         guard let device = try SharedKeychain.device?.open() else { throw DriveAPIError.notAuthenticated(session: api.session.tag) }
@@ -1559,11 +1573,17 @@ public actor Vault {
             }
             latest[node.id] = node
         }
+        rememberParents(latest.values)
         var items: [Opened] = []
         for node in latest.values {
-            // Out while an earlier row was resolved: nothing more is remembered or asked.
+            // Out while an earlier row was resolved: nothing more is asked.
             try refuseEndedSession()
-            if let parent = node.parentId { rememberParent(node.id, parent: parent) }
+            // Held as of this change or a later one, as the listing of an earlier row's folder leaves it: not read again. Forgotten
+            // and resolved, every file of a folder listed the whole folder once more.
+            if let held = opened[node.ref], held.node.trashedAt == nil, let at = held.node.changeSeq, let said = node.changeSeq, at >= said {
+                items.append(held)
+                continue
+            }
             forget(node.id)
             do { items.append(try await resolve(node.id)) } catch {
                 // A row that doesn't open is left out; the session's end, or the read given up, ends the read, never a

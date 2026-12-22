@@ -978,6 +978,71 @@ extension OnFakeDrive {
         }
     }
 
+    /* An index of where rows sit, of a test's own, and each write of it. */
+    static func newIndex() -> (index: ParentIndex, writes: HookLog<Int>) {
+        let writes = HookLog<Int>()
+        var index = ParentIndex(file: FileManager.default.temporaryDirectory.appendingPathComponent("parents-\(UUID().uuidString).json"))
+        index.wrote = { writes.add(1) }
+        return (index, writes)
+    }
+
+    /*
+     * The first load files every row of the drive, and where each sits goes in one file, read and written whole. Fails if a row
+     * at a time is written: a drive of 10,000 items then writes a file of up to 10,000 lines 10,000 times before Files shows
+     * it. And if any row is left out: Files couldn't find it by its id alone in a process that just started.
+     */
+    @Test func aFirstLoadWritesWhereItsRowsSitOnce() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed, page: 100)
+        let (index, writes) = Self.newIndex()
+        await vault.adopt(index: index)
+        #expect(await vault.buildCatalogue())
+        #expect(index.read() == [server.a: server.root, server.b: server.root, server.f: server.a, server.g: server.b])
+        #expect(writes.all.count == 1, "\(writes.all.count) writes")
+    }
+
+    /*
+     * Recent before the catalogue is built: five items changed, in three folders. Fails if a folder is listed again for each
+     * item in it (a folder of 10,000 is many pages, once for every one of its files that changed), or if the file of where
+     * rows sit is written for each.
+     */
+    @Test func recentOnAFirstLoadListsEachFolderOnce() async throws {
+        let feed = try FeedServer(sibling: true)
+        let server = feed.drive
+        // The listings number rows as the feed does, as the server's do.
+        for (id, seq) in [(server.root, 1), (server.a, 2), (server.b, 3), (server.f, 5), (server.g, 6), (server.f2, 7)] {
+            server.nodes[id] = server.nodes[id]!.sequenced(seq)
+        }
+        let vault = try await vault(feed)
+        let (index, writes) = Self.newIndex()
+        await vault.adopt(index: index)
+        let listings = HookLog<Int>()
+        await vault.listingPage { listings.add(1) }
+        let recents = try await vault.recents()
+        #expect(Set(recents.latest.map(\.id)) == [server.a, server.b, server.f, server.f2, server.g])
+        #expect(listings.all.count <= 3, "\(listings.all.count) listings of three folders")
+        #expect(writes.all.count == 1, "\(writes.all.count) writes")
+        #expect(index.read()[server.f2] == server.a)
+    }
+
+    /*
+     * A file held from an earlier listing changes elsewhere. Fails if Recent answers with the row held because there is one:
+     * its old name, and its old place in the list.
+     */
+    @Test func recentReadsARowAgainThatChangedSinceItWasHeld() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        server.nodes[server.f] = server.nodes[server.f]!.sequenced(5)
+        let vault = try await vault(feed)
+        _ = try await vault.listChildren(of: server.a)
+        #expect(await vault.item(server.f)?.node.changeSeq == 5)
+        server.nodes[server.f] = server.nodes[server.f]!.sequenced(9)
+        feed.show(server.f, at: 9)
+        let recents = try await vault.recents()
+        #expect(recents.latest.first { $0.id == server.f }?.node.changeSeq == 9)
+    }
+
     /*
      * A folder's only page is on its way when Files hears a 401 (the session suspended). What it brings is neither opened nor
      * indexed, and the listing is refused as the session's end. Fails if a page that landed after the session went out is
