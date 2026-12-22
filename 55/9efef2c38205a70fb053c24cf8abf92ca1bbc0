@@ -1,0 +1,23 @@
+.github/probe-list-families.py
+  s_f39e005de394a4::t_b01183564b212b 1-47
+.github/probe.py
+  s_f39e005de394a4::t_a061d985295c62 1-37
+.github/workflows/probe-families.yml
+  s_f39e005de394a4::t_5d50759a78da8c 1-81
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "559efef2c38205a70fb053c24cf8abf92ca1bbc0",
+  "prompts": {},
+  "sessions": {
+    "s_f39e005de394a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a47a9fdd59ac76dc5",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
