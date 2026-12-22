@@ -861,7 +861,7 @@ export type ShareView = {
 export type ServedIdentity = {
     /* The identity's generation: a succession raises it, and a contact asks for the chain from a pin's. */
     keyVersion: number;
-    identityVersion: 1 | 2;
+    identityVersion: 1 | 2 | 3;
     encryptionPublicKey: string;
     signingPublicKey: string;
     mlDsaPublicKey: string | null;

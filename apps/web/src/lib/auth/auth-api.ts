@@ -3,6 +3,11 @@ import { NAMED_STEP_METHODS } from '@hushos/auth/client';
 import { apiClient, unwrap } from '@/lib/platform/api-client';
 
 const api = () => apiClient().auth;
+/*
+ * The server can hold identities of version 3 and their links (docs/identity-v3-design.md 2); this app
+ * reads version 2. They pass through here as they come, and are refused where a key is opened or checked.
+ */
+type Read<Call extends keyof AuthApi> = ReturnType<AuthApi[Call]>;
 
 export const authApi: AuthApi = {
     requestEmail: (purpose, email, intent) =>
@@ -86,19 +91,22 @@ export const authApi: AuthApi = {
     confirmRecoveryBackup: (recoveryVersion) =>
         unwrap(api()['recovery-key'].confirm.post({ recoveryVersion })),
     storage: () => unwrap(api().storage.get()),
-    securityStart: (input) => unwrap(api().security.start.post(input)),
+    securityStart: (input) => unwrap(api().security.start.post(input)) as Read<'securityStart'>,
     securityFinish: (input) => unwrap(api().security.finish.post(input)),
     deleteStart: (input) => unwrap(api().delete.start.post(input)),
     deleteFinish: (input) => unwrap(api().delete.finish.post(input)),
     updateProfile: (name) => unwrap(api().profile.post({ name })),
-    identity: () => unwrap(api().identity.get()),
-    identityHistory: () => unwrap(api().identity.history.get()),
+    identity: () => unwrap(api().identity.get()) as Read<'identity'>,
+    identityHistory: () => unwrap(api().identity.history.get()) as Read<'identityHistory'>,
     succeedIdentity: (input) => unwrap(api().identity.succession.post(input)),
     backfillSuccessionConsent: (input) => unwrap(api().identity.succession.consent.post(input)),
     contactSuccession: (userId, from) =>
-        unwrap(api().contacts({ userId }).succession.get({ query: { from } })),
+        unwrap(
+            api().contacts({ userId }).succession.get({ query: { from } }),
+        ) as Read<'contactSuccession'>,
     saveSettingsKey: (input) => unwrap(api()['settings-key'].put(input)),
-    upgradeIdentity: (input) => unwrap(api().identity.upgrade.post(input)),
+    upgradeIdentity: (input) =>
+        unwrap(api().identity.upgrade.post(input)) as Read<'upgradeIdentity'>,
     lookupContact: (email) => unwrap(api().contacts.lookup.post({ email })),
     settings: () => unwrap(api().settings.get()),
     saveSettings: (input) => unwrap(api().settings.put(input)),
