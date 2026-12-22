@@ -28,6 +28,11 @@ pub mod area_ledger;
 #[path = "../../tests/common/device_records.rs"]
 pub mod device_records;
 
+/// The shared kept-key cases, judged as the case test does.
+#[allow(dead_code, clippy::all)]
+#[path = "../../tests/common/kept.rs"]
+pub mod kept;
+
 /// Join previews, typed-words checks and consent, run as the fixture tests run them.
 #[allow(dead_code, clippy::all)]
 #[path = "../../tests/common/join.rs"]

@@ -36,6 +36,7 @@ pub const TARGETS: &[&str] = &[
     "record_integrity",
     "origin_open",
     "area_ledger",
+    "kept",
 ];
 
 /// The verdict of `target` on `data`; `None` for a target this crate does not have.
@@ -57,6 +58,7 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "record_integrity" => with_json(data, record_integrity),
         "origin_open" => origin_open(data),
         "area_ledger" => with_json(data, area_ledger),
+        "kept" => with_json(data, kept),
         // Not in TARGETS: its twin is the web's archive reader, compared by
         // apps/web/src/lib/archives/differential.ts rather than packages/crypto.
         "archive" => archive(data),
@@ -1628,6 +1630,34 @@ pub fn area_ledger(value: &Value) -> Option<Value> {
     Some(ok(json!({ "outcomes": run.outcomes })))
 }
 
+/// A page of kept keys and names (`fixtures/kept-cases.md`), judged: the
+/// verdicts with every key each item had, and what a repair would write with.
+/// Invariants: a confirmed item has one key, its page is whole and no key was
+/// put back; what a repair puts back is one of the item's keys.
+pub fn kept(value: &Value) -> Option<Value> {
+    let judged = match crate::kept::judged(value)? {
+        Ok(judged) => judged,
+        Err(_) => return Some(refused()),
+    };
+    let page = &value["page"];
+    let mut written = crate::kept::written(&judged);
+    for (verdict, item) in written.as_array_mut()?.iter_mut().zip(page["items"].as_array()?) {
+        let id = verdict["id"].as_str()?.to_owned();
+        let keys = verdict["keys"].as_array()?.clone();
+        if verdict["do"] == "confirm" {
+            assert!(
+                keys.len() == 1 && page["cut"] == false && item["needsNewKeys"] == false,
+                "confirmed while another key may be needed"
+            );
+        }
+        let right = judged.right_key(&id).map_or(Value::Null, |key| json!(encoded(&key)));
+        assert!(right.is_null() || keys.contains(&right), "put back a key it never had");
+        verdict["right"] = right;
+        verdict["named"] = judged.name_of(id).map_or(Value::Null, |name| json!(name.name));
+    }
+    Some(ok(written))
+}
+
 /*
  * An outbox entry's JSON (`entry`, any value) read for the roster-call
  * family, kept under `id` (none: any), with the admin's pin of an admission's
@@ -2510,6 +2540,24 @@ fn listed_archive(data: &[u8], tar: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /* Every shared kept-key case through the target and its invariants, its verdicts as stated by hand. */
+    #[test]
+    fn the_kept_verdict_holds_to_every_case() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/kept-cases.json");
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let verdict = kept(case).expect("a case is the target's shape");
+            if case["expected"].is_null() {
+                assert_eq!(verdict, refused(), "{}", case["name"]);
+                continue;
+            }
+            for wanted in case["expected"].as_array().unwrap() {
+                let got = verdict["out"].as_array().unwrap().iter().find(|got| got["id"] == wanted["id"]);
+                assert_eq!(got.unwrap()["do"], wanted["do"], "{}", case["name"]);
+            }
+        }
+    }
 
     /* Every row of the editor's location table through the location verdict. */
     #[test]

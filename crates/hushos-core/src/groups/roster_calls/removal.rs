@@ -32,7 +32,7 @@ use crate::groups::family_shares::{
     CarryReason, CarryReport, EndedShare, FamilyListRead, FamilySharesMark, FAMILY_SHARES_DOCUMENT,
 };
 use crate::groups::rotation_records::{
-    carried_only, carry_items, rekey_node_records, reseal_grants, RotatedRecord, RotatingNode,
+    carried_only, carry_items, rekey_node_records, reseal_grants, OldKeys, RotatedRecord, RotatingNode,
 };
 use crate::NodeKind;
 
@@ -384,12 +384,18 @@ pub(super) fn rotation_wire(
     };
     let previous = NodeKeyContext { key_epoch: root.key_epoch, ..current.clone() };
     let key_envelope = node_wrap(current.clone(), keys.area.to_vec(), keys.root.to_vec())?;
-    let (metadata, versions) =
-        rekey_node_records(workspace_id, root, old, &keys.root, rotation.target_epoch, signing_seed)?;
+    let (metadata, versions) = rekey_node_records(
+        workspace_id,
+        root,
+        &OldKeys::only(old),
+        &keys.root,
+        rotation.target_epoch,
+        signing_seed,
+    )?;
     let grants = reseal_grants(
         workspace_id,
         root,
-        old,
+        &OldKeys::only(old),
         &keys.root,
         rotation.target_epoch,
         carry.granter_user_id,

@@ -41,6 +41,8 @@ object Problems {
                 error.status == 403 -> Problem("You can’t do that here", "You don’t have permission for this. Ask whoever shared it.")
                 // A key change hasn't reached the folder yet: nothing was changed elsewhere, and it passes by itself.
                 error.status == 409 && error.code == "rotating" -> Problem("Keys are being changed", KEY_CHANGE)
+                // Nothing changed meanwhile and trying again won't help: only the server knows who has to open it first.
+                error.status == 409 && error.code == "owner-first" && raw != null -> Problem("Not yet", raw)
                 error.status == 409 -> Problem("Something changed", "It was changed somewhere else in the meantime. Try again.")
                 error.status == 429 -> Problem("Too many tries", "Wait a moment, then try again.")
                 error.status >= 500 -> Problem("HushOS had a problem", SERVER)

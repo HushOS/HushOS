@@ -142,6 +142,7 @@ struct SearchView: View {
         } else {
             Button {
                 remember(query)
+                store.sawRestored(item)
                 Opener.open(item, store: store) { viewing = $0 }
             } label: { NodeRow(item: item, location: location) }
                 .buttonStyle(.plain)

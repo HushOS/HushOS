@@ -577,6 +577,8 @@ extension DriveStore {
         }
         // Every opened copy of the family's folders, those this session never listed included: never once this session ended.
         TemporaryCopies.forgetFamily(Array(areas), session: vault.copySession)
+        // And what was said of items put right in them.
+        forgetRestored(in: areas)
         // A listing of its folders that is out now never undoes this clear.
         familyListings.cleared(groupId)
         familyBook.moved(groupId)

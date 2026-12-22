@@ -13,6 +13,7 @@ import {
     groups,
     joinCheckCases,
     joinSessionScenarios,
+    keptCases,
     ledgerScenarios,
     repository,
     web,
@@ -842,6 +843,11 @@ export function documents(target: Target): Uint8Array[] {
         }
         case 'accept':
             return g.cases.map((k: Json) => json(k.input));
+        case 'kept':
+            // The input alone: its name and what it expects are the cases'.
+            return keptCases().map((k: Json) =>
+                json({ ...k, name: undefined, expected: undefined }),
+            );
         case 'area_ledger':
             // Each scenario's steps, and its first half: a walk or a write cut short.
             return ledgerScenarios().scenarios.flatMap((k: Json) => [
