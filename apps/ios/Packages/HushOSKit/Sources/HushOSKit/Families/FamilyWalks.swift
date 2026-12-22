@@ -210,8 +210,11 @@ extension Vault {
             let startMark = try sharesMarks.read(workspaceId)
             var carry: WalkCarry?
             var listReplaced = false
+            var spares = KeptSpares()
             while true {
                 try checkStop()
+                // Asked for by the last batch, for what it couldn't open: read in no turn, with none of its keys pending.
+                try await outsideWriteTurn { try await spares.load(self, in: workspaceId, root: rootId) }
                 // Let go of meanwhile (a refusal, a fork, a removal): stops here, never under keys it no longer holds.
                 _ = try familyTarget(workspaceId)
                 // The work from its start again: whether the list stands is asked again.
@@ -270,7 +273,7 @@ extension Vault {
                 var judged = false
                 let kept = try await FamilyLocks.keys.holding(workspaceId) {
                     try await sendBatch(sending, rootId: rootId, epoch: epoch, workspaceId: workspaceId, seed: seed, carry: carry.map { ($0.carry, walker!) },
-                                        totals: &totals, judged: &judged, notCarried: &notCarried, shared: &shared)
+                                        totals: &totals, judged: &judged, notCarried: &notCarried, shared: &shared, spares: &spares)
                 }
                 // A batch the server took that the carry judged: this device's mark moves on, and a list that didn't read is
                 // written again, empty, at the version served (its shares ended with the old key); its mark kept once that lands.
@@ -286,6 +289,11 @@ extension Vault {
                 }
                 done += kept.count
                 progress(done)
+                // What is kept is still to be read: the work starts over with it, and this page isn't counted as one nothing came of.
+                if spares.wanted, !spares.ready {
+                    cursor = WorkCursor()
+                    continue
+                }
                 if !cursor.next(applied: kept.count, of: work) { throw Self.stuck(shared: shared, notCarried: notCarried, waits: waits) }
             }
             return totals
@@ -385,6 +393,8 @@ extension Vault {
         try await keepMark(workspaceId, signed.mark)
     }
 
+    private static let notCarriedWords = "This item was added under a key the key change replaces"
+
     static func stuck(shared: Bool, notCarried: Bool, waits: Bool? = nil) -> WalkStopped {
         if let waits, !shared, !notCarried { return waits ? .listWaitsHere : .listWaits }
         if shared { return .shared }
@@ -399,7 +409,7 @@ extension Vault {
      */
     private func sendBatch(_ sending: [RotationWorkNode], rootId: String, epoch: UInt64, workspaceId: String, seed: Data,
                            carry: (FamilyCarry, IdentityKeys)?, totals: inout FamilyCarryTotals, judged: inout Bool,
-                           notCarried: inout Bool, shared: inout Bool) async throws -> Set<String> {
+                           notCarried: inout Bool, shared: inout Bool, spares: inout KeptSpares) async throws -> Set<String> {
         var made: [String] = []
         var kept: Set<String> = []
         var sent = false
@@ -415,6 +425,7 @@ extension Vault {
         for entry in sending {
             // Sealed in a format this app doesn't read: it waits, never sealed again as if it were this one.
             if (try? entry.node.checkEnvelopeSuite()) == nil { continue }
+            if entry.node.keyEpoch < epoch, entry.marked { continue }
             let rotated: RotatedNode
             do {
                 let node = Self.rotating(entry, rootId: rootId, epoch: epoch, workspaceId: workspaceId)
@@ -431,8 +442,27 @@ extension Vault {
                     rotated = try areaLedger.rotateNode(workspaceId: workspaceId, node: node, targetEpoch: epoch, signingSeed: seed)
                 }
             } catch let error as CoreError {
+                // Not broken before every key it and its folder have had was tried.
+                let node = Self.rotating(entry, rootId: rootId, epoch: epoch, workspaceId: workspaceId)
+                let judge = entry.shares.isEmpty && entry.links.isEmpty ? nil : carry?.0
+                if judge != nil || (entry.shares.isEmpty && entry.links.isEmpty), let kept = spares.all() {
+                    let walker = try await identityKeys()
+                    let opened = kept.first { kept in
+                        do { return try areaLedger.rotateNodeWithKept(workspaceId: workspaceId, node: node, targetEpoch: epoch, walker: walker, carry: judge, kept: kept) } catch {
+                            // Opened, and only by a key its folder once had: whoever had that could have put it there.
+                            if (error as? CoreError).map(FamilyWords.message(of:))?.hasPrefix(Self.notCarriedWords) == true { notCarried = true }
+                            throw error
+                        }
+                    }
+                    if let opened {
+                        if judge != nil { carried[entry.node.id.lowercased()] = opened }
+                        made.append(entry.node.id)
+                        batch.append(Self.wire(entry, opened.node, rootId: rootId, epoch: epoch))
+                        continue
+                    }
+                }
                 let message = FamilyWords.message(of: error)
-                if message.hasPrefix("This item was added under a key the key change replaces") { notCarried = true }
+                if message.hasPrefix(Self.notCarriedWords) { notCarried = true }
                 if message.hasPrefix("This item has shares or links") || message.hasPrefix("This item has a share or link") { shared = true }
                 // Its shares couldn't be judged (the folder's list older than this device has seen, or unchecked): it waits, said as shared.
                 if carry != nil, !entry.shares.isEmpty || !entry.links.isEmpty { shared = true }

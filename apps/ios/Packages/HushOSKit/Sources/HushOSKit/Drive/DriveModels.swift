@@ -58,6 +58,8 @@ public struct VersionView: Codable, Sendable, Equatable, Hashable {
     public var rekey: RekeyView? = nil
     /* Whether the store holds the version's bytes: `missing` when the server found them gone. */
     public var objectStatus: String? = nil
+    /* A key change took its envelope along as it was, since nothing opened it (absent otherwise). */
+    public var unopened: Bool? = nil
 }
 
 /*
@@ -103,6 +105,10 @@ public struct NodeView: Codable, Sendable, Equatable, Hashable {
     public var prevKeyEnvelope: String? = nil
     public var prevKeyEpoch: UInt64? = nil
     public var prevParentKeyEpoch: UInt64? = nil
+    /* A key change took the name along as it was, since nothing opened it; and one went by the item, since nothing opened its key
+       (docs/drive-design.md, "Items that don't open in a key change"). Absent otherwise. */
+    public var metadataUnopened: Bool? = nil
+    public var frozen: Bool? = nil
 
     public var isFolder: Bool { kind == "folder" }
 
@@ -221,6 +227,9 @@ public struct ChangeFeed: Codable, Sendable {
     public let resync: Bool
     public let nextCursor: Int
     public let hasMore: Bool
+    /* Something a move or a rename replaced waits for this account's device (Vault+Kept); from a server that keeps it, to a drive's owner or a family's manager. */
+    var kept: Bool? = nil
+    var head: Int? = nil
 }
 
 public struct ThumbnailUrls: Codable, Sendable {

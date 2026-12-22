@@ -227,6 +227,13 @@ public actor Vault {
     var rotationsOwed: RotationsOwed { owedStore ?? RotationsOwed(session: copySession) }
     /* A test's own place for them. */
     var owedStore: RotationsOwed?
+    /* What moves and renames replaced, still to be looked at (Vault+Kept): what each drive's feed said last, by lowercased workspace, and how far the passes are. */
+    var keptSaid: [String: KeptSaid] = [:]
+    var keptWalks: [String: KeptWalk] = [:]
+    var keptRunning: Set<String> = []
+    var keptLooks: KeptLooks { keptLooksStore ?? KeptLooks(session: copySession) }
+    /* A test's own place for them. */
+    var keptLooksStore: KeptLooks?
     /* What builds over a built catalogue found different, until a sync returns it (Vault+Catalogue `takeOwed`). */
     var catalogueOwed: Set<String> = []
     public var catalogueState: CatalogueState = .idle {

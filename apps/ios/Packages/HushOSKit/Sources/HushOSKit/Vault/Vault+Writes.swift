@@ -109,7 +109,7 @@ extension Vault {
     }
 
     /* The form a record written again in place is signed with: by the family's member list in a family folder, else the trust set. */
-    private func priorMetadata(of node: NodeView, family: Bool) async throws -> Integrity {
+    func priorMetadata(of node: NodeView, family: Bool) async throws -> Integrity {
         if family { return try await familyPrior(FamilySync.metadataRecord(of: node), in: node.workspaceId, copying: false) }
         return try await changeSigners().metadata(of: node)
     }
@@ -167,6 +167,54 @@ extension Vault {
 
     /* A node's record sealed again in place as `metadata`: the path a rename and a colour share. */
     private func reseal(_ item: Opened, _ metadata: NodeMetadata) async throws -> Opened {
+        do { return try await sealRecord(item, metadata) } catch DriveAPIError.stale {
+            // Moved or saved to since it was listed, its name the one this was made from: sent again over it as it is now. Not to be
+            // found (Files has no feed of its own), it goes naming no number: the server still refuses another name or key than
+            // this one's, and keeps what it replaces.
+            let now = try await readAgain(item.ref)
+            if let now, now.node.metadataVersion == item.node.metadataVersion, now.node.changeSeq != item.node.changeSeq { return try await sealRecord(now, metadata) }
+            return try await sealRecord(item, metadata, named: false)
+        }
+    }
+
+    /*
+     * The row `ref` names as the server has it now, wherever it went, after a `stale`: from the change feed of its drive, this
+     * account's own or a family's; in a share, its folder listed again. Nil when it isn't here any more.
+     */
+    private func readAgain(_ ref: NodeRef) async throws -> Opened? {
+        if isFamilyWorkspace(ref.workspaceId) {
+            try await outsideWriteTurn { await familyJudge?.recheck(ref.workspaceId) }
+            _ = try await pullArea(ref.workspaceId.lowercased())
+        } else if ref.workspaceId.lowercased() == workspace?.workspaceId.lowercased(), feedHasTree, mirror != nil {
+            catalogueCaughtUp = false
+            try await catchUpBeforeWriting()
+        } else if let folder = trustedRow(ref)?.node.parentId {
+            try await lookAgain(folder, in: ref.workspaceId)
+        }
+        return trustedRow(ref)
+    }
+
+    /*
+     * The change number a write may name for `node`, whose record `key` is for: only when this very row's envelope opens to that
+     * key. The one held answers for its whole epoch, and a key swapped in by someone's move has the epoch of the one it
+     * replaced, so a row read since can have another. Nil then, and what is replaced is kept for a look. Nil in someone's share:
+     * only a drive's own people are told what changed there, and the server refuses a number from anyone else.
+     */
+    func seen(_ node: NodeView, under key: Data?) -> Int? {
+        guard let changeSeq = node.changeSeq, changeSeq > 0 else { return nil }
+        if isFamilyWorkspace(node.workspaceId) {
+            guard let served = try? node.servedKey(), areaLedger.holdsKeyOf(workspaceId: node.workspaceId, node: served) else { return nil }
+            return changeSeq
+        }
+        guard node.workspaceId.lowercased() == workspace?.workspaceId.lowercased(), let key else { return nil }
+        let ctx = NodeKeyContext(workspaceId: node.workspaceId, nodeId: node.id, parentId: node.parentId ?? node.workspaceId,
+                                 parentKeyEpoch: node.parentKeyEpoch, keyEpoch: node.keyEpoch)
+        guard let under = try? parentKey(for: node), let envelope = try? base64urlDecode(value: node.keyEnvelope),
+              (try? nodeOpen(ctx: ctx, parentKey: under, keyEnvelope: envelope)) == key else { return nil }
+        return changeSeq
+    }
+
+    private func sealRecord(_ item: Opened, _ metadata: NodeMetadata, named: Bool = true) async throws -> Opened {
         let nodeId = item.id
         let family = try familyTarget(item.node.workspaceId)
         let key: Data
@@ -188,15 +236,19 @@ extension Vault {
         try sendingIntoFamily(item.node.workspaceId)
         let node = try await api.rename(
             nodeId: nodeId, workspaceId: item.node.workspaceId, metadataVersion: item.node.metadataVersion,
-            keyEpoch: item.node.keyEpoch, metadataEnvelope: base64urlEncode(bytes: sealed), metadataSignature: signature
+            keyEpoch: item.node.keyEpoch, metadataEnvelope: base64urlEncode(bytes: sealed), metadataSignature: signature,
+            changeSeq: named ? seen(item.node, under: key) : nil
         )
         guard node.id.lowercased() == nodeId.lowercased() else { throw DriveAPIError.server(500, "HushOS answered for a different item.") }
         return try adopt(node.keeping(item.node.currentVersion), nodeKey: key, metadata: metadata, in: item.node.workspaceId)
     }
 
-    private func rewrap(_ item: Opened, under parent: Opened) async throws -> DriveAPI.Rewrapped {
+    private func rewrap(_ item: Opened, under parent: Opened, named: Bool = true) async throws -> DriveAPI.Rewrapped {
         func wrapped(_ envelope: Data) -> DriveAPI.Rewrapped {
-            DriveAPI.Rewrapped(parentKeyEpoch: parent.node.keyEpoch, keyEnvelope: base64urlEncode(bytes: envelope), keyEpoch: item.node.keyEpoch)
+            // The key this row's own envelope holds, under another folder: the same key, and said so. Otherwise neither is.
+            let seen = named ? seen(item.node, under: nodeKey(of: item)) : nil
+            return DriveAPI.Rewrapped(parentKeyEpoch: parent.node.keyEpoch, keyEnvelope: base64urlEncode(bytes: envelope), keyEpoch: item.node.keyEpoch,
+                                      changeSeq: seen, sameKey: seen != nil)
         }
         // One drive only: the server moves within a workspace, and a key is wrapped under a parent of its own.
         guard item.node.workspaceId.lowercased() == parent.node.workspaceId.lowercased() else {
@@ -439,13 +491,20 @@ extension Vault {
             do { return try await moveOnce(nodeId, to: parentId) } catch DriveAPIError.stale {
                 // It, or the folder it goes to, got new keys since it was listed: both listed again, and wrapped once more, as an upload is.
                 let workspaceId = try await resolve(parentId).node.workspaceId
-                try await lookAgain(Set([parentId, try await resolve(nodeId).node.parentId].compactMap { $0 }), changedIn: workspaceId)
-                return try await moveOnce(nodeId, to: parentId)
+                let listed = try await resolve(nodeId)
+                let into = try await resolve(parentId)
+                // Refused here, before anything went (`rewrap`): a key change running on this phone, which the feed knows nothing of.
+                let sent = [listed, into].allSatisfy { row in nodeKey(of: row).map { row.node.opens(under: $0) } ?? false }
+                try await lookAgain(Set([parentId, listed.node.parentId].compactMap { $0 }), changedIn: workspaceId)
+                // Nothing in either folder says why: it went somewhere else meanwhile, and the feed says where.
+                if sent, trustedRow(listed.ref)?.node == listed.node, trustedRow(into.ref)?.node.keyEpoch == into.node.keyEpoch { _ = try await readAgain(listed.ref) }
+                // Still not as the server has it: it goes as a rename does then.
+                do { return try await moveOnce(nodeId, to: parentId) } catch DriveAPIError.stale { return try await moveOnce(nodeId, to: parentId, named: false) }
             }
         }
     }
 
-    private func moveOnce(_ nodeId: String, to parentId: String) async throws -> Opened {
+    private func moveOnce(_ nodeId: String, to parentId: String, named: Bool = true) async throws -> Opened {
         let item = try await resolve(nodeId)
         let parent = try await resolve(parentId)
         // Within one family folder through the ledger (see `rewrap`); across spaces `relocate` moves through uploads instead.
@@ -455,7 +514,7 @@ extension Vault {
         try sendingIntoFamily(item.node.workspaceId)
         try sendingIntoFamily(parent.node.workspaceId)
         let node = try await api.move(
-            nodeId: nodeId, workspaceId: item.node.workspaceId, parentId: parent.id, wrapped: try await rewrap(item, under: parent)
+            nodeId: nodeId, workspaceId: item.node.workspaceId, parentId: parent.id, wrapped: try await rewrap(item, under: parent, named: named)
         )
         return try adopt(node.keeping(item.node.currentVersion), nodeKey: key, metadata: item.metadata, in: item.node.workspaceId)
     }

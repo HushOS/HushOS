@@ -60,6 +60,8 @@ struct NodeRow: View {
             }
         }
         .frame(minHeight: Theme.row)
+        .onAppear { if access { store.rowsOnScreen.insert(item.ref) } }
+        .onDisappear { store.rowsOnScreen.remove(item.ref) }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected == true ? .isSelected : [])
@@ -103,6 +105,10 @@ struct NodeRow: View {
             lead = Text(location).foregroundStyle(muted)
         } else if access, let line = store.accessLine(for: item) {
             lead = AccessText.line(line.link ?? line.text, link: line.link != nil)
+        }
+        // Put right here after someone's move or rename: said first, in the words' own colour, until it is looked at.
+        if access, let restored = store.restoredLine(for: item) {
+            lead = Self.join([Text(restored).foregroundStyle(muted), lead].compactMap { $0 })
         }
         var when: Text?
         if note == nil, !item.isFolder, store.keepFailure(item) != nil {
@@ -252,7 +258,8 @@ struct NodeTile: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.name).font(Theme.Text.body).foregroundStyle(Alpine.ink).lineLimit(1)
                     HStack(spacing: 6) {
-                        line.font(Theme.Text.footnote).lineLimit(1)
+                        // What was restored is said whole, on as many lines as that takes.
+                        line.font(Theme.Text.footnote).lineLimit(store.restoredLine(for: item) == nil ? 1 : 4)
                         let tags = store.tagRegistry(of: item).tags(of: item.id)
                         if !tags.isEmpty {
                             HStack(spacing: 3) { ForEach(tags.prefix(3)) { tag in TagDot(tag: tag) } }
@@ -266,6 +273,8 @@ struct NodeTile: View {
                 }
             }
         }
+        .onAppear { store.rowsOnScreen.insert(item.ref) }
+        .onDisappear { store.rowsOnScreen.remove(item.ref) }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected == true ? .isSelected : [])
@@ -319,6 +328,7 @@ struct NodeTile: View {
         var parts: [Text] = []
         // The tile has no room for a button of its own; its Info explains the mark.
         if let provenance = store.provenance(of: item) { parts.append(UnverifiedText.text(provenance)) }
+        if let restored = store.restoredLine(for: item) { parts.append(Text(restored).foregroundStyle(muted)) }
         if let access = store.accessLine(for: item) {
             parts.append(AccessText.line(access.link ?? access.text, link: access.link != nil))
         }

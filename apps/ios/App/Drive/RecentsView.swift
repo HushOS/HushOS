@@ -276,7 +276,10 @@ struct HomeView: View {
                 .nodeActions(item, action: $action, store: store)
                 .itemRow(item: item)
         } else {
-            Button { Opener.open(item, store: store) { viewing = $0 } } label: {
+            Button {
+                store.sawRestored(item)
+                Opener.open(item, store: store) { viewing = $0 }
+            } label: {
                 NodeRow(item: item, note: away ? "Not on this phone" : nil, recent: true).opacity(away ? 0.5 : 1)
             }
             .buttonStyle(.plain)

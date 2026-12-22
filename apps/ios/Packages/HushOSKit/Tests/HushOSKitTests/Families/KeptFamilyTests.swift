@@ -1,0 +1,219 @@
+import Foundation
+import HushOSCore
+import Testing
+@testable import HushOSKit
+
+/*
+ * A family manager's phone and what the server kept of a family folder's items when someone else's move or rename replaced it
+ * (Vault+Kept): as in the owner's drive, with every key in the core's ledger. The family server keeps by KeptShelf's rules.
+ */
+extension OnFakeDrive {
+    @Suite struct KeptFamilyTests {
+        let clock = KeptTests.Clock()
+        /* The server refuses an item's key change as another one runs. */
+        let refuseRotation = Flag()
+        /* Pages are served with the top folder under a key other than the one the member list names. */
+        let otherTop = Flag()
+
+        final class Flag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var on = false
+            func set(_ value: Bool) { lock.withLock { on = value } }
+            var value: Bool { lock.withLock { on } }
+        }
+
+        struct Bench {
+            let family: FamilyFixture
+            let server: FamilyServer
+            let shelf: KeptShelf
+            let phone: FamilyFixture.Phone
+            let deep: NodeView
+        }
+
+        /* The family of the walk tests, its phone in and the folder's rows opened, and the server keeping from here on. */
+        func bench() async throws -> Bench {
+            let (family, server, deep) = try await FamilyWalkTests.walkable()
+            let shelf = KeptShelf()
+            let phone = try await family.phone(server)
+            guard case .accepted = await phone.sync.sync(family.summary) else { throw FamilyFailure(message: "not accepted") }
+            await phone.vault.writeDown(in: FileManager.default.temporaryDirectory.appendingPathComponent("kept-" + UUID().uuidString, isDirectory: true), clock: clock)
+            let me = family.member.userId
+            let refuseRotation = self.refuseRotation
+            let otherTop = self.otherTop
+            server.keptRoute = { [unowned server] method, rest, sent, query in
+                func asked(_ name: String) -> String? { query.first { $0.name == name }?.value }
+                return server.lock.withLock {
+                    switch (method, rest) {
+                    case ("GET", ["workspaces", family.workspaceId, "kept"]):
+                        if !server.rotations.runs.values.contains(where: { !$0.finished }) { server.tree.values.forEach(shelf.rekeyed) }
+                        var page = (try? shelf.page(of: server.tree, after: asked("after"), item: asked("item"))) ?? [:]
+                        if otherTop.value, var above = page["above"] as? [[String: Any]] {
+                            for (n, row) in above.enumerated() {
+                                guard var node = row["node"] as? [String: Any], node["id"] as? String == family.rootId,
+                                      let under = (node["parentKeyEpoch"] as? NSNumber)?.uint64Value, let epoch = (node["keyEpoch"] as? NSNumber)?.uint64Value,
+                                      let wrapped = try? nodeWrap(ctx: NodeKeyContext(workspaceId: family.workspaceId, nodeId: family.rootId, parentId: family.workspaceId,
+                                                                                      parentKeyEpoch: under, keyEpoch: epoch), parentKey: family.areaKey, nodeKey: try randomBytes(length: 32))
+                                else { continue }
+                                node["keyEnvelope"] = base64urlEncode(bytes: wrapped)
+                                above[n]["node"] = node
+                            }
+                            page["above"] = above
+                        }
+                        return (200, page)
+                    case ("POST", ["workspaces", family.workspaceId, "kept", "confirm"]):
+                        return (200, shelf.confirm(sent["items"] as? [[String: Any]] ?? [], of: server.tree))
+                    case ("POST", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "rotation" && refuseRotation.value:
+                        return (409, ["code": "rotating", "message": "Keys are being rotated for this folder."])
+                    case ("POST", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "rotation":
+                        let run = server.rotations.runs[rest[1]].flatMap { $0.finished ? nil : $0 }
+                            ?? RotationStub.Run(id: "kept", workspaceId: family.workspaceId, target: 200, applied: [])
+                        server.rotations.runs[rest[1]] = run
+                        return (200, ["rotation": ["nodeId": rest[1], "targetEpoch": run.target]])
+                    case ("POST", let rest) where rest.count == 3 && rest[0] == "nodes" && (rest[2] == "parent" || rest[2] == "metadata"):
+                        guard let old = server.tree[rest[1]] else { return nil }
+                        if let named = (sent["changeSeq"] as? NSNumber)?.intValue, named != old.changeSeq { return (409, ["code": "stale", "message": "This item changed."]) }
+                        let seen = sent["changeSeq"] != nil
+                        if rest[2] == "parent" {
+                            shelf.keepKey(old, by: me, owner: true, seen: seen, sameKey: sent["sameKey"] as? Bool == true, above: KeptShelf.ancestors(of: old.id, in: server.tree))
+                            server.change(old.id) { for name in ["parentId", "parentKeyEpoch", "keyEnvelope"] { $0[name] = sent[name] } }
+                        } else {
+                            shelf.keepName(old, by: me, owner: true, seen: seen)
+                            server.change(old.id) {
+                                ($0["metadataVersion"], $0["metadataEnvelope"], $0["metadataSignature"]) = (old.metadataVersion + 1, sent["metadataEnvelope"], sent["metadataSignature"])
+                                $0["metadataSigner"] = ["id": me]
+                            }
+                        }
+                        return (200, ["node": server.node(json: server.tree[old.id]!)])
+                    default: return nil
+                    }
+                }
+            }
+            return Bench(family: family, server: server, shelf: shelf, phone: phone, deep: deep)
+        }
+
+        /* Another member with edit access moves `id` within the folder, under an envelope of their choosing. */
+        func moved(_ b: Bench, _ id: String, under key: Data?) throws {
+            try b.server.lock.withLock {
+                let old = try #require(b.server.tree[id])
+                let parent = try #require(old.parentId.flatMap { b.server.tree[$0] })
+                let under = try #require(b.server.keyOf(parent.id))
+                let envelope = try key.map {
+                    try nodeWrap(ctx: NodeKeyContext(workspaceId: b.family.workspaceId, nodeId: id, parentId: parent.id, parentKeyEpoch: parent.keyEpoch, keyEpoch: old.keyEpoch),
+                                 parentKey: under, nodeKey: $0)
+                } ?? randomBytes(length: 72)
+                b.shelf.keepKey(old, by: b.family.creator.userId, owner: false, seen: false, sameKey: false, above: KeptShelf.ancestors(of: id, in: b.server.tree))
+                b.server.change(id) { $0["keyEnvelope"] = base64urlEncode(bytes: envelope) }
+            }
+        }
+
+        func look(_ b: Bench, after seconds: TimeInterval = 60) async -> [RestoredItem] {
+            clock.pass(seconds)
+            let restored = KeptTests.Restored()
+            await b.phone.vault.heard(kept: !b.shelf.isEmpty, head: b.server.lock.withLock { b.server.rotations.seq }, of: b.family.workspaceId)
+            for ws in await b.phone.vault.keptToCheck() { await b.phone.vault.checkKept(in: ws, walk: { _ in .nothing }) { restored.add($0) } }
+            return restored.all
+        }
+
+        /*
+         * A folder's key swapped, and a file put in it by a phone that saw the other: the manager's phone puts the right key back
+         * through the ledger and gives the folder new ones, and both files open under them. Fails if the family's walk calls what
+         * only the kept key opens broken, or if the ledger goes on answering with the swapped key, which has the same epoch.
+         */
+        @Test func aSwappedFolderIsPutRightWithWhatWasPutInIt() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (family, server) = (b.family, b.server)
+            let other = try randomBytes(length: 32)
+            try moved(b, family.docs.id, under: other)
+            let late = try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.workspaceId).id, in: family.workspaceId, parent: family.docs.id, parentKey: other,
+                                              key: try randomBytes(length: 32), kind: .file, name: "Late.txt", writer: family.creator, parentKeyEpoch: family.docs.keyEpoch)
+            server.put(late)
+            #expect(await look(b) == [RestoredItem(ref: family.docs.ref, by: family.creator.userId)])
+            #expect(server.node(family.docs.id)?.keyEpoch == 200)
+            #expect(server.name(of: family.docs.id) == "Docs" && server.name(of: b.deep.id) == "Packing.txt" && server.name(of: late.id) == "Late.txt")
+            #expect(b.phone.vault.areaLedger.rotateDropAll(workspaceId: family.workspaceId) == 0)
+            #expect(await look(b).isEmpty && b.shelf.isEmpty)
+        }
+
+        /* The folder's own feed says something is kept, as its index reads it. */
+        @Test func theFoldersFeedSaysThatSomethingIsKept() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let keeping = try #require(b.server.keptRoute)
+            b.server.keptRoute = { [unowned server = b.server] method, rest, sent, query in
+                guard method == "GET", rest.last == "changes" else { return keeping(method, rest, sent, query) }
+                return (200, ["changes": [Any](), "nextCursor": 7, "hasMore": false, "resync": false, "head": server.lock.withLock { server.rotations.seq },
+                              "droppedThrough": 0, "kept": !b.shelf.isEmpty])
+            }
+            await b.phone.vault.indexFamilyAreas([b.family.workspaceId])
+            #expect(await b.phone.vault.keptToCheck().isEmpty)
+            try moved(b, b.family.docs.id, under: nil)
+            await b.phone.vault.indexFamilyAreas([b.family.workspaceId])
+            #expect(await b.phone.vault.keptToCheck() == [b.family.workspaceId])
+        }
+
+        /* An honest move is confirmed under the ledger's keys, and a key that opens for nobody put back, its name with it. */
+        @Test func honestMovesAreConfirmedAndGarbageIsPutRight() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            try moved(b, b.family.fileId, under: try #require(b.server.lock.withLock { b.server.keyOf(b.family.fileId) }))
+            try moved(b, b.family.docs.id, under: nil)
+            #expect(await look(b).map(\.ref) == [b.family.docs.ref])
+            #expect(b.shelf.confirmed.first?.map(\.id) == [b.family.fileId])
+            #expect(b.server.node(b.family.fileId)?.keyEpoch != 200 && b.server.node(b.family.docs.id)?.keyEpoch == 200)
+            #expect(b.server.name(of: b.deep.id) == "Packing.txt")
+            _ = await look(b)
+            #expect(b.shelf.isEmpty)
+        }
+
+        /*
+         * The page's top folder opens to another key than the member list held here names (someone changed the family's keys, and
+         * this phone hasn't caught up): the judge refuses it, and that passes once the phone has. So the page is asked for again
+         * after the rest, nothing in the drive changed. Fails if the refusal reads as a page no honest server sends.
+         */
+        @Test func aFamilysKeysChangingWhileJudgingIsAskedAgain() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            try moved(b, b.family.docs.id, under: nil)
+            otherTop.set(true)
+            #expect(await look(b).isEmpty)
+            let asked = b.shelf.asked.count
+            #expect(asked == 1)
+            _ = await look(b, after: KeptLooks.longRest)
+            #expect(b.shelf.asked.count == 2)
+            otherTop.set(false)
+            _ = await look(b, after: KeptLooks.longRest)
+            #expect(b.server.node(b.family.docs.id)?.keyEpoch == 200)
+        }
+
+        /*
+         * The item's key change is refused as another one runs (`rotating`), its key already back: it is given new keys at a later
+         * look though nothing about it changed. Fails if such a refusal sets the item aside.
+         */
+        @Test func aKeyChangeRefusedAsAnotherRunsIsTriedAgain() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            try moved(b, b.family.docs.id, under: nil)
+            refuseRotation.set(true)
+            #expect(await look(b).map(\.ref) == [b.family.docs.ref])
+            _ = await look(b, after: KeptLooks.longRest)
+            refuseRotation.set(false)
+            _ = await look(b, after: KeptLooks.longRest)
+            #expect(b.server.node(b.family.docs.id)?.keyEpoch == 200)
+            _ = await look(b)
+            #expect(b.shelf.isEmpty)
+        }
+
+        /* A folder this phone may not write now (its family let go of meanwhile) is neither read nor written, and waits for its check. */
+        @Test func aFolderThatIsHeldBackWaits() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            try moved(b, b.family.docs.id, under: nil)
+            b.phone.vault.areaLedger.uncommit(groupId: b.family.groupId, fork: false)
+            #expect(await look(b).isEmpty)
+            #expect(b.shelf.asked.isEmpty)
+            guard case .accepted = await b.phone.sync.sync(b.family.summary) else { Issue.record("not accepted again"); return }
+            #expect(await look(b).map(\.ref) == [b.family.docs.ref])
+        }
+    }
+}

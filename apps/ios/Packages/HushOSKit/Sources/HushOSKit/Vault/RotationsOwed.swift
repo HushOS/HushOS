@@ -22,6 +22,8 @@ struct RotationsOwed {
          * stopped since; nil until one does. Kept, as the app may end between the top and the rest.
          */
         var epoch: UInt64? = nil
+        /* Owed by no stop: by an item whose key went back (Vault+Kept). Nothing is said of it. */
+        var quiet: Bool? = nil
     }
 
     /* What this process knows that the file doesn't: stops it couldn't write, and ones answered or done that it couldn't note. */
@@ -60,8 +62,8 @@ struct RotationsOwed {
     /* Whether every stop among `tokens` outlives this process. */
     func keeps(_ tokens: Set<UUID>) -> Bool { memory.lock.withLock { !memory.unsaved.contains { tokens.contains($0.token) } } }
 
-    func add(_ nodeId: String, in workspaceId: String) -> UUID {
-        let entry = Entry(workspaceId: workspaceId.lowercased(), nodeId: nodeId.lowercased(), token: UUID())
+    func add(_ nodeId: String, in workspaceId: String, quietly: Bool = false) -> UUID {
+        let entry = Entry(workspaceId: workspaceId.lowercased(), nodeId: nodeId.lowercased(), token: UUID(), quiet: quietly ? true : nil)
         session.whileOpen {
             memory.lock.withLock {
                 memory.unsaved.append(entry)
@@ -298,7 +300,7 @@ public enum KeyChange: Sendable {
             }
             retries[root.id, default: OwedRetry()].failed(why, now)
             // Out of reach: said when it was stopped, and another answer from the server tries it again.
-            guard !OwedRetry.passes(why), let name = root.name, told.insert(root.id).inserted else { continue }
+            guard !OwedRetry.passes(why), let name = root.name, await vault.owedForAStop(root), told.insert(root.id).inserted else { continue }
             say(KeysStillToChange(stopped: .earlier, item: root.id, name: name, reason: why, kept: kept))
         }
     }

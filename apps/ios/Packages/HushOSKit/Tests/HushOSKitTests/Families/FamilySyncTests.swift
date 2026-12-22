@@ -1578,6 +1578,9 @@ final class FamilyServer: @unchecked Sendable {
         return node
     }
 
+    /* A server that keeps what moves and renames replace (KeptFamilyTests): asked before every other Drive route. */
+    var keptRoute: ((_ method: String, _ rest: [String], _ sent: [String: Any], _ query: [URLQueryItem]) -> (Int, Any)?)?
+
     func answer(_ request: URLRequest, body: Data?) -> (Int, Any) {
         let path = request.url?.path ?? ""
         let method = request.httpMethod ?? "GET"
@@ -1606,6 +1609,7 @@ final class FamilyServer: @unchecked Sendable {
         }
         // The session ended: every group route answers 401.
         if path.hasPrefix("/api/groups"), lock.withLock({ unauthorized }) { return (401, ["message": "Sign in."]) }
+        if let keptRoute, parts.count > 2, let routed = keptRoute(method, Array(parts.dropFirst(2)), sent, query) { return routed }
         if let routed = documentRoute(method: method, parts: parts, sent: sent) { return routed }
         if let routed = rotationRoute(method: method, path: path, sent: sent, query: query) { return routed }
         if let routed = manageRoute(request, method: method, path: path, body: body, sent: sent) { return routed }
@@ -1959,6 +1963,7 @@ extension NodeView {
         node.metadataSigner = metadataSigner
         node.metadataSignature = signature ?? metadataSignature
         node.metadataRekey = metadataRekey
+        node.metadataUnopened = metadataEnvelope == nil ? metadataUnopened : nil
         let previous = prev ?? (prevKeyEnvelope.map { ($0, prevKeyEpoch ?? 0, prevParentKeyEpoch ?? 0) })
         node.prevKeyEnvelope = previous?.envelope
         node.prevKeyEpoch = previous?.epoch
