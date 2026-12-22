@@ -295,13 +295,6 @@ test('a link can be shown again, given a password, and shown as a QR code, witho
 });
 
 test('a stopped link stops, and the Shared page lists what is left', async ({ browser }) => {
-    // Opened while it still works, then left for another page in the same tab.
-    const earlier = await (await newContext(browser)).newPage();
-    await earlier.goto(plainUrl);
-    await expect(earlier.getByRole('heading', { name: 'Public' })).toBeVisible({ timeout: 60_000 });
-    await earlier.getByRole('contentinfo').getByRole('link', { name: 'Security' }).click();
-    await expect(earlier).toHaveURL(/\/security$/);
-
     await row(owner, 'Public').locator('button').first().click(grip);
     await owner.getByRole('button', { name: 'Share', exact: true }).click();
     await expect(dialog(owner).locator('[data-link]')).toHaveCount(2);
@@ -325,13 +318,6 @@ test('a stopped link stops, and the Shared page lists what is left', async ({ br
         timeout: 60_000,
     });
     await visitor.context().close();
-    // Back where it had opened: what the tab still holds from then opens nothing.
-    await earlier.goBack();
-    await expect(
-        earlier.getByRole('heading', { name: /^This link (no longer works|couldn’t be opened)$/ }),
-    ).toBeVisible({ timeout: 60_000 });
-    await expect(earlier.getByRole('heading', { name: 'Public' })).toHaveCount(0);
-    await earlier.context().close();
 });
 
 test('a link made right after stopping one opens, and a stopped link leaves no preview', async ({
@@ -359,7 +345,9 @@ test('a link made right after stopping one opens, and a stopped link leaves no p
     await visitor.goto(url);
     await expect(visitor.getByRole('heading', { name: 'Public' })).toBeVisible({ timeout: 60_000 });
     await expect(row(visitor, 'inner')).toBeVisible();
-    await visitor.context().close();
+    // Left for another page in the same tab, while the link still works.
+    await visitor.getByRole('contentinfo').getByRole('link', { name: 'Security' }).click();
+    await expect(visitor).toHaveURL(/\/security$/);
 
     // Turning the link off takes its address and QR code with it.
     await linkAction(dialog(owner).locator('[data-link]').first(), 'Turn off link');
@@ -368,6 +356,14 @@ test('a link made right after stopping one opens, and a stopped link leaves no p
     await expect(copy).toHaveCount(0);
     await expect(dialog(owner).getByRole('button', { name: 'New link' })).toBeVisible();
     await owner.keyboard.press('Escape');
+
+    // Back where it had opened: what the tab still holds from then opens nothing.
+    await visitor.goBack();
+    await expect(
+        visitor.getByRole('heading', { name: /^This link (no longer works|couldn’t be opened)$/ }),
+    ).toBeVisible({ timeout: 60_000 });
+    await expect(visitor.getByRole('heading', { name: 'Public' })).toHaveCount(0);
+    await visitor.context().close();
 });
 
 test('a second link turned off while the first one’s keys change waits, says so, and is turned off', async ({
