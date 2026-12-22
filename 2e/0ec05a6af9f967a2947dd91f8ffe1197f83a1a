@@ -1,0 +1,43 @@
+apps/web/src/components/app/app-sidebar.tsx
+  s_4677cab5ae2f49::t_4a25a1e83475c2 148
+apps/web/src/components/app/user-menu.tsx
+  s_4677cab5ae2f49::t_61957c2560f330 213
+apps/web/src/components/drive/details-panel.tsx
+  s_4677cab5ae2f49::t_d2d1bb70105b6d 508
+apps/web/src/components/drive/drive-shell.tsx
+  s_4677cab5ae2f49::t_aa029feff296b8 356,375
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_7346dfb72d217b 1568
+apps/web/src/components/drive/node-actions.tsx
+  s_4677cab5ae2f49::t_c285ceb17d8545 82
+apps/web/src/components/drive/trash-view.tsx
+  s_4677cab5ae2f49::t_db884ed62ac421 362
+apps/web/src/components/families/family-sharing.tsx
+  s_4677cab5ae2f49::t_94c0593776d4d8 331
+apps/web/src/lib/archives/words.ts
+  s_4677cab5ae2f49::t_aa55b8659a3278 70
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_cd074cc7b40484 653
+apps/web/src/routes/_authenticated/app/_drive/shared.tsx
+  s_4677cab5ae2f49::t_cadc43c834f464 639
+apps/web/src/routes/_authenticated/app/route.tsx
+  s_4677cab5ae2f49::t_e2f31d42771de9 244,275
+apps/web/src/routes/_authenticated/app/settings/storage.tsx
+  s_4677cab5ae2f49::t_deb3a881a65f77 341,348
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2e0ec05a6af9f967a2947dd91f8ffe1197f83a1a",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
